@@ -13,12 +13,14 @@ import android.view.WindowManager;
 import java.io.File;
 import java.util.List;
 import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.display.WaylandActivity;
 import today.honkai.oronix.display.WaylandTaskController;
 import today.honkai.oronix.display.WaylandWindowRegistry;
 import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
 import today.honkai.oronix.platform.CastServer;
@@ -40,6 +42,8 @@ public final class WaylandServer {
     public static final int PTR_GESTURE_SWIPE = 1;
     public static final int PTR_GESTURE_PINCH = 2;
     static final int PTR_GESTURE_HOLD = 3;
+    public static final int WLGPU_TARGET_CUSTOM_ICD = 1;
+    public static final int WLGPU_TARGET_SYSVK = 2;
 
     public interface WindowListener {
         void onWindowOpened(int winId, String title, String appId, String instanceId);
@@ -177,28 +181,87 @@ public final class WaylandServer {
         return started && (nativeGpuStatus() & 1) != 0;
     }
 
+    /**
+     * Read-only probe of Android {@code /system/lib64/libvulkan.so}.
+     * Must be called off the UI thread (loads libwlbridge.so on demand; never alters compositor GPU state).
+     */
+    public static String probeSystemVulkan() {
+        try {
+            Native.ensureLoaded();
+            String s = nativeProbeSystemVulkan();
+            return s != null ? s.trim() : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
     static String gpuShortLabel(Context ctx) {
         int f = started ? nativeGpuStatus() : lastGpuFlags;
         if (f >= 0) {
             if ((f & 1) == 0) return "wl_shm";
-            return (f & 2) != 0 ? "Turnip UBWC" : I18n.t(S.wl_gpu_turnip_linear);
+            String backend = TurnipLogic.hostGpuBackendName(f);
+            if ("Turnip".equals(backend)) {
+                return (f & 2) != 0 ? "Turnip UBWC" : I18n.t(S.wl_gpu_turnip_linear);
+            }
+            return backend;
         }
-        return (hasImportedTurnip(ctx) && TurnipStore.hostTurnipBlockedError(ctx).isEmpty()) ? I18n.t(S.wl_gpu_turnip_ready) : "wl_shm";
+        String mode = PrefsStore.getHostGpuMode(ctx);
+        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(mode)) return "wl_shm";
+        boolean customAllowed = GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(mode)
+            || GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(mode);
+        if (customAllowed && hasImportedTurnip(ctx) && TurnipStore.hostTurnipBlockedError(ctx).isEmpty()) {
+            String fam = TurnipStore.activeHostDriverFamily(ctx);
+            return TurnipLogic.FAMILY_PANVK.equals(fam)
+                ? I18n.t(S.wl_gpu_ready, "PanVK")
+                : I18n.t(S.wl_gpu_turnip_ready);
+        }
+        boolean sysAllowed = GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(mode)
+            || (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(mode) && TurnipStore.isAutoSysVkEligible(ctx));
+        if (sysAllowed && TurnipStore.hasSystemVulkanFeature(ctx)
+                && TurnipStore.hostSysVkBlockedError(ctx).isEmpty()) {
+            return I18n.t(S.wl_gpu_ready, "Vulkan");
+        }
+        return "wl_shm";
     }
 
     public static String gpuStatusLabel(Context ctx) {
+        String mode = PrefsStore.getHostGpuMode(ctx);
         if (!started) {
-            String err = TurnipStore.hostTurnipBlockedError(ctx);
-            if (!err.isEmpty()) return I18n.t(S.wl_gpu_idle_blocked, err);
-            return hasImportedTurnip(ctx) ? I18n.t(S.wl_gpu_idle_installed) : I18n.t(S.wl_gpu_idle_shm);
+            if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(mode)) return I18n.t(S.wl_gpu_idle_off);
+            boolean customAllowed = GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(mode)
+                || GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(mode);
+            boolean sysAllowed = GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(mode)
+                || (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(mode) && TurnipStore.isAutoSysVkEligible(ctx));
+            String customErr = customAllowed ? TurnipStore.hostTurnipBlockedError(ctx) : "";
+            if (customAllowed && hasImportedTurnip(ctx) && customErr.isEmpty()) {
+                return I18n.t(S.wl_gpu_idle_installed);
+            }
+            String sysErr = sysAllowed ? TurnipStore.hostSysVkBlockedError(ctx) : "";
+            if (sysAllowed && TurnipStore.hasSystemVulkanFeature(ctx) && sysErr.isEmpty()) {
+                return I18n.t(S.wl_gpu_idle_sysvk);
+            }
+            if (!customErr.isEmpty()) return I18n.t(S.wl_gpu_idle_blocked, customErr);
+            if (!sysErr.isEmpty()) return I18n.t(S.wl_gpu_idle_blocked, sysErr);
+            return I18n.t(S.wl_gpu_idle_shm);
         }
         int f = nativeGpuStatus();
         lastGpuFlags = f;
         if ((f & 1) == 0) {
-            String err = TurnipStore.hostTurnipBlockedError(ctx);
+            if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(mode)) return I18n.t(S.wl_gpu_shm_only);
+            String err = "";
+            if (GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(mode)) {
+                err = TurnipStore.hostTurnipBlockedError(ctx);
+            } else if (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(mode)) {
+                err = TurnipStore.hostSysVkBlockedError(ctx);
+            } else {
+                err = TurnipStore.hostTurnipBlockedError(ctx);
+                if (err.isEmpty()) err = TurnipStore.hostSysVkBlockedError(ctx);
+            }
             return err.isEmpty() ? I18n.t(S.wl_gpu_shm_only) : I18n.t(S.wl_gpu_shm_failed, err);
         }
-        return "Turnip dmabuf (" + ((f & 2) != 0 ? "UBWC" : "linear")
+        String backend = TurnipLogic.hostGpuBackendName(f);
+        String tiling = (f & 2) != 0 ? "UBWC" : ((f & 128) != 0 ? "linear/drm_mod" : "linear");
+        return backend + " dmabuf (" + tiling
             + ", " + ((f & 4) != 0 ? "async sync_fd" : "sync fence") + ")";
     }
 
@@ -270,29 +333,89 @@ public final class WaylandServer {
         int mmH = dm.ydpi > 0f ? Math.round(h * 25.4f / dm.ydpi) : Math.round(h * 25.4f / (dm.density * 160f));
         dispScale120 = s120;
         targetRefreshHz = refreshChoice.refreshHz;
-        TurnipStore.HostTurnipAttempt attempt = TurnipStore.beginHostTurnipLoad(appCtx);
-        if (attempt != null && attempt.justTripped) {
-            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-                "Imported host Turnip crashed on last load; circuit breaker tripped and fell back");
-        }
-        String customPath = attempt != null ? attempt.path : null;
+        String hostMode = PrefsStore.getHostGpuMode(appCtx);
         boolean ok = false;
         Native.ensureLoaded();
         nativeSetAllowDataControl(PrefsStore.isAllowDataControl(appCtx));
-        try {
-            ok = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz, customPath);
-        } finally {
-            if (!ok) nativeSetAllowDataControl(false);
-            if (customPath != null) {
-                int f = nativeGpuStatus();
-                boolean customLoaded = ok && (f & 1) != 0;
-                String err = customLoaded ? "" : nativeGpuError();
-                TurnipStore.finishHostTurnipLoad(appCtx, attempt.sha, customLoaded, err);
-                if (!customLoaded) {
+        boolean gpuReady = false;
+
+        /* Step 1: Custom Host Vulkan ICD (Turnip / PanVK) under host_turnip_* circuit breaker */
+        if (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostMode)
+                || GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(hostMode)) {
+            TurnipStore.HostTurnipAttempt attempt = TurnipStore.beginHostTurnipLoad(appCtx);
+            if (attempt != null && attempt.justTripped) {
+                AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                    "Imported host GPU driver crashed on last load; circuit breaker tripped and fell back");
+            }
+            if (attempt != null && attempt.path != null) {
+                boolean loaded = false;
+                String err = "";
+                try {
+                    loaded = nativeInitGpu(attempt.path, WLGPU_TARGET_CUSTOM_ICD);
+                    err = loaded ? "" : nativeGpuError();
+                } finally {
+                    TurnipStore.finishHostTurnipLoad(appCtx, attempt.sha, loaded, err);
+                }
+                if (loaded) {
+                    gpuReady = true;
+                } else {
                     AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-                        "Imported host Turnip failed to load; circuit breaker tripped: " + (err != null && !err.isEmpty() ? err : "unknown"));
+                        "Imported host GPU driver failed to load; circuit breaker tripped: "
+                        + (err != null && !err.isEmpty() ? err : "unknown"));
                 }
             }
+        }
+
+        /* Step 2: Android System Vulkan (Mode 2A) under independent host_sysvk_* circuit breaker */
+        if (!gpuReady && (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(hostMode)
+                || (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostMode)
+                    && TurnipStore.isAutoSysVkEligibleForStart(appCtx)))) {
+            synchronized (TurnipStore.HOST_SYSVK_LOCK) {
+                TurnipStore.HostSysVkAttempt probeGuard = TurnipStore.beginHostSysVkProbe(appCtx);
+                if (probeGuard.justTripped) {
+                    AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                        "System Vulkan crashed on last load; circuit breaker tripped and fell back");
+                }
+                if (probeGuard.allowed) {
+                    String probeSummary;
+                    try {
+                        probeSummary = probeSystemVulkan();
+                    } catch (Throwable t) {
+                        TurnipStore.finishHostSysVkProbe(appCtx);
+                        throw t;
+                    }
+                    String fp = TurnipStore.sysVkFingerprint(probeSummary);
+                    TurnipStore.HostSysVkAttempt loadAttempt = TurnipStore.beginHostSysVkLoad(appCtx, fp);
+                    if (loadAttempt.justTripped) {
+                        AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                            "System Vulkan crashed on last load; circuit breaker tripped and fell back");
+                    }
+                    if (loadAttempt.allowed) {
+                        boolean loaded = false;
+                        String err = "";
+                        try {
+                            loaded = nativeInitGpu(null, WLGPU_TARGET_SYSVK);
+                            err = loaded ? "" : nativeGpuError();
+                        } finally {
+                            TurnipStore.finishHostSysVkLoad(appCtx, loadAttempt.fingerprint, loaded, err);
+                        }
+                        if (loaded) {
+                            gpuReady = true;
+                        } else {
+                            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                                "System Vulkan failed to initialize; circuit breaker tripped: "
+                                + (err != null && !err.isEmpty() ? err : "unknown"));
+                        }
+                    }
+                }
+            }
+        }
+
+        /* Step 3: Start Wayland compositor reusing nativeInitGpu() result (legacyTurnipPath=null) */
+        try {
+            ok = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz, null);
+        } finally {
+            if (!ok) nativeSetAllowDataControl(false);
         }
         started = ok;
         if (started) {
@@ -786,6 +909,8 @@ public final class WaylandServer {
         WaylandWindowRegistry.onWindowModal(winId, modalMode);
     }
 
+    private static native boolean nativeInitGpu(String driverPath, int targetMode);
+    private static native String nativeProbeSystemVulkan();
     private static native int nativeGpuStatus();
     private static native String nativeGpuError();
     private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH,

@@ -4,13 +4,15 @@
  */
 #include "wlgpu_priv.h"
 
-/* Sync-file export cache: 0=unknown, 1=supported, -1=unsupported (ENOTTY/ENOSYS). Reset in wlgpu_init(). */
+/* Sync-file export cache: 0=unknown, 1=supported, -1=unsupported (ENOTTY/ENOSYS). Reset in wlgpu_init_target(). */
 static int g_export_sync_state;
 static int g_logged_sync_path;
+static int g_logged_fence_err;
 
 void wlgpu_present_reset_sync_cache(void) {
     __atomic_store_n(&g_export_sync_state, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_logged_sync_path, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_logged_fence_err, 0, __ATOMIC_RELEASE);
 }
 
 int wlgpu_present_sync_state(void) {
@@ -113,7 +115,7 @@ static int vk_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
     VkImageMemoryBarrier bars[2] = {
         { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
           .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL, .dstQueueFamilyIndex = 0,
+          .srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL, .dstQueueFamilyIndex = g_vk.queue_family,
           .image = b->img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } },
         { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
           .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
@@ -141,7 +143,7 @@ static int vk_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
         .oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL,
-        .srcQueueFamilyIndex = 0, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
+        .srcQueueFamilyIndex = g_vk.queue_family, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL,
         .image = vk->img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
     };
     g_vk.cmdPipelineBarrier(vk->cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
@@ -248,8 +250,15 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
     }
 
     if (need_wait_fence) {
-        g_vk.waitForFences(g_vk.dev, 1, &s->vk->fence, VK_TRUE, 200000000ULL);
+        VkResult wr = g_vk.waitForFences(g_vk.dev, 1, &s->vk->fence, VK_TRUE, 200000000ULL);
         acq_fd = -1;
+        if (wr != VK_SUCCESS) {
+            if (__atomic_exchange_n(&g_logged_fence_err, 1, __ATOMIC_ACQ_REL) == 0) {
+                LOGW("vkWaitForFences failed: %d", (int)wr);
+            }
+            rc = 0;
+            goto fail;
+        }
     } else if (acq_fd >= 0) {
         int d_slot = fcntl(acq_fd, F_DUPFD_CLOEXEC, 0);
         int d_rel = out_done_fd ? fcntl(acq_fd, F_DUPFD_CLOEXEC, 0) : -1;

@@ -2,6 +2,7 @@
 #define ORONIX_WLGPU_H
 
 #include <android/native_window.h>
+#include <stddef.h>
 #include <stdint.h>
 
 #define WLGPU_MOD_LINEAR 0ULL
@@ -9,21 +10,45 @@
 #define WLGPU_PRESENT_BUSY    (-1)
 #define WLGPU_PRESENT_ABORTED (-2)
 
+/* 3-bit Host GPU backend mode (nativeGpuStatus bits 4..6 & HUD bits 59..61). */
+enum {
+    WLGPU_MODE_NONE    = 0, /* wl_shm only (available==1 && mode==0 compat -> Turnip) */
+    WLGPU_MODE_TURNIP  = 1, /* Custom dlopen Adreno Turnip ICD */
+    WLGPU_MODE_PANVK   = 2, /* Custom dlopen Mali PanVK-kbase ICD */
+    WLGPU_MODE_SYSVK   = 3, /* Android system libvulkan.so (Mode 2A) */
+    WLGPU_MODE_EXT_AHB = 4, /* Reserved for Phase M2 Track 2 (MIT Venus + AHB) */
+    WLGPU_MODE_ICD_EXT = 5, /* Other third-party custom Vulkan ICD */
+};
+
+/* Single-target initialization mode (no silent cross-mode fallback in C). */
+enum {
+    WLGPU_TARGET_CUSTOM_ICD = 1, /* Only try dlopen(driver_path) */
+    WLGPU_TARGET_SYSVK      = 2, /* Only try Android system libvulkan.so */
+};
+
 struct wlgpu_buf;
 struct wlgpu_win;
 
-/* Init optional API 30/31 ASurfaceControl extensions and host Turnip Vulkan ICD (if any). Returns 1 if ready. */
+/* Single-target GPU presenter init (must be called outside g_lock). Returns 1 if ready. */
+int wlgpu_init_target(const char *driver_path, int target_mode);
+/* Backward-compatible wrapper equivalent to target_mode=WLGPU_TARGET_CUSTOM_ICD. */
 int wlgpu_init(const char *driver_path);
 void wlgpu_shutdown(void);
 void wlgpu_set_wake_cb(void (*cb)(void));
 void wlgpu_wait_idle(void);
 int wlgpu_available(void);
+int wlgpu_driver_mode(void);
 int wlgpu_has_ubwc(void);
+int wlgpu_has_drm_mod(void);
+int wlgpu_has_afbc(void); /* M1 always returns 0 */
 #define WLGPU_SYNC_FD_CAP       1
 #define WLGPU_SYNC_EXPORT_OK    2
 #define WLGPU_SYNC_POLL_FALLBK  4
 int wlgpu_has_sync_fd(void);
 const char *wlgpu_last_error(void);
+void wlgpu_copy_last_error(char *out, size_t cap);
+/* Read-only system Vulkan capability probe (zero g_vk mutation, never acquires g_lock). */
+int wlgpu_probe_system_vulkan(char *out_buf, size_t out_cap);
 
 /* Takes ownership of dmabuf fd on both success and failure (closes on failure).
  * Must be called without holding g_lock. */

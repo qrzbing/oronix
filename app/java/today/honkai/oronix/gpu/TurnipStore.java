@@ -2,8 +2,11 @@ package today.honkai.oronix.gpu;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.os.Build;
 import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -16,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Enumeration;
 import java.util.List;
+import java.util.Locale;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipException;
 import java.util.zip.ZipFile;
@@ -23,6 +27,7 @@ import org.json.JSONObject;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PosixFs;
@@ -41,8 +46,12 @@ public final class TurnipStore {
     private static final String HOST_META_KEY = PrefsStore.KEY_TURNIP_META_PREFIX + "host";
     /* Lock invariant: HOST_TURNIP_LOCK lives on TurnipStore and is NEVER nested inside SharedNixStore.NIX_LOCK. */
     private static final Object HOST_TURNIP_LOCK = new Object();
+    /* Serializes in-process SysVk probe/load breaker transitions (WaylandServer.class -> HOST_SYSVK_LOCK). */
+    public static final Object HOST_SYSVK_LOCK = new Object();
+    private static volatile boolean sysVkOpInFlight;
 
     static final class TurnipMeta {
+        final String family;
         final String repo;
         final String tag;
         final String asset;
@@ -51,6 +60,14 @@ public final class TurnipStore {
         final String sha;
 
         TurnipMeta(String repo, String tag, String asset, String variant, String label, String sha) {
+            this(TurnipLogic.inferFamilyFromFileName(
+                (asset != null ? asset : "") + " " + (variant != null ? variant : "") + " " + (repo != null ? repo : "")),
+                repo, tag, asset, variant, label, sha);
+        }
+
+        TurnipMeta(String family, String repo, String tag, String asset, String variant, String label, String sha) {
+            this.family = (family != null && !family.trim().isEmpty())
+                ? family.trim().toLowerCase(Locale.US) : TurnipLogic.FAMILY_TURNIP;
             this.repo = repo != null ? repo : "";
             this.tag = tag != null ? tag : "";
             this.asset = asset != null ? asset : "";
@@ -65,7 +82,7 @@ public final class TurnipStore {
         }
 
         TurnipMeta withSha(String newSha) {
-            return new TurnipMeta(repo, tag, asset, variant, label, newSha);
+            return new TurnipMeta(family, repo, tag, asset, variant, label, newSha);
         }
     }
 
@@ -81,6 +98,28 @@ public final class TurnipStore {
         }
     }
 
+    public static final class HostSysVkAttempt {
+        public final boolean allowed;
+        public final String fingerprint;
+        public final boolean justTripped;
+
+        public HostSysVkAttempt(boolean allowed, String fingerprint, boolean justTripped) {
+            this.allowed = allowed;
+            this.fingerprint = fingerprint != null ? fingerprint : "";
+            this.justTripped = justTripped;
+        }
+    }
+
+    private static final class ExtractedZip {
+        final String metaName;
+        final String family;
+
+        ExtractedZip(String metaName, String family) {
+            this.metaName = metaName != null ? metaName : "";
+            this.family = (family != null && !family.isEmpty()) ? family : TurnipLogic.FAMILY_TURNIP;
+        }
+    }
+
     private TurnipStore() {}
 
     /* ======================== 1. HOST TURNIP STORAGE & CIRCUIT BREAKER ======================== */
@@ -89,33 +128,59 @@ public final class TurnipStore {
         return new File(ctx.getApplicationContext().getFilesDir(), "turnip-host");
     }
 
+    private static boolean isManagedHostDriverSo(String name) {
+        if (name == null || !name.endsWith(".so")) return false;
+        return name.startsWith("libvulkan_freedreno") || name.startsWith("libvulkan_panfrost");
+    }
+
+    private static long hostPageSize() {
+        try {
+            long ps = Os.sysconf(OsConstants._SC_PAGESIZE);
+            if (ps >= 4096L) return ps;
+        } catch (Throwable ignored) {}
+        return 4096L;
+    }
+
     public static File hostTurnipFile(Context ctx) {
         File dir = hostTurnipDir(ctx);
         synchronized (HOST_TURNIP_LOCK) {
             String activeName = PosixFs.readTrimmed(new File(dir, HOST_TURNIP_ACTIVE_FILE));
-            if (TurnipLogic.isSafeHostTurnipFileName(activeName)) {
+            if (TurnipLogic.isSafeHostDriverFileName(activeName)) {
                 File active = new File(dir, activeName);
                 if (active.isFile() && !PosixFs.isSymlink(active)) return active;
             }
-            File legacy = new File(dir, "libvulkan_freedreno.so");
-            if (legacy.isFile() && !PosixFs.isSymlink(legacy)) {
-                String sha = PosixFs.fileSha256(legacy);
-                String hashedName = TurnipLogic.hostTurnipFileName(sha);
-                if (!hashedName.equals("libvulkan_freedreno.so")) {
-                    File hashed = new File(dir, hashedName);
-                    try {
-                        if (hashed.isFile() && !PosixFs.isSymlink(hashed) && sha.equals(PosixFs.fileSha256(hashed))) {
-                            legacy.delete();
-                        } else {
-                            Os.rename(legacy.getPath(), hashed.getPath());
-                        }
-                        writeActiveHostTurnipName(dir, hashedName);
-                        return hashed;
-                    } catch (Throwable ignored) {}
+            String[] legacyNames = { "libvulkan_freedreno.so", "libvulkan_panfrost.so" };
+            for (String legacyName : legacyNames) {
+                File legacy = new File(dir, legacyName);
+                if (legacy.isFile() && !PosixFs.isSymlink(legacy)) {
+                    String sha = PosixFs.fileSha256(legacy);
+                    String fam = TurnipLogic.inferFamilyFromFileName(legacyName);
+                    String hashedName = TurnipLogic.hostDriverFileName(fam, sha);
+                    if (!hashedName.equals(legacyName)) {
+                        File hashed = new File(dir, hashedName);
+                        try {
+                            if (hashed.isFile() && !PosixFs.isSymlink(hashed) && sha.equals(PosixFs.fileSha256(hashed))) {
+                                legacy.delete();
+                            } else {
+                                Os.rename(legacy.getPath(), hashed.getPath());
+                            }
+                            writeActiveHostTurnipName(dir, hashedName);
+                            return hashed;
+                        } catch (Throwable ignored) {}
+                    }
+                    return legacy;
                 }
             }
-            return legacy;
+            return new File(dir, "libvulkan_freedreno.so");
         }
+    }
+
+    public static String activeHostDriverFamily(Context ctx) {
+        File f = hostTurnipFile(ctx);
+        if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return "";
+        TurnipMeta meta = getHostTurnipMeta(ctx, f);
+        if (meta != null && !meta.family.isEmpty()) return meta.family;
+        return TurnipLogic.inferFamilyFromFileName(f.getName());
     }
 
     private static void writeActiveHostTurnipName(File dir, String fileName) throws IOException {
@@ -135,11 +200,11 @@ public final class TurnipStore {
         }
     }
 
-    private static File commitHostTurnipStaged(Context app, File stage) throws IOException {
+    private static File commitHostTurnipStaged(Context app, File stage, String family) throws IOException {
         File dir = hostTurnipDir(app);
         String sha = PosixFs.fileSha256(stage);
         if (sha.isEmpty()) throw new IOException(I18n.t(S.distro_err_write_driver, "sha256 failed"));
-        String hashedName = TurnipLogic.hostTurnipFileName(sha);
+        String hashedName = TurnipLogic.hostDriverFileName(family, sha);
         File dst = new File(dir, hashedName);
         synchronized (HOST_TURNIP_LOCK) {
             try { Os.rename(stage.getPath(), dst.getPath()); }
@@ -148,8 +213,7 @@ public final class TurnipStore {
             File[] files = dir.listFiles();
             if (files != null) {
                 for (File f : files) {
-                    if (f != null && !hashedName.equals(f.getName())
-                            && f.getName().startsWith("libvulkan_freedreno") && f.getName().endsWith(".so")) {
+                    if (f != null && !hashedName.equals(f.getName()) && isManagedHostDriverSo(f.getName())) {
                         f.delete();
                     }
                 }
@@ -174,8 +238,15 @@ public final class TurnipStore {
         try {
             JSONObject o = new JSONObject(raw);
             if (!fileSha.equals(o.optString("sha", ""))) return null;
-            return new TurnipMeta(o.optString("repo", ""), o.optString("tag", ""),
-                o.optString("asset", ""), o.optString("variant", ""), o.optString("label", ""), fileSha);
+            String repo = o.optString("repo", "");
+            String asset = o.optString("asset", "");
+            String variant = o.optString("variant", "");
+            String fam = o.optString("family", "").trim();
+            if (fam.isEmpty()) {
+                fam = TurnipLogic.inferFamilyFromFileName(asset + " " + variant + " " + repo);
+            }
+            return new TurnipMeta(fam, repo, o.optString("tag", ""),
+                asset, variant, o.optString("label", ""), fileSha);
         } catch (Throwable ignored) {
             return null;
         }
@@ -197,7 +268,7 @@ public final class TurnipStore {
         return name.isEmpty() ? base : (name + " · " + base);
     }
 
-    private static void importHostTurnipFile(InputStream in, File dst) throws IOException {
+    private static String importHostTurnipFile(InputStream in, File dst, String nameHint) throws IOException {
         if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
@@ -224,18 +295,20 @@ public final class TurnipStore {
                 }
             }
             if (total == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
-            String err = TurnipLogic.validateHostTurnipElf(head, headLen);
+            String err = TurnipLogic.validateHostTurnipElf(head, headLen, hostPageSize());
             if (err != null) throw new IOException(err);
+            String family = TurnipLogic.inferFamilyFromElf(head, headLen, nameHint);
             try { Os.chmod(tmp.getPath(), 0444); } catch (Throwable ignored) {}
             try { Os.rename(tmp.getPath(), dst.getPath()); }
             catch (ErrnoException e) { throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e); }
             committed = true;
+            return family;
         } finally {
             if (!committed) tmp.delete();
         }
     }
 
-    private static String extractHostTurnipZip(File zipFile, File dst) throws IOException {
+    private static ExtractedZip extractHostTurnipZip(File zipFile, File dst) throws IOException {
         try (ZipFile zf = new ZipFile(zipFile)) {
             List<String> names = new ArrayList<>();
             ZipEntry metaEntry = null;
@@ -265,8 +338,11 @@ public final class TurnipStore {
             String chosen = TurnipLogic.chooseTurnipZipEntry(names, metaLib);
             ZipEntry soEntry = chosen != null ? zf.getEntry(chosen) : null;
             if (soEntry == null || soEntry.isDirectory()) throw new IOException(I18n.t(S.distro_err_zip_no_so));
-            try (InputStream in = zf.getInputStream(soEntry)) { importHostTurnipFile(in, dst); }
-            return metaName;
+            String family;
+            try (InputStream in = zf.getInputStream(soEntry)) {
+                family = importHostTurnipFile(in, dst, metaLib + " " + chosen);
+            }
+            return new ExtractedZip(metaName, family);
         } catch (ZipException e) {
             throw new IOException(I18n.t(S.distro_err_zip_invalid), e);
         }
@@ -278,7 +354,7 @@ public final class TurnipStore {
         }
         File dir = hostTurnipDir(app);
         if (!dir.isDirectory() && !dir.mkdirs()) throw new IOException(I18n.t(S.distro_err_create_dir, dir.getPath()));
-        return new File(dir, "libvulkan_freedreno.stage." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
+        return new File(dir, "libvulkan_driver.stage." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
     }
 
     private static void finalizeHostInstall(Context app, File dst, TurnipMeta meta) {
@@ -288,7 +364,7 @@ public final class TurnipStore {
             try {
                 TurnipMeta m = meta.withSha(sha);
                 ed.putString(HOST_META_KEY, new JSONObject()
-                    .put("repo", m.repo).put("tag", m.tag).put("asset", m.asset)
+                    .put("family", m.family).put("repo", m.repo).put("tag", m.tag).put("asset", m.asset)
                     .put("variant", m.variant).put("label", m.label).put("sha", m.sha).toString());
             } catch (Throwable ignored) {}
         } else {
@@ -300,7 +376,7 @@ public final class TurnipStore {
             .commit();
     }
 
-    /** Imports a local Host Turnip .so or .zip archive (auto-detected by magic bytes). */
+    /** Imports a local Host Vulkan .so or .zip archive (auto-detected by magic bytes). */
     static void importHostTurnipStream(Context ctx, InputStream in, String fallbackLabel) throws IOException {
         if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         Context app = ctx.getApplicationContext();
@@ -314,6 +390,7 @@ public final class TurnipStore {
             if (got == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
             pb.unread(magic, 0, got);
             String label = fallbackLabel != null ? fallbackLabel.trim() : "";
+            String family;
             if (MirrorLogic.isZipHeader(magic, got)) {
                 File tmpZip = new File(stage.getParentFile(), stage.getName() + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".zip.tmp");
                 try {
@@ -327,17 +404,20 @@ public final class TurnipStore {
                             out.write(buf, 0, n);
                         }
                     }
-                    String metaName = extractHostTurnipZip(tmpZip, stage);
-                    if (!metaName.isEmpty()) label = metaName;
+                    ExtractedZip ext = extractHostTurnipZip(tmpZip, stage);
+                    if (!ext.metaName.isEmpty()) label = ext.metaName;
+                    family = ext.family;
                 } finally {
                     tmpZip.delete();
                 }
             } else {
-                importHostTurnipFile(pb, stage);
+                family = importHostTurnipFile(pb, stage, label);
             }
-            File finalDst = commitHostTurnipStaged(app, stage);
+            File finalDst = commitHostTurnipStaged(app, stage, family);
             committed = true;
-            finalizeHostInstall(app, finalDst, label.isEmpty() ? null : new TurnipMeta("", "", "", "", label, ""));
+            finalizeHostInstall(app, finalDst,
+                label.isEmpty() ? new TurnipMeta(family, "", "", "", "", "", "")
+                    : new TurnipMeta(family, "", "", "", "", label, ""));
         } finally {
             if (!committed) stage.delete();
         }
@@ -348,10 +428,14 @@ public final class TurnipStore {
         File stage = prepareHostStage(app);
         boolean committed = false;
         try {
-            extractHostTurnipZip(zipFile, stage);
-            File finalDst = commitHostTurnipStaged(app, stage);
+            ExtractedZip ext = extractHostTurnipZip(zipFile, stage);
+            String fam = (meta != null && !meta.family.isEmpty()) ? meta.family : ext.family;
+            File finalDst = commitHostTurnipStaged(app, stage, fam);
             committed = true;
-            finalizeHostInstall(app, finalDst, meta);
+            TurnipMeta finalMeta = meta != null
+                ? new TurnipMeta(fam, meta.repo, meta.tag, meta.asset, meta.variant, meta.label, meta.sha)
+                : new TurnipMeta(fam, "", "", "", "", ext.metaName, "");
+            finalizeHostInstall(app, finalDst, finalMeta);
         } finally {
             if (!committed) stage.delete();
         }
@@ -365,7 +449,7 @@ public final class TurnipStore {
             File[] files = dir.listFiles();
             if (files != null) {
                 for (File f : files) {
-                    if (f != null && f.getName().startsWith("libvulkan_freedreno") && f.getName().endsWith(".so")) {
+                    if (f != null && isManagedHostDriverSo(f.getName())) {
                         f.delete();
                     }
                 }
@@ -435,21 +519,227 @@ public final class TurnipStore {
         ed.commit();
     }
 
-    /* ======================== 2. GROUND-TRUTH GUEST TURNIP & GPU PROBING ======================== */
+    /* ======================== 1b. SYSTEM VULKAN CIRCUIT BREAKER & ELIGIBILITY ======================== */
+
+    private static String sysVkBuildPrefix() {
+        String fp = Build.FINGERPRINT != null ? Build.FINGERPRINT.trim() : "unknown";
+        return (fp.isEmpty() ? "unknown" : fp) + "|";
+    }
+
+    public static String extractProbeDriverVer(String probeSummary) {
+        if (probeSummary == null || probeSummary.isEmpty()) return "unknown";
+        for (String tok : probeSummary.trim().split("\\s+")) {
+            if (tok.startsWith("drv=") && tok.length() > 4) {
+                return tok.substring(4);
+            }
+        }
+        return "unknown";
+    }
+
+    public static String sysVkFingerprint(String probeSummary) {
+        return sysVkBuildPrefix() + extractProbeDriverVer(probeSummary);
+    }
+
+    public static void resetHostSysVkBreaker(Context ctx) {
+        synchronized (HOST_SYSVK_LOCK) {
+            sysVkOpInFlight = false;
+            PrefsStore.prefs(ctx).edit()
+                .remove(PrefsStore.KEY_HOST_SYSVK_PENDING)
+                .remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP)
+                .remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR)
+                .commit();
+        }
+    }
+
+    public static String hostSysVkBlockedError(Context ctx) {
+        if (ctx == null) return "";
+        SharedPreferences sp = PrefsStore.prefs(ctx);
+        String prefix = sysVkBuildPrefix();
+        String blockedFp = sp.getString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, "");
+        if (!blockedFp.isEmpty() && blockedFp.startsWith(prefix)) {
+            String raw = sp.getString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR, "");
+            if ("__CRASH__".equals(raw)) return I18n.t(S.distro_turnip_blocked_crash);
+            if ("__LOAD__".equals(raw)) return I18n.t(S.distro_turnip_load_failed);
+            return raw.isEmpty() ? I18n.t(S.distro_turnip_blocked_default) : raw;
+        }
+        if (!sysVkOpInFlight) {
+            String pending = sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, "");
+            if (!pending.isEmpty() && pending.startsWith(prefix)) {
+                return I18n.t(S.distro_turnip_blocked_crash);
+            }
+        }
+        return "";
+    }
+
+    /** Guards System Vulkan probing so a SIGSEGV in vendor libvulkan.so trips the independent SysVk breaker. */
+    public static HostSysVkAttempt beginHostSysVkProbe(Context ctx) {
+        synchronized (HOST_SYSVK_LOCK) {
+            SharedPreferences sp = PrefsStore.prefs(ctx);
+            String prefix = sysVkBuildPrefix();
+            String probeFp = prefix + "probe";
+            String pending = sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, "");
+            if (!pending.isEmpty() && pending.startsWith(prefix)) {
+                sysVkOpInFlight = false;
+                sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING)
+                    .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, pending)
+                    .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR, "__CRASH__")
+                    .commit();
+                return new HostSysVkAttempt(false, pending, true);
+            }
+            String blockedFp = sp.getString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, "");
+            if (probeFp.equals(blockedFp)) {
+                return new HostSysVkAttempt(false, probeFp, false);
+            }
+            sysVkOpInFlight = true;
+            sp.edit().putString(PrefsStore.KEY_HOST_SYSVK_PENDING, probeFp).commit();
+            return new HostSysVkAttempt(true, probeFp, false);
+        }
+    }
+
+    /** Clears pending marker after a crash-free read-only diagnostic probe (without affecting blocked state). */
+    public static void finishHostSysVkProbe(Context ctx) {
+        synchronized (HOST_SYSVK_LOCK) {
+            SharedPreferences sp = PrefsStore.prefs(ctx);
+            String probeFp = sysVkBuildPrefix() + "probe";
+            if (probeFp.equals(sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, ""))) {
+                sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING).commit();
+            }
+            sysVkOpInFlight = false;
+        }
+    }
+
+    /**
+     * Serializes read-only System Vulkan probing against WaylandServer startup and concurrent
+     * diagnostic exports so an in-flight probe never falsely trips KEY_HOST_SYSVK_PENDING.
+     */
+    public static String probeSystemVulkanGuarded(Context ctx) {
+        if (ctx == null) return "";
+        synchronized (HOST_SYSVK_LOCK) {
+            if (!hostSysVkBlockedError(ctx).isEmpty()) {
+                return "skipped (sysvk breaker tripped)";
+            }
+            HostSysVkAttempt probeAtt = beginHostSysVkProbe(ctx);
+            if (!probeAtt.allowed) {
+                return "skipped (sysvk breaker tripped)";
+            }
+            try {
+                return WaylandServer.probeSystemVulkan();
+            } catch (Throwable ignored) {
+                return "";
+            } finally {
+                finishHostSysVkProbe(ctx);
+            }
+        }
+    }
+
+    public static HostSysVkAttempt beginHostSysVkLoad(Context ctx, String fp) {
+        synchronized (HOST_SYSVK_LOCK) {
+            String normFp = (fp != null && !fp.isEmpty()) ? fp : (sysVkBuildPrefix() + "unknown");
+            SharedPreferences sp = PrefsStore.prefs(ctx);
+            String blockedFp = sp.getString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, "");
+            if (normFp.equals(blockedFp)) {
+                sysVkOpInFlight = false;
+                sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING).commit();
+                return new HostSysVkAttempt(false, normFp, false);
+            }
+            sysVkOpInFlight = true;
+            sp.edit().putString(PrefsStore.KEY_HOST_SYSVK_PENDING, normFp).commit();
+            return new HostSysVkAttempt(true, normFp, false);
+        }
+    }
+
+    public static void finishHostSysVkLoad(Context ctx, String fp, boolean loaded, String err) {
+        synchronized (HOST_SYSVK_LOCK) {
+            SharedPreferences.Editor ed = PrefsStore.prefs(ctx).edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING);
+            if (loaded) {
+                ed.remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP).remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR);
+            } else {
+                String normFp = (fp != null && !fp.isEmpty()) ? fp : (sysVkBuildPrefix() + "unknown");
+                String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "__LOAD__";
+                ed.putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, normFp)
+                    .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR, msg);
+            }
+            ed.commit();
+            sysVkOpInFlight = false;
+        }
+    }
+
+    /** Cold-start safe check (no libwlbridge.so load) for Android system Vulkan availability. */
+    public static boolean hasSystemVulkanFeature(Context ctx) {
+        if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) return false;
+        if (ctx != null) {
+            try {
+                PackageManager pm = ctx.getApplicationContext().getPackageManager();
+                if (pm != null && pm.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_LEVEL)) {
+                    return true;
+                }
+            } catch (Throwable ignored) {}
+        }
+        return new File("/system/lib64/libvulkan.so").isFile();
+    }
+
+    /** UI-safe check: only supported non-Turnip families (e.g. Mali/PanVK) silently use System Vulkan in "auto". */
+    public static boolean isAutoSysVkEligible(Context ctx) {
+        if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) return false;
+        String cachedGpu = GpuDeviceProbe.cachedGpuRenderer();
+        TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, cachedGpu);
+        return TurnipLogic.isAutoSysVkEligible(cachedGpu, rec);
+    }
+
+    /** Background-thread check used in WaylandServer.startInternal(): probes GL_RENDERER first, fail-closed on Adreno/unknown. */
+    public static boolean isAutoSysVkEligibleForStart(Context ctx) {
+        if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) return false;
+        String gpu = "";
+        try { gpu = GpuDeviceProbe.probeGpuRenderer(); } catch (Throwable ignored) {}
+        TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, gpu);
+        return TurnipLogic.isAutoSysVkEligible(gpu, rec) && hasSystemVulkanFeature(ctx);
+    }
+
+    /* ======================== 2. GROUND-TRUTH GUEST DRIVER & GPU PROBING ======================== */
+
+    /**
+     * Scans {@code /run/opengl-driver/share/vulkan/icd.d/*.json}, resolving each file's individual
+     * symlink target so stock Mesa JSONs inside an Oronix {@code buildEnv} are never misidentified.
+     */
+    public static TurnipLogic.ResolvedGuestIcd resolveBuiltInGuestIcd(Context ctx, File rootfs) {
+        if (rootfs == null || !rootfs.isDirectory()) return null;
+        if (ctx != null) SharedNixStore.sharedNixDir(ctx);
+        File nixDir = new File(rootfs, "nix/var/nix/db").isDirectory() ? null : GuestPathResolver.getSharedNixDir();
+        File icdDir = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DEFAULT_VK_ICD_DIR);
+        if (icdDir == null || !icdDir.isDirectory()) return null;
+        File[] files = icdDir.listFiles();
+        if (files == null || files.length == 0) return null;
+
+        File gpuMarker = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DEFAULT_VK_GPU_MARKER);
+        if (gpuMarker == null || !gpuMarker.isFile()) {
+            gpuMarker = new File(icdDir, TurnipLogic.ORONIX_GPU_MARKER_NAME);
+        }
+        String gpuMarkerContent = (gpuMarker != null && gpuMarker.isFile() && gpuMarker.length() <= 1024)
+            ? PosixFs.readTrimmed(gpuMarker) : "";
+
+        File legacyMarker = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DEFAULT_VK_ICD_MARKER);
+        boolean hasLegacyMarker = (legacyMarker != null && legacyMarker.exists())
+            || new File(icdDir, TurnipLogic.ORONIX_TURNIP_MARKER_NAME).exists();
+
+        List<TurnipLogic.IcdCandidate> candidates = new ArrayList<>();
+        for (File f : files) {
+            if (f == null) continue;
+            String name = f.getName();
+            if (name == null || !name.endsWith(".json")) continue;
+            String guestPath = InstanceProvisioner.DEFAULT_VK_ICD_DIR + "/" + name;
+            String resolvedVirtual = GuestPathResolver.resolveVirtualGuestPath(rootfs, nixDir, guestPath);
+            if (resolvedVirtual == null || resolvedVirtual.isEmpty()) continue;
+            File resolvedFile = GuestPathResolver.mapGuestPath(rootfs, nixDir, resolvedVirtual);
+            if (resolvedFile == null || !resolvedFile.isFile()) continue;
+            String json = (resolvedFile.length() > 0 && resolvedFile.length() <= 8192)
+                ? PosixFs.readTrimmed(resolvedFile) : "";
+            candidates.add(new TurnipLogic.IcdCandidate(name, guestPath, resolvedVirtual, json));
+        }
+        return TurnipLogic.selectOronixGuestIcd(candidates, gpuMarkerContent, hasLegacyMarker);
+    }
 
     public static boolean hasBuiltInGuestTurnip(Context ctx, File rootfs) {
-        if (rootfs == null || !rootfs.isDirectory()) return false;
-        if (ctx != null) SharedNixStore.sharedNixDir(ctx);
-        File icd = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DEFAULT_VK_ICD);
-        if (icd == null || !icd.isFile()) return false;
-        File siblingMarker = icd.getParentFile() != null
-            ? new File(icd.getParentFile(), TurnipLogic.ORONIX_TURNIP_MARKER_NAME) : null;
-        File guestMarker = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DEFAULT_VK_ICD_MARKER);
-        boolean hasMarker = (siblingMarker != null && siblingMarker.exists())
-            || (guestMarker != null && guestMarker.exists());
-        if (TurnipLogic.isOronixTurnipIcd(hasMarker, icd.getPath(), null)) return true;
-        String json = (icd.length() > 0 && icd.length() <= 8192) ? PosixFs.readTrimmed(icd) : "";
-        return TurnipLogic.isOronixTurnipIcd(false, icd.getPath(), json);
+        return resolveBuiltInGuestIcd(ctx, rootfs) != null;
     }
 
     public static TurnipLogic.InstalledGuestInfo readInstalledGuestTurnip(Context ctx, Instance inst) {
@@ -462,7 +752,8 @@ public final class TurnipStore {
         }
         TurnipLogic.InstalledGuestInfo parsed = TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
         if (parsed != null) return parsed;
-        return hasBuiltInGuestTurnip(ctx, inst.rootfsDir()) ? new TurnipLogic.InstalledGuestInfo("", "local", false) : null;
+        TurnipLogic.ResolvedGuestIcd builtIn = resolveBuiltInGuestIcd(ctx, inst.rootfsDir());
+        return builtIn != null ? new TurnipLogic.InstalledGuestInfo(builtIn.family, "", "local", false) : null;
     }
 
     public static int countInstancesWithGuestTurnip(Context ctx, List<Instance> instances) {
@@ -472,18 +763,70 @@ public final class TurnipStore {
         return n;
     }
 
-    static TurnipLogic.HostGpuState probeHostGpuState(Context ctx) {
+    public static String detectInstanceDriverFamily(Context ctx, Instance inst) {
+        if (ctx == null || inst == null) return TurnipLogic.FAMILY_TURNIP;
+        String custom = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(ctx)).trim();
+        if (!custom.isEmpty()) return TurnipLogic.inferFamilyFromFileName(custom);
+        TurnipLogic.InstalledGuestInfo gi = readInstalledGuestTurnip(ctx, inst);
+        if (gi != null && !gi.family.isEmpty()) return gi.family;
+        File rf = inst.rootfsDir();
+        if (rf.isDirectory()) {
+            SharedNixStore.sharedNixDir(ctx);
+            File panFb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_PANVK_ICD);
+            if (panFb != null && panFb.isFile()) return TurnipLogic.FAMILY_PANVK;
+        }
+        String hostFam = activeHostDriverFamily(ctx);
+        return !hostFam.isEmpty() ? hostFam : TurnipLogic.FAMILY_TURNIP;
+    }
+
+    public static String detectGlobalDriverFamily(Context ctx, List<Instance> instances) {
+        if (ctx == null) return TurnipLogic.FAMILY_TURNIP;
+        if (instances != null) {
+            boolean sawTurnip = false;
+            for (Instance inst : instances) {
+                TurnipLogic.InstalledGuestInfo gi = readInstalledGuestTurnip(ctx, inst);
+                if (gi != null) {
+                    if (TurnipLogic.FAMILY_PANVK.equals(gi.family)) return TurnipLogic.FAMILY_PANVK;
+                    sawTurnip = true;
+                }
+            }
+            if (sawTurnip) return TurnipLogic.FAMILY_TURNIP;
+        }
+        String custom = PrefsStore.getVkIcd(ctx);
+        if (!custom.isEmpty()) return TurnipLogic.inferFamilyFromFileName(custom);
+        String hostFam = activeHostDriverFamily(ctx);
+        if (!hostFam.isEmpty()) return hostFam;
+        TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, GpuDeviceProbe.cachedGpuRenderer());
+        if (rec.isSupported() && !rec.family.isEmpty()) return rec.family;
+        return TurnipLogic.FAMILY_TURNIP;
+    }
+
+    public static TurnipLogic.HostGpuState probeHostGpuState(Context ctx) {
+        String mode = PrefsStore.getHostGpuMode(ctx);
+        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(mode)) {
+            return TurnipLogic.HostGpuState.MISSING;
+        }
         File hostFile = hostTurnipFile(ctx);
-        boolean hasHost = hostFile.isFile() && !PosixFs.isSymlink(hostFile) && hostFile.length() > 0;
+        boolean hasCustom = hostFile.isFile() && !PosixFs.isSymlink(hostFile) && hostFile.length() > 0;
+        boolean customAllowed = GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(mode)
+            || GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(mode);
+        boolean sysAllowed = GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(mode)
+            || (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(mode) && isAutoSysVkEligible(ctx));
+        boolean customReady = customAllowed && hasCustom && hostTurnipBlockedError(ctx).isEmpty();
+        boolean customBlocked = customAllowed && hasCustom && !hostTurnipBlockedError(ctx).isEmpty();
+        boolean hasSys = sysAllowed && hasSystemVulkanFeature(ctx);
+        boolean sysReady = hasSys && hostSysVkBlockedError(ctx).isEmpty();
+        boolean sysBlocked = hasSys && !hostSysVkBlockedError(ctx).isEmpty();
+
         if (WaylandServer.isRunning()) {
             if (WaylandServer.isGpuAvailable()) return TurnipLogic.HostGpuState.ACTIVE_DMABUF;
-            if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
-            return hostTurnipBlockedError(ctx).isEmpty()
-                ? TurnipLogic.HostGpuState.RUNTIME_FAILED : TurnipLogic.HostGpuState.BLOCKED;
+            if (customBlocked || sysBlocked) return TurnipLogic.HostGpuState.BLOCKED;
+            if (customReady || sysReady) return TurnipLogic.HostGpuState.RUNTIME_FAILED;
+            return TurnipLogic.HostGpuState.MISSING;
         }
-        if (!hasHost) return TurnipLogic.HostGpuState.MISSING;
-        return hostTurnipBlockedError(ctx).isEmpty()
-            ? TurnipLogic.HostGpuState.READY_IDLE : TurnipLogic.HostGpuState.BLOCKED;
+        if (customReady || sysReady) return TurnipLogic.HostGpuState.READY_IDLE;
+        if (customBlocked || sysBlocked) return TurnipLogic.HostGpuState.BLOCKED;
+        return TurnipLogic.HostGpuState.MISSING;
     }
 
     static TurnipLogic.GuestTurnipSource probeGuestTurnipSource(Context ctx, Instance inst) {
@@ -496,6 +839,8 @@ public final class TurnipStore {
             SharedNixStore.sharedNixDir(ctx);
             File fb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_VK_ICD);
             if (fb != null && fb.isFile()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
+            File panFb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_PANVK_ICD);
+            if (panFb != null && panFb.isFile()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
         }
         return TurnipLogic.GuestTurnipSource.NONE;
     }

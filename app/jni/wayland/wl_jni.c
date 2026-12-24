@@ -6,6 +6,9 @@
 #define wl_from_surface(env, s) ((s) ? ANativeWindow_fromSurface((env), (s)) : NULL)
 #endif
 
+/* Serializes compositor lifecycle (nativeInitGpu / nativeStart / nativeStop).
+ * Never acquired under g_lock, g_stream_ctl_lock, or from server_loop. */
+static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 /* Serializes stream sink open/close/layout control calls (never acquired under g_lock or by server_loop). */
 static pthread_mutex_t g_stream_ctl_lock = PTHREAD_MUTEX_INITIALIZER;
 
@@ -50,20 +53,65 @@ static void sync_win_stream_culled_locked(struct wl_win *win, int culled) {
 JNIEXPORT jint JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    pthread_mutex_lock(&g_lock);
-    jint flags = (wlgpu_available() ? 1 : 0) | (wlgpu_has_ubwc() ? 2 : 0)
-               | (wlgpu_has_sync_fd() ? 4 : 0) | 8;
-    pthread_mutex_unlock(&g_lock);
-    return flags;
+    return (wlgpu_available() ? 1 : 0)
+         | (wlgpu_has_ubwc() ? 2 : 0)
+         | (wlgpu_has_sync_fd() ? 4 : 0)
+         | 8
+         | ((wlgpu_driver_mode() & 7) << 4)
+         | (wlgpu_has_drm_mod() ? (1 << 7) : 0)
+         | (wlgpu_has_afbc() ? (1 << 8) : 0);
 }
 
 JNIEXPORT jstring JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeGpuError(JNIEnv *env, jclass cls) {
     (void)cls;
     char buf[256];
+    wlgpu_copy_last_error(buf, sizeof(buf));
+    return (*env)->NewStringUTF(env, buf);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeInitGpu(JNIEnv *env, jclass cls,
+                                                     jstring jDriverPath, jint targetMode) {
+    (void)cls;
+    char path_buf[1024];
+    const char *path = NULL;
+    if (jDriverPath) {
+        const char *utf = (*env)->GetStringUTFChars(env, jDriverPath, NULL);
+        if (!utf) return JNI_FALSE;
+        size_t len = strlen(utf);
+        if (len >= sizeof(path_buf)) {
+            (*env)->ReleaseStringUTFChars(env, jDriverPath, utf);
+            return JNI_FALSE;
+        }
+        memcpy(path_buf, utf, len + 1);
+        (*env)->ReleaseStringUTFChars(env, jDriverPath, utf);
+        path = path_buf;
+    }
+
+    pthread_mutex_lock(&g_lifecycle_lock);
     pthread_mutex_lock(&g_lock);
-    snprintf(buf, sizeof(buf), "%s", wlgpu_last_error());
+    int running = g_running;
     pthread_mutex_unlock(&g_lock);
+    if (running) {
+        pthread_mutex_unlock(&g_lifecycle_lock);
+        return JNI_FALSE;
+    }
+
+    if (wlgpu_available()) {
+        wlgpu_shutdown();
+    }
+    int ok = wlgpu_init_target(path, (int)targetMode);
+    pthread_mutex_unlock(&g_lifecycle_lock);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jstring JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeProbeSystemVulkan(JNIEnv *env, jclass cls) {
+    (void)cls;
+    char buf[512];
+    buf[0] = '\0';
+    (void)wlgpu_probe_system_vulkan(buf, sizeof(buf));
     return (*env)->NewStringUTF(env, buf);
 }
 
@@ -71,27 +119,78 @@ JNIEXPORT jboolean JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstring jPath,
                                                    jint w, jint h, jint mmW, jint mmH,
                                                    jint scale, jint refreshMhz, jstring jTurnipPath) {
-    pthread_mutex_lock(&g_lock);
-    if (g_running) { pthread_mutex_unlock(&g_lock); return JNI_TRUE; }
+    char sock_buf[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    int sock_ok = 0;
+    if (jPath) {
+        const char *path = (*env)->GetStringUTFChars(env, jPath, NULL);
+        if (path) {
+            size_t plen = strlen(path);
+            if (plen > 0 && plen < sizeof(sock_buf)) {
+                memcpy(sock_buf, path, plen + 1);
+                sock_ok = 1;
+            }
+            (*env)->ReleaseStringUTFChars(env, jPath, path);
+        }
+    }
 
+    char legacy_buf[1024];
+    const char *legacy_path = NULL;
+    int legacy_too_long = 0;
+    if (jTurnipPath) {
+        const char *utf = (*env)->GetStringUTFChars(env, jTurnipPath, NULL);
+        if (utf) {
+            size_t len = strlen(utf);
+            if (len < sizeof(legacy_buf)) {
+                memcpy(legacy_buf, utf, len + 1);
+                legacy_path = legacy_buf;
+            } else {
+                legacy_too_long = 1;
+            }
+            (*env)->ReleaseStringUTFChars(env, jTurnipPath, utf);
+        }
+    }
+
+    pthread_mutex_lock(&g_lifecycle_lock);
+    pthread_mutex_lock(&g_lock);
+    if (g_running) {
+        pthread_mutex_unlock(&g_lock);
+        pthread_mutex_unlock(&g_lifecycle_lock);
+        return JNI_TRUE;
+    }
+    pthread_mutex_unlock(&g_lock);
+
+    if (!sock_ok || legacy_too_long) {
+        if (wlgpu_available()) wlgpu_shutdown();
+        pthread_mutex_unlock(&g_lifecycle_lock);
+        return JNI_FALSE;
+    }
+
+    /* GPU initialization runs OUTSIDE g_lock; reuse existing backend when legacyTurnipPath == NULL. */
+    if (legacy_path != NULL) {
+        if (wlgpu_available()) wlgpu_shutdown();
+        (void)wlgpu_init(legacy_path);
+    } else if (!wlgpu_available()) {
+        (void)wlgpu_init(NULL);
+    }
+
+    pthread_mutex_lock(&g_lock);
     if (!g_jvm) (*env)->GetJavaVM(env, &g_jvm);
     if (!g_cls) {
         g_cls = (*env)->NewGlobalRef(env, cls);
     }
     cb_init_mids(env, g_cls);
 
-    const char *path = (*env)->GetStringUTFChars(env, jPath, NULL);
-    if (!path || strlen(path) >= sizeof(((struct sockaddr_un *)0)->sun_path)) {
-        if (path) (*env)->ReleaseStringUTFChars(env, jPath, path);
-        pthread_mutex_unlock(&g_lock);
-        return JNI_FALSE;
-    }
-    snprintf(g_sock_path, sizeof(g_sock_path), "%s", path);
-    (*env)->ReleaseStringUTFChars(env, jPath, path);
+    snprintf(g_sock_path, sizeof(g_sock_path), "%s", sock_buf);
 
     unlink(g_sock_path);
     int sfd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (sfd < 0) { pthread_mutex_unlock(&g_lock); return JNI_FALSE; }
+    if (sfd < 0) {
+        g_sock_path[0] = '\0';
+        pthread_mutex_unlock(&g_lock);
+        wlgpu_shutdown();
+        pthread_mutex_unlock(&g_lifecycle_lock);
+        return JNI_FALSE;
+    }
 
     struct sockaddr_un un;
     memset(&un, 0, sizeof(un));
@@ -101,12 +200,23 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
         listen(sfd, 16) != 0) {
         LOGW("bind/listen(%s) failed: %s", g_sock_path, strerror(errno));
         close(sfd);
+        g_sock_path[0] = '\0';
         pthread_mutex_unlock(&g_lock);
+        wlgpu_shutdown();
+        pthread_mutex_unlock(&g_lifecycle_lock);
         return JNI_FALSE;
     }
 
     int efd = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
-    if (efd < 0) { close(sfd); unlink(g_sock_path); pthread_mutex_unlock(&g_lock); return JNI_FALSE; }
+    if (efd < 0) {
+        close(sfd);
+        unlink(g_sock_path);
+        g_sock_path[0] = '\0';
+        pthread_mutex_unlock(&g_lock);
+        wlgpu_shutdown();
+        pthread_mutex_unlock(&g_lifecycle_lock);
+        return JNI_FALSE;
+    }
 
     if (g_keymap_fd < 0) {
         int kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC | MFD_ALLOW_SEALING);
@@ -135,9 +245,6 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
     g_disp_refresh_mhz = refreshMhz > 0 ? refreshMhz : 60000;
     g_listen_fd = sfd;
     __atomic_store_n(&g_wake_fd, efd, __ATOMIC_RELEASE);
-    const char *turnip_path = jTurnipPath ? (*env)->GetStringUTFChars(env, jTurnipPath, NULL) : NULL;
-    (void)wlgpu_init(turnip_path);
-    if (turnip_path) (*env)->ReleaseStringUTFChars(env, jTurnipPath, turnip_path);
     wlgpu_set_wake_cb(wake_server);
     g_running = 1;
 
@@ -145,23 +252,31 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
         g_running = 0;
         wlgpu_set_wake_cb(NULL);
         close(sfd); close(efd); unlink(g_sock_path);
+        g_sock_path[0] = '\0';
         g_listen_fd = -1;
         __atomic_store_n(&g_wake_fd, -1, __ATOMIC_RELEASE);
         pthread_mutex_unlock(&g_lock);
         wlgpu_shutdown();
+        pthread_mutex_unlock(&g_lifecycle_lock);
         return JNI_FALSE;
     }
     pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_lifecycle_lock);
     return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     (void)cls;
+    pthread_mutex_lock(&g_lifecycle_lock);
     pthread_mutex_lock(&g_lock);
     __atomic_store_n(&g_hud_enabled, 0, __ATOMIC_RELEASE);
     g_allow_data_control = 0;
-    if (!g_running) { pthread_mutex_unlock(&g_lock); return; }
+    if (!g_running) {
+        pthread_mutex_unlock(&g_lock);
+        pthread_mutex_unlock(&g_lifecycle_lock);
+        return;
+    }
     g_running = 0;
     wake_server();
     pthread_t th = g_thread;
@@ -196,6 +311,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     if (g_sock_path[0]) { unlink(g_sock_path); g_sock_path[0] = '\0'; }
     cb_reset_on_stop();
     pthread_mutex_unlock(&g_lock);
+    pthread_mutex_unlock(&g_lifecycle_lock);
     (void)env;
 }
 
@@ -1217,6 +1333,7 @@ Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(JNIEnv *env, jclass 
     int gpu_avail = wlgpu_available() != 0;
     int ubwc = wlgpu_has_ubwc() != 0;
     int sync = wlgpu_has_sync_fd();
+    int drv_mode = wlgpu_driver_mode() & 7;
     pthread_mutex_unlock(&g_lock);
 
     uint64_t packed = (uint64_t)top_f
@@ -1230,6 +1347,7 @@ Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(JNIEnv *env, jclass 
                     | ((sync & WLGPU_SYNC_POLL_FALLBK) ? (1ULL << 56) : 0ULL)
                     | (1ULL << 57) /* WL_HUD_FLAG_HAS_SC: guaranteed on API 29+ */
                     | (sub_mode != 0U ? (1ULL << 58) : 0ULL)
+                    | ((uint64_t)drv_mode << 59)
                     | (1ULL << 62);
     return (jlong)packed;
 }

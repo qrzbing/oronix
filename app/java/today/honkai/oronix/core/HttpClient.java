@@ -15,6 +15,8 @@ import java.net.Proxy;
 import java.net.URL;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
@@ -86,6 +88,16 @@ public final class HttpClient {
             this.notModified = notModified;
             this.body = body != null ? body : "";
             this.etag = etag != null ? etag : "";
+        }
+    }
+
+    public static final class PostResult {
+        public final int code;
+        public final String body;
+
+        public PostResult(int code, String body) {
+            this.code = code;
+            this.body = body != null ? body : "";
         }
     }
 
@@ -294,6 +306,88 @@ public final class HttpClient {
                 if (cancel != null) cancel.check();
                 return new FetchTextResult(false, bos.toString(StandardCharsets.UTF_8.name()), etag);
             }
+        } catch (IOException e) {
+            if (cancel != null && cancel.isCancelled()) throw cancel.newCancelledException();
+            throw e;
+        } finally {
+            if (cancel != null) cancel.conn.compareAndSet(conn, null);
+            conn.disconnect();
+        }
+    }
+
+    /** Sends an HTTPS-only UTF-8 text/plain POST without following redirects and reads a bounded response body. */
+    public static PostResult postPlainText(Context ctx, String urlStr, Proxy proxy, byte[] body,
+                                           String userAgent, Map<String, String> extraHeaders,
+                                           int maxRespBytes, CancelToken cancel) throws IOException {
+        if (cancel != null) cancel.check();
+        String norm = MirrorLogic.normalizeUrl(urlStr);
+        if (norm.isEmpty() || !norm.toLowerCase(Locale.US).startsWith("https://")) {
+            throw new IOException(I18n.t(S.distro_err_unsupported_url));
+        }
+        byte[] payload = body != null ? body : new byte[0];
+        int cap = maxRespBytes > 0 ? maxRespBytes : 16384;
+        URL u = new URL(norm);
+        HttpURLConnection conn = (HttpURLConnection) (proxy != null ? u.openConnection(proxy) : u.openConnection());
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(20000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setUseCaches(false);
+        conn.setDoOutput(true);
+        conn.setRequestMethod("POST");
+        conn.setFixedLengthStreamingMode(payload.length);
+        String ua = MirrorLogic.sanitizeHeaderValue(userAgent);
+        conn.setRequestProperty("User-Agent", ua.isEmpty() ? PrefsStore.effectiveUserAgent(ctx) : ua);
+        conn.setRequestProperty("Content-Type", "text/plain; charset=utf-8");
+        conn.setRequestProperty("Accept", "application/json");
+        if (extraHeaders != null) {
+            for (Map.Entry<String, String> e : extraHeaders.entrySet()) {
+                String k = MirrorLogic.sanitizeHeaderValue(e.getKey());
+                String v = MirrorLogic.sanitizeHeaderValue(e.getValue());
+                if (!k.isEmpty() && !v.isEmpty()) conn.setRequestProperty(k, v);
+            }
+        }
+        if (cancel != null) {
+            cancel.conn.set(conn);
+            if (cancel.isCancelled()) {
+                cancel.conn.compareAndSet(conn, null);
+                conn.disconnect();
+                throw cancel.newCancelledException();
+            }
+        }
+        try {
+            try (OutputStream os = conn.getOutputStream()) {
+                os.write(payload);
+                os.flush();
+            }
+            int code;
+            try {
+                code = conn.getResponseCode();
+            } catch (UnknownHostException e) {
+                String hostMsg = (e.getMessage() != null && !e.getMessage().isEmpty()) ? e.getMessage() : u.getHost();
+                throw new IOException(I18n.t(S.distro_err_dns, hostMsg), e);
+            }
+            InputStream in = null;
+            try {
+                in = (code >= 200 && code < 400) ? conn.getInputStream() : conn.getErrorStream();
+            } catch (IOException ignored) {
+                in = conn.getErrorStream();
+            }
+            String respBody = "";
+            if (in != null) {
+                try (InputStream stream = in) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(cap, 1024));
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = stream.read(buf)) > 0) {
+                        if (cancel != null) cancel.check();
+                        int take = Math.min(n, cap - bos.size());
+                        if (take > 0) bos.write(buf, 0, take);
+                        if (bos.size() >= cap) break;
+                    }
+                    respBody = bos.toString(StandardCharsets.UTF_8.name());
+                }
+            }
+            return new PostResult(code, respBody);
         } catch (IOException e) {
             if (cancel != null && cancel.isCancelled()) throw cancel.newCancelledException();
             throw e;

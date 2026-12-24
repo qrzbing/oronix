@@ -574,10 +574,11 @@ public final class MirrorLogic {
     }
 
     public static final String EXTERNAL_TURNIP_GL_TOKEN = "-oronix-opengl-driver-turnip-";
+    public static final String EXTERNAL_PANVK_GL_TOKEN = "-oronix-opengl-driver-panvk-";
 
     /**
      * Evaluates the instance flake once and pins runtime outputs directly under the shared /nix GC roots.
-     * Preserves an externally installed Flake Turnip {@code opengl-driver} GC root across runtime refreshes.
+     * Preserves an externally installed Flake GPU driver {@code opengl-driver} GC root across runtime refreshes.
      */
     public static String buildRuntimeInstallCmd(String safeId) {
         String gcDir = GuestConfigLogic.shQuote(NIX_GCROOTS_ROOT + "/" + safeId);
@@ -590,7 +591,7 @@ public final class MirrorLogic {
             + "if [ -L \"$GC/opengl-driver\" ]; then\n"
             + "  GL_TARGET=$(readlink \"$GC/opengl-driver\" 2>/dev/null || true)\n"
             + "  case \"$GL_TARGET\" in\n"
-            + "    *" + EXTERNAL_TURNIP_GL_TOKEN + "*) KEEP_EXT_GL=1 ;;\n"
+            + "    *" + EXTERNAL_TURNIP_GL_TOKEN + "*|*" + EXTERNAL_PANVK_GL_TOKEN + "*) KEEP_EXT_GL=1 ;;\n"
             + "  esac\n"
             + "fi\n"
             + "if [ \"$KEEP_EXT_GL\" -eq 1 ]; then\n"

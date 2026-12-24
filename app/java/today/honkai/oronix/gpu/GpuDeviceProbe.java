@@ -10,6 +10,8 @@ import android.opengl.GLES20;
 import android.os.Build;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import today.honkai.oronix.I18n;
+import today.honkai.oronix.distro.InstanceProvisioner;
 
 /** Android GPU/SoC/OneUI hardware probes shared by MainActivity, CreateInstanceActivity, and TurnipActivity. */
 public final class GpuDeviceProbe {
@@ -72,6 +74,13 @@ public final class GpuDeviceProbe {
         TurnipLogic.DeviceRules rules = ctx != null ? TurnipRepo.readCachedDeviceRules(ctx) : null;
         return TurnipLogic.recommendTurnipVariant(
             rules, gpuRenderer, deviceSocModel(), deviceManufacturer(), deviceBrand(), isSamsungOneUi());
+    }
+
+    public static TurnipLogic.DeviceRecommendation probeRecommendation(Context ctx, String gpuRenderer) {
+        boolean isArm64 = "arm64-v8a".equals(InstanceProvisioner.deviceAbi());
+        TurnipLogic.DeviceRules rules = ctx != null ? TurnipRepo.readCachedDeviceRules(ctx) : null;
+        return TurnipLogic.recommendDevice(rules, isArm64, gpuRenderer,
+            deviceSocModel(), deviceManufacturer(), deviceBrand(), isSamsungOneUi(), I18n.isChinese());
     }
 
     public static String probeGpuRenderer() {

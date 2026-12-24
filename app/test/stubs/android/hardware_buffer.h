@@ -19,6 +19,13 @@ typedef struct AHardwareBuffer_Desc {
     uint64_t rfu1;
 } AHardwareBuffer_Desc;
 
+#define AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN      (1ULL << 1)
+#define AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN     (1ULL << 5)
+#define AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE   (1ULL << 8)
+#define AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT    (1ULL << 9)
+#define AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY    (1ULL << 11)
+
+int AHardwareBuffer_allocate(const AHardwareBuffer_Desc *desc, AHardwareBuffer **outBuffer);
 void AHardwareBuffer_release(AHardwareBuffer *buffer);
 
 #endif /* ORONIX_TEST_ANDROID_HARDWARE_BUFFER_H */

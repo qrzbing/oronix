@@ -191,6 +191,51 @@ public final class TurnipLogicTest {
             "accepts JSON library_path containing -turnip-oronix-");
         check(!TurnipLogic.isOronixTurnipIcd(false, null, null), "rejects null path and null json");
         check(!TurnipLogic.isOronixTurnipIcd(false, "/run/opengl-driver/icd.json", "{not json"), "rejects malformed json");
+
+        /* Multi-vendor selectOronixGuestIcd (F6: never match buildEnv parent dir, match per-file package token only) */
+        TurnipLogic.IcdCandidate stockMesaFreedreno = new TurnipLogic.IcdCandidate(
+            "freedreno_icd.aarch64.json",
+            "/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+            "/nix/store/aaa111-mesa-26.0.0/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+            mesaJson);
+        TurnipLogic.IcdCandidate panvkCandidate = new TurnipLogic.IcdCandidate(
+            "panfrost_icd.aarch64.json",
+            "/run/opengl-driver/share/vulkan/icd.d/panfrost_icd.aarch64.json",
+            "/nix/store/ddd444-panvk-oronix-universal-panvk-kbase-v26.3.1/share/vulkan/icd.d/panfrost_icd.aarch64.json",
+            "{\"ICD\":{\"library_path\":\"/nix/store/ddd444-panvk-oronix-universal-panvk-kbase-v26.3.1/lib/libvulkan_panfrost.so\"}}");
+        TurnipLogic.IcdCandidate lvpCandidate = new TurnipLogic.IcdCandidate(
+            "lvp_icd.aarch64.json",
+            "/run/opengl-driver/share/vulkan/icd.d/lvp_icd.aarch64.json",
+            "/nix/store/ddd444-panvk-oronix-universal/share/vulkan/icd.d/lvp_icd.aarch64.json",
+            "");
+        TurnipLogic.ResolvedGuestIcd pickedPanvk = TurnipLogic.selectOronixGuestIcd(
+            Arrays.asList(stockMesaFreedreno, panvkCandidate, lvpCandidate), "", false);
+        check(pickedPanvk != null
+            && "/run/opengl-driver/share/vulkan/icd.d/panfrost_icd.aarch64.json".equals(pickedPanvk.guestPath)
+            && TurnipLogic.FAMILY_PANVK.equals(pickedPanvk.family),
+            "F6: selects panfrost_icd from -panvk-oronix- target and ignores stock Mesa freedreno_icd");
+
+        TurnipLogic.IcdCandidate buildEnvOnlyMesa = new TurnipLogic.IcdCandidate(
+            "freedreno_icd.aarch64.json",
+            "/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+            "/nix/store/ccc333-oronix-opengl-driver-panvk-universal/share/vulkan/icd.d/freedreno_icd.aarch64.json",
+            mesaJson);
+        check(TurnipLogic.selectOronixGuestIcd(Collections.singletonList(buildEnvOnlyMesa), "", false) == null,
+            "F6: never treats outer -oronix-opengl-driver-* buildEnv path as Oronix ICD match");
+
+        TurnipLogic.ResolvedGuestIcd byMarker = TurnipLogic.selectOronixGuestIcd(
+            Arrays.asList(stockMesaFreedreno, panvkCandidate), "panfrost_icd.aarch64.json\n", false);
+        check(byMarker != null && byMarker.guestPath.endsWith("panfrost_icd.aarch64.json")
+            && TurnipLogic.FAMILY_PANVK.equals(byMarker.family), "Rule 1: .oronix-gpu-driver marker wins");
+        check(TurnipLogic.selectOronixGuestIcd(Collections.singletonList(lvpCandidate), "lvp_icd.aarch64.json", false) == null,
+            "Rule 1: rejects lvp software ICD even if named in marker");
+        check(TurnipLogic.selectOronixGuestIcd(Collections.singletonList(stockMesaFreedreno), "../evil.json", false) == null,
+            "Rule 1: rejects traversal in marker");
+
+        TurnipLogic.ResolvedGuestIcd byLegacy = TurnipLogic.selectOronixGuestIcd(
+            Collections.singletonList(stockMesaFreedreno), "", true);
+        check(byLegacy != null && byLegacy.guestPath.endsWith("freedreno_icd.aarch64.json")
+            && TurnipLogic.FAMILY_TURNIP.equals(byLegacy.family), "Rule 3: legacy .oronix-turnip marker compat");
     }
 
     private static void testGpuBadgeClassifierMatrix() {
@@ -249,8 +294,24 @@ public final class TurnipLogicTest {
         check(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.HOST_FAILED).contains("wl_shm"), "en host failed");
         check("Turnip UBWC".equals(TurnipLogic.globalGpuBannerLabel(TurnipLogic.GpuState.TURNIP_ZINK, true, "Turnip UBWC")),
             "active dmabuf banner uses UBWC detail");
+        check("PanVK + Zink".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.TURNIP_ZINK, TurnipLogic.FAMILY_PANVK)),
+            "PanVK + Zink badge");
+        check("PanVK".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.TURNIP_VULKAN, TurnipLogic.FAMILY_PANVK)),
+            "PanVK Vulkan-only badge");
+        check("Vulkan".equals(TurnipLogic.globalGpuBannerLabel(
+            TurnipLogic.GpuState.TURNIP_ZINK, true, "Vulkan", TurnipLogic.FAMILY_PANVK)),
+            "active System Vulkan banner uses short label");
         check(TurnipLogic.globalGpuBannerLabel(TurnipLogic.GpuState.MISSING_GUEST, true, "Turnip UBWC").contains("wl_shm"),
             "active dmabuf without guest still shows missing guest");
+
+        /* hostGpuBackendName bit 4..6 decoding */
+        check("".equals(TurnipLogic.hostGpuBackendName(0)), "unavailable -> empty backend");
+        check("Turnip".equals(TurnipLogic.hostGpuBackendName(1)), "legacy avail&&mode=0 -> Turnip");
+        check("Turnip".equals(TurnipLogic.hostGpuBackendName(1 | (TurnipLogic.WLGPU_MODE_TURNIP << 4))), "mode=1 -> Turnip");
+        check("PanVK".equals(TurnipLogic.hostGpuBackendName(1 | (TurnipLogic.WLGPU_MODE_PANVK << 4))), "mode=2 -> PanVK");
+        check("Vulkan".equals(TurnipLogic.hostGpuBackendName(1 | (TurnipLogic.WLGPU_MODE_SYSVK << 4) | 128)), "mode=3 -> Vulkan");
+        check("Venus".equals(TurnipLogic.hostGpuBackendName(1 | (TurnipLogic.WLGPU_MODE_EXT_AHB << 4))), "mode=4 -> Venus");
+        check("ICD".equals(TurnipLogic.hostGpuBackendName(1 | (TurnipLogic.WLGPU_MODE_ICD_EXT << 4))), "mode=5 -> ICD");
 
         I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
         check("wl_shm · 缺 Host".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.MISSING_HOST)), "zh missing host");
@@ -269,48 +330,99 @@ public final class TurnipLogicTest {
         check(!TurnipLogic.isSafeHostTurnipFileName("libvulkan_freedreno-ABCDEF01.so"), "rejects uppercase hex");
         check(!TurnipLogic.isSafeHostTurnipFileName("other.so"), "rejects arbitrary filename");
         check("libvulkan_freedreno.so".equals(TurnipLogic.hostTurnipFileName("bad")), "invalid sha falls back");
+        String panFn = TurnipLogic.hostDriverFileName(TurnipLogic.FAMILY_PANVK, sha);
+        check("libvulkan_panfrost-abcdef01.so".equals(panFn), "content-hashed host panvk filename");
+        check(TurnipLogic.isSafeHostDriverFileName(panFn), "accepts valid hashed panfrost filename");
+        check(TurnipLogic.isSafeHostDriverFileName("libvulkan_panfrost.so"), "accepts legacy panfrost filename");
+        check(TurnipLogic.FAMILY_PANVK.equals(TurnipLogic.inferFamilyFromFileName("libvulkan_panfrost-abcdef01.so")),
+            "infers panvk family from filename");
+        check(TurnipLogic.FAMILY_TURNIP.equals(TurnipLogic.inferFamilyFromFileName("libvulkan_freedreno-abcdef01.so")),
+            "infers turnip family from filename");
 
         /* ZIP entry selection */
         check("vulkan.ad07xx.so".equals(TurnipLogic.chooseTurnipZipEntry(
             Arrays.asList("meta.json", "vulkan.ad07xx.so", "other.so"), "vulkan.ad07xx.so")), "prefers meta.json libraryName");
         check("libvulkan_freedreno.so".equals(TurnipLogic.chooseTurnipZipEntry(
             Arrays.asList("meta.json", "freedreno_icd.aarch64.json", "libvulkan_freedreno.so"), "")), "picks freedreno so");
+        check("libvulkan_panfrost.so".equals(TurnipLogic.chooseTurnipZipEntry(
+            Arrays.asList("meta.json", "panfrost_icd.aarch64.json", "libvulkan_panfrost.so"), "")), "picks panfrost so");
         check(TurnipLogic.chooseTurnipZipEntry(Arrays.asList("../libvulkan_freedreno.so", "meta.json"), "") == null,
             "rejects zip traversal");
         check(TurnipLogic.chooseTurnipZipEntry(Arrays.asList("a.so", "b.so"), "") == null,
             "rejects ambiguous non-vulkan so pair");
 
-        /* Host Android Bionic ELF validation */
-        byte[] glibcElf = new byte[128];
-        glibcElf[0] = 0x7f; glibcElf[1] = 'E'; glibcElf[2] = 'L'; glibcElf[3] = 'F';
-        glibcElf[4] = 2; glibcElf[5] = 1; glibcElf[16] = 3; glibcElf[18] = (byte) 183;
-        byte[] glibcTag = "libc.so.6\0".getBytes(StandardCharsets.US_ASCII);
-        System.arraycopy(glibcTag, 0, glibcElf, 80, glibcTag.length);
-        check(TurnipLogic.validateHostTurnipElf(glibcElf, glibcElf.length) != null, "host rejects glibc .so");
+        /* Host Android Bionic ELF validation with dynamic page-size PT_LOAD alignment (D6) */
+        byte[] glibcElf = makeSyntheticHostElf(4096L, "libc.so.6", "HMI");
+        check(TurnipLogic.validateHostTurnipElf(glibcElf, glibcElf.length, 4096L) != null, "host rejects glibc .so");
+        byte[] muslElf = makeSyntheticHostElf(4096L, "ld-musl-aarch64.so.1", "HMI");
+        check(TurnipLogic.validateHostTurnipElf(muslElf, muslElf.length, 4096L) != null, "host rejects musl .so");
 
-        byte[] bionicNoSym = new byte[128];
-        System.arraycopy(glibcElf, 0, bionicNoSym, 0, 64);
-        byte[] libcTag = "libc.so\0".getBytes(StandardCharsets.US_ASCII);
-        System.arraycopy(libcTag, 0, bionicNoSym, 70, libcTag.length);
-        check(TurnipLogic.validateHostTurnipElf(bionicNoSym, bionicNoSym.length) != null,
+        byte[] bionicNoSym = makeSyntheticHostElf(4096L, "libc.so");
+        check(TurnipLogic.validateHostTurnipElf(bionicNoSym, bionicNoSym.length, 4096L) != null,
             "host rejects bionic .so without Vulkan entry symbol");
 
-        byte[] hostHmi = bionicNoSym.clone();
-        byte[] hmiTag = "HMI\0".getBytes(StandardCharsets.US_ASCII);
-        System.arraycopy(hmiTag, 0, hostHmi, 90, hmiTag.length);
-        check(TurnipLogic.validateHostTurnipElf(hostHmi, hostHmi.length) == null, "host accepts bionic aarch64 .so with HMI");
+        byte[] hostHmi4k = makeSyntheticHostElf(4096L, "libc.so", "HMI");
+        check(TurnipLogic.validateHostTurnipElf(hostHmi4k, hostHmi4k.length, 4096L) == null,
+            "host accepts 4KB-aligned bionic aarch64 .so on 4KB page host");
+        String align16Err = TurnipLogic.validateHostTurnipElf(hostHmi4k, hostHmi4k.length, 16384L);
+        check(align16Err != null && align16Err.contains("16"),
+            "D6: 4KB-aligned .so fails closed on 16KB page host: " + align16Err);
 
-        byte[] hostIcd = bionicNoSym.clone();
-        byte[] icdTag = "vk_icdGetInstanceProcAddr\0".getBytes(StandardCharsets.US_ASCII);
-        System.arraycopy(icdTag, 0, hostIcd, 90, icdTag.length);
-        check(TurnipLogic.validateHostTurnipElf(hostIcd, hostIcd.length) == null,
+        byte[] hostHmi16k = makeSyntheticHostElf(16384L, "libc.so", "HMI");
+        check(TurnipLogic.validateHostTurnipElf(hostHmi16k, hostHmi16k.length, 16384L) == null,
+            "D6: 16KB-aligned .so passes on 16KB page host");
+        check(TurnipLogic.validateHostTurnipElf(hostHmi16k, hostHmi16k.length, 4096L) == null,
+            "16KB-aligned .so also passes on 4KB page host");
+
+        /* P2-1: vaddr % pageSize != offset % pageSize must fail closed */
+        byte[] hostMisMod = makeSyntheticHostElf(16384L, "libc.so", "HMI");
+        hostMisMod[64 + 8 + 1] = 0x10;  /* p_offset = 0x1000 */
+        hostMisMod[64 + 16 + 1] = 0x20; /* p_vaddr = 0x2000 */
+        check(TurnipLogic.validateHostTurnipElf(hostMisMod, hostMisMod.length, 16384L) != null,
+            "P2-1: ELF with p_vaddr % pageSize != p_offset % pageSize fails closed");
+
+        byte[] hostNoPhdr = new byte[192];
+        hostNoPhdr[0] = 0x7f; hostNoPhdr[1] = 'E'; hostNoPhdr[2] = 'L'; hostNoPhdr[3] = 'F';
+        hostNoPhdr[4] = 2; hostNoPhdr[5] = 1; hostNoPhdr[16] = 3; hostNoPhdr[18] = (byte) 183;
+        byte[] npt = "libc.so\0HMI\0".getBytes(StandardCharsets.US_ASCII);
+        System.arraycopy(npt, 0, hostNoPhdr, 80, npt.length);
+        check(TurnipLogic.validateHostTurnipElf(hostNoPhdr, hostNoPhdr.length, 4096L) != null,
+            "D6: ELF missing PT_LOAD fails closed");
+
+        byte[] hostIcd = makeSyntheticHostElf(16384L, "libc.so", "vk_icdGetInstanceProcAddr", "libvulkan_panfrost.so");
+        check(TurnipLogic.validateHostTurnipElf(hostIcd, hostIcd.length, 16384L) == null,
             "host accepts bionic aarch64 .so with vk_icdGetInstanceProcAddr");
+        check(TurnipLogic.FAMILY_PANVK.equals(TurnipLogic.inferFamilyFromElf(hostIcd, hostIcd.length, "driver.so")),
+            "inferFamilyFromElf detects libvulkan_panfrost.so from dynstr");
 
-        byte[] hostX86 = hostHmi.clone(); hostX86[18] = 62;
-        check(TurnipLogic.validateHostTurnipElf(hostX86, hostX86.length) != null, "host rejects x86_64 .so");
-        byte[] hostExec = hostHmi.clone(); hostExec[16] = 2;
-        check(TurnipLogic.validateHostTurnipElf(hostExec, hostExec.length) != null, "host rejects ET_EXEC");
-        check(TurnipLogic.validateHostTurnipElf(new byte[]{ 'P', 'K', 3, 4 }, 4) != null, "host rejects zip bytes");
+        byte[] hostX86 = hostHmi4k.clone(); hostX86[18] = 62;
+        check(TurnipLogic.validateHostTurnipElf(hostX86, hostX86.length, 4096L) != null, "host rejects x86_64 .so");
+        byte[] hostExec = hostHmi4k.clone(); hostExec[16] = 2;
+        check(TurnipLogic.validateHostTurnipElf(hostExec, hostExec.length, 4096L) != null, "host rejects ET_EXEC");
+        check(TurnipLogic.validateHostTurnipElf(new byte[]{ 'P', 'K', 3, 4 }, 4, 4096L) != null, "host rejects zip bytes");
+    }
+
+    private static byte[] makeSyntheticHostElf(long pAlign, String... dynStrings) {
+        byte[] elf = new byte[256];
+        elf[0] = 0x7f; elf[1] = 'E'; elf[2] = 'L'; elf[3] = 'F';
+        elf[4] = 2; elf[5] = 1; /* ELFCLASS64, ELFDATA2LSB */
+        elf[16] = 3; /* ET_DYN */
+        elf[18] = (byte) 183; /* EM_AARCH64 */
+        elf[32] = 64; /* e_phoff = 64 */
+        elf[54] = 56; /* e_phentsize = 56 */
+        elf[56] = 1;  /* e_phnum = 1 */
+        /* PT_LOAD at offset 64 */
+        elf[64] = 1; /* p_type = PT_LOAD */
+        for (int i = 0; i < 8; i++) {
+            elf[64 + 48 + i] = (byte) ((pAlign >>> (i * 8)) & 0xFF);
+        }
+        int pos = 128;
+        for (String s : dynStrings) {
+            byte[] b = (s + "\0").getBytes(StandardCharsets.US_ASCII);
+            System.arraycopy(b, 0, elf, pos, b.length);
+            pos += b.length;
+        }
+        return elf;
     }
 
     private static void testParseDriversCatalog() throws Exception {
@@ -474,6 +586,143 @@ public final class TurnipLogicTest {
             cat, "", "8G2-OneUI", Arrays.asList("Standard", "Banners-AIO"))), "falls back 8G2-OneUI -> Standard");
         check("A8xx".equals(TurnipLogic.pickDefaultVariant(
             cat, "A8xx", "Standard", Arrays.asList("Standard", "A8xx"))), "preserves installed variant");
+
+        /* Multi-family drivers.json (schemaVersion=1 + catalogRevision=2 + families.panvk + unsupportedRules + familyRules) */
+        String multiFamJson = "{"
+            + "\"schemaVersion\": 1, \"catalogRevision\": 2,"
+            + "\"upstreamRepo\": \"The412Banner/Banners-Turnip\","
+            + "\"variants\": {\"Standard\": {\"slug\": \"standard\", \"flakeAttr\": \"turnip-standard\", \"openglDriverAttr\": \"opengl-driver-turnip-standard\", \"description\": {\"en\": \"Adreno\"}}},"
+            + "\"deviceRules\": {"
+            + "  \"adrenoRegex\": \"adreno[^0-9]*([6-9][0-9]{2})\","
+            + "  \"adrenoRules\": [{\"minAdreno\": 600, \"maxAdreno\": 799, \"variant\": \"Standard\"}],"
+            + "  \"socRules\": [{\"prefixes\": [\"SM8650\"], \"variant\": \"Standard\"}],"
+            + "  \"unsupportedRules\": ["
+            + "    {\"id\": \"mali-v15\", \"rendererRegex\": \"(?:mali|immortalis)[^a-z0-9]*g2(?:[^0-9]|$)\", \"socPrefixes\": [\"XRING O3\", \"XRINGO3\"], \"reason\": {\"en\": \"Mali-G2 v15 unsupported\", \"zh-CN\": \"玄戒 O3 v15 暂不支持\"}},"
+            + "    {\"id\": \"maleoon\", \"rendererRegex\": \"maleoon\", \"socPrefixes\": [\"KIRIN9000S\", \"KIRIN9010\"], \"reason\": {\"en\": \"Maleoon unsupported\", \"zh-CN\": \"华为 Maleoon 暂不支持\"}}"
+            + "  ],"
+            + "  \"familyRules\": ["
+            + "    {\"family\": \"panvk\", \"variant\": \"PanVK-Universal\", \"rendererRegex\": \"(?:mali|immortalis)[^a-z0-9]*(?:g1[\\\\s-]*(?:ultra|premium|pro)|g[35679][0-9]{1,2})(?:[^0-9]|$)\", \"socPrefixes\": [\"MT6991\", \"XRING O1\", \"TENSOR G4\"]}"
+            + "  ]"
+            + "},"
+            + "\"families\": {"
+            + "  \"panvk\": {"
+            + "    \"displayName\": {\"en\": \"PanVK (Mali)\", \"zh-CN\": \"PanVK（Mali / 天玑）\"},"
+            + "    \"upstreamRepo\": \"zenithblue-oss/panvk-kbase-android\","
+            + "    \"libPrefix\": \"libvulkan_panfrost\","
+            + "    \"icdFileName\": \"panfrost_icd.aarch64.json\","
+            + "    \"kernelDevice\": \"/dev/mali0\","
+            + "    \"variants\": {\"PanVK-Universal\": {\"slug\": \"universal\", \"flakeAttr\": \"panvk-universal\", \"openglDriverAttr\": \"opengl-driver-panvk-universal\", \"description\": {\"en\": \"Mali v6-v14\", \"zh-CN\": \"Mali v6-v14 通用版\"}}},"
+            + "    \"latest\": {\"PanVK-Universal\": {\"tag\": \"panvk-kbase-v26.3.1\", \"date\": \"2026-12-20\", \"slug\": \"universal\", \"flakeAttr\": \"panvk-universal\", \"openglDriverAttr\": \"opengl-driver-panvk-universal\","
+            + "      \"host\": {\"name\": \"panvk-android.zip\", \"url\": \"https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/v26.3.1/panvk-android.zip\", \"sha256\": \"" + SHA_H_STD_NEW + "\", \"size\": 4100000},"
+            + "      \"guest\": {\"name\": \"panvk-linux.zip\", \"url\": \"https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/v26.3.1/panvk-linux.zip\", \"sha256\": \"" + SHA_G_STD_NEW + "\", \"size\": 4200000}}},"
+            + "    \"releases\": [{\"tag\": \"panvk-kbase-v26.3.1\", \"date\": \"2026-12-20\", \"host\": [{\"variant\": \"PanVK-Universal\", \"slug\": \"universal\", \"name\": \"panvk-android.zip\", \"url\": \"https://github.com/zenithblue-oss/panvk-kbase-android/releases/download/v26.3.1/panvk-android.zip\", \"sha256\": \"" + SHA_H_STD_NEW + "\", \"size\": 4100000}], \"guest\": []}]"
+            + "  }"
+            + "}"
+            + "}";
+        TurnipLogic.DriverCatalog mfCat = TurnipLogic.parseDriversCatalog(multiFamJson, true);
+        check(mfCat.catalogRevision == 2 && mfCat.allFamilies().size() == 2, "multi-family catalog parsed 2 families");
+        TurnipLogic.DriverFamily panFam = mfCat.family(TurnipLogic.FAMILY_PANVK);
+        check(panFam != null && "PanVK（Mali / 天玑）".equals(panFam.displayName)
+            && "libvulkan_panfrost".equals(panFam.libPrefix)
+            && panFam.guestVariants().size() == 1
+            && "opengl-driver-panvk-universal".equals(panFam.guestVariants().get(0).openglDriverAttr),
+            "panvk family parsed with localized displayName and guest variants");
+        TurnipLogic.DriverAsset panUpd = mfCat.findHostUpdateAcrossFamilies(
+            TurnipLogic.FAMILY_PANVK, TurnipLogic.PANVK_DEFAULT_REPO, "panvk-kbase-v26.2.0", "PanVK-Universal");
+        check(panUpd != null && "panvk-kbase-v26.3.1".equals(panUpd.tag), "findHostUpdateAcrossFamilies finds PanVK update");
+
+        /* Unified multi-vendor recommendDevice() across JSON rules and offline fallback */
+        for (TurnipLogic.DeviceRules r : Arrays.asList(mfCat.deviceRules, null)) {
+            String tag = r != null ? "multiJson" : "offline";
+            TurnipLogic.DeviceRecommendation o3Gpu = TurnipLogic.recommendDevice(
+                r, true, "Mali-G2-Ultra MC16", "XRING O3", "Xiaomi", "Xiaomi", false, true);
+            check(o3Gpu.isUnsupportedKnown() && "mali-v15".equals(o3Gpu.unsupportedId)
+                && o3Gpu.unsupportedReason.contains("v15"), tag + ": Mali-G2-Ultra v15 blocked");
+            TurnipLogic.DeviceRecommendation o3Soc = TurnipLogic.recommendDevice(
+                r, true, "", "XRING O3", "Xiaomi", "Xiaomi", false, false);
+            check(o3Soc.isUnsupportedKnown() && "mali-v15".equals(o3Soc.unsupportedId), tag + ": XRING O3 SoC blocked");
+            TurnipLogic.DeviceRecommendation o3Override = TurnipLogic.recommendDevice(
+                r, true, "Immortalis-G2-Ultra", "MT6991", "", "", false, false);
+            check(o3Override.isUnsupportedKnown() && "mali-v15".equals(o3Override.unsupportedId),
+                tag + ": explicit unsupported renderer beats SoC prefix");
+
+            /* Kirin 9000 (Mali-G78) MUST NOT be false-blocked by Kirin 9000S Maleoon rule! */
+            TurnipLogic.DeviceRecommendation k9000 = TurnipLogic.recommendDevice(
+                r, true, "Mali-G78", "Kirin 9000", "HUAWEI", "HUAWEI", false, false);
+            check(k9000.isSupported() && TurnipLogic.FAMILY_PANVK.equals(k9000.family)
+                && "PanVK-Universal".equals(k9000.variant), tag + ": Kirin 9000 Mali-G78 supported via PanVK");
+            TurnipLogic.DeviceRecommendation k9000s = TurnipLogic.recommendDevice(
+                r, true, "", "Kirin 9000S", "HUAWEI", "HUAWEI", false, false);
+            check(k9000s.isUnsupportedKnown() && "maleoon".equals(k9000s.unsupportedId),
+                tag + ": Kirin 9000S Maleoon blocked");
+
+            /* Supported Mali / Dimensity / XRING O1 / Tensor G4 -> PanVK-Universal */
+            for (String[] maliCase : new String[][]{
+                { "Immortalis-G925 MC12", "MT6991" },
+                { "Mali-G1-Ultra MC12", "MT6993" },
+                { "Immortalis-G720 MC12", "MT6989" },
+                { "Mali-G615-MC6", "MT6897" },
+                { "", "MT6991" },
+                { "", "XRING O1" },
+                { "", "Tensor G4" }
+            }) {
+                TurnipLogic.DeviceRecommendation rec = TurnipLogic.recommendDevice(
+                    r, true, maliCase[0], maliCase[1], "", "", false, false);
+                check(rec.isSupported() && TurnipLogic.FAMILY_PANVK.equals(rec.family)
+                    && "PanVK-Universal".equals(rec.variant),
+                    tag + ": " + maliCase[0] + "/" + maliCase[1] + " -> panvk/PanVK-Universal");
+            }
+        }
+        /* Offline fallback additional unsupported classes (legacy Mali, PowerVR, Xclipse, Adreno 5xx) */
+        check(TurnipLogic.recommendDevice(null, true, "Mali-T880", "", "", "", false, false).isUnsupportedKnown(),
+            "offline: Mali-T880 Midgard blocked");
+        check(TurnipLogic.recommendDevice(null, true, "PowerVR D-Series DXT-48-1536", "Tensor G5", "Google", "google", false, false).isUnsupportedKnown(),
+            "offline: PowerVR Tensor G5 blocked");
+        check(TurnipLogic.recommendDevice(null, true, "", "Tensor G5", "Google", "google", false, false).isUnsupportedKnown(),
+            "offline: Tensor G5 SoC blocked");
+        check(TurnipLogic.recommendDevice(null, true, "Samsung Xclipse 940", "S5E9945", "samsung", "samsung", true, false).isUnsupportedKnown(),
+            "offline: Xclipse blocked");
+        check(TurnipLogic.recommendDevice(null, true, "Adreno (TM) 540", "", "", "", false, false).isUnsupportedKnown(),
+            "offline: Adreno 540 blocked");
+
+        /* P0-2 & P1-3: auto System Vulkan fail-closed eligibility (only supported non-Turnip families) */
+        TurnipLogic.DeviceRecommendation adrenoRec = TurnipLogic.recommendDevice(
+            null, true, "Adreno (TM) 750", "SM8650", "", "", false, false);
+        TurnipLogic.DeviceRecommendation unknownRec = TurnipLogic.recommendDevice(
+            null, true, "", "SM6375", "", "", false, false);
+        TurnipLogic.DeviceRecommendation unknownNonAdreno = TurnipLogic.recommendDevice(
+            null, true, "UnknownVendor GPU", "", "", "", false, false);
+        TurnipLogic.DeviceRecommendation panvkRec = TurnipLogic.recommendDevice(
+            null, true, "Mali-G1-Ultra MC12", "MT6993", "", "", false, false);
+        TurnipLogic.DeviceRecommendation powerVrRec = TurnipLogic.recommendDevice(
+            null, true, "PowerVR D-Series DXT-48-1536", "Tensor G5", "", "", false, false);
+        TurnipLogic.DeviceRecommendation xclipseRec = TurnipLogic.recommendDevice(
+            null, true, "Samsung Xclipse 940", "S5E9945", "", "", false, false);
+        TurnipLogic.DeviceRecommendation maliV15Rec = TurnipLogic.recommendDevice(
+            null, true, "Mali-G2-Ultra MC16", "XRING O3", "", "", false, false);
+        TurnipLogic.DeviceRecommendation adrenoLegacyRec = TurnipLogic.recommendDevice(
+            null, true, "Adreno (TM) 540", "", "", "", false, false);
+
+        check(!TurnipLogic.isAutoSysVkEligible("Adreno (TM) 750", adrenoRec),
+            "D3: Adreno 750 never auto-uses SysVk");
+        check(!TurnipLogic.isAutoSysVkEligible("", unknownRec),
+            "P0-2: empty EGL probe + unlisted Snapdragon SoC fails closed (no SysVk)");
+        check(!TurnipLogic.isAutoSysVkEligible("UnknownVendor GPU", unknownNonAdreno),
+            "P0-2: UNKNOWN device fails closed in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("PowerVR D-Series", powerVrRec),
+            "P1-3: PowerVR UNSUPPORTED_KNOWN stays wl_shm in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("Samsung Xclipse 940", xclipseRec),
+            "P1-3: Xclipse UNSUPPORTED_KNOWN stays wl_shm in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("Mali-G2-Ultra", maliV15Rec),
+            "P1-3: Mali-G2-Ultra v15 UNSUPPORTED_KNOWN stays wl_shm in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("Adreno (TM) 540", adrenoLegacyRec),
+            "P1-3: Adreno 540 UNSUPPORTED_KNOWN stays wl_shm in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("Adreno (TM) 750", panvkRec),
+            "P0-2: Adreno renderer string always blocks auto SysVk");
+        check(TurnipLogic.isAutoSysVkEligible("Mali-G1-Ultra MC12", panvkRec),
+            "D3: supported PanVK Mali device eligible for auto SysVk");
+        check(TurnipLogic.isAutoSysVkEligible("", panvkRec),
+            "D3: SoC-matched PanVK device with empty EGL probe remains eligible");
     }
 
     private static void testFlakeCommandsAndGcRootParsing() throws Exception {
@@ -483,37 +732,56 @@ public final class TurnipLogicTest {
                 "opengl-driver-turnip-a8xx",
                 "opengl-driver-turnip-banners-aio",
                 "opengl-driver-turnip-8g2-oneui",
-                "opengl-driver-turnip-710-720-test")) {
+                "opengl-driver-turnip-710-720-test",
+                "opengl-driver-panvk-universal")) {
             check(TurnipLogic.isValidOpenGlDriverAttr(ok), "accepts valid attr: " + ok);
         }
+        check(TurnipLogic.isValidDriverFlakeAttr("turnip-standard")
+            && TurnipLogic.isValidDriverFlakeAttr("panvk-universal")
+            && !TurnipLogic.isValidDriverFlakeAttr("mesa"), "isValidDriverFlakeAttr validates turnip/panvk attrs");
         for (String bad : Arrays.asList(
-                null, "", "opengl-driver-turnip-", "opengl-driver", "turnip-standard",
+                null, "", "opengl-driver-turnip-", "opengl-driver-panvk-", "opengl-driver", "turnip-standard",
                 "opengl-driver-turnip-Standard", "opengl-driver-turnip-a;id",
                 "opengl-driver-turnip-$(whoami)", "opengl-driver-turnip-a/b",
                 "opengl-driver-turnip-a b", "opengl-driver-turnip-" + "a".repeat(50))) {
             check(!TurnipLogic.isValidOpenGlDriverAttr(bad), "rejects invalid attr: " + bad);
         }
 
-        /* Flake install command */
+        /* Two-phase zero-compile Flake install command */
         String installCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
             "nix-3", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-turnip-8g2-oneui");
-        check(installCmd.contains("--max-jobs 1 --no-link --print-out-paths"), "flake cmd uses nix build flags");
+        check(installCmd.contains("nix build --dry-run")
+            && installCmd.contains("nix-store -r --option max-jobs 0")
+            && installCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
+            && !installCmd.contains("--option fallback true"),
+            "flake cmd uses two-phase zero-compile dry-run + --max-jobs 0 + --max-jobs 1 --offline");
         check(installCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-turnip-8g2-oneui'"),
             "flake cmd quotes flakeRef#attr");
         check(installCmd.contains("/nix/var/nix/gcroots/oronix/nix-3"), "flake cmd targets instance gcroot dir");
         check(installCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "flake cmd atomically pins opengl-driver");
 
+        String panvkInstallCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
+            "nix-3", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-panvk-universal");
+        check(panvkInstallCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-panvk-universal'"),
+            "panvk flake cmd quotes panvk attr");
+
         /* Reset to Mesa command */
         String resetCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd("nix-3");
-        check(resetCmd.contains("--max-jobs 1 --no-link --print-out-paths"), "reset cmd uses nix build flags");
+        check(resetCmd.contains("oronix-opengl-driver.drv")
+            && resetCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
+            && !resetCmd.contains("--option fallback true"),
+            "reset cmd allows *-oronix-opengl-driver.drv and uses offline buildEnv");
         check(resetCmd.contains("path:/etc/oronix/flake#opengl-driver"), "reset cmd builds stock Mesa opengl-driver");
         check(resetCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "reset cmd atomically pins opengl-driver");
 
         if (new File("/bin/sh").canExecute()) {
             check(new ProcessBuilder("/bin/sh", "-n", "-c", installCmd).start().waitFor() == 0,
                 "flake install cmd passes sh -n");
+            check(new ProcessBuilder("/bin/sh", "-n", "-c", panvkInstallCmd).start().waitFor() == 0,
+                "panvk install cmd passes sh -n");
             check(new ProcessBuilder("/bin/sh", "-n", "-c", resetCmd).start().waitFor() == 0,
                 "reset mesa cmd passes sh -n");
+            verifyOpenGlDriverShellGuardrails(panvkInstallCmd, resetCmd);
         }
 
         /* Injection rejections in command builder */
@@ -545,6 +813,16 @@ public final class TurnipLogicTest {
             check((c[2] + " · " + c[3]).equals(info.displayName(cat)), "formats displayName: " + info.displayName(cat));
         }
 
+        TurnipLogic.InstalledGuestInfo panvkInfo = TurnipLogic.parseInstalledGuestTurnipFromStorePath(
+            "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-panvk-universal-panvk-kbase-v26.3.1");
+        check(panvkInfo != null && panvkInfo.isFlakeTurnip
+            && TurnipLogic.FAMILY_PANVK.equals(panvkInfo.family)
+            && "panvk".equals(panvkInfo.familyPrefix())
+            && "universal".equals(panvkInfo.slug)
+            && "panvk-kbase-v26.3.1".equals(panvkInfo.tag)
+            && "PanVK-Universal".equals(panvkInfo.variantName(cat)),
+            "parses PanVK flake store path with family=panvk, slug=universal, tag=panvk-kbase-v26.3.1");
+
         TurnipLogic.InstalledGuestInfo legacy = TurnipLogic.parseInstalledGuestTurnipFromStorePath(
             "/nix/store/0123456789abcdef0123456789abcdef-turnip-oronix-local");
         check(legacy != null && !legacy.isFlakeTurnip && legacy.slug.isEmpty() && "local".equals(legacy.tag),
@@ -556,5 +834,84 @@ public final class TurnipLogicTest {
             "/nix/store/0123456789abcdef0123456789abcdef-mesa-25.0.0") == null, "upstream mesa -> null");
         check(TurnipLogic.parseInstalledGuestTurnipFromStorePath(null) == null, "null -> null");
         check(TurnipLogic.parseInstalledGuestTurnipFromStorePath("/etc/passwd") == null, "non-store path -> null");
+    }
+
+    private static void verifyOpenGlDriverShellGuardrails(String panvkCmd, String resetCmd) throws Exception {
+        java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("oronix-gldrv-test-");
+        try {
+            java.nio.file.Path bin = java.nio.file.Files.createDirectory(tmp.resolve("bin"));
+            java.nio.file.Path gc = tmp.resolve("gc");
+            java.nio.file.Path log = tmp.resolve("calls.log");
+            java.nio.file.Path dryFile = tmp.resolve("dry.txt");
+
+            String nixStub = "#!/bin/sh\n"
+                + "printf 'nix %s\\n' \"$*\" >> " + log + "\n"
+                + "case \"$*\" in\n"
+                + "  *--dry-run*) cat " + dryFile + " ;;\n"
+                + "  *) printf '/nix/store/11111111111111111111111111111111-oronix-opengl-driver\\n' ;;\n"
+                + "esac\n";
+            String storeStub = "#!/bin/sh\nprintf 'nix-store %s\\n' \"$*\" >> " + log + "\n";
+            java.nio.file.Files.write(bin.resolve("nix"), nixStub.getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(bin.resolve("nix-store"), storeStub.getBytes(StandardCharsets.UTF_8));
+            bin.resolve("nix").toFile().setExecutable(true);
+            bin.resolve("nix-store").toFile().setExecutable(true);
+
+            String pScript = panvkCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3'", "'" + gc + "'");
+            String rScript = resetCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3'", "'" + gc + "'");
+
+            /* 1. Reset to Mesa (buildEnv *-oronix-opengl-driver.drv) succeeds */
+            java.nio.file.Files.write(dryFile, (
+                "this derivation will be built:\n"
+                + "  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-opengl-driver.drv\n"
+                + "this path will be fetched (10 MiB):\n"
+                + "  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mesa-26.0.0\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            check(runStubSh(rScript, bin) == 0, "F5: Reset to Mesa allows *-oronix-opengl-driver.drv");
+            String calls1 = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+            check(calls1.contains("nix-store -r --option max-jobs 0") && calls1.contains("nix build --max-jobs 1 --offline"),
+                "Reset to Mesa runs nix-store -r max-jobs 0 then nix build --max-jobs 1 --offline");
+
+            /* 2. PanVK buildEnv succeeds */
+            java.nio.file.Files.deleteIfExists(log);
+            java.nio.file.Files.write(dryFile, (
+                "these 2 derivations will be built:\n"
+                + "  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-builder.pl.drv\n"
+                + "  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-opengl-driver-panvk-universal-panvk-kbase-v26.3.1.drv\n"
+                + "this path will be fetched (5 MiB):\n"
+                + "  /nix/store/cccccccccccccccccccccccccccccccc-panvk-oronix-universal-panvk-kbase-v26.3.1\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            check(runStubSh(pScript, bin) == 0, "PanVK buildEnv drv + builder.pl.drv succeeds");
+
+            /* 3. Source compilation drv (*-panvk-oronix-*.drv) is refused BEFORE offline build */
+            java.nio.file.Files.deleteIfExists(log);
+            java.nio.file.Files.write(dryFile, (
+                "these 2 derivations will be built:\n"
+                + "  /nix/store/cccccccccccccccccccccccccccccccc-panvk-oronix-universal-panvk-kbase-v26.3.1.drv\n"
+                + "  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-opengl-driver-panvk-universal-panvk-kbase-v26.3.1.drv\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            check(runStubSh(pScript, bin) != 0, "F5: refuses on-device build of *-panvk-oronix-*.drv");
+            String calls3 = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+            check(!calls3.contains("--offline"), "refused drv never reaches nix build --max-jobs 1 --offline");
+        } finally {
+            deleteRec(tmp.toFile());
+        }
+    }
+
+    private static int runStubSh(String script, java.nio.file.Path binDir) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
+        pb.environment().put("PATH", binDir + ":" + pb.environment().getOrDefault("PATH", "/usr/bin:/bin"));
+        pb.redirectErrorStream(true);
+        Process p = pb.start();
+        p.getInputStream().readAllBytes();
+        return p.waitFor();
+    }
+
+    private static void deleteRec(File f) {
+        if (f == null) return;
+        if (f.isDirectory() && !java.nio.file.Files.isSymbolicLink(f.toPath())) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) deleteRec(k);
+        }
+        f.delete();
     }
 }

@@ -60,10 +60,12 @@ public final class NixStoreLogic {
             "oronix-wine-dxvk",
             "oronix-gpu-tools",
             "oronix-gpu-info",
+            "oronix-gpu-smoke",
             "oronix-ai-tools",
             "oronix-ai-devices",
             "oronix-llama-webui",
             "oronix-fonts.conf",
+            "oronix-opengl-driver",
             "builder.pl")));
     static final String SOURCE_TYPE_CHANNEL = "channel";
     static final String SOURCE_TYPE_FLAKE = "flake";
@@ -166,13 +168,34 @@ public final class NixStoreLogic {
         if (attr == null || attr.isEmpty()) return false;
         String base = stripSystemAttrPrefix(attr.trim());
         if (TRUSTED_ORONIX_GLUE_ATTRS.contains(base)) return true;
-        return isValidPresetSlug(base, "preset-", 64);
+        return isValidPresetSlug(base, "preset-", 64)
+            || isValidPresetSlug(base, "opengl-driver-turnip-", 64)
+            || isValidPresetSlug(base, "opengl-driver-panvk-", 64);
+    }
+
+    private static boolean isValidOpenGlDriverDrvName(String name, String prefix) {
+        if (name == null || !name.startsWith(prefix)) return false;
+        String suffix = name.substring(prefix.length());
+        if (suffix.isEmpty() || suffix.length() > 80) return false;
+        char first = suffix.charAt(0);
+        if (!((first >= 'a' && first <= 'z') || (first >= '0' && first <= '9'))) return false;
+        for (int i = 1; i < suffix.length(); i++) {
+            char c = suffix.charAt(i);
+            boolean ok = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z')
+                || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '+' || c == '-';
+            if (!ok) return false;
+        }
+        return true;
     }
 
     private static boolean isAllowedOronixGlueDrvName(String name) {
         if (name == null || name.isEmpty()) return false;
         if (ORONIX_GLUE_DRV_NAMES.contains(name)) return true;
         if (isValidPresetSlug(name, "oronix-preset-", 71)) return true;
+        if (isValidOpenGlDriverDrvName(name, "oronix-opengl-driver-turnip-")
+                || isValidOpenGlDriverDrvName(name, "oronix-opengl-driver-panvk-")) {
+            return true;
+        }
         if (name.startsWith("oronix-box64-")) {
             String ver = name.substring("oronix-box64-".length());
             if (ver.isEmpty() || ver.length() > 64) return false;

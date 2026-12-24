@@ -568,6 +568,92 @@ int main(void) {
         g_cb_record_vsync = 0;
     }
 
+    /* 10. nativeInitGpu / nativeProbeSystemVulkan / nativeStart g_lock decoupling & reuse */
+    {
+        int sh_before = g_wl_gpu.cnt_shutdown;
+        int it_before = g_wl_gpu.cnt_init_target;
+        int pr_before = g_wl_gpu.cnt_probe_sysvk;
+
+        /* nativeInitGpu shuts down existing GPU and initializes target OUTSIDE g_lock */
+        g_wl_gpu.available = 1;
+        g_wl_gpu.init_target_fail = 0;
+        assert(Java_today_honkai_oronix_WaylandServer_nativeInitGpu(
+            &g_mock_env, g_cls, (jstring)"/fake/libvulkan_panfrost.so", WLGPU_TARGET_CUSTOM_ICD) == JNI_TRUE);
+        assert(g_wl_gpu.cnt_shutdown == sh_before + 1);
+        assert(g_wl_gpu.cnt_init_target == it_before + 1);
+        assert(g_wl_gpu.last_init_target_mode == WLGPU_TARGET_CUSTOM_ICD);
+        assert(strcmp(g_wl_gpu.last_init_path, "/fake/libvulkan_panfrost.so") == 0);
+        assert(wlgpu_available() == 1);
+
+        /* Switch target to SYSVK: shuts down previous first, initializes SYSVK outside g_lock */
+        assert(Java_today_honkai_oronix_WaylandServer_nativeInitGpu(
+            &g_mock_env, g_cls, NULL, WLGPU_TARGET_SYSVK) == JNI_TRUE);
+        assert(g_wl_gpu.cnt_shutdown == sh_before + 2);
+        assert(g_wl_gpu.cnt_init_target == it_before + 2);
+        assert(g_wl_gpu.last_init_target_mode == WLGPU_TARGET_SYSVK);
+        assert(wlgpu_driver_mode() == WLGPU_MODE_SYSVK);
+
+        /* nativeProbeSystemVulkan runs outside g_lock */
+        jstring pstr = Java_today_honkai_oronix_WaylandServer_nativeProbeSystemVulkan(&g_mock_env, g_cls);
+        assert(pstr != NULL && strncmp((const char *)pstr, "dev=", 4) == 0);
+        assert(g_wl_gpu.cnt_probe_sysvk == pr_before + 1);
+
+        /* nativeStart with legacyTurnipPath==NULL reuses pre-initialized GPU (zero extra init/shutdown) */
+        char tmp_dir[] = "/tmp/oronix-glock-test-XXXXXX";
+        assert(mkdtemp(tmp_dir) != NULL);
+        char sock_path[256];
+        snprintf(sock_path, sizeof(sock_path), "%s/wl.sock", tmp_dir);
+        int init_before_start = g_wl_gpu.cnt_init;
+        int sh_before_start = g_wl_gpu.cnt_shutdown;
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStart(
+            &g_mock_env, g_cls, (jstring)sock_path, 1920, 1080, 240, 150, 120, 60000, NULL) == JNI_TRUE);
+        assert(g_wl_gpu.cnt_init == init_before_start);
+        assert(g_wl_gpu.cnt_shutdown == sh_before_start);
+        assert(wlgpu_available() == 1 && wlgpu_driver_mode() == WLGPU_MODE_SYSVK);
+
+        /* g_running == 1 guard rejects nativeInitGpu without touching active GPU */
+        int it_running = g_wl_gpu.cnt_init_target;
+        int sh_running = g_wl_gpu.cnt_shutdown;
+        assert(Java_today_honkai_oronix_WaylandServer_nativeInitGpu(
+            &g_mock_env, g_cls, NULL, WLGPU_TARGET_SYSVK) == JNI_FALSE);
+        assert(g_wl_gpu.cnt_init_target == it_running);
+        assert(g_wl_gpu.cnt_shutdown == sh_running);
+
+        /* nativeProbeSystemVulkan never blocks on g_lock even while another thread holds g_lock */
+        g_wl_gpu.check_glock_unlocked = 0;
+        pthread_mutex_lock(&g_lock);
+        pstr = Java_today_honkai_oronix_WaylandServer_nativeProbeSystemVulkan(&g_mock_env, g_cls);
+        assert(pstr != NULL && strncmp((const char *)pstr, "dev=", 4) == 0);
+        pthread_mutex_unlock(&g_lock);
+        g_wl_gpu.check_glock_unlocked = 1;
+
+        /* nativeStop cleans up outside g_lock */
+        Java_today_honkai_oronix_WaylandServer_nativeStop(&g_mock_env, g_cls);
+        assert(g_wl_gpu.cnt_shutdown == sh_running + 1);
+        assert(wlgpu_available() == 0);
+
+        /* nativeStart failure shuts down pre-initialized GPU outside g_lock */
+        assert(Java_today_honkai_oronix_WaylandServer_nativeInitGpu(
+            &g_mock_env, g_cls, NULL, WLGPU_TARGET_SYSVK) == JNI_TRUE);
+        assert(wlgpu_available() == 1);
+        int sh_fail_before = g_wl_gpu.cnt_shutdown;
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStart(
+            &g_mock_env, g_cls, (jstring)"/nonexistent-oronix-dir-999/wl.sock",
+            1920, 1080, 240, 150, 120, 60000, NULL) == JNI_FALSE);
+        assert(g_wl_gpu.cnt_shutdown == sh_fail_before + 1);
+        assert(wlgpu_available() == 0);
+
+        /* Legacy nativeStart with non-NULL turnip path calls wlgpu_init outside g_lock */
+        int init_legacy_before = g_wl_gpu.cnt_init;
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStart(
+            &g_mock_env, g_cls, (jstring)sock_path, 1920, 1080, 240, 150, 120, 60000,
+            (jstring)"/fake/libvulkan_freedreno.so") == JNI_TRUE);
+        assert(g_wl_gpu.cnt_init == init_legacy_before + 1);
+        assert(strcmp(g_wl_gpu.last_init_path, "/fake/libvulkan_freedreno.so") == 0);
+        Java_today_honkai_oronix_WaylandServer_nativeStop(&g_mock_env, g_cls);
+        rmdir(tmp_dir);
+    }
+
     close(shm_fd);
     close(peer);
 

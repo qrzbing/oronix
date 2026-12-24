@@ -260,12 +260,106 @@ public final class DiagnosticsLogicTest {
         String idleReport = DiagnosticsLogic.buildReport(idle);
         check(idleReport.contains("Services: Wayland=stopped · PulseAudio=stopped · Gamepad=stopped (0 connected) · Portal=0 active"),
             "stopped services report formats Gamepad & Portal cleanly");
+
+        /* GPU mode, System Vulkan probe & device-node probes in report */
+        DiagnosticsLogic.Snapshot gpuSnap = DiagnosticsLogic.Snapshot.builder()
+            .generatedAtUtc("2026-12-24T12:00:00Z")
+            .appVersion("0.5.4")
+            .gpuRenderer("Immortalis-G925 MC12")
+            .recommendedTurnipVariant("panvk/PanVK-Universal")
+            .hostGpuMode("auto")
+            .hostSysVkBreakerError("vk_missing_drm_mod")
+            .systemVulkanProbe("dev=Immortalis-G925 api=1.3.296 drv=0x5200 dmabuf=1 drm_mod=1 ahb=1 sync_fd=1")
+            .deviceNodeProbes(Arrays.asList(
+                "/dev/kgsl-3d0: missing (ENOENT)",
+                "/dev/mali0: mode=0666 open(O_RDONLY)=ok",
+                "/dev/dma_heap/system: mode=0444 open(O_RDONLY)=ok"))
+            .build();
+        String gpuReport = DiagnosticsLogic.buildReport(gpuSnap);
+        check(gpuReport.startsWith(DiagnosticsLogic.REPORT_HEADER_PREFIX), "report starts with CONTRACT_DIAG header");
+        check(gpuReport.contains("Host GPU Mode: auto"), "hostGpuMode present");
+        check(gpuReport.contains("Host SysVk Circuit Breaker: TRIPPED (vk_missing_drm_mod)"), "sysvk breaker present");
+        check(gpuReport.contains("System Vulkan Probe: dev=Immortalis-G925 api=1.3.296"), "sysvk probe present");
+        check(gpuReport.contains("GPU Device Nodes:") && gpuReport.contains("/dev/mali0: mode=0666 open(O_RDONLY)=ok"),
+            "device nodes section present");
+    }
+
+    private static void testDiagUploadContract() {
+        /* 1. HTTPS-only URL validation & endpoint resolution */
+        check(DiagnosticsLogic.isValidDiagUploadUrl("https://diag.example.workers.dev/diag"), "accepts https /diag");
+        check(DiagnosticsLogic.isValidDiagUploadUrl("https://diag.example.workers.dev"), "accepts bare https origin");
+        checkEq("https://diag.example.workers.dev/diag",
+            DiagnosticsLogic.resolveDiagEndpointUrl("https://diag.example.workers.dev/"), "appends /diag on bare origin");
+        checkEq("https://diag.example.workers.dev/custom/diag",
+            DiagnosticsLogic.resolveDiagEndpointUrl("https://diag.example.workers.dev/custom/diag"), "preserves explicit path");
+        check(!DiagnosticsLogic.isValidDiagUploadUrl("http://diag.example.workers.dev/diag"), "rejects plaintext http");
+        check(!DiagnosticsLogic.isValidDiagUploadUrl("https://user:pass@diag.example.workers.dev/diag"), "rejects userinfo");
+        check(!DiagnosticsLogic.isValidDiagUploadUrl("https://diag.example.workers.dev/diag?a=1"), "rejects query");
+        check(!DiagnosticsLogic.isValidDiagUploadUrl("https://diag.example.workers.dev/diag#x"), "rejects fragment");
+        check(!DiagnosticsLogic.isValidDiagUploadUrl("file:///etc/passwd"), "rejects file scheme");
+        check(!DiagnosticsLogic.isValidDiagUploadUrl(""), "rejects empty url");
+        checkEq("", DiagnosticsLogic.resolveDiagEndpointUrl("http://insecure.example/diag"), "resolve rejects http");
+
+        /* 2. 64 KiB safe truncation preserving header + GPU/device nodes + tail logs + UTF-8 integrity */
+        StringBuilder huge = new StringBuilder();
+        huge.append("=== Oronix Diagnostics Report (Redacted) ===\n")
+            .append("Generated (UTC): 2026-12-24T12:00:00Z\n\n")
+            .append("[Graphics & Turnip]\n")
+            .append("GPU Renderer: Immortalis-G925 MC12\n")
+            .append("System Vulkan Probe: dev=Immortalis-G925 dmabuf=1 drm_mod=1\n")
+            .append("GPU Device Nodes:\n")
+            .append("  - /dev/mali0: mode=0666 open(O_RDONLY)=ok\n\n")
+            .append("[Recent Event Logs]\n");
+        for (int i = 0; i < 1400; i++) {
+            huge.append("[12:00:").append(i).append("] 日志行中文测试 /home/alice/secret token=abcd1234567890 line=")
+                .append(i).append("\u0007\n");
+        }
+        huge.append("[Recent Native/System Logcat]\n")
+            .append("TAIL_SENTINEL_LINE_FINAL_9999\n");
+
+        String out = DiagnosticsLogic.truncateForUpload(huge.toString(), DiagnosticsLogic.MAX_UPLOAD_BYTES);
+        byte[] truncated = out.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        check(truncated.length <= DiagnosticsLogic.MAX_UPLOAD_BYTES && truncated.length >= DiagnosticsLogic.MIN_UPLOAD_BYTES,
+            "truncated payload fits 128..65536 B: " + truncated.length);
+        check(out.startsWith(DiagnosticsLogic.REPORT_HEADER_PREFIX), "truncated output preserves header prefix");
+        check(out.contains("System Vulkan Probe: dev=Immortalis-G925")
+            && out.contains("/dev/mali0: mode=0666 open(O_RDONLY)=ok"),
+            "truncated output preserves GPU & device node probes");
+        check(out.contains("TAIL_SENTINEL_LINE_FINAL_9999"), "truncated output preserves tail logcat");
+        check(out.contains("truncated ") && out.contains("upload limit"), "truncated output includes marker");
+        check(!out.contains("alice") && !out.contains("abcd1234567890"), "truncated output redacted");
+        check(out.indexOf('\u0007') < 0, "control chars stripped");
+        check(out.indexOf('\uFFFD') < 0, "no broken UTF-8 multibyte sequences after truncation");
+
+        /* Small report stays intact */
+        String small = "=== Oronix Diagnostics Report (Redacted) ===\nGPU: Mali-G715\n" + "x".repeat(120) + "\n";
+        String smallOut = DiagnosticsLogic.truncateForUpload(small, DiagnosticsLogic.MAX_UPLOAD_BYTES);
+        checkEq(small, smallOut, "small report unchanged");
+
+        /* 3. Response JSON parser (OX-XXXX short codes & error mappings) */
+        check(DiagnosticsLogic.isValidDiagCode("OX-7F3A") && DiagnosticsLogic.isValidDiagCode("OX-7F3A12BC"), "valid codes");
+        check(!DiagnosticsLogic.isValidDiagCode("OX-7F3G") && !DiagnosticsLogic.isValidDiagCode("OX-12")
+            && !DiagnosticsLogic.isValidDiagCode("BAD-1234"), "rejects invalid codes");
+
+        DiagnosticsLogic.UploadResult rOk = DiagnosticsLogic.parseDiagUploadResponse(200, "{\"ok\":true,\"code\":\"OX-7F3A\"}");
+        check(rOk.ok && "OX-7F3A".equals(rOk.code) && rOk.error.isEmpty(), "parses 200 ok + OX-7F3A");
+        DiagnosticsLogic.UploadResult rRate = DiagnosticsLogic.parseDiagUploadResponse(429, "{\"ok\":false,\"error\":\"rate_limited\"}");
+        check(!rRate.ok && "rate_limited".equals(rRate.error) && rRate.httpCode == 429, "parses 429 rate_limited");
+        DiagnosticsLogic.UploadResult rLarge = DiagnosticsLogic.parseDiagUploadResponse(413, "{\"ok\":false,\"error\":\"too_large\"}");
+        check(!rLarge.ok && "too_large".equals(rLarge.error), "parses 413 too_large");
+        DiagnosticsLogic.UploadResult rDis = DiagnosticsLogic.parseDiagUploadResponse(404, "{\"ok\":false,\"error\":\"disabled\"}");
+        check(!rDis.ok && "disabled".equals(rDis.error), "parses 404 disabled");
+        DiagnosticsLogic.UploadResult rBadCode = DiagnosticsLogic.parseDiagUploadResponse(200, "{\"ok\":true,\"code\":\"NOT_A_CODE\"}");
+        check(!rBadCode.ok && "invalid_response".equals(rBadCode.error), "rejects malformed code");
+        DiagnosticsLogic.UploadResult rPlainErr = DiagnosticsLogic.parseDiagUploadResponse(502, "Bad Gateway");
+        check(!rPlainErr.ok && "http_502".equals(rPlainErr.error), "maps non-JSON 502 to http_502");
     }
 
     public static void main(String[] args) {
         testTermWsOriginValidation();
         testRedactionRules();
         testReportBuildingAndHelpers();
+        testDiagUploadContract();
         System.out.println("DiagnosticsLogicTest: " + passed + " checks passed");
     }
 }

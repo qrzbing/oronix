@@ -450,17 +450,22 @@ public final class NixStoreLogicTest {
             && NixStoreLogic.isTrustedOronixGlueAttr("preset-kde")
             && NixStoreLogic.isTrustedOronixGlueAttr("packages.x86_64-linux.preset-gpu-benchmark")
             && NixStoreLogic.isTrustedOronixGlueAttr("preset-box64-wine")
+            && NixStoreLogic.isTrustedOronixGlueAttr("opengl-driver-turnip-standard")
+            && NixStoreLogic.isTrustedOronixGlueAttr("opengl-driver-panvk-universal")
+            && NixStoreLogic.isTrustedOronixGlueAttr("packages.aarch64-linux.opengl-driver-panvk-universal")
             && !NixStoreLogic.isTrustedOronixGlueAttr("preset-")
             && !NixStoreLogic.isTrustedOronixGlueAttr("preset-Bad")
             && !NixStoreLogic.isTrustedOronixGlueAttr("preset-foo_bar")
             && !NixStoreLogic.isTrustedOronixGlueAttr(longPreset)
             && !NixStoreLogic.isTrustedOronixGlueAttr("turnip-standard")
-            && !NixStoreLogic.isTrustedOronixGlueAttr("opengl-driver-turnip-standard")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("panvk-universal")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("opengl-driver-turnip-")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("opengl-driver-other-foo")
             && !NixStoreLogic.isTrustedOronixGlueAttr("firefox")
             && !NixStoreLogic.isTrustedOronixGlueAttr("runtime")
             && !NixStoreLogic.isTrustedOronixGlueAttr("")
             && !NixStoreLogic.isTrustedOronixGlueAttr(null),
-            "isTrustedOronixGlueAttr allows only audited zero-compile Oronix glue & preset-* attrs");
+            "isTrustedOronixGlueAttr allows only audited zero-compile Oronix glue, preset-*, and opengl-driver-(turnip|panvk)-* attrs");
         check(NixStoreLogic.isOnlyOronixGlueBuilds(Arrays.asList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-0.4.4.drv",
                 "/nix/store/11111111111111111111111111111111-oronix-box64.drv",
@@ -473,6 +478,7 @@ public final class NixStoreLogicTest {
                 "/nix/store/88888888888888888888888888888888-oronix-wine-dxvk.drv",
                 "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-box64-wine.drv",
                 "/nix/store/99999999999999999999999999999999-oronix-gpu-tools.drv",
+                "/nix/store/99999999999999999999999999999998-oronix-gpu-smoke.drv",
                 "/nix/store/dddddddddddddddddddddddddddddddd-oronix-gpu-info.drv",
                 "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-oronix-ai-tools.drv",
                 "/nix/store/ffffffffffffffffffffffffffffffff-oronix-ai-devices.drv",
@@ -480,6 +486,9 @@ public final class NixStoreLogicTest {
                 "/nix/store/00000000000000000000000000000002-oronix-fonts.conf.drv",
                 "/nix/store/00000000000000000000000000000003-oronix-preset-kde.drv",
                 "/nix/store/00000000000000000000000000000004-oronix-preset-box64-wine.drv",
+                "/nix/store/00000000000000000000000000000005-oronix-opengl-driver.drv",
+                "/nix/store/00000000000000000000000000000006-oronix-opengl-driver-turnip-standard-v27.0.0.drv",
+                "/nix/store/00000000000000000000000000000007-oronix-opengl-driver-panvk-universal-panvk-kbase-v26.3.1.drv",
                 "/nix/store/cccccccccccccccccccccccccccccccc-builder.pl.drv"))
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.emptyList())
             && !NixStoreLogic.isOnlyOronixGlueBuilds((List<String>) null)
@@ -497,7 +506,9 @@ public final class NixStoreLogicTest {
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-turnip-oronix-standard-v27.0.0.drv"))
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
-                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-opengl-driver-turnip-standard-v27.0.0.drv"))
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-panvk-oronix-universal-panvk-kbase-v26.3.1.drv"))
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-opengl-driver-other-x.drv"))
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-wine"))
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(

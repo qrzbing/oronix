@@ -14,6 +14,7 @@ import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ViewportLayoutLogic;
+import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.input.ImePolicyLogic;
 
@@ -164,10 +165,13 @@ public final class Instance {
         if (!custom.isEmpty()) return custom;
         File rf = rootfsDir();
         if (!rf.isDirectory()) return "";
-        if (TurnipStore.hasBuiltInGuestTurnip(ctx, rf)) return InstanceProvisioner.DEFAULT_VK_ICD;
+        TurnipLogic.ResolvedGuestIcd builtIn = TurnipStore.resolveBuiltInGuestIcd(ctx, rf);
+        if (builtIn != null && !builtIn.guestPath.isEmpty()) return builtIn.guestPath;
         SharedNixStore.sharedNixDir(ctx);
         File fb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_VK_ICD);
         if (fb != null && fb.isFile()) return InstanceProvisioner.FALLBACK_VK_ICD;
+        File panFb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_PANVK_ICD);
+        if (panFb != null && panFb.isFile()) return InstanceProvisioner.FALLBACK_PANVK_ICD;
         return "";
     }
 
