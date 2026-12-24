@@ -144,6 +144,66 @@ public final class DbusCodecTest {
         mimeMap.put("png", "image/png");
         String[] mimes = DbusCodec.extractMimeFilters(omap, mimeMap::get);
         check(mimes != null && Arrays.equals(mimes, new String[]{ "image/png", "image/jpeg" }), "mimes");
+        check("/tmp".equals(DbusCodec.extractBytePath(omap, "current_folder")), "extractBytePath trims NUL");
+        check(DbusCodec.extractBytePath(omap, "missing") == null, "extractBytePath missing -> null");
+        Map<String, DbusCodec.Variant> pathOpts = new HashMap<>();
+        pathOpts.put("utf8_no_nul", new DbusCodec.Variant("ay", "/root/文档/a b.rs".getBytes(StandardCharsets.UTF_8)));
+        pathOpts.put("embedded_nul", new DbusCodec.Variant("ay", "/root/ok\0ignored".getBytes(StandardCharsets.UTF_8)));
+        pathOpts.put("only_nul", new DbusCodec.Variant("ay", new byte[]{ 0 }));
+        pathOpts.put("str_fallback", new DbusCodec.Variant("s", "/home/user"));
+        check("/root/文档/a b.rs".equals(DbusCodec.extractBytePath(pathOpts, "utf8_no_nul")), "extractBytePath UTF-8");
+        check("/root/ok".equals(DbusCodec.extractBytePath(pathOpts, "embedded_nul")), "extractBytePath embedded NUL");
+        check(DbusCodec.extractBytePath(pathOpts, "only_nul") == null, "extractBytePath empty NUL -> null");
+        check("/home/user".equals(DbusCodec.extractBytePath(pathOpts, "str_fallback")), "extractBytePath string fallback");
+
+        List<DbusCodec.FileFilter> parsedFilters = DbusCodec.extractFileFilters(omap);
+        check(parsedFilters.size() == 1
+            && "Images".equals(parsedFilters.get(0).name)
+            && parsedFilters.get(0).globs.equals(Collections.singletonList("*.png"))
+            && parsedFilters.get(0).mimes.equals(Collections.singletonList("image/jpeg")),
+            "extractFileFilters extracts name, globs, and mimes");
+
+        /* current_filter is placed first and deduplicated against filters */
+        DbusCodec.Writer cfw = new DbusCodec.Writer();
+        int[] cfo = cfw.beginArray(8);
+        cfw.align(8); cfw.writeString("current_filter"); cfw.writeSignature("(sa(us))");
+        cfw.align(8); cfw.writeString("Rust");
+        int[] cfp = cfw.beginArray(8); cfw.align(8); cfw.writeUint32(0); cfw.writeString("*.rs"); cfw.endArray(cfp);
+        cfw.align(8); cfw.writeString("filters"); cfw.writeSignature("a(sa(us))");
+        int[] cfl = cfw.beginArray(8);
+        cfw.align(8); cfw.writeString("All");
+        int[] fp1 = cfw.beginArray(8); cfw.align(8); cfw.writeUint32(0); cfw.writeString("*"); cfw.endArray(fp1);
+        cfw.align(8); cfw.writeString("Rust");
+        int[] fp2 = cfw.beginArray(8); cfw.align(8); cfw.writeUint32(0); cfw.writeString("*.rs"); cfw.endArray(fp2);
+        cfw.endArray(cfl); cfw.endArray(cfo);
+        List<DbusCodec.FileFilter> dedupFilters = DbusCodec.extractFileFilters(
+            new DbusCodec.Reader(cfw.toByteArray(), false).readVarDict());
+        check(dedupFilters.size() == 2
+            && "Rust".equals(dedupFilters.get(0).name)
+            && "All".equals(dedupFilters.get(1).name),
+            "current_filter promoted first and deduplicated");
+
+        /* Oversized filter/pattern counts are bounded to MAX_FILE_FILTERS / MAX_PATTERNS_PER_FILTER */
+        DbusCodec.Writer bigFw = new DbusCodec.Writer();
+        int[] bigFo = bigFw.beginArray(8);
+        bigFw.align(8); bigFw.writeString("filters"); bigFw.writeSignature("a(sa(us))");
+        int[] bigFl = bigFw.beginArray(8);
+        for (int i = 0; i < 90; i++) {
+            bigFw.align(8); bigFw.writeString("Filter" + i);
+            int[] bigP = bigFw.beginArray(8);
+            int pCount = (i == 0) ? 90 : 1;
+            for (int j = 0; j < pCount; j++) {
+                bigFw.align(8); bigFw.writeUint32(0); bigFw.writeString("*.e" + j);
+            }
+            bigFw.endArray(bigP);
+        }
+        bigFw.endArray(bigFl); bigFw.endArray(bigFo);
+        List<DbusCodec.FileFilter> cappedFilters = DbusCodec.extractFileFilters(
+            new DbusCodec.Reader(bigFw.toByteArray(), false).readVarDict());
+        check(cappedFilters.size() == DbusCodec.MAX_FILE_FILTERS,
+            "extractFileFilters capped at MAX_FILE_FILTERS: " + cappedFilters.size());
+        check(cappedFilters.get(0).globs.size() == DbusCodec.MAX_PATTERNS_PER_FILTER,
+            "extractFileFilters patterns capped at MAX_PATTERNS_PER_FILTER: " + cappedFilters.get(0).globs.size());
 
         /* Wildcard filter disables MIME restriction */
         DbusCodec.Writer wf = new DbusCodec.Writer();

@@ -19,6 +19,7 @@ import today.honkai.oronix.S;
  */
 public final class GuestConfigLogic {
     public static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
+    public static final String PORTAL_USE_ANDROID_MARKER = "portal-use-android-filechooser";
     static final String EGL_MESA_VENDOR = "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json";
     static final String DRI_DRIVERS_DIR = "/run/opengl-driver/lib/dri";
     public static final String MANAGED_SH_MARKER = "# Managed by Oronix";
@@ -591,6 +592,28 @@ public final class GuestConfigLogic {
         if (desired == null) return false;
         if (existing == null) return true;
         return marker != null && !marker.isEmpty() && existing.contains(marker) && !desired.equals(existing);
+    }
+
+    /**
+     * Generates /etc/profile.d/oronix-portal.sh: exposes xdg-open shim and enables GTK3
+     * ({@code GTK_USE_PORTAL=1}) and GTK 4.18+ ({@code GDK_DEBUG=...portals}) portal file dialogs
+     * only when the positive opt-in marker is present.
+     */
+    public static String buildPortalProfile() {
+        return "if [ -x /run/user/0/bin/xdg-open ]; then\n"
+            + "  case \":${PATH:-}:\" in\n"
+            + "    *:/run/user/0/bin:*) ;;\n"
+            + "    *) export PATH=\"/run/user/0/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
+            + "  esac\n"
+            + "  export BROWSER=\"${BROWSER:-/run/user/0/bin/xdg-open}\"\n"
+            + "  if [ -e /run/user/0/" + PORTAL_USE_ANDROID_MARKER + " ]; then\n"
+            + "    export GTK_USE_PORTAL=\"${GTK_USE_PORTAL:-1}\"\n"
+            + "    case \",${GDK_DEBUG:-},\" in\n"
+            + "      *,portals,*|*,no-portals,*|*:portals,*|*,portals:*|*:portals:*|*:no-portals,*|*,no-portals:*|*:no-portals:*) ;;\n"
+            + "      *) export GDK_DEBUG=\"${GDK_DEBUG:+${GDK_DEBUG},}portals\" ;;\n"
+            + "    esac\n"
+            + "  fi\n"
+            + "fi\n";
     }
 
     /** Appends Oronix Nix and /etc/xdg entries to XDG_CONFIG_DIRS without clobbering or duplicating existing paths. */

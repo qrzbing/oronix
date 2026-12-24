@@ -698,6 +698,9 @@ public final class MainActivity extends OronixActivity {
                 .nav(I18n.t(S.main_set_gamepad), I18n.t(S.main_set_gamepad_sub),
                     PrefsStore.gamepadSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD))
+                .nav(I18n.t(S.main_set_file_dialog), I18n.t(S.main_set_file_dialog_sub),
+                    PrefsStore.fileDialogModeLabel(PrefsStore.getFileDialogMode(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_FILE_DIALOG))
                 .nav(I18n.t(S.main_set_ext_display), I18n.t(S.main_set_ext_display_sub),
                     extDisplaySummary(),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_EXT_DISPLAY))

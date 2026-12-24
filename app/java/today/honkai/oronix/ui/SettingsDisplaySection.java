@@ -113,6 +113,9 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             case SettingsSectionActivity.SECTION_CUTOUT:
                 renderCutout(form);
                 break;
+            case SettingsSectionActivity.SECTION_FILE_DIALOG:
+                renderFileDialog(form);
+                break;
             case SettingsSectionActivity.SECTION_EXT_DISPLAY:
                 renderExtDisplay(form);
                 break;
@@ -358,19 +361,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                     ExternalDisplayController.getInstance().notifySettingsChanged();
                 }));
 
-        /* File Dialogs While Projecting */
-        List<FormBuilder.RadioOption> fileDlgOpts = Arrays.asList(
-            FormBuilder.RadioOption.of(PrefsStore.EXT_FILE_DIALOG_LINUX,
-                I18n.t(S.setsec_ext_file_linux_title), I18n.t(S.setsec_ext_file_linux_sub)),
-            FormBuilder.RadioOption.of(PrefsStore.EXT_FILE_DIALOG_ANDROID,
-                I18n.t(S.setsec_ext_file_android_title), I18n.t(S.setsec_ext_file_android_sub))
-        );
-        form.radioSection(I18n.t(S.setsec_ext_sec_file_dialog), fileDlgOpts, PrefsStore.getExtFileDialogMode(act), key -> {
-            PrefsStore.setExtFileDialogMode(act, key);
-            PortalBridge.syncFileChooserPolicy(act);
-            host.render();
-        });
-
         /* Resolution & Scaling Presets */
         List<FormBuilder.RadioOption> resOpts = Arrays.asList(
             FormBuilder.RadioOption.of(PrefsStore.EXT_RES_AUTO,
@@ -391,6 +381,26 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         });
 
         form.footer(I18n.t(S.setsec_ext_footer));
+    }
+
+    /* ======================== FILE DIALOGS ======================== */
+
+    private void renderFileDialog(FormBuilder form) {
+        Activity act = host.activity();
+        host.page().setTitle(I18n.t(S.main_set_file_dialog));
+        host.page().setSubtitle(I18n.t(S.setsec_file_dialog_sub));
+
+        List<FormBuilder.RadioOption> opts = Arrays.asList(
+            FormBuilder.RadioOption.of(PrefsStore.FILE_DIALOG_LINUX,
+                I18n.t(S.setsec_file_dialog_linux_title), I18n.t(S.setsec_file_dialog_linux_sub)),
+            FormBuilder.RadioOption.of(PrefsStore.FILE_DIALOG_ANDROID,
+                I18n.t(S.setsec_file_dialog_android_title), I18n.t(S.setsec_file_dialog_android_sub))
+        );
+        form.radioCard(6, opts, PrefsStore.getFileDialogMode(act), key -> {
+            PrefsStore.setFileDialogMode(act, key);
+            PortalBridge.syncFileChooserPolicy(act);
+            host.render();
+        }).footer(I18n.t(S.setsec_file_dialog_footer));
     }
 
     /* ======================== PERFORMANCE HUD ======================== */

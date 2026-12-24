@@ -86,8 +86,9 @@ public final class PrefsStore {
     public static final String EXT_HW_KBD_ANDROID_IME = ExternalDisplayLogic.HW_KBD_ANDROID_IME;
     static final String KEY_EXT_HW_KBD_MODE = "ext_display_hw_kbd_mode";
     static final String KEY_LOCAL_HW_KBD_MODE = "wayland_local_hw_kbd_mode";
-    public static final String EXT_FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
-    public static final String EXT_FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
+    public static final String FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
+    public static final String FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
+    static final String KEY_FILE_DIALOG_MODE = "file_dialog_mode";
     static final String KEY_EXT_FILE_DIALOG = "ext_display_file_dialog";
     static final String KEY_CAST_CODEC = "aquicast_codec";
     static final String KEY_CAST_RES_CAP = "aquicast_res_cap";
@@ -512,11 +513,27 @@ public final class PrefsStore {
     public static void setLocalHwKbdMode(Context ctx, String mode) {
         prefs(ctx).edit().putString(KEY_LOCAL_HW_KBD_MODE, normalizeExtHwKbdMode(mode)).apply();
     }
-    public static String getExtFileDialogMode(Context ctx) {
-        return ExternalDisplayLogic.normalizeFileDialogMode(prefs(ctx).getString(KEY_EXT_FILE_DIALOG, EXT_FILE_DIALOG_LINUX));
+    public static String getFileDialogMode(Context ctx) {
+        if (ctx == null) return ExternalDisplayLogic.DEFAULT_FILE_DIALOG_MODE;
+        SharedPreferences sp = prefs(ctx);
+        return ExternalDisplayLogic.migrateFileDialogMode(
+            sp.contains(KEY_FILE_DIALOG_MODE),
+            sp.getString(KEY_FILE_DIALOG_MODE, ""),
+            sp.contains(KEY_EXT_FILE_DIALOG),
+            sp.getString(KEY_EXT_FILE_DIALOG, ""));
     }
-    public static void setExtFileDialogMode(Context ctx, String mode) {
-        prefs(ctx).edit().putString(KEY_EXT_FILE_DIALOG, ExternalDisplayLogic.normalizeFileDialogMode(mode)).apply();
+    public static void setFileDialogMode(Context ctx, String mode) {
+        if (ctx == null) return;
+        String norm = ExternalDisplayLogic.normalizeFileDialogMode(mode);
+        prefs(ctx).edit()
+            .putString(KEY_FILE_DIALOG_MODE, norm)
+            .remove(KEY_EXT_FILE_DIALOG)
+            .apply();
+    }
+    public static String fileDialogModeLabel(String mode) {
+        return FILE_DIALOG_ANDROID.equals(ExternalDisplayLogic.normalizeFileDialogMode(mode))
+            ? I18n.t(S.setsec_file_dialog_android_short)
+            : I18n.t(S.setsec_file_dialog_linux_short);
     }
 
     public static String getCastCodec(Context ctx) {

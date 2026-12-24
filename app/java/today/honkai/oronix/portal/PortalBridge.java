@@ -9,10 +9,13 @@ import java.io.IOException;
 import java.util.List;
 import java.util.concurrent.ConcurrentHashMap;
 import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.SharedNixStore;
+import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.ui.UiKit;
 
 /**
@@ -56,9 +59,16 @@ public final class PortalBridge {
         for (Session s : SESSIONS.values()) s.dbus.maybeEmitColorScheme(scheme);
     }
 
-    static boolean isFileChooserExposed(Context ctx) {
-        String mode = ctx != null ? PrefsStore.getExtFileDialogMode(ctx) : ExternalDisplayLogic.DEFAULT_FILE_DIALOG_MODE;
-        return !ExternalDisplayLogic.shouldHidePortalFileChooser(ExternalDisplayController.isProjecting(), mode);
+    static boolean shouldUseNativeFileChooser(Context ctx) {
+        String mode = ctx != null ? PrefsStore.getFileDialogMode(ctx) : ExternalDisplayLogic.DEFAULT_FILE_DIALOG_MODE;
+        return PortalFileChooserLogic.shouldUseNativeChooser(
+            mode, ExternalDisplayController.isProjecting(), CastServer.isClientConnected());
+    }
+
+    static boolean shouldExportGtkUsePortal(Context ctx) {
+        String mode = ctx != null ? PrefsStore.getFileDialogMode(ctx) : ExternalDisplayLogic.DEFAULT_FILE_DIALOG_MODE;
+        return PortalFileChooserLogic.shouldExportGtkUsePortal(
+            mode, ExternalDisplayController.isProjecting(), CastServer.isClientConnected());
     }
 
     public static boolean hasActivePicker() {
@@ -70,8 +80,8 @@ public final class PortalBridge {
     }
 
     public static void syncFileChooserPolicy(Context ctx) {
-        boolean exposed = isFileChooserExposed(ctx);
-        for (Session s : SESSIONS.values()) s.dbus.syncFileChooserMarker(exposed);
+        boolean exportGtkPortal = shouldExportGtkUsePortal(ctx);
+        for (Session s : SESSIONS.values()) s.dbus.syncGtkPortalMarker(exportGtkPortal);
     }
 
     public static Session start(Context ctx, Instance inst, String janux, File rtDir, String[] binds) {
@@ -84,11 +94,13 @@ public final class PortalBridge {
 
         File busFile = new File(rtDir, "bus");
         File xdgOpenFile = new File(new File(rtDir, "bin"), "xdg-open");
-        File noFileChooserMarker = new File(rtDir, PortalDbusSession.NO_FILECHOOSER_MARKER);
+        File useAndroidMarker = new File(rtDir, PortalDbusSession.USE_ANDROID_FILECHOOSER_MARKER);
+        File legacyNoFileChooserMarker = new File(rtDir, PortalDbusSession.LEGACY_NO_FILECHOOSER_MARKER);
         File portalDir = new File(rtDir, "portal");
         busFile.delete();
         xdgOpenFile.delete();
-        noFileChooserMarker.delete();
+        useAndroidMarker.delete();
+        legacyNoFileChooserMarker.delete();
         PortalFileChooser.cleanPortalDir(portalDir);
 
         int[] pair = PortalDbusSession.spawnDaemon(inst, dbusBin, janux, binds);
@@ -97,8 +109,9 @@ public final class PortalBridge {
             return null;
         }
 
+        String nixProfileDir = MirrorLogic.nixInstanceProfilePath(SharedNixStore.safeNixId(inst.id));
         PortalDbusSession dbus = new PortalDbusSession(
-            ctx.getApplicationContext(), inst, rtDir, busFile, xdgOpenFile,
+            ctx.getApplicationContext(), inst, janux, nixProfileDir, rtDir, busFile, xdgOpenFile,
             binds.clone(), pair[1], PortalDbusSession.readMachineId(inst.rootfsDir()));
         Session sess = new Session(dbus, portalDir);
         Session raced = SESSIONS.put(inst.id, sess);
@@ -179,7 +192,8 @@ public final class PortalBridge {
                     return;
                 }
                 if (DbusCodec.IFACE_INTROSPECT.equals(iface) && "Introspect".equals(member)) {
-                    dbus.sendReplyString(m, DbusCodec.introspectXml(path, isFileChooserExposed(dbus.ctx)));
+                    /* Always expose FileChooser so pure-portal apps (e.g. Zed) can reach native zenity/kdialog. */
+                    dbus.sendReplyString(m, DbusCodec.introspectXml(path, true));
                     return;
                 }
                 if (path.startsWith(DbusCodec.REQUEST_PREFIX)) {
@@ -216,7 +230,7 @@ public final class PortalBridge {
         }
 
         private int interfaceVersion(String iface) {
-            return DbusCodec.portalInterfaceVersion(iface, isFileChooserExposed(dbus.ctx));
+            return DbusCodec.portalInterfaceVersion(iface, true);
         }
 
         private void handleProperties(DbusCodec.Message m, String member) throws IOException {

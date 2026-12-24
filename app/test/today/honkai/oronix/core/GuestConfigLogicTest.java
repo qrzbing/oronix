@@ -19,7 +19,7 @@ public final class GuestConfigLogicTest {
         passed++;
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         I18n.initFromDirectory(new File("build/i18n-assets/i18n"), "en", Locale.US);
 
         /* 1. Compat profile builder */
@@ -407,6 +407,54 @@ public final class GuestConfigLogicTest {
         check("''".equals(GuestConfigLogic.shQuote(null))
             && "'a'\\''b'".equals(GuestConfigLogic.shQuote("a'b")), "shQuote");
 
+        /* 10. Portal profile: GTK_USE_PORTAL=1 and GDK_DEBUG=portals are opt-in via marker */
+        String portalProf = GuestConfigLogic.buildPortalProfile();
+        check(portalProf.contains("/run/user/0/bin/xdg-open")
+            && portalProf.contains("/run/user/0/" + GuestConfigLogic.PORTAL_USE_ANDROID_MARKER)
+            && !portalProf.contains("portal-no-filechooser")
+            && portalProf.contains("export GTK_USE_PORTAL=\"${GTK_USE_PORTAL:-1}\"")
+            && portalProf.contains("export GDK_DEBUG=\"${GDK_DEBUG:+${GDK_DEBUG},}portals\""),
+            "buildPortalProfile gates GTK_USE_PORTAL and GDK_DEBUG=portals on positive opt-in marker");
+        if (new File("/bin/sh").canExecute()) {
+            File tmpRt = java.nio.file.Files.createTempDirectory("oronix-portal-prof-").toFile();
+            try {
+                File binDir = new File(tmpRt, "bin");
+                binDir.mkdirs();
+                File xdgOpen = new File(binDir, "xdg-open");
+                java.nio.file.Files.write(xdgOpen.toPath(), "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+                xdgOpen.setExecutable(true);
+                String rewritten = portalProf.replace("/run/user/0", tmpRt.getAbsolutePath());
+
+                /* Marker absent (linux_native default): neither GTK_USE_PORTAL nor GDK_DEBUG modified */
+                String noMarker = evalPortalEnv(null, null, rewritten);
+                check("GTK=|GDK=".equals(noMarker), "no marker leaves GTK_USE_PORTAL and GDK_DEBUG unset: " + noMarker);
+                String noMarkerKeep = evalPortalEnv(null, "opengl", rewritten);
+                check("GTK=|GDK=opengl".equals(noMarkerKeep), "no marker preserves existing GDK_DEBUG: " + noMarkerKeep);
+
+                /* Marker present (android_saf opt-in): sets GTK_USE_PORTAL=1 and appends portals to GDK_DEBUG */
+                File portalMarker = new File(tmpRt, GuestConfigLogic.PORTAL_USE_ANDROID_MARKER);
+                java.nio.file.Files.write(portalMarker.toPath(), new byte[0]);
+                check("GTK=1|GDK=portals".equals(evalPortalEnv(null, null, rewritten)),
+                    "marker sets GTK_USE_PORTAL=1 and GDK_DEBUG=portals");
+                check("GTK=1|GDK=opengl,portals".equals(evalPortalEnv(null, "opengl", rewritten)),
+                    "marker appends ,portals to existing GDK_DEBUG");
+                check("GTK=1|GDK=portals".equals(evalPortalEnv(null, "portals", rewritten)),
+                    "marker does not duplicate portals");
+                check("GTK=1|GDK=opengl,portals".equals(evalPortalEnv(null, "opengl,portals", rewritten)),
+                    "marker does not duplicate comma-separated portals");
+                check("GTK=1|GDK=opengl:portals".equals(evalPortalEnv(null, "opengl:portals", rewritten)),
+                    "marker does not duplicate colon-separated portals");
+                check("GTK=1|GDK=no-portals".equals(evalPortalEnv(null, "no-portals", rewritten)),
+                    "marker respects explicit GDK_DEBUG=no-portals");
+                check("GTK=1|GDK=opengl,no-portals".equals(evalPortalEnv(null, "opengl,no-portals", rewritten)),
+                    "marker respects comma-separated no-portals");
+                check("GTK=0|GDK=portals".equals(evalPortalEnv("0", null, rewritten)),
+                    "explicit GTK_USE_PORTAL=0 preserved");
+            } finally {
+                deleteRec(tmpRt);
+            }
+        }
+
         System.out.println("GuestConfigLogicTest: " + passed + " checks passed");
     }
 
@@ -417,6 +465,33 @@ public final class GuestConfigLogicTest {
             idx += sub.length();
         }
         return count;
+    }
+
+    private static String evalPortalEnv(String initGtkPortal, String initGdkDebug, String snippet) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c",
+                snippet + "printf 'GTK=%s|GDK=%s' \"${GTK_USE_PORTAL:-}\" \"${GDK_DEBUG:-}\"");
+            if (initGtkPortal == null) pb.environment().remove("GTK_USE_PORTAL");
+            else pb.environment().put("GTK_USE_PORTAL", initGtkPortal);
+            if (initGdkDebug == null) pb.environment().remove("GDK_DEBUG");
+            else pb.environment().put("GDK_DEBUG", initGdkDebug);
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "portal sh exit " + rc);
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("portal sh eval failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static void deleteRec(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) {
+            for (File k : kids) deleteRec(k);
+        }
+        f.delete();
     }
 
     private static String evalXdgConfigDirs(String initial, String snippet) {

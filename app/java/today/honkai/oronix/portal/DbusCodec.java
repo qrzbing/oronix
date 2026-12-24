@@ -6,6 +6,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -789,6 +790,97 @@ public final class DbusCodec {
         int end = p.length();
         while (end > 1 && p.charAt(end - 1) == '/') end--;
         return end == p.length() ? p : p.substring(0, end);
+    }
+
+    static final class FileFilter {
+        final String name;
+        final List<String> globs;
+        final List<String> mimes;
+
+        FileFilter(String name, List<String> globs, List<String> mimes) {
+            this.name = name != null ? name : "";
+            this.globs = globs != null ? Collections.unmodifiableList(new ArrayList<>(globs)) : Collections.emptyList();
+            this.mimes = mimes != null ? Collections.unmodifiableList(new ArrayList<>(mimes)) : Collections.emptyList();
+        }
+    }
+
+    /** Decodes a D-Bus {@code ay} (NUL-terminated UTF-8 path bytes) option, with defensive {@code s} fallback. */
+    static String extractBytePath(Map<String, Variant> options, String key) {
+        if (options == null || key == null) return null;
+        Variant v = options.get(key);
+        if (v == null || v.value == null) return null;
+        if ("ay".equals(v.sig) && v.value instanceof byte[]) {
+            byte[] raw = (byte[]) v.value;
+            int len = 0;
+            while (len < raw.length && raw[len] != 0) len++;
+            if (len == 0) return null;
+            return new String(raw, 0, len, StandardCharsets.UTF_8);
+        }
+        if ("s".equals(v.sig) && v.value instanceof String) {
+            String s = (String) v.value;
+            int nul = s.indexOf('\0');
+            if (nul >= 0) s = s.substring(0, nul);
+            return s.isEmpty() ? null : s;
+        }
+        return null;
+    }
+
+    static final int MAX_FILE_FILTERS = 64;
+    static final int MAX_PATTERNS_PER_FILTER = 64;
+
+    /**
+     * Extracts structured XDG FileChooser filters ({@code current_filter} first if present,
+     * followed by deduplicated {@code filters} entries), bounded to {@link #MAX_FILE_FILTERS}
+     * filters and {@link #MAX_PATTERNS_PER_FILTER} patterns per filter.
+     */
+    static List<FileFilter> extractFileFilters(Map<String, Variant> options) {
+        if (options == null) return Collections.emptyList();
+        List<FileFilter> out = new ArrayList<>();
+        Set<String> seenKeys = new LinkedHashSet<>();
+        Variant cf = options.get("current_filter");
+        if (cf != null && "(sa(us))".equals(cf.sig)) {
+            FileFilter parsed = parseFileFilter(cf.value);
+            if (parsed != null && seenKeys.add(filterDedupKey(parsed))) out.add(parsed);
+        }
+        Variant fv = options.get("filters");
+        if (fv != null && "a(sa(us))".equals(fv.sig) && fv.value instanceof List) {
+            for (Object item : (List<?>) fv.value) {
+                if (out.size() >= MAX_FILE_FILTERS) break;
+                FileFilter parsed = parseFileFilter(item);
+                if (parsed != null && seenKeys.add(filterDedupKey(parsed))) out.add(parsed);
+            }
+        }
+        return out;
+    }
+
+    private static FileFilter parseFileFilter(Object filterObj) {
+        if (!(filterObj instanceof Object[])) return null;
+        Object[] tuple = (Object[]) filterObj;
+        if (tuple.length < 2 || !(tuple[0] instanceof String) || !(tuple[1] instanceof List)) return null;
+        String name = (String) tuple[0];
+        Set<String> globs = new LinkedHashSet<>();
+        Set<String> mimes = new LinkedHashSet<>();
+        for (Object ruleObj : (List<?>) tuple[1]) {
+            if (globs.size() + mimes.size() >= MAX_PATTERNS_PER_FILTER) break;
+            if (!(ruleObj instanceof Object[])) continue;
+            Object[] rule = (Object[]) ruleObj;
+            if (rule.length < 2 || !(rule[0] instanceof Integer) || !(rule[1] instanceof String)) continue;
+            int kind = (Integer) rule[0];
+            String pat = ((String) rule[1]).trim();
+            if (pat.isEmpty()) continue;
+            if (kind == 0) globs.add(pat);
+            else if (kind == 1) mimes.add(pat);
+        }
+        if (globs.isEmpty() && mimes.isEmpty()) return null;
+        return new FileFilter(name, new ArrayList<>(globs), new ArrayList<>(mimes));
+    }
+
+    private static String filterDedupKey(FileFilter f) {
+        StringBuilder sb = new StringBuilder();
+        sb.append(f.name).append('\0');
+        for (String g : f.globs) sb.append("0:").append(g).append('\0');
+        for (String m : f.mimes) sb.append("1:").append(m).append('\0');
+        return sb.toString();
     }
 
     /** Returns null when unrestricted (* or wildcard filter present or no recognized MIME types). */

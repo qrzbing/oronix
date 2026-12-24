@@ -657,17 +657,21 @@ public final class ExternalDisplayLogicTest {
         checkEq(ExternalDisplayLogic.normalizeFileDialogMode("unknown"), ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE,
             "unknown -> linux_native");
 
-        /* shouldHidePortalFileChooser */
-        check(ExternalDisplayLogic.shouldHidePortalFileChooser(true, ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE),
-            "projecting + linux_native hides portal FileChooser");
-        check(ExternalDisplayLogic.shouldHidePortalFileChooser(true, null),
-            "projecting + null (default linux_native) hides portal FileChooser");
-        check(!ExternalDisplayLogic.shouldHidePortalFileChooser(true, ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF),
-            "projecting + android_saf keeps portal FileChooser");
-        check(!ExternalDisplayLogic.shouldHidePortalFileChooser(false, ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE),
-            "phone mode + linux_native keeps portal FileChooser");
-        check(!ExternalDisplayLogic.shouldHidePortalFileChooser(false, ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF),
-            "phone mode + android_saf keeps portal FileChooser");
+        /* migrateFileDialogMode */
+        checkEq(ExternalDisplayLogic.migrateFileDialogMode(false, "", false, ""),
+            ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE, "fresh install defaults to linux_native");
+        checkEq(ExternalDisplayLogic.migrateFileDialogMode(false, "", true, ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF),
+            ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF, "legacy android_saf preserved on migration");
+        checkEq(ExternalDisplayLogic.migrateFileDialogMode(false, "", true, ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE),
+            ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE, "legacy linux_native preserved on migration");
+        checkEq(ExternalDisplayLogic.migrateFileDialogMode(true, ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE,
+                true, ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF),
+            ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE, "global key overrides legacy key");
+        checkEq(ExternalDisplayLogic.migrateFileDialogMode(true, ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF,
+                false, ""),
+            ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF, "global android_saf honored");
+        checkEq(ExternalDisplayLogic.migrateFileDialogMode(true, "bogus", true, ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF),
+            ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE, "invalid global normalizes to linux_native");
 
         /* Modal file-dialog lifting matrix for GTK4, Qt6, GTK3, and Chromium/Electron */
         ExternalDisplayLogic.WindowNode unrelatedHighMru = new ExternalDisplayLogic.WindowNode(
