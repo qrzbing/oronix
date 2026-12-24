@@ -210,6 +210,122 @@ public final class CastProtocolLogic {
         return allowPlainLanHttp && isValidRemoteHostPort(h);
     }
 
+    public static final int BANNER_HIDDEN = 0;
+    public static final int BANNER_LOOPBACK_LISTENING = 1;
+    public static final int BANNER_LOOPBACK_CONNECTED = 2;
+    public static final int BANNER_LAN_LISTENING = 3;
+    public static final int BANNER_REMOTE_CONNECTED = 4;
+
+    /**
+     * Normalizes a raw socket peer address (strips leading slash, IPv6 zone suffix, and
+     * {@code ::ffff:} IPv4-mapped prefix). Returns {@code ""} for null/blank input.
+     */
+    public static String normalizePeerAddress(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.startsWith("/")) s = s.substring(1).trim();
+        int pct = s.indexOf('%');
+        if (pct >= 0) s = s.substring(0, pct);
+        if (s.isEmpty()) return "";
+        String lower = s.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("::ffff:") && s.length() > 7) {
+            return s.substring(7);
+        }
+        if ("0:0:0:0:0:0:0:1".equals(lower)) return "::1";
+        return s;
+    }
+
+    /** Returns true for loopback peer addresses (127.0.0.0/8, ::1, localhost). */
+    public static boolean isLoopbackAddress(String raw) {
+        String s = normalizePeerAddress(raw).toLowerCase(Locale.ROOT);
+        if (s.isEmpty()) return false;
+        if ("::1".equals(s) || "localhost".equals(s)) return true;
+        if (!s.startsWith("127.")) return false;
+        int parts = 0, val = 0, digits = 0;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '.') {
+                if (digits == 0 || parts >= 3) return false;
+                parts++;
+                val = 0;
+                digits = 0;
+            } else if (c >= '0' && c <= '9') {
+                if (digits > 0 && val == 0) return false;
+                val = val * 10 + (c - '0');
+                if (val > 255) return false;
+                digits++;
+            } else {
+                return false;
+            }
+        }
+        return parts == 3 && digits > 0;
+    }
+
+    /** Classifies the Home-screen Aquicast banner severity tier. */
+    public static int classifyBannerState(boolean running, boolean lanHttpActive,
+                                          boolean clientConnected, String peerAddress) {
+        if (!running) return BANNER_HIDDEN;
+        if (clientConnected) {
+            boolean remotePeer = !normalizePeerAddress(peerAddress).isEmpty() && !isLoopbackAddress(peerAddress);
+            return (lanHttpActive || remotePeer) ? BANNER_REMOTE_CONNECTED : BANNER_LOOPBACK_CONNECTED;
+        }
+        return lanHttpActive ? BANNER_LAN_LISTENING : BANNER_LOOPBACK_LISTENING;
+    }
+
+    /**
+     * Picks the best LAN/USB-tether IPv4 considering both interface type and RFC1918 subnet priority.
+     * Prioritizes Wi-Fi/Ethernet ({@code wlan*}, {@code eth*}) &gt; USB tethering / hotspot
+     * ({@code rndis*}, {@code ncm*}, {@code usb*}, {@code ap*}, {@code swlan*}) &gt; generic &gt; VPN
+     * tunnels ({@code tun*}/{@code wg*}), while rejecting Wi-Fi Direct ({@code p2p*}), cellular
+     * ({@code rmnet*}/{@code ccmni*}/{@code clat*}), loopback, and dummy interfaces.
+     */
+    public static String selectBestLanInterfaceIpv4(List<String> ifaceNames, List<String> ipv4Candidates) {
+        if (ipv4Candidates == null || ipv4Candidates.isEmpty()) return null;
+        String best = null;
+        int bestScore = 0;
+        int n = ipv4Candidates.size();
+        for (int i = 0; i < n; i++) {
+            String ip = ipv4Candidates.get(i);
+            int ipRank = lanIpv4Rank(ip);
+            if (ipRank <= 0) continue;
+            String iface = (ifaceNames != null && i < ifaceNames.size()) ? ifaceNames.get(i) : null;
+            int ifRank = lanInterfaceRank(iface);
+            if (ifRank <= 0) continue;
+            int score = ifRank * 10 + ipRank;
+            if (score > bestScore) {
+                bestScore = score;
+                best = ip;
+            }
+        }
+        return best;
+    }
+
+    private static int lanInterfaceRank(String ifaceName) {
+        if (ifaceName == null || ifaceName.isEmpty()) return 2;
+        String n = ifaceName.trim().toLowerCase(Locale.ROOT);
+        if (n.isEmpty()) return 2;
+        if (n.equals("lo") || n.startsWith("lo:")
+                || n.startsWith("p2p") || n.startsWith("dummy")
+                || n.startsWith("rmnet") || n.startsWith("v4-rmnet")
+                || n.startsWith("ccmni") || n.startsWith("clat")
+                || n.startsWith("epdg") || n.startsWith("ims")) {
+            return 0;
+        }
+        if (n.startsWith("wlan") || n.startsWith("wifi") || n.startsWith("eth") || n.startsWith("en")) {
+            return 4;
+        }
+        if (n.startsWith("rndis") || n.startsWith("ncm") || n.startsWith("usb")
+                || n.startsWith("ap") || n.startsWith("swlan") || n.startsWith("softap")
+                || n.startsWith("bridge")) {
+            return 3;
+        }
+        if (n.startsWith("tun") || n.startsWith("tap") || n.startsWith("wg")
+                || n.startsWith("utun") || n.startsWith("ppp") || n.startsWith("tailscale")) {
+            return 1;
+        }
+        return 2;
+    }
+
     /**
      * Picks the best non-loopback LAN/USB-tether IPv4 candidate:
      * {@code 192.168.*} &gt; {@code 10.*} &gt; {@code 172.16-31.*} &gt; other non-loopback non-link-local.

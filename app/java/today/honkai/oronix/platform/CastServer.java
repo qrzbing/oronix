@@ -84,6 +84,7 @@ public final class CastServer {
     private final ServerSocket server;
     private final int boundPort;
     private final boolean lanHttpActive;
+    private volatile String cachedLanIp;
     private final boolean hevcSupported;
     private final ExecutorService ctrlExec;
     private final Thread acceptThread;
@@ -166,6 +167,7 @@ public final class CastServer {
         final Socket sock;
         final OutputStream out;
         final String profile;
+        final String peerIp;
         final CastProtocolLogic.OutboundQueue queue = new CastProtocolLogic.OutboundQueue();
         volatile boolean alive = true;
         volatile long writeStartNs;
@@ -173,10 +175,11 @@ public final class CastServer {
         volatile long lastPingTxMs = SystemClock.uptimeMillis();
         private Thread writerThread;
 
-        ClientSession(Socket sock, OutputStream out, String profile) {
+        ClientSession(Socket sock, OutputStream out, String profile, String peerIp) {
             this.sock = sock;
             this.out = out;
             this.profile = profile;
+            this.peerIp = peerIp != null ? peerIp : "";
         }
 
         void startWriter() {
@@ -315,6 +318,23 @@ public final class CastServer {
         return s != null && s.alive;
     }
 
+    public static String connectedPeerAddress() {
+        CastServer cur = active;
+        if (cur == null || !cur.running) return "";
+        ClientSession s = cur.activeClient;
+        return (s != null && s.alive) ? s.peerIp : "";
+    }
+
+    public static boolean isRemoteClientConnected() {
+        String peer = connectedPeerAddress();
+        return !peer.isEmpty() && !CastProtocolLogic.isLoopbackAddress(peer);
+    }
+
+    /** True when a client is actively connected and the total open window count fits the atlas cap. */
+    public static boolean canAcceptWindowCount(int totalWindowCount) {
+        return isClientConnected() && totalWindowCount > 0 && totalWindowCount <= CastAtlasLogic.MAX_WINDOWS;
+    }
+
     public static int activeWindowCount() {
         CastServer cur = active;
         if (cur == null || !cur.running) return 0;
@@ -325,6 +345,7 @@ public final class CastServer {
     public static void onSettingsChanged() {
         CastServer cur = active;
         if (cur != null && cur.running) {
+            cur.refreshCachedLanIpAsync();
             WaylandServer.MAIN.post(cur::dispatchWindowReconcileFromMain);
         }
     }
@@ -340,6 +361,14 @@ public final class CastServer {
         return cur != null && cur.running && cur.lanHttpActive;
     }
 
+    /** UI-thread-safe cached LAN IPv4 (or empty string when unavailable or LAN mode is off). */
+    public static String cachedLanIp() {
+        CastServer cur = active;
+        if (cur == null || !cur.running || !cur.lanHttpActive) return "";
+        String ip = cur.cachedLanIp;
+        return ip != null ? ip : "";
+    }
+
     public static String lanLaunchUrl() {
         CastServer cur = active;
         return (cur != null && cur.running && cur.lanHttpActive) ? cur.buildLanUrl() : null;
@@ -348,17 +377,23 @@ public final class CastServer {
     public static String statusSummary() {
         CastServer cur = active;
         if (cur == null || !cur.running) return "Idle";
-        String bind = (cur.lanHttpActive ? "0.0.0.0:" : "127.0.0.1:") + cur.boundPort;
+        String lanIp = cur.cachedLanIp;
+        String bindHost = cur.lanHttpActive
+            ? (lanIp != null && !lanIp.isEmpty() ? lanIp : "0.0.0.0")
+            : "127.0.0.1";
+        String bind = bindHost + ":" + cur.boundPort;
         ClientSession s = cur.activeClient;
         if (s == null || !s.alive) {
             return bind + " · Waiting for client";
         }
         CastAtlasLogic.AtlasLayout lay = cur.curLayout;
         int wins = lay != null ? lay.tiles.size() : 0;
-        String res = lay != null ? (lay.canvasW + "x" + lay.canvasH) : "idle";
+        String res = (lay != null && wins > 0) ? (lay.canvasW + "x" + lay.canvasH) : "idle";
         double latMs = cur.lastEncLatUs / 1000.0;
-        return String.format(Locale.US, "%s · %s · %s · %d win · %.1f ms",
-            bind, s.profile, res, wins, latMs);
+        String peerTag = (!s.peerIp.isEmpty() && !CastProtocolLogic.isLoopbackAddress(s.peerIp))
+            ? (" · " + s.peerIp) : "";
+        return String.format(Locale.US, "%s%s · %s · %s · %d win · %.1f ms",
+            bind, peerTag, s.profile, res, wins, latMs);
     }
 
     /* ======================== INSTANCE LIFECYCLE ======================== */
@@ -369,6 +404,7 @@ public final class CastServer {
         this.server = server;
         this.boundPort = server.getLocalPort();
         this.lanHttpActive = lanHttpActive;
+        this.cachedLanIp = lanHttpActive ? detectBestLanIpv4() : null;
         this.token = generateHexToken128();
         this.hevcSupported = detectHardwareHevcEncoder();
         this.ctrlExec = Executors.newSingleThreadExecutor(r -> {
@@ -523,7 +559,8 @@ public final class CastServer {
             }
 
             /* Auth succeeded: install new session and preempt previous client (4003). */
-            session = new ClientSession(sock, out, profile);
+            String peerIp = extractPeerIp(sock);
+            session = new ClientSession(sock, out, profile, peerIp);
             ClientSession superseded;
             synchronized (clientLock) {
                 if (!running) {
@@ -547,7 +584,9 @@ public final class CastServer {
 
             List<CastAtlasLogic.WindowSpec> initialWins = snapshotWindowsBlocking();
             activateSessionEncoder(session, initialWins);
-            logInfo("Client authenticated (profile=" + profile + ", wins=" + initialWins.size() + ")");
+            logInfo("Client authenticated (peer=" + (peerIp.isEmpty() ? "unknown" : peerIp)
+                + ", profile=" + profile + ", wins=" + initialWins.size() + ")");
+            refreshCachedLanIpAsync();
             notifyStatusListeners();
 
             wsReadLoop(session, in);
@@ -945,6 +984,14 @@ public final class CastServer {
                 specs, codecStr, CastAtlasLogic.DEFAULT_FPS, allow4k);
             curLayout = next;
 
+            if (next.tiles.isEmpty()) {
+                /* Defer MediaCodec & EGL sink startup until the first window opens (zero idle power). */
+                if (codec != null) closeEncoderLocked();
+                applyStreamLayoutLocked(next);
+                session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
+                return;
+            }
+
             boolean needOpen = (codec == null)
                 || !session.profile.equals(curProfile)
                 || next.canvasW != curCanvasW
@@ -960,7 +1007,7 @@ public final class CastServer {
                 session.queue.offerVideo(CastProtocolLogic.TYPE_CONFIG, 0,
                     CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg, 0, cfg.length);
             }
-            if (!next.tiles.isEmpty()) {
+            if (codec != null) {
                 requestSyncFrameLocked();
                 WaylandServer.streamResubmitLast();
             }
@@ -980,6 +1027,13 @@ public final class CastServer {
             curLayout = next;
 
             if (next.epoch != prevEpoch) {
+                if (next.tiles.isEmpty()) {
+                    if (codec != null) closeEncoderLocked();
+                    applyStreamLayoutLocked(next);
+                    session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
+                    notifyStatusListeners();
+                    return;
+                }
                 boolean needReopen = (codec == null)
                     || !session.profile.equals(curProfile)
                     || next.canvasW != curCanvasW
@@ -990,7 +1044,7 @@ public final class CastServer {
                 }
                 applyStreamLayoutLocked(next);
                 session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
-                if (!next.tiles.isEmpty()) {
+                if (codec != null) {
                     requestSyncFrameLocked();
                     WaylandServer.streamResubmitLast();
                 }
@@ -1028,7 +1082,9 @@ public final class CastServer {
 
     private void applyStreamLayoutLocked(CastAtlasLogic.AtlasLayout layout) {
         Set<Integer> nextIds = new HashSet<>(layout.tiles.size());
-        for (CastAtlasLogic.Tile t : layout.tiles) nextIds.add(t.winId);
+        if (codec != null) {
+            for (CastAtlasLogic.Tile t : layout.tiles) nextIds.add(t.winId);
+        }
         List<Integer> removed = new ArrayList<>();
         for (int oldId : streamingWinIds) {
             if (!nextIds.contains(oldId)) removed.add(oldId);
@@ -1036,9 +1092,11 @@ public final class CastServer {
         streamingWinIds.clear();
         streamingWinIds.addAll(nextIds);
         WaylandWindowRegistry.setStreamingWindows(streamingWinIds);
-        WaylandServer.setStreamLayout(layout.epoch,
-            layout.winIdsArray(), layout.tileRectsArray(),
-            layout.logicalSizesArray(), layout.scales120Array());
+        if (codec != null) {
+            WaylandServer.setStreamLayout(layout.epoch,
+                layout.winIdsArray(), layout.tileRectsArray(),
+                layout.logicalSizesArray(), layout.scales120Array());
+        }
         if (!removed.isEmpty()) {
             WaylandWindowRegistry.reattachLocalWindows(removed);
         }
@@ -1362,11 +1420,33 @@ public final class CastServer {
 
     private String buildLanUrl() {
         if (!running || !lanHttpActive) return null;
-        String ip = detectBestLanIpv4();
-        return ip != null ? ("http://" + ip + ":" + boundPort + "/#token=" + token) : null;
+        String ip = cachedLanIp;
+        return (ip != null && !ip.isEmpty()) ? ("http://" + ip + ":" + boundPort + "/#token=" + token) : null;
+    }
+
+    private void refreshCachedLanIpAsync() {
+        if (!running || !lanHttpActive) return;
+        try {
+            ctrlExec.execute(() -> {
+                if (!running || !lanHttpActive) return;
+                String fresh = detectBestLanIpv4();
+                String prev = cachedLanIp;
+                if ((fresh == null && prev != null) || (fresh != null && !fresh.equals(prev))) {
+                    cachedLanIp = fresh;
+                    notifyStatusListeners();
+                }
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    private static String extractPeerIp(Socket sock) {
+        if (sock == null) return "";
+        InetAddress addr = sock.getInetAddress();
+        return addr != null ? CastProtocolLogic.normalizePeerAddress(addr.getHostAddress()) : "";
     }
 
     private static String detectBestLanIpv4() {
+        List<String> ifacesOut = new ArrayList<>();
         List<String> candidates = new ArrayList<>();
         try {
             Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
@@ -1375,12 +1455,16 @@ public final class CastServer {
                 NetworkInterface ni = ifaces.nextElement();
                 try {
                     if (ni == null || !ni.isUp() || ni.isLoopback()) continue;
+                    String niName = ni.getName();
                     Enumeration<InetAddress> addrs = ni.getInetAddresses();
                     while (addrs.hasMoreElements()) {
                         InetAddress addr = addrs.nextElement();
                         if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
                             String hostAddr = addr.getHostAddress();
-                            if (hostAddr != null && !hostAddr.isEmpty()) candidates.add(hostAddr);
+                            if (hostAddr != null && !hostAddr.isEmpty()) {
+                                ifacesOut.add(niName != null ? niName : "");
+                                candidates.add(hostAddr);
+                            }
                         }
                     }
                 } catch (Throwable ignored) {}
@@ -1388,7 +1472,7 @@ public final class CastServer {
         } catch (Throwable ignored) {
             return null;
         }
-        return CastProtocolLogic.selectBestLanIpv4(candidates);
+        return CastProtocolLogic.selectBestLanInterfaceIpv4(ifacesOut, candidates);
     }
 
     private static ServerSocket bindServer(int port, boolean allowLanHttp) throws IOException {

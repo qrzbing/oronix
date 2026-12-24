@@ -30,6 +30,8 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.platform.CastAtlasLogic;
+import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.x11.WaylandClipboardBridge;
 
 /**
@@ -418,6 +420,14 @@ public final class WaylandTaskController {
             }
             return ok;
         }
+        if (WaylandWindowRegistry.isStreamingWindow(e.winId)) {
+            Context toastCtx = fg != null ? fg : WaylandServer.appContext();
+            if (toastCtx != null) {
+                String name = (e.title != null && !e.title.isEmpty()) ? e.title : ("Linux #" + e.winId);
+                Toast.makeText(toastCtx, I18n.t(S.wl_toast_already_in_cast, name), Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        }
         if (fg == null || fg.isFinishing() || fg.isDestroyed()) return false;
         WaylandWindowRegistry.WindowEntry top = findTopmostExplicitModalTarget(e);
         if (top != null) {
@@ -729,7 +739,16 @@ public final class WaylandTaskController {
                 if (handoffWinId > 0) finishHandoff();
                 ExternalDisplayController.getInstance().onWindowOpenedWhileProjecting(
                     e, pl != null, foregroundActivity());
+            } else if (CastServer.isClientConnected()
+                    && CastServer.canAcceptWindowCount(WaylandWindowRegistry.WINDOWS.size())) {
+                /* Claim window for Aquicast immediately to prevent spawning a dead local WaylandActivity. */
+                WaylandWindowRegistry.markStreamingWindow(winId);
+                if (handoffWinId > 0) finishHandoff();
+                if (ctx != null) {
+                    Toast.makeText(ctx, I18n.t(S.wl_toast_sent_to_cast, label), Toast.LENGTH_SHORT).show();
+                }
             } else if (ctx != null) {
+                boolean castFull = CastServer.isClientConnected();
                 Activity fg = foregroundActivity();
                 if (fg != null && !fg.isFinishing()) {
                     launchWindow(fg, e);
@@ -739,6 +758,10 @@ public final class WaylandTaskController {
                     postBalNotif(ctx, e);
                     AppLogStore.append(logInst, AppLogStore.CAT_EVENT, "wayland",
                         "Deferred background window #" + winId + " (notification sent)");
+                }
+                if (castFull) {
+                    Toast.makeText(ctx, I18n.t(S.wl_toast_cast_limit_local, CastAtlasLogic.MAX_WINDOWS),
+                        Toast.LENGTH_SHORT).show();
                 }
             }
             WaylandWindowRegistry.notifyWindowOpened(winId, label, appId, logInst);

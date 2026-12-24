@@ -144,6 +144,58 @@ public final class CastProtocolLogicTest {
         checkEq("192.168.42.129", CastProtocolLogic.selectBestLanIpv4(Arrays.asList(
             "192.168.42.129", "192.168.1.50"
         )), "preserves first candidate on same priority tier");
+
+        /* Interface-aware LAN IPv4 selection (rejects p2p0/rmnet/dummy; prefers wlan/eth > rndis/usb > tun) */
+        checkEq("192.168.31.55", CastProtocolLogic.selectBestLanInterfaceIpv4(
+            Arrays.asList("p2p0", "rmnet_data0", "wlan0"),
+            Arrays.asList("192.168.94.138", "10.12.34.56", "192.168.31.55")
+        ), "wlan0 beats p2p0 and rmnet even when p2p0 appears first");
+        checkEq("192.168.42.129", CastProtocolLogic.selectBestLanInterfaceIpv4(
+            Arrays.asList("p2p0", "tun0", "rndis0"),
+            Arrays.asList("192.168.94.138", "100.64.1.2", "192.168.42.129")
+        ), "rndis0 USB tether beats tun0 and p2p0");
+        checkEq(null, CastProtocolLogic.selectBestLanInterfaceIpv4(
+            Arrays.asList("p2p0", "rmnet_data0", "lo", "dummy0"),
+            Arrays.asList("192.168.94.138", "10.0.0.5", "127.0.0.1", "192.168.1.1")
+        ), "only excluded interfaces -> null");
+        checkEq("100.64.1.2", CastProtocolLogic.selectBestLanInterfaceIpv4(
+            Arrays.asList("p2p0", "tun0"),
+            Arrays.asList("192.168.94.138", "100.64.1.2")
+        ), "falls back to tun0 when no wlan/usb available");
+
+        /* Peer address normalization, loopback detection, and Home banner severity */
+        checkEq("", CastProtocolLogic.normalizePeerAddress(null), "null peer -> empty");
+        checkEq("", CastProtocolLogic.normalizePeerAddress("  "), "blank peer -> empty");
+        checkEq("127.0.0.1", CastProtocolLogic.normalizePeerAddress("/127.0.0.1"), "strip leading slash");
+        checkEq("192.168.31.195", CastProtocolLogic.normalizePeerAddress("::ffff:192.168.31.195"), "strip ipv4-mapped ipv6");
+        checkEq("::1", CastProtocolLogic.normalizePeerAddress("0:0:0:0:0:0:0:1"), "normalize expanded ipv6 loopback");
+        checkEq("fe80::1", CastProtocolLogic.normalizePeerAddress("fe80::1%wlan0"), "strip ipv6 zone");
+
+        check(CastProtocolLogic.isLoopbackAddress("127.0.0.1"), "127.0.0.1 loopback");
+        check(CastProtocolLogic.isLoopbackAddress("127.255.0.1"), "127.255.0.1 loopback");
+        check(CastProtocolLogic.isLoopbackAddress("::ffff:127.0.0.1"), "mapped 127.0.0.1 loopback");
+        check(CastProtocolLogic.isLoopbackAddress("::1"), "::1 loopback");
+        check(CastProtocolLogic.isLoopbackAddress("0:0:0:0:0:0:0:1"), "expanded ::1 loopback");
+        check(CastProtocolLogic.isLoopbackAddress("localhost"), "localhost loopback");
+        check(!CastProtocolLogic.isLoopbackAddress("192.168.31.195"), "LAN IP not loopback");
+        check(!CastProtocolLogic.isLoopbackAddress("127.0.0.256"), "invalid 127 octet not loopback");
+        check(!CastProtocolLogic.isLoopbackAddress("127.01.0.1"), "leading zero octet not loopback");
+        check(!CastProtocolLogic.isLoopbackAddress(""), "empty not loopback");
+
+        checkEq(CastProtocolLogic.BANNER_HIDDEN,
+            CastProtocolLogic.classifyBannerState(false, true, true, "192.168.31.195"), "stopped -> hidden");
+        checkEq(CastProtocolLogic.BANNER_LOOPBACK_LISTENING,
+            CastProtocolLogic.classifyBannerState(true, false, false, ""), "local listening");
+        checkEq(CastProtocolLogic.BANNER_LOOPBACK_CONNECTED,
+            CastProtocolLogic.classifyBannerState(true, false, true, "127.0.0.1"), "local connected");
+        checkEq(CastProtocolLogic.BANNER_LAN_LISTENING,
+            CastProtocolLogic.classifyBannerState(true, true, false, ""), "lan listening -> amber warn");
+        checkEq(CastProtocolLogic.BANNER_REMOTE_CONNECTED,
+            CastProtocolLogic.classifyBannerState(true, true, true, "192.168.31.195"), "lan remote connected -> warn");
+        checkEq(CastProtocolLogic.BANNER_REMOTE_CONNECTED,
+            CastProtocolLogic.classifyBannerState(true, true, true, "127.0.0.1"), "lan active even with local peer -> warn");
+        checkEq(CastProtocolLogic.BANNER_REMOTE_CONNECTED,
+            CastProtocolLogic.classifyBannerState(true, false, true, "100.64.1.9"), "proxy remote peer -> warn");
     }
 
     private static void testAuthWsAndProfileNegotiation() {

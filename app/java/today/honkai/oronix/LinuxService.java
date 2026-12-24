@@ -335,9 +335,26 @@ public final class LinuxService extends Service {
                 this, REQ_CAST_STOP, stopIntent,
                 PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
             int port = CastServer.activePort();
-            String body = CastServer.isClientConnected()
-                ? I18n.t(S.svc_notif_cast_connected, port)
-                : I18n.t(S.svc_notif_cast_listening, port);
+            boolean lan = CastServer.isLanHttpActive();
+            boolean connected = CastServer.isClientConnected();
+            String peer = CastServer.connectedPeerAddress();
+            String lanIp = CastServer.cachedLanIp();
+            String lanHost = !lanIp.isEmpty() ? lanIp : "0.0.0.0";
+            String body;
+            if (connected) {
+                if (lan) {
+                    body = I18n.t(S.svc_notif_cast_connected_remote,
+                        !peer.isEmpty() ? peer : lanHost, port);
+                } else if (!peer.isEmpty() && CastServer.isRemoteClientConnected()) {
+                    body = I18n.t(S.svc_notif_cast_connected_peer, peer, port);
+                } else {
+                    body = I18n.t(S.svc_notif_cast_connected, port);
+                }
+            } else if (lan) {
+                body = I18n.t(S.svc_notif_cast_listening_lan, lanHost, port);
+            } else {
+                body = I18n.t(S.svc_notif_cast_listening, port);
+            }
             Notification notif = new Notification.Builder(this, WakeLockController.CHANNEL_ID)
                 .setContentTitle(I18n.t(S.svc_notif_cast_title))
                 .setContentText(body)

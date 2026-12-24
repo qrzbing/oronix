@@ -388,7 +388,7 @@ public final class WaylandWindowRegistry {
     }
 
     public static String registerActivity(int winId, WaylandActivity act) {
-        if (ExternalDisplayController.isProjecting()) return null;
+        if (ExternalDisplayController.isProjecting() || isStreamingWindow(winId)) return null;
         WindowEntry e = WINDOWS.get(winId);
         if (e == null) return WaylandTaskController.tryRegisterHandoffActivity(winId, act);
         if (e.externalHost != null) return null;
@@ -417,17 +417,55 @@ public final class WaylandWindowRegistry {
         notifyWindowChanged(winId);
     }
 
+    public static void markStreamingWindow(int winId) {
+        if (winId > 0) STREAMING_WIN_IDS.add(winId);
+    }
+
     public static void setStreamingWindows(Collection<Integer> winIds) {
+        List<Integer> prev = new ArrayList<>(STREAMING_WIN_IDS);
+        List<Integer> next = new ArrayList<>();
         STREAMING_WIN_IDS.clear();
         if (winIds != null) {
             for (Integer id : winIds) {
-                if (id != null && id > 0) STREAMING_WIN_IDS.add(id);
+                if (id != null && id > 0) {
+                    STREAMING_WIN_IDS.add(id);
+                    next.add(id);
+                }
             }
         }
+        if (prev.isEmpty() && next.isEmpty()) return;
+        WaylandServer.MAIN.post(() -> {
+            for (int winId : next) {
+                if (!isStreamingWindow(winId)) continue;
+                WindowEntry e = WINDOWS.get(winId);
+                if (e == null || e.externalHost != null) continue;
+                WaylandTaskController.cancelLaunchWatchdog(e);
+                WaylandTaskController.cancelBalNotif(winId);
+                e.pendingBal = false;
+                WaylandActivity act = e.activity;
+                if (act != null) {
+                    e.activity = null;
+                    act.detachForExternalProjection();
+                }
+                notifyWindowChanged(winId);
+            }
+            for (int oldId : prev) {
+                if (!isStreamingWindow(oldId) && WINDOWS.get(oldId) != null) {
+                    notifyWindowChanged(oldId);
+                }
+            }
+        });
     }
 
     public static void clearStreamingWindows() {
+        if (STREAMING_WIN_IDS.isEmpty()) return;
+        List<Integer> prev = new ArrayList<>(STREAMING_WIN_IDS);
         STREAMING_WIN_IDS.clear();
+        WaylandServer.MAIN.post(() -> {
+            for (int winId : prev) {
+                if (WINDOWS.get(winId) != null) notifyWindowChanged(winId);
+            }
+        });
     }
 
     public static boolean isStreamingWindow(int winId) {

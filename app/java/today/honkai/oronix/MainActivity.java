@@ -97,7 +97,7 @@ public final class MainActivity extends OronixActivity {
         }
     };
     private final Runnable castStatusListener = () -> {
-        if (resumed && isAlive() && activeTab == 1) {
+        if (resumed && isAlive()) {
             renderCurrentTab();
         }
     };
@@ -365,6 +365,7 @@ public final class MainActivity extends OronixActivity {
         col.addView(banner, UiKit.lpMatchWrap(this, 4, 0));
 
         GuideBanners.maybeAddExternalDisplayBanner(this, p, col);
+        GuideBanners.maybeAddAquicastBanner(this, p, col);
         ReliabilityUi.maybeAddIncidentCard(this, p, col, this::renderCurrentTab);
         boolean hasStorageGuide = GuideBanners.maybeAddStorageGuide(
             this, p, col, null, this::openStoragePermissionSettings, this::renderCurrentTab);

@@ -1,6 +1,8 @@
 package today.honkai.oronix.ui;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.ColorStateList;
@@ -9,8 +11,10 @@ import android.view.ViewGroup;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import android.widget.Toast;
 import java.util.List;
 import today.honkai.oronix.I18n;
+import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.PrefsStore;
@@ -22,6 +26,8 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipStore;
+import today.honkai.oronix.platform.CastProtocolLogic;
+import today.honkai.oronix.platform.CastServer;
 
 /**
  * Shared reusable guide and live status banner cards for All-Files Storage Permission,
@@ -173,6 +179,109 @@ public final class GuideBanners {
             projecting ? I18n.t(S.ext_banner_projecting_sub, dispLabel) : I18n.t(S.ext_banner_idle_sub, dispLabel),
             null, 0, null, null, null);
         card.addView(externalDisplayButtons(act, p, edc, projecting, true), UiKit.lpMatchWrap(act, 12, 0));
+        parent.addView(card, UiKit.lpMatchWrap(act, 12, 0));
+        return true;
+    }
+
+    public static boolean maybeAddAquicastBanner(Activity act, UiKit.Palette p, LinearLayout parent) {
+        boolean running = CastServer.isRunning();
+        boolean lan = CastServer.isLanHttpActive();
+        boolean connected = CastServer.isClientConnected();
+        String peer = CastServer.connectedPeerAddress();
+        int state = CastProtocolLogic.classifyBannerState(running, lan, connected, peer);
+        if (state == CastProtocolLogic.BANNER_HIDDEN) return false;
+
+        int port = CastServer.activePort();
+        int wins = CastServer.activeWindowCount();
+        String lanIp = CastServer.cachedLanIp();
+        String lanHost = !lanIp.isEmpty() ? lanIp : "0.0.0.0";
+        String peerLabel = !peer.isEmpty() ? peer : lanHost;
+
+        int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+        int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+        int amberStroke = p.dark ? 0xFFD97706 : 0xFFF59E0B;
+
+        int iconTint;
+        String badge;
+        int badgeBg, badgeFg;
+        String msg;
+        int borderStroke = 0;
+
+        switch (state) {
+            case CastProtocolLogic.BANNER_REMOTE_CONNECTED:
+                iconTint = p.danger;
+                badge = I18n.t(S.main_cast_badge_remote_warn);
+                badgeBg = p.dangerSoft;
+                badgeFg = p.danger;
+                borderStroke = p.danger;
+                msg = lan
+                    ? I18n.t(S.main_cast_banner_remote_connected, peerLabel, wins)
+                    : I18n.t(S.main_cast_banner_remote_peer_connected, peerLabel, port, wins);
+                break;
+            case CastProtocolLogic.BANNER_LAN_LISTENING:
+                iconTint = amberFg;
+                badge = I18n.t(S.main_cast_badge_lan_warn);
+                badgeBg = amberBg;
+                badgeFg = amberFg;
+                borderStroke = amberStroke;
+                msg = I18n.t(S.main_cast_banner_lan_listening, lanHost, port);
+                break;
+            case CastProtocolLogic.BANNER_LOOPBACK_CONNECTED:
+                iconTint = p.greenPillText;
+                badge = I18n.t(S.main_cast_badge_connected);
+                badgeBg = p.greenPill;
+                badgeFg = p.greenPillText;
+                msg = I18n.t(S.main_cast_banner_local_connected, port, wins);
+                break;
+            default:
+                iconTint = p.accentText;
+                badge = I18n.t(S.main_cast_badge_local, port);
+                badgeBg = p.accentSoft;
+                badgeFg = p.accentText;
+                msg = I18n.t(S.main_cast_banner_local_listening, port);
+                break;
+        }
+
+        LinearLayout card = guideCard(act, p,
+            R.drawable.ic_display, iconTint,
+            I18n.t(S.main_cast_banner_title),
+            badge, badgeBg, badgeFg,
+            msg,
+            null, 0, null, null, null);
+        if (borderStroke != 0) {
+            card.setBackground(UiKit.roundRectStroke(act, p.surface, borderStroke, 1.5f, 20f));
+        }
+
+        LinearLayout btns = UiKit.buttonRow(act);
+        LinearLayout stopBtn = UiKit.tonalButton(act, I18n.t(S.main_cast_banner_btn_stop),
+            R.drawable.ic_close, p.dangerSoft, p.danger, p.surfacePressed);
+        stopBtn.setOnClickListener(v -> LinuxService.stopCast(act));
+        btns.addView(stopBtn);
+
+        String copyTarget = (lan && CastServer.lanLaunchUrl() != null)
+            ? CastServer.lanLaunchUrl() : CastServer.launchUrl();
+        String copyToast = (lan && CastServer.lanLaunchUrl() != null)
+            ? I18n.t(S.setsec_cast_copied_lan_url) : I18n.t(S.setsec_cast_copied_url);
+        if (copyTarget != null && !copyTarget.isEmpty()) {
+            LinearLayout copyBtn = UiKit.tonalButton(act, I18n.t(S.main_cast_banner_btn_copy),
+                R.drawable.ic_copy, p.accentSoft, p.accentText, p.accentPressed);
+            copyBtn.setOnClickListener(v -> {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Aquicast URL", copyTarget));
+                    Toast.makeText(act, copyToast, Toast.LENGTH_SHORT).show();
+                }
+            });
+            btns.addView(copyBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+        }
+
+        LinearLayout cfgBtn = UiKit.tonalButton(act, I18n.t(S.main_tab_settings),
+            0, p.surfaceMuted, p.textSecondary, p.surfacePressed);
+        cfgBtn.setOnClickListener(v -> act.startActivity(
+            SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_AQUICAST)));
+        btns.addView(cfgBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+
+        card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
         parent.addView(card, UiKit.lpMatchWrap(act, 12, 0));
         return true;
     }
