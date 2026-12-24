@@ -594,7 +594,11 @@ public final class GuestConfigLogic {
         return marker != null && !marker.isEmpty() && existing.contains(marker) && !desired.equals(existing);
     }
 
-    /** Generates /etc/profile.d/oronix-portal.sh: exposes xdg-open shim and exports GTK_USE_PORTAL=1 only when opted in. */
+    /**
+     * Generates /etc/profile.d/oronix-portal.sh: exposes xdg-open shim and enables GTK3
+     * ({@code GTK_USE_PORTAL=1}) and GTK 4.18+ ({@code GDK_DEBUG=...portals}) portal file dialogs
+     * only when the positive opt-in marker is present.
+     */
     public static String buildPortalProfile() {
         return "if [ -x /run/user/0/bin/xdg-open ]; then\n"
             + "  case \":${PATH:-}:\" in\n"
@@ -604,6 +608,10 @@ public final class GuestConfigLogic {
             + "  export BROWSER=\"${BROWSER:-/run/user/0/bin/xdg-open}\"\n"
             + "  if [ -e /run/user/0/" + PORTAL_USE_ANDROID_MARKER + " ]; then\n"
             + "    export GTK_USE_PORTAL=\"${GTK_USE_PORTAL:-1}\"\n"
+            + "    case \",${GDK_DEBUG:-},\" in\n"
+            + "      *,portals,*|*,no-portals,*|*:portals,*|*,portals:*|*:portals:*|*:no-portals,*|*,no-portals:*|*:no-portals:*) ;;\n"
+            + "      *) export GDK_DEBUG=\"${GDK_DEBUG:+${GDK_DEBUG},}portals\" ;;\n"
+            + "    esac\n"
             + "  fi\n"
             + "fi\n";
     }

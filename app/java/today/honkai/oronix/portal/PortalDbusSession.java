@@ -139,7 +139,6 @@ final class PortalDbusSession {
     final String instanceId;
     final String januxPath;
     final String rootfsPath;
-    final String shell;
     final String username;
     final String homeDir;
     final String nixProfileDir;
@@ -175,7 +174,6 @@ final class PortalDbusSession {
         this.instanceId = inst.id;
         this.januxPath = januxPath != null ? januxPath : "";
         this.rootfsPath = inst.rootfsPath;
-        this.shell = (inst.shell != null && !inst.shell.isEmpty()) ? inst.shell : "/bin/sh";
         this.username = inst.effectiveUsername();
         this.homeDir = inst.effectiveHome();
         this.nixProfileDir = nixProfileDir != null ? nixProfileDir : "";

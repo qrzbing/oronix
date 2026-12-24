@@ -825,9 +825,13 @@ public final class DbusCodec {
         return null;
     }
 
+    static final int MAX_FILE_FILTERS = 64;
+    static final int MAX_PATTERNS_PER_FILTER = 64;
+
     /**
      * Extracts structured XDG FileChooser filters ({@code current_filter} first if present,
-     * followed by deduplicated {@code filters} entries).
+     * followed by deduplicated {@code filters} entries), bounded to {@link #MAX_FILE_FILTERS}
+     * filters and {@link #MAX_PATTERNS_PER_FILTER} patterns per filter.
      */
     static List<FileFilter> extractFileFilters(Map<String, Variant> options) {
         if (options == null) return Collections.emptyList();
@@ -841,6 +845,7 @@ public final class DbusCodec {
         Variant fv = options.get("filters");
         if (fv != null && "a(sa(us))".equals(fv.sig) && fv.value instanceof List) {
             for (Object item : (List<?>) fv.value) {
+                if (out.size() >= MAX_FILE_FILTERS) break;
                 FileFilter parsed = parseFileFilter(item);
                 if (parsed != null && seenKeys.add(filterDedupKey(parsed))) out.add(parsed);
             }
@@ -856,6 +861,7 @@ public final class DbusCodec {
         Set<String> globs = new LinkedHashSet<>();
         Set<String> mimes = new LinkedHashSet<>();
         for (Object ruleObj : (List<?>) tuple[1]) {
+            if (globs.size() + mimes.size() >= MAX_PATTERNS_PER_FILTER) break;
             if (!(ruleObj instanceof Object[])) continue;
             Object[] rule = (Object[]) ruleObj;
             if (rule.length < 2 || !(rule[0] instanceof Integer) || !(rule[1] instanceof String)) continue;

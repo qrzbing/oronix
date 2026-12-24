@@ -382,6 +382,7 @@ public final class LinuxService extends Service {
     }
 
     private void onCastStatusChanged() {
+        if (destroyed || instance != this) return;
         syncCastNotification();
         PortalBridge.syncFileChooserPolicy(this);
     }

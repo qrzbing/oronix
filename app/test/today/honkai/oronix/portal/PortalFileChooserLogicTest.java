@@ -6,11 +6,15 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 
 public final class PortalFileChooserLogicTest {
@@ -56,6 +60,91 @@ public final class PortalFileChooserLogicTest {
         check(PortalFileChooserLogic.shouldUseNativeChooser(null, false, false), "null -> native");
         check(!PortalFileChooserLogic.shouldExportGtkUsePortal("unknown", false, false), "unknown -> no GTK_USE_PORTAL");
         check(!PortalFileChooserLogic.shouldUseNativeChooser("  ANDROID_SAF ", false, false), "trim/case android_saf");
+
+        /* Sequential backend retry policy */
+        check(PortalFileChooserLogic.shouldTryNextBackend(PortalFileChooserLogic.ResultKind.NOT_INSTALLED),
+            "NOT_INSTALLED retries next backend");
+        check(PortalFileChooserLogic.shouldTryNextBackend(PortalFileChooserLogic.ResultKind.ERROR),
+            "ERROR retries next backend");
+        check(!PortalFileChooserLogic.shouldTryNextBackend(PortalFileChooserLogic.ResultKind.SELECTED),
+            "SELECTED stops backend loop");
+        check(!PortalFileChooserLogic.shouldTryNextBackend(PortalFileChooserLogic.ResultKind.CANCELLED),
+            "CANCELLED stops backend loop");
+    }
+
+    private static void testCancelGateConcurrency() throws Exception {
+        /* 1. Normal exit: reap starts before cancel -> tryBeginKill() refuses to kill recycled PID */
+        PortalFileChooserLogic.CancelGate g1 = new PortalFileChooserLogic.CancelGate();
+        g1.awaitKillAndMarkReaping();
+        check(!g1.tryBeginKill(), "kill rejected once reap started");
+
+        /* 2. Cancel in flight: awaitKillAndMarkReaping() waits until finishKill() completes */
+        PortalFileChooserLogic.CancelGate g2 = new PortalFileChooserLogic.CancelGate();
+        check(g2.tryBeginKill(), "first tryBeginKill succeeds");
+        check(!g2.tryBeginKill(), "duplicate tryBeginKill rejected");
+        AtomicBoolean killDone = new AtomicBoolean(false);
+        AtomicBoolean reapObservedKillDone = new AtomicBoolean(false);
+        CountDownLatch workerStarted = new CountDownLatch(1);
+        CountDownLatch workerDone = new CountDownLatch(1);
+        Thread worker = new Thread(() -> {
+            workerStarted.countDown();
+            g2.awaitKillAndMarkReaping();
+            reapObservedKillDone.set(killDone.get());
+            workerDone.countDown();
+        });
+        worker.start();
+        check(workerStarted.await(2, TimeUnit.SECONDS), "worker started");
+        Thread.sleep(25);
+        check(!workerDone.await(1, TimeUnit.MILLISECONDS), "worker holds zombie until kill finishes");
+        killDone.set(true);
+        g2.finishKill();
+        check(workerDone.await(2, TimeUnit.SECONDS), "worker unblocked after finishKill");
+        check(reapObservedKillDone.get(), "reap waited for kill completion");
+
+        /* 3. Stress test 200 concurrent cancel-vs-reap races */
+        for (int i = 0; i < 200; i++) {
+            PortalFileChooserLogic.CancelGate gate = new PortalFileChooserLogic.CancelGate();
+            AtomicBoolean reaped = new AtomicBoolean(false);
+            AtomicBoolean killRunning = new AtomicBoolean(false);
+            AtomicBoolean violation = new AtomicBoolean(false);
+            CountDownLatch start = new CountDownLatch(1);
+            CountDownLatch done = new CountDownLatch(2);
+            Thread tKill = new Thread(() -> {
+                try {
+                    start.await();
+                    if (gate.tryBeginKill()) {
+                        try {
+                            killRunning.set(true);
+                            if (reaped.get()) violation.set(true);
+                            Thread.yield();
+                            if (reaped.get()) violation.set(true);
+                        } finally {
+                            killRunning.set(false);
+                            gate.finishKill();
+                        }
+                    }
+                } catch (InterruptedException ignored) {
+                } finally {
+                    done.countDown();
+                }
+            });
+            Thread tReap = new Thread(() -> {
+                try {
+                    start.await();
+                    gate.awaitKillAndMarkReaping();
+                    if (killRunning.get()) violation.set(true);
+                    reaped.set(true);
+                } catch (InterruptedException ignored) {
+                } finally {
+                    done.countDown();
+                }
+            });
+            tKill.start();
+            tReap.start();
+            start.countDown();
+            check(done.await(5, TimeUnit.SECONDS), "stress iteration " + i + " finished");
+            check(!violation.get(), "zero PID-reuse race violation on iteration " + i);
+        }
     }
 
     private static void testDbusOptionExtractionAndInitialPath() {
@@ -113,7 +202,7 @@ public final class PortalFileChooserLogicTest {
             "/home/dev/", "relative current_folder ignored -> home/");
     }
 
-    private static void testZenityArgv() {
+    private static void testZenityArgvAndFilterCaps() {
         List<DbusCodec.FileFilter> filters = Arrays.asList(
             new DbusCodec.FileFilter("Rust | Source", Arrays.asList("*.rs", "*.toml"), Collections.emptyList()),
             new DbusCodec.FileFilter("Images", Collections.emptyList(), Arrays.asList("image/png", "image/jpeg")),
@@ -157,6 +246,29 @@ public final class PortalFileChooserLogicTest {
         for (String arg : zDir) {
             check(!arg.startsWith("--file-filter="), "directory mode omits file-filter: " + arg);
         }
+
+        /* Defense-in-depth cap on filters & patterns per filter in PortalFileChooserLogic */
+        List<DbusCodec.FileFilter> hugeFilters = new ArrayList<>();
+        List<String> hugeGlobs = new ArrayList<>();
+        for (int i = 0; i < 100; i++) hugeGlobs.add("*.g" + i);
+        for (int i = 0; i < 100; i++) {
+            hugeFilters.add(new DbusCodec.FileFilter("F" + i, i == 0 ? hugeGlobs : Collections.singletonList("*.x" + i), null));
+        }
+        PortalFileChooserLogic.ChooserRequest hugeReq = new PortalFileChooserLogic.ChooserRequest(
+            false, "Many", "", false, false, "", "/root", "", hugeFilters);
+        checkEq(hugeReq.filters.size(), PortalFileChooserLogic.MAX_FILTERS, "ChooserRequest caps filter count");
+        List<String> zHuge = PortalFileChooserLogic.buildZenityArgv(hugeReq, "/root");
+        int filterFlagCount = 0;
+        for (String arg : zHuge) {
+            if (arg.startsWith("--file-filter=")) {
+                filterFlagCount++;
+                if (arg.startsWith("--file-filter=F0 | ")) {
+                    String[] pats = arg.substring("--file-filter=F0 | ".length()).split(" ");
+                    checkEq(pats.length, PortalFileChooserLogic.MAX_PATTERNS_PER_FILTER, "Zenity caps patterns per filter");
+                }
+            }
+        }
+        checkEq(filterFlagCount, PortalFileChooserLogic.MAX_FILTERS, "Zenity emits at most MAX_FILTERS");
     }
 
     private static void testKdialogArgv() {
@@ -190,6 +302,15 @@ public final class PortalFileChooserLogicTest {
             "kdialog", "--title", "Folder", "--getexistingdirectory", "--", "/mnt/sdcard/"),
             "kdialog directory argv");
 
+        /* Exact-filename filters lacking '*' append All Files (*) so kdialog.cpp's filter.contains("*") holds */
+        List<DbusCodec.FileFilter> exactNames = Collections.singletonList(
+            new DbusCodec.FileFilter("Build\\nManifest\\File",
+                Arrays.asList("Cargo.toml", "Makefile", "flake.nix", "bad\\pat"), Collections.emptyList()));
+        String kExact = PortalFileChooserLogic.formatKdialogFilter(exactNames);
+        checkEq(kExact, "Build nManifest File (Cargo.toml Makefile flake.nix);;All Files (*)",
+            "kdialog exact-filename filter appends All Files (*) and sanitizes backslashes");
+        check(kExact.contains("*") && !kExact.contains("\\"), "kdialog filter has '*' and zero backslashes");
+
         /* Pure unmapped MIME filter passed space-separated */
         List<DbusCodec.FileFilter> pureMime = Collections.singletonList(
             new DbusCodec.FileFilter("Blender", Collections.emptyList(),
@@ -217,19 +338,36 @@ public final class PortalFileChooserLogicTest {
         PortalFileChooserLogic.NativeResult cancel1 = PortalFileChooserLogic.classifyResult(1, "", "", false);
         checkEq(cancel1.kind, PortalFileChooserLogic.ResultKind.CANCELLED, "exit 1 -> CANCELLED");
 
+        /* Benign Qt6 Wayland requestActivate warning on Cancel must remain CANCELLED */
+        PortalFileChooserLogic.NativeResult cancelQtWayland = PortalFileChooserLogic.classifyResult(
+            1, "", "qt.qpa.wayland: Wayland does not support QWindow::requestActivate()\n", false);
+        checkEq(cancelQtWayland.kind, PortalFileChooserLogic.ResultKind.CANCELLED,
+            "benign qt.qpa.wayland requestActivate warning remains CANCELLED");
+
         PortalFileChooserLogic.NativeResult cancelEmpty = PortalFileChooserLogic.classifyResult(0, "\n\n", "", false);
         checkEq(cancelEmpty.kind, PortalFileChooserLogic.ResultKind.CANCELLED, "exit 0 empty -> CANCELLED");
 
         PortalFileChooserLogic.NativeResult notInstalled = PortalFileChooserLogic.classifyResult(127, "", "", false);
         checkEq(notInstalled.kind, PortalFileChooserLogic.ResultKind.NOT_INSTALLED, "exit 127 -> NOT_INSTALLED");
 
-        PortalFileChooserLogic.NativeResult displayErr = PortalFileChooserLogic.classifyResult(
-            1, "", "Gtk-WARNING **: Failed to open display", false);
-        checkEq(displayErr.kind, PortalFileChooserLogic.ResultKind.ERROR, "exit 1 display failure -> ERROR");
-
-        PortalFileChooserLogic.NativeResult optErr = PortalFileChooserLogic.classifyResult(
-            1, "", "This option is not available. Please see --help", false);
-        checkEq(optErr.kind, PortalFileChooserLogic.ResultKind.ERROR, "exit 1 option error -> ERROR");
+        /* Locale-invariant fatal startup stderr prefixes on exit 1 -> ERROR */
+        String[] fatalStderrs = {
+            "Gtk-WARNING **: Failed to open display",
+            "This option is not available. Please see --help",
+            "Gtk-ERROR **: failed to init",
+            "Gdk-ERROR **: lost connection",
+            "GLib-GIO-ERROR **: Settings schema missing",
+            "gsettings schema org.gtk.Settings.FileChooser not installed",
+            "No schemas installed",
+            "Failed to realize surface",
+            "qt.qpa.xcb: could not connect to display",
+            "qt.qpa.plugin: Could not find platform plugin",
+            "qt.qpa.wayland: Failed to initialize EGL display"
+        };
+        for (String err : fatalStderrs) {
+            PortalFileChooserLogic.NativeResult r = PortalFileChooserLogic.classifyResult(1, "", err, false);
+            checkEq(r.kind, PortalFileChooserLogic.ResultKind.ERROR, "exit 1 fatal stderr -> ERROR: " + err);
+        }
 
         PortalFileChooserLogic.NativeResult crash = PortalFileChooserLogic.classifyResult(
             139, "", "Segmentation fault", false);
@@ -240,14 +378,22 @@ public final class PortalFileChooserLogicTest {
         checkEq(garbageOut.kind, PortalFileChooserLogic.ResultKind.ERROR, "exit 0 garbage -> ERROR");
     }
 
-    private static void testShellScriptSafetyAndExecution() throws Exception {
+    private static void testShellScriptSafetyEnvPathAndFallback() throws Exception {
         if (!new File("/bin/sh").canExecute()) return;
 
         Path tmp = Files.createTempDirectory("oronix-fc-test-");
         try {
-            Path binDir = tmp.resolve("bin");
-            Files.createDirectories(binDir);
-            Path outFile = tmp.resolve("native-1.out");
+            Path profDir = tmp.resolve("nix-prof");
+            Path profBin = profDir.resolve("bin");
+            Path homeDir = tmp.resolve("o'neil home");
+            Path homeNixBin = homeDir.resolve(".nix-profile/bin");
+            Path homeLocalBin = homeDir.resolve(".local/bin");
+            Files.createDirectories(profBin);
+            Files.createDirectories(homeNixBin);
+            Files.createDirectories(homeLocalBin);
+
+            Path outZ = tmp.resolve("native-1-zenity.out");
+            Path outK = tmp.resolve("native-1-kdialog.out");
             Path pwnFile = tmp.resolve("pwned");
             Path argsDump = tmp.resolve("args.dump");
 
@@ -258,74 +404,118 @@ public final class PortalFileChooserLogicTest {
                 false, evilTitle, "", true, false, "", evilFolder, "",
                 Collections.singletonList(new DbusCodec.FileFilter("Code $(id)", Collections.singletonList("*.rs"), null)));
 
-            String script = PortalFileChooserLogic.buildNativeChooserScript(
-                req, "/home/alice", "/nix/var/nix/profiles/oronix/dev/profile", "/run/user/0/portal/native-1.out");
-            check(script.contains("export GTK_USE_PORTAL='0'"), "script sets GTK_USE_PORTAL=0");
-            check(script.contains("export GDK_DEBUG='no-portals'"), "script sets GDK_DEBUG=no-portals");
-            check(script.contains("unset QT_QPA_PLATFORMTHEME"), "script unsets QT_QPA_PLATFORMTHEME");
-            check(script.contains("export GDK_BACKEND='wayland'"), "script sets GDK_BACKEND=wayland");
-            check(script.contains("export QT_QPA_PLATFORM='wayland'"), "script sets QT_QPA_PLATFORM=wayland");
-            check(script.contains("/nix/var/nix/profiles/oronix/dev/profile/bin"), "script adds instance Nix profile bin");
+            String zScript = PortalFileChooserLogic.buildBackendScript(
+                PortalFileChooserLogic.Backend.ZENITY, req, homeDir.toString(),
+                profDir.toString(), "/run/user/0/portal/native-1-zenity.out");
+            String kScript = PortalFileChooserLogic.buildBackendScript(
+                PortalFileChooserLogic.Backend.KDIALOG, req, homeDir.toString(),
+                profDir.toString(), "/run/user/0/portal/native-1-kdialog.out");
 
-            /* Redirect _out to our host temp file for real /bin/sh execution test */
-            String runnable = script.replace("'/run/user/0/portal/native-1.out'",
-                "'" + outFile.toAbsolutePath().toString().replace("'", "'\\''") + "'");
+            check(zScript.contains("export GTK_USE_PORTAL='0'"), "script sets GTK_USE_PORTAL=0");
+            check(zScript.contains("export GDK_DEBUG='no-portals'"), "script sets GDK_DEBUG=no-portals");
+            check(zScript.contains("unset QT_QPA_PLATFORMTHEME"), "script unsets QT_QPA_PLATFORMTHEME");
+            check(zScript.contains("export GDK_BACKEND='wayland,x11'"), "script sets GDK_BACKEND=wayland,x11");
+            check(zScript.contains("export QT_QPA_PLATFORM='wayland;xcb'"), "script sets QT_QPA_PLATFORM=wayland;xcb");
+            check(zScript.contains("if [ -z \"${HOME:-}\" ]; then export HOME="), "HOME fallback uses POSIX if guard");
 
-            /* 1. Mock zenity: dump env + exact argv, emit noisy stderr, write selected paths to stdout */
-            Path mockZenity = binDir.resolve("zenity");
+            String zRunnable = zScript.replace("'/run/user/0/portal/native-1-zenity.out'",
+                "'" + outZ.toAbsolutePath().toString().replace("'", "'\\''") + "'");
+            String kRunnable = kScript.replace("'/run/user/0/portal/native-1-kdialog.out'",
+                "'" + outK.toAbsolutePath().toString().replace("'", "'\\''") + "'");
+
+            /* 1. Put a shadowing zenity in homeLocalBin and preferred zenity in profBin to prove PATH precedence! */
+            Path shadowZenity = homeLocalBin.resolve("zenity");
+            Files.write(shadowZenity, "#!/bin/sh\necho 'WRONG_SHADOW_ZENITY' >&2\nexit 99\n".getBytes(StandardCharsets.UTF_8));
+            shadowZenity.toFile().setExecutable(true);
+
+            Path mockZenity = profBin.resolve("zenity");
             String zenityBody = "#!/bin/sh\n"
                 + "{\n"
+                + "  printf 'HOME=[%s]\\n' \"${HOME:-}\"\n"
+                + "  printf 'PATH=[%s]\\n' \"${PATH:-}\"\n"
                 + "  printf 'GTK_USE_PORTAL=%s\\n' \"${GTK_USE_PORTAL:-}\"\n"
                 + "  printf 'GDK_DEBUG=%s\\n' \"${GDK_DEBUG:-}\"\n"
                 + "  printf 'QT_QPA_PLATFORMTHEME=%s\\n' \"${QT_QPA_PLATFORMTHEME:-UNSET}\"\n"
                 + "  printf 'GDK_BACKEND=%s\\n' \"${GDK_BACKEND:-}\"\n"
                 + "  printf 'QT_QPA_PLATFORM=%s\\n' \"${QT_QPA_PLATFORM:-}\"\n"
                 + "  for a in \"$@\"; do printf 'ARG:[%s]\\n' \"$a\"; done\n"
-                + "} > '" + argsDump.toAbsolutePath() + "'\n"
+                + "} > '" + argsDump.toAbsolutePath().toString().replace("'", "'\\''") + "'\n"
                 + "printf 'Gtk-Message: noisy stderr warning\\n' >&2\n"
                 + "printf '/root/hello world.rs\\n/mnt/sdcard/文档.txt\\n'\n"
                 + "exit 0\n";
             Files.write(mockZenity, zenityBody.getBytes(StandardCharsets.UTF_8));
             mockZenity.toFile().setExecutable(true);
 
-            ProcRes r1 = runSh(runnable, binDir.toString());
-            checkEq(r1.exitCode, 0, "mock zenity exit 0");
+            /* Run with HOME UNSET to verify MEDIUM-1 fix (no literal single quotes around HOME!) */
+            ProcRes r1 = runSh(zRunnable, "/usr/bin:/bin", null);
+            checkEq(r1.exitCode, 0, "preferred profBin zenity ran instead of homeLocalBin shadow");
             check(!Files.exists(pwnFile), "zero shell injection executed");
             check(r1.stderr.contains("Gtk-Message: noisy stderr warning"), "stderr captured on pipe");
-            String out1 = new String(Files.readAllBytes(outFile), StandardCharsets.UTF_8);
+            String out1 = new String(Files.readAllBytes(outZ), StandardCharsets.UTF_8);
             PortalFileChooserLogic.NativeResult nr1 = PortalFileChooserLogic.classifyResult(r1.exitCode, out1, r1.stderr, true);
             checkEq(nr1.kind, PortalFileChooserLogic.ResultKind.SELECTED, "mock zenity selected");
             checkEq(nr1.paths, Arrays.asList("/root/hello world.rs", "/mnt/sdcard/文档.txt"),
                 "stdout cleanly separated from stderr");
+
             String dumped = new String(Files.readAllBytes(argsDump), StandardCharsets.UTF_8);
+            check(dumped.contains("HOME=[" + homeDir.toString() + "]\n"),
+                "unset HOME receives exact unquoted path with apostrophe & space: " + dumped);
+            int idxProf = dumped.indexOf(profBin.toString());
+            int idxHomeNix = dumped.indexOf(homeNixBin.toString());
+            int idxHomeLocal = dumped.indexOf(homeLocalBin.toString());
+            check(idxProf > 0 && idxHomeNix > idxProf && idxHomeLocal > idxHomeNix,
+                "PATH precedence: profBin > homeNixBin > homeLocalBin");
             check(dumped.contains("GTK_USE_PORTAL=0\n"), "child env GTK_USE_PORTAL=0");
             check(dumped.contains("GDK_DEBUG=no-portals\n"), "child env GDK_DEBUG=no-portals");
             check(dumped.contains("QT_QPA_PLATFORMTHEME=UNSET\n"), "child env QT_QPA_PLATFORMTHEME unset");
+            check(dumped.contains("GDK_BACKEND=wayland,x11\n"), "child env GDK_BACKEND=wayland,x11");
+            check(dumped.contains("QT_QPA_PLATFORM=wayland;xcb\n"), "child env QT_QPA_PLATFORM=wayland;xcb");
             check(dumped.contains("ARG:[--title=" + evilTitle + "]\n"), "literal evil title delivered verbatim");
             check(dumped.contains("ARG:[--filename=" + evilFolder + "/]\n"), "literal evil folder delivered verbatim");
             check(dumped.contains("ARG:[--separator=\n]\n"), "literal LF separator delivered verbatim");
 
-            /* 2. Crash in zenity (exit 2) falls through automatically to mock kdialog */
-            Files.write(mockZenity, "#!/bin/sh\necho 'zenity crash' >&2\nexit 2\n".getBytes(StandardCharsets.UTF_8));
-            Path mockKdialog = binDir.resolve("kdialog");
+            /* Preset HOME is preserved */
+            ProcRes rHomeKeep = runSh(zRunnable, "/usr/bin:/bin", "/custom/preset");
+            checkEq(rHomeKeep.exitCode, 0, "preset HOME run exit 0");
+            String dumpedKeep = new String(Files.readAllBytes(argsDump), StandardCharsets.UTF_8);
+            check(dumpedKeep.contains("HOME=[/custom/preset]\n"), "preset HOME preserved unchanged");
+
+            /* 2. HIGH-3: zenity exits 1 with GTK display error -> classified ERROR -> tries kdialog -> succeeds! */
+            Files.write(mockZenity,
+                "#!/bin/sh\necho 'Gtk-WARNING **: Failed to open display' >&2\nexit 1\n".getBytes(StandardCharsets.UTF_8));
+            Path mockKdialog = profBin.resolve("kdialog");
             Files.write(mockKdialog,
                 "#!/bin/sh\nprintf '/home/alice/from-kdialog.rs\\n'\nexit 0\n".getBytes(StandardCharsets.UTF_8));
             mockKdialog.toFile().setExecutable(true);
-            Files.deleteIfExists(outFile);
-            ProcRes r2 = runSh(runnable, binDir.toString());
-            checkEq(r2.exitCode, 0, "zenity crash falls through to kdialog");
-            String out2 = new String(Files.readAllBytes(outFile), StandardCharsets.UTF_8);
-            PortalFileChooserLogic.NativeResult nr2 = PortalFileChooserLogic.classifyResult(r2.exitCode, out2, r2.stderr, true);
-            checkEq(nr2.paths, Collections.singletonList("/home/alice/from-kdialog.rs"), "kdialog output captured");
+            Files.deleteIfExists(outZ);
+            Files.deleteIfExists(outK);
 
-            /* 3. Neither zenity nor kdialog present -> exit 127 */
+            ProcRes rZFail = runSh(zRunnable, "/usr/bin:/bin", null);
+            PortalFileChooserLogic.NativeResult nrZFail =
+                PortalFileChooserLogic.classifyResult(rZFail.exitCode, "", rZFail.stderr, true);
+            checkEq(nrZFail.kind, PortalFileChooserLogic.ResultKind.ERROR, "zenity exit-1 display failure -> ERROR");
+            check(PortalFileChooserLogic.shouldTryNextBackend(nrZFail.kind), "zenity exit-1 ERROR triggers kdialog retry");
+
+            ProcRes rKOk = runSh(kRunnable, "/usr/bin:/bin", null);
+            checkEq(rKOk.exitCode, 0, "kdialog fallback exit 0");
+            String out2 = new String(Files.readAllBytes(outK), StandardCharsets.UTF_8);
+            PortalFileChooserLogic.NativeResult nrKOk =
+                PortalFileChooserLogic.classifyResult(rKOk.exitCode, out2, rKOk.stderr, true);
+            checkEq(nrKOk.kind, PortalFileChooserLogic.ResultKind.SELECTED, "kdialog fallback SELECTED");
+            checkEq(nrKOk.paths, Collections.singletonList("/home/alice/from-kdialog.rs"), "kdialog output captured");
+
+            /* 3. Neither zenity nor kdialog present -> both exit 127 */
             Files.deleteIfExists(mockZenity);
+            Files.deleteIfExists(shadowZenity);
             Files.deleteIfExists(mockKdialog);
-            Files.deleteIfExists(outFile);
-            ProcRes r3 = runSh(runnable, binDir.toString());
-            checkEq(r3.exitCode, 127, "neither backend installed -> exit 127");
-            checkEq(PortalFileChooserLogic.classifyResult(r3.exitCode, "", r3.stderr, true).kind,
-                PortalFileChooserLogic.ResultKind.NOT_INSTALLED, "exit 127 classified as NOT_INSTALLED");
+            ProcRes rZMiss = runSh(zRunnable, "/usr/bin:/bin", null);
+            ProcRes rKMiss = runSh(kRunnable, "/usr/bin:/bin", null);
+            checkEq(rZMiss.exitCode, 127, "missing zenity -> exit 127");
+            checkEq(rKMiss.exitCode, 127, "missing kdialog -> exit 127");
+            checkEq(PortalFileChooserLogic.classifyResult(rZMiss.exitCode, "", rZMiss.stderr, true).kind,
+                PortalFileChooserLogic.ResultKind.NOT_INSTALLED, "zenity 127 -> NOT_INSTALLED");
+            checkEq(PortalFileChooserLogic.classifyResult(rKMiss.exitCode, "", rKMiss.stderr, true).kind,
+                PortalFileChooserLogic.ResultKind.NOT_INSTALLED, "kdialog 127 -> NOT_INSTALLED");
         } finally {
             deleteTree(tmp.toFile());
         }
@@ -337,9 +527,11 @@ public final class PortalFileChooserLogicTest {
         ProcRes(int exitCode, String stderr) { this.exitCode = exitCode; this.stderr = stderr; }
     }
 
-    private static ProcRes runSh(String script, String customBin) throws Exception {
+    private static ProcRes runSh(String script, String pathEnv, String homeEnv) throws Exception {
         ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
-        pb.environment().put("PATH", customBin + ":/usr/bin:/bin");
+        pb.environment().put("PATH", pathEnv);
+        if (homeEnv == null) pb.environment().remove("HOME");
+        else pb.environment().put("HOME", homeEnv);
         pb.environment().put("GTK_USE_PORTAL", "1");
         pb.environment().put("QT_QPA_PLATFORMTHEME", "xdgdesktopportal");
         pb.redirectErrorStream(true);
@@ -365,11 +557,12 @@ public final class PortalFileChooserLogicTest {
 
     public static void main(String[] args) throws Exception {
         testPolicyMatrix();
+        testCancelGateConcurrency();
         testDbusOptionExtractionAndInitialPath();
-        testZenityArgv();
+        testZenityArgvAndFilterCaps();
         testKdialogArgv();
         testOutputParsingAndClassification();
-        testShellScriptSafetyAndExecution();
+        testShellScriptSafetyEnvPathAndFallback();
         System.out.println("PortalFileChooserLogicTest: " + passed + " checks passed");
     }
 }

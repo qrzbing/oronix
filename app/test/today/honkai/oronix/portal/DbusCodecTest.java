@@ -183,6 +183,28 @@ public final class DbusCodecTest {
             && "All".equals(dedupFilters.get(1).name),
             "current_filter promoted first and deduplicated");
 
+        /* Oversized filter/pattern counts are bounded to MAX_FILE_FILTERS / MAX_PATTERNS_PER_FILTER */
+        DbusCodec.Writer bigFw = new DbusCodec.Writer();
+        int[] bigFo = bigFw.beginArray(8);
+        bigFw.align(8); bigFw.writeString("filters"); bigFw.writeSignature("a(sa(us))");
+        int[] bigFl = bigFw.beginArray(8);
+        for (int i = 0; i < 90; i++) {
+            bigFw.align(8); bigFw.writeString("Filter" + i);
+            int[] bigP = bigFw.beginArray(8);
+            int pCount = (i == 0) ? 90 : 1;
+            for (int j = 0; j < pCount; j++) {
+                bigFw.align(8); bigFw.writeUint32(0); bigFw.writeString("*.e" + j);
+            }
+            bigFw.endArray(bigP);
+        }
+        bigFw.endArray(bigFl); bigFw.endArray(bigFo);
+        List<DbusCodec.FileFilter> cappedFilters = DbusCodec.extractFileFilters(
+            new DbusCodec.Reader(bigFw.toByteArray(), false).readVarDict());
+        check(cappedFilters.size() == DbusCodec.MAX_FILE_FILTERS,
+            "extractFileFilters capped at MAX_FILE_FILTERS: " + cappedFilters.size());
+        check(cappedFilters.get(0).globs.size() == DbusCodec.MAX_PATTERNS_PER_FILTER,
+            "extractFileFilters patterns capped at MAX_PATTERNS_PER_FILTER: " + cappedFilters.get(0).globs.size());
+
         /* Wildcard filter disables MIME restriction */
         DbusCodec.Writer wf = new DbusCodec.Writer();
         int[] wo = wf.beginArray(8);
