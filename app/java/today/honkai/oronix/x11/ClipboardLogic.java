@@ -14,7 +14,7 @@ import java.util.TreeSet;
  */
 public final class ClipboardLogic {
     static final int MAX_TEXT_BYTES = 1024 * 1024;
-    static final int MAX_IMAGE_BYTES = 16 * 1024 * 1024;
+    public static final int MAX_IMAGE_BYTES = 16 * 1024 * 1024;
     static final int MAX_TRANSCODE_DIM = 4096;
     static final long MAX_TRANSCODE_PIXELS = 16_777_216L;
     static final int MAX_GUEST_FILES = 3;

@@ -569,6 +569,10 @@ public final class WaylandServer {
         return started && winId > 0 ? nativeClientPid(winId) : 0;
     }
 
+    public static boolean isWindowOpen(int winId) {
+        return started && WaylandWindowRegistry.isWindowOpen(winId);
+    }
+
     public static boolean isX11Window(int winId) {
         return WaylandWindowRegistry.isX11Window(winId);
     }

@@ -21,6 +21,7 @@ import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
@@ -28,6 +29,8 @@ import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.BiConsumer;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 import today.honkai.oronix.OronixClipProvider;
 import today.honkai.oronix.WaylandServer;
@@ -62,12 +65,51 @@ public final class WaylandClipboardBridge {
     private static String lastSeenClipMimeSig = null;
     private static Uri lastSeenClipUri = null;
 
+    public interface GuestImageListener {
+        void onGuestImage(String fileName, String mime, long sizeBytes);
+    }
+
+    public enum HostImageStatus {
+        OK,
+        SERVER_STOPPED,
+        EMPTY_BODY,
+        INCOMPLETE_BODY,
+        TOO_LARGE,
+        UNSUPPORTED_IMAGE,
+        TIMEOUT,
+        IO_ERROR
+    }
+
+    public static final class HostImageResult {
+        public final HostImageStatus status;
+        public final String detectedMime;
+        public final long writtenBytes;
+
+        HostImageResult(HostImageStatus status, String detectedMime, long writtenBytes) {
+            this.status = status;
+            this.detectedMime = detectedMime != null ? detectedMime : "";
+            this.writtenBytes = Math.max(0L, writtenBytes);
+        }
+
+        public boolean isOk() {
+            return status == HostImageStatus.OK;
+        }
+    }
+
     private static final AtomicInteger hostSyncSeq = new AtomicInteger(0);
+    private static final AtomicInteger hostFileSeq = new AtomicInteger(0);
     private static final AtomicInteger latestGuestGen = new AtomicInteger(0);
+    private static final Object HOST_CLIP_LOCK = new Object();
+    private static final Object TRANSCODE_LOCK = new Object();
     private static volatile Consumer<String> castClipboardListener;
+    private static volatile GuestImageListener castImageClipboardListener;
 
     public static void setCastClipboardListener(Consumer<String> listener) {
         castClipboardListener = listener;
+    }
+
+    public static void setCastImageClipboardListener(GuestImageListener listener) {
+        castImageClipboardListener = listener;
     }
 
     private static final class BoundedOutputStream extends OutputStream {
@@ -331,34 +373,119 @@ public final class WaylandClipboardBridge {
         }
     }
 
+    /**
+     * Stages a host clipboard image directly from an HTTP/external {@link InputStream}
+     * (reusing magic-byte sniffing, 16 MiB cap, bounded 4096px/16MP PNG transcode,
+     * {@link WaylandServer#setHostClipboardRichNative}, and atomic {@code h-*} publication/cleanup).
+     */
+    public static HostImageResult stageHostImageFromStream(Context appCtx, InputStream in,
+                                                           long declaredLen, long maxUploadMs,
+                                                           BooleanSupplier stillActive,
+                                                           BiConsumer<String, Long> beforeCommit) {
+        return stageHostImageCore(appCtx, in, declaredLen, maxUploadMs, null, 0, 0, true, stillActive, beforeCommit);
+    }
+
     private static void stageHostImage(Context appCtx, Uri uri, String explicitText, int expectedGen, int seq) {
         if (!WaylandServer.isRunning() || seq != hostSyncSeq.get()) return;
+        try (InputStream is = appCtx.getContentResolver().openInputStream(uri)) {
+            if (is == null) return;
+            stageHostImageCore(appCtx, is, -1L, 0L, explicitText, expectedGen, seq, false, null, null);
+        } catch (Throwable t) {
+            Log.w(WaylandServer.TAG, "Host clipboard image staging failed: " + t);
+        }
+    }
 
+    private static boolean isStageStillActive(int androidSyncSeq, BooleanSupplier stillActive) {
+        if (!WaylandServer.isRunning()) return false;
+        if (stillActive != null && !stillActive.getAsBoolean()) return false;
+        return androidSyncSeq <= 0 || androidSyncSeq == hostSyncSeq.get();
+    }
+
+    private static HostImageResult stageHostImageCore(Context appCtx, InputStream is,
+                                                      long declaredLen, long maxUploadMs,
+                                                      String explicitText, int expectedGen, int androidSyncSeq,
+                                                      boolean requireKnownMagic, BooleanSupplier stillActive,
+                                                      BiConsumer<String, Long> beforeCommit) {
+        if (appCtx == null || is == null || !WaylandServer.isRunning()
+                || (stillActive != null && !stillActive.getAsBoolean())) {
+            return new HostImageResult(HostImageStatus.SERVER_STOPPED, "", 0L);
+        }
+        if (androidSyncSeq > 0 && androidSyncSeq != hostSyncSeq.get()) {
+            return new HostImageResult(HostImageStatus.IO_ERROR, "", 0L);
+        }
+        if (declaredLen == 0L) {
+            return new HostImageResult(HostImageStatus.EMPTY_BODY, "", 0L);
+        }
+        if (declaredLen > ClipboardLogic.MAX_IMAGE_BYTES) {
+            return new HostImageResult(HostImageStatus.TOO_LARGE, "", 0L);
+        }
+
+        int fseq = hostFileSeq.incrementAndGet();
         File dir = OronixClipProvider.clipDir(appCtx);
-        File tmpFile = new File(dir, ".h-" + seq + ".tmp");
-        File pngTmp = new File(dir, ".h-" + seq + "-png.tmp");
-        File pngFile = new File(dir, "h-" + seq + ".png");
-        File jpgFile = new File(dir, "h-" + seq + ".jpg");
+        /* Keep all staging outputs dot-prefixed so concurrent cleanupOldHostFiles never deletes them. */
+        File tmpFile = new File(dir, ".h-" + fseq + ".tmp");
+        File pngTmp = new File(dir, ".h-" + fseq + "-png.tmp");
+        File stagedPng = new File(dir, ".h-" + fseq + "-out.png");
+        File stagedJpg = new File(dir, ".h-" + fseq + "-out.jpg");
+        File pngFile = new File(dir, "h-" + fseq + ".png");
+        File jpgFile = new File(dir, "h-" + fseq + ".jpg");
 
         byte[] header = new byte[32];
         int headerLen = 0;
         long total = 0L;
+        long deadlineNs = maxUploadMs > 0L ? (System.nanoTime() + maxUploadMs * 1_000_000L) : 0L;
 
         try {
-            try (InputStream is = appCtx.getContentResolver().openInputStream(uri)) {
-                if (is == null) return;
-                try (OutputStream os = new BufferedOutputStream(new FileOutputStream(tmpFile), 32768)) {
-                    byte[] buf = new byte[32768];
+            try (OutputStream os = new BufferedOutputStream(new FileOutputStream(tmpFile), 32768)) {
+                byte[] buf = new byte[32768];
+                if (declaredLen > 0L) {
+                    long remaining = declaredLen;
+                    while (remaining > 0L) {
+                        if (!isStageStillActive(androidSyncSeq, stillActive)) {
+                            deleteQuietly(tmpFile);
+                            return new HostImageResult(
+                                (WaylandServer.isRunning() && (stillActive == null || stillActive.getAsBoolean()))
+                                    ? HostImageStatus.IO_ERROR : HostImageStatus.SERVER_STOPPED,
+                                "", total);
+                        }
+                        if (deadlineNs != 0L && System.nanoTime() > deadlineNs) {
+                            deleteQuietly(tmpFile);
+                            return new HostImageResult(HostImageStatus.TIMEOUT, "", total);
+                        }
+                        int toRead = (int) Math.min(buf.length, remaining);
+                        int r = is.read(buf, 0, toRead);
+                        if (r < 0) {
+                            deleteQuietly(tmpFile);
+                            return new HostImageResult(HostImageStatus.INCOMPLETE_BODY, "", total);
+                        }
+                        if (r == 0) continue;
+                        if (headerLen < header.length) {
+                            int copy = Math.min(r, header.length - headerLen);
+                            System.arraycopy(buf, 0, header, headerLen, copy);
+                            headerLen += copy;
+                        }
+                        os.write(buf, 0, r);
+                        total += r;
+                        remaining -= r;
+                    }
+                } else {
                     int r;
                     while ((r = is.read(buf)) != -1) {
-                        if (!WaylandServer.isRunning() || seq != hostSyncSeq.get()) {
+                        if (!isStageStillActive(androidSyncSeq, stillActive)) {
                             deleteQuietly(tmpFile);
-                            return;
+                            return new HostImageResult(
+                                (WaylandServer.isRunning() && (stillActive == null || stillActive.getAsBoolean()))
+                                    ? HostImageStatus.IO_ERROR : HostImageStatus.SERVER_STOPPED,
+                                "", total);
+                        }
+                        if (deadlineNs != 0L && System.nanoTime() > deadlineNs) {
+                            deleteQuietly(tmpFile);
+                            return new HostImageResult(HostImageStatus.TIMEOUT, "", total);
                         }
                         if (total + r > ClipboardLogic.MAX_IMAGE_BYTES) {
                             Log.w(WaylandServer.TAG, "Host clipboard image exceeds 16 MiB limit; skipping");
                             deleteQuietly(tmpFile);
-                            return;
+                            return new HostImageResult(HostImageStatus.TOO_LARGE, "", total);
                         }
                         if (headerLen < header.length) {
                             int copy = Math.min(r, header.length - headerLen);
@@ -368,35 +495,54 @@ public final class WaylandClipboardBridge {
                         os.write(buf, 0, r);
                         total += r;
                     }
-                    os.flush();
                 }
+                os.flush();
             }
             if (total <= 0L) {
                 deleteQuietly(tmpFile);
-                return;
+                return new HostImageResult(HostImageStatus.EMPTY_BODY, "", 0L);
             }
-            if (!WaylandServer.isRunning() || seq != hostSyncSeq.get()) {
+            if (!isStageStillActive(androidSyncSeq, stillActive)) {
                 deleteQuietly(tmpFile);
-                return;
+                return new HostImageResult(
+                    (WaylandServer.isRunning() && (stillActive == null || stillActive.getAsBoolean()))
+                        ? HostImageStatus.IO_ERROR : HostImageStatus.SERVER_STOPPED,
+                    "", total);
             }
 
             String detected = ClipboardLogic.detectImageMime(header, headerLen);
+            if (requireKnownMagic && detected == null) {
+                deleteQuietly(tmpFile);
+                return new HostImageResult(HostImageStatus.UNSUPPORTED_IMAGE, "", total);
+            }
+
             boolean hasPng = false;
             boolean hasJpeg = false;
             boolean pngDownscaled = false;
 
             if ("image/png".equals(detected)) {
-                deleteQuietly(pngFile);
-                if (tmpFile.renameTo(pngFile)) {
+                if (requireKnownMagic && !hasValidImageBounds(tmpFile)) {
+                    deleteQuietly(tmpFile);
+                    return new HostImageResult(HostImageStatus.UNSUPPORTED_IMAGE, "", total);
+                }
+                deleteQuietly(stagedPng);
+                if (tmpFile.renameTo(stagedPng)) {
                     hasPng = true;
                 } else {
                     deleteQuietly(tmpFile);
                 }
             } else if ("image/jpeg".equals(detected)) {
-                deleteQuietly(jpgFile);
-                if (tmpFile.renameTo(jpgFile)) {
+                if (requireKnownMagic && !hasValidImageBounds(tmpFile)) {
+                    deleteQuietly(tmpFile);
+                    return new HostImageResult(HostImageStatus.UNSUPPORTED_IMAGE, "", total);
+                }
+                deleteQuietly(stagedJpg);
+                if (tmpFile.renameTo(stagedJpg)) {
                     hasJpeg = true;
-                    int sample = transcodeToPng(jpgFile, pngFile, pngTmp);
+                    int sample;
+                    synchronized (TRANSCODE_LOCK) {
+                        sample = transcodeToPng(stagedJpg, stagedPng, pngTmp);
+                    }
                     if (sample >= 1) {
                         hasPng = true;
                         pngDownscaled = sample > 1;
@@ -406,7 +552,10 @@ public final class WaylandClipboardBridge {
                 }
             } else {
                 try {
-                    int sample = transcodeToPng(tmpFile, pngFile, pngTmp);
+                    int sample;
+                    synchronized (TRANSCODE_LOCK) {
+                        sample = transcodeToPng(tmpFile, stagedPng, pngTmp);
+                    }
                     if (sample >= 1) {
                         hasPng = true;
                         pngDownscaled = sample > 1;
@@ -427,45 +576,90 @@ public final class WaylandClipboardBridge {
                 ? explicitText.getBytes(StandardCharsets.UTF_8) : null;
 
             if (offerMimes.length == 0 && utf8 == null) {
-                deleteQuietly(pngFile);
-                deleteQuietly(jpgFile);
-                return;
-            }
-            if (!WaylandServer.isRunning() || seq != hostSyncSeq.get()) {
-                deleteQuietly(pngFile);
-                deleteQuietly(jpgFile);
-                return;
+                return new HostImageResult(HostImageStatus.UNSUPPORTED_IMAGE, "", total);
             }
 
-            boolean committed = WaylandServer.setHostClipboardRichNative(expectedGen, utf8, offerMimes, offerPaths);
-            if (committed) {
-                String keepPng = hasPng ? pngFile.getName() : null;
-                String keepJpg = hasJpeg ? jpgFile.getName() : null;
-                File[] list = dir.listFiles();
-                if (list != null) {
-                    for (File f : list) {
-                        if (!f.isFile()) continue;
-                        String name = f.getName();
-                        if (name.startsWith("h-")
-                            && !name.equals(keepPng)
-                            && !name.equals(keepJpg)) {
-                            deleteQuietly(f);
-                        }
+            String outMime = detected != null ? detected : (hasPng ? "image/png" : "image/jpeg");
+            boolean committed;
+            synchronized (HOST_CLIP_LOCK) {
+                if (!isStageStillActive(androidSyncSeq, stillActive)) {
+                    return new HostImageResult(
+                        (WaylandServer.isRunning() && (stillActive == null || stillActive.getAsBoolean()))
+                            ? HostImageStatus.IO_ERROR : HostImageStatus.SERVER_STOPPED,
+                        "", total);
+                }
+                if (hasPng) {
+                    deleteQuietly(pngFile);
+                    if (!stagedPng.renameTo(pngFile)) {
+                        deleteQuietly(pngFile);
+                        return new HostImageResult(HostImageStatus.IO_ERROR, "", total);
                     }
                 }
-            } else {
-                deleteQuietly(pngFile);
-                deleteQuietly(jpgFile);
+                if (hasJpeg) {
+                    deleteQuietly(jpgFile);
+                    if (!stagedJpg.renameTo(jpgFile)) {
+                        deleteQuietly(pngFile);
+                        deleteQuietly(jpgFile);
+                        return new HostImageResult(HostImageStatus.IO_ERROR, "", total);
+                    }
+                }
+                if (androidSyncSeq <= 0) {
+                    hostSyncSeq.incrementAndGet();
+                }
+                if (beforeCommit != null) {
+                    try { beforeCommit.accept(outMime, total); } catch (Throwable ignored) {}
+                }
+                committed = WaylandServer.setHostClipboardRichNative(expectedGen, utf8, offerMimes, offerPaths);
+                if (committed) {
+                    cleanupOldHostFiles(dir, hasPng ? pngFile.getName() : null, hasJpeg ? jpgFile.getName() : null);
+                } else {
+                    deleteQuietly(pngFile);
+                    deleteQuietly(jpgFile);
+                }
             }
-        } catch (Throwable t) {
-            Log.w(WaylandServer.TAG, "Host clipboard image staging failed: " + t);
-            deleteQuietly(tmpFile);
-            deleteQuietly(pngTmp);
+            if (!committed) {
+                return new HostImageResult(HostImageStatus.SERVER_STOPPED, "", total);
+            }
+            return new HostImageResult(HostImageStatus.OK, outMime, total);
+        } catch (SocketTimeoutException timeout) {
             deleteQuietly(pngFile);
             deleteQuietly(jpgFile);
+            return new HostImageResult(HostImageStatus.TIMEOUT, "", total);
+        } catch (Throwable t) {
+            Log.w(WaylandServer.TAG, "Host clipboard image staging failed: " + t);
+            deleteQuietly(pngFile);
+            deleteQuietly(jpgFile);
+            return new HostImageResult(HostImageStatus.IO_ERROR, "", total);
         } finally {
             deleteQuietly(tmpFile);
             deleteQuietly(pngTmp);
+            deleteQuietly(stagedPng);
+            deleteQuietly(stagedJpg);
+        }
+    }
+
+    private static void cleanupOldHostFiles(File dir, String keepPng, String keepJpg) {
+        File[] list = dir.listFiles();
+        if (list == null) return;
+        for (File f : list) {
+            if (!f.isFile()) continue;
+            String name = f.getName();
+            if (name.startsWith("h-")
+                && !name.equals(keepPng)
+                && !name.equals(keepJpg)) {
+                deleteQuietly(f);
+            }
+        }
+    }
+
+    private static boolean hasValidImageBounds(File srcFile) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(srcFile.getAbsolutePath(), bounds);
+            return bounds.outWidth > 0 && bounds.outHeight > 0;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -630,7 +824,10 @@ public final class WaylandClipboardBridge {
         if ("image/bmp".equals(detected)) {
             File dstPng = new File(canonDir, stem + ".png");
             File tmpPng = new File(canonDir, "." + stem + "-bmp.tmp");
-            int sample = transcodeToPng(canonFile, dstPng, tmpPng);
+            int sample;
+            synchronized (TRANSCODE_LOCK) {
+                sample = transcodeToPng(canonFile, dstPng, tmpPng);
+            }
             deleteQuietly(canonFile);
             if (sample < 1) return;
             finalFile = dstPng;
@@ -656,6 +853,13 @@ public final class WaylandClipboardBridge {
             deleteQuietly(finalFile);
             return;
         }
+        int rdot = readyName.lastIndexOf('.');
+        final String readyMime = (rdot > 0 && rdot + 1 < readyName.length())
+            ? ClipboardLogic.imageMimeForExtension(readyName.substring(rdot + 1)) : null;
+        if (readyMime == null) {
+            deleteQuietly(finalFile);
+            return;
+        }
 
         /* LRU-evict old guest clipboard files while always protecting the newly ready file. */
         File[] list = canonDir.listFiles();
@@ -676,6 +880,16 @@ public final class WaylandClipboardBridge {
         }
 
         if (!WaylandServer.isRunning() || gen != latestGuestGen.get()) return;
+
+        GuestImageListener castImgCb = castImageClipboardListener;
+        if (castImgCb != null) {
+            long readyLen = finalFile.length();
+            if (readyLen > 0L && readyLen <= ClipboardLogic.MAX_IMAGE_BYTES) {
+                try {
+                    castImgCb.onGuestImage(readyName, readyMime, readyLen);
+                } catch (Throwable ignored) {}
+            }
+        }
 
         WaylandServer.MAIN.post(() -> {
             Context ctx = WaylandServer.appContext();

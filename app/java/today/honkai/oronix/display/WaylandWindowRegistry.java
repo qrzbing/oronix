@@ -53,10 +53,18 @@ public final class WaylandWindowRegistry {
     private static final class WinX11Meta {
         final boolean isX11;
         final String instId;
+        final String title;
+        final String appId;
+        final int clientW;
+        final int clientH;
 
-        WinX11Meta(boolean isX11, String instId) {
+        WinX11Meta(boolean isX11, String instId, String title, String appId, int clientW, int clientH) {
             this.isX11 = isX11;
             this.instId = instId != null ? instId : "";
+            this.title = title != null ? title : "";
+            this.appId = appId != null ? appId : "";
+            this.clientW = Math.max(0, clientW);
+            this.clientH = Math.max(0, clientH);
         }
     }
 
@@ -125,11 +133,50 @@ public final class WaylandWindowRegistry {
     static void syncWindowCount() { openWindowCount = WINDOWS.size(); }
     static WindowEntry getWindowEntry(int winId) { return winId > 0 ? WINDOWS.get(winId) : null; }
     static boolean hasWindow(int winId) { return winId > 0 && WINDOWS.get(winId) != null; }
+    public static boolean isWindowOpen(int winId) {
+        if (winId <= 0) return false;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            return WIN_X11_CACHE.containsKey(winId);
+        }
+        return WINDOWS.get(winId) != null;
+    }
     public static Bitmap getWindowIcon(int winId) { WindowEntry e = WINDOWS.get(winId); return e != null ? e.icon : null; }
-    public static String windowTitle(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.title != null ? e.title : ""; }
-    public static String windowAppId(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.appId != null ? e.appId : ""; }
-    public static int windowClientWidth(int winId) { WindowEntry e = getWindowEntry(winId); return e != null ? e.clientW : 0; }
-    public static int windowClientHeight(int winId) { WindowEntry e = getWindowEntry(winId); return e != null ? e.clientH : 0; }
+    public static String windowTitle(int winId) {
+        if (winId <= 0) return "";
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            WinX11Meta meta = WIN_X11_CACHE.get(winId);
+            return meta != null ? meta.title : "";
+        }
+        WindowEntry e = getWindowEntry(winId);
+        return e != null && e.title != null ? e.title : "";
+    }
+    public static String windowAppId(int winId) {
+        if (winId <= 0) return "";
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            WinX11Meta meta = WIN_X11_CACHE.get(winId);
+            return meta != null ? meta.appId : "";
+        }
+        WindowEntry e = getWindowEntry(winId);
+        return e != null && e.appId != null ? e.appId : "";
+    }
+    public static int windowClientWidth(int winId) {
+        if (winId <= 0) return 0;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            WinX11Meta meta = WIN_X11_CACHE.get(winId);
+            return meta != null ? meta.clientW : 0;
+        }
+        WindowEntry e = getWindowEntry(winId);
+        return e != null ? e.clientW : 0;
+    }
+    public static int windowClientHeight(int winId) {
+        if (winId <= 0) return 0;
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            WinX11Meta meta = WIN_X11_CACHE.get(winId);
+            return meta != null ? meta.clientH : 0;
+        }
+        WindowEntry e = getWindowEntry(winId);
+        return e != null ? e.clientH : 0;
+    }
     public static boolean hasParentWindow(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.parentWinId > 0 && WINDOWS.get(e.parentWinId) != null; }
     static String effectiveInstanceId(WindowEntry e) { return e == null ? "" : (!e.instanceId.isEmpty() ? e.instanceId : e.resolvedInstanceId); }
     static String effectiveAppKey(WindowEntry e) { return e == null ? "" : (!e.appKey.isEmpty() ? e.appKey : (e.resolvedAppKey != null ? e.resolvedAppKey : "")); }
@@ -317,7 +364,8 @@ public final class WaylandWindowRegistry {
 
     static void syncX11WindowCache(WindowEntry e) {
         if (e == null || e.winId <= 0) return;
-        WIN_X11_CACHE.put(e.winId, new WinX11Meta(e.isX11, effectiveInstanceId(e)));
+        WIN_X11_CACHE.put(e.winId, new WinX11Meta(
+            e.isX11, effectiveInstanceId(e), e.title, e.appId, e.clientW, e.clientH));
     }
 
     static void removeX11WindowCache(int winId) {
@@ -660,6 +708,7 @@ public final class WaylandWindowRegistry {
             WindowEntry e = WINDOWS.get(winId);
             if (e == null) return;
             e.title = (title != null && !title.isEmpty()) ? title : ("Linux #" + winId);
+            syncX11WindowCache(e);
             WaylandWindowHost host = resolveHost(e);
             if (host != null) host.onHostTitleChanged(winId, e.title);
             notifyWindowChanged(winId);
@@ -671,6 +720,7 @@ public final class WaylandWindowRegistry {
             WindowEntry e = WINDOWS.get(winId);
             if (e == null) return;
             e.appId = appId != null ? appId : "";
+            syncX11WindowCache(e);
             WindowDisplayOverrides.resolveOnAppIdChanged(e, WINDOWS, WaylandWindowRegistry::applyWindowDisplay);
             if (!e.iconReal) resolveWindowIcon(e);
             notifyWindowChanged(winId);
@@ -685,6 +735,7 @@ public final class WaylandWindowRegistry {
             if (e.clientW == cw && e.clientH == ch) return;
             e.clientW = cw;
             e.clientH = ch;
+            syncX11WindowCache(e);
             WaylandWindowHost host = resolveHost(e);
             if (host != null) host.onHostClientSizeChanged(winId, cw, ch);
             notifyWindowChanged(winId);

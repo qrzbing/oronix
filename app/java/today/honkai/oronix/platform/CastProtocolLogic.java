@@ -1,7 +1,12 @@
 package today.honkai.oronix.platform;
 
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.CharsetDecoder;
+import java.nio.charset.CodingErrorAction;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.util.ArrayDeque;
@@ -16,6 +21,7 @@ import java.util.Locale;
 import java.util.Set;
 import today.honkai.oronix.core.JsonStream;
 import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.x11.ClipboardLogic;
 
 /**
  * Pure-JVM Aquicast v1 wire protocol logic (zero Android dependencies):
@@ -62,10 +68,28 @@ public final class CastProtocolLogic {
     public static final int MAX_LAUNCHER_APPS = 200;
     public static final int MAX_VISIBLE_IDS = 16;
 
+    public static final long MAX_DROP_FILE_BYTES = 128L * 1024 * 1024;
+    public static final long MAX_DROP_BATCH_BYTES = 256L * 1024 * 1024;
+    public static final int MAX_DROP_FILES = 16;
+    public static final int MAX_CONCURRENT_DROPS = 2;
+    public static final int MAX_DROP_NAME_HEADER_BYTES = 1024;
+    public static final int MAX_DROP_MIME_HEADER_BYTES = 256;
+    public static final long DROP_BATCH_TTL_MS = 60_000L;
+    public static final int BODY_READ_TIMEOUT_MS = 30_000;
+    public static final long DROP_MAX_UPLOAD_MS = 5L * 60_000L;
+    public static final long CLIP_IMAGE_MAX_UPLOAD_MS = 60_000L;
+    public static final int HEADER_PHASE_TIMEOUT_MS = 5_000;
+    public static final int MAX_HTTP_LINE_BYTES = 8192;
+    public static final int MAX_HTTP_HEADER_BLOCK_BYTES = 32 * 1024;
+    public static final double MAX_DROP_COORD = 1_000_000.0;
+    public static final int MAX_CLIP_IMAGE_BYTES = ClipboardLogic.MAX_IMAGE_BYTES;
+
     private static final List<String> V11_FEATURES_BASE = Collections.unmodifiableList(
-        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "pointer-lock"));
+        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
+            "pointer-lock", "file-drop", "image-clipboard"));
     private static final List<String> V11_FEATURES_LAUNCHER = Collections.unmodifiableList(
-        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "pointer-lock", "launcher"));
+        Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
+            "pointer-lock", "file-drop", "image-clipboard", "launcher"));
 
     public static final int DEFAULT_MAX_VIDEO_FRAMES = 8;
     public static final int DEFAULT_MAX_VIDEO_BYTES = 2 * 1024 * 1024;
@@ -178,9 +202,50 @@ public final class CastProtocolLogic {
         if (s == null) return false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '\r' || c == '\n' || c == '\0') return true;
+            if (c < 0x20 || c == 0x7f) return true;
         }
         return false;
+    }
+
+    /** Validates an RFC 7230 HTTP header field-name token (non-empty, {@code tchar} only). */
+    public static boolean isValidHttpHeaderName(String name) {
+        if (name == null || name.isEmpty() || name.length() > 128) return false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\''
+                || c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_'
+                || c == '`' || c == '|' || c == '~';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean isSafeMimeTokenChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '!' || c == '#' || c == '$' || c == '&' || c == '^'
+            || c == '_' || c == '.' || c == '+' || c == '-';
+    }
+
+    /**
+     * Validates and normalizes an optional {@code X-Cast-Mime} header to strict {@code type/subtype}
+     * syntax (RFC 6838 safe token chars only, stripping any {@code ;params} suffix).
+     * Returns {@code ""} gracefully when absent or syntactically invalid.
+     */
+    public static String sanitizeDropMime(String rawMime) {
+        if (rawMime == null) return "";
+        String s = rawMime.trim();
+        if (s.isEmpty() || s.length() > MAX_DROP_MIME_HEADER_BYTES) return "";
+        int semi = s.indexOf(';');
+        if (semi >= 0) s = s.substring(0, semi).trim();
+        s = s.toLowerCase(Locale.ROOT);
+        int slash = s.indexOf('/');
+        if (slash <= 0 || slash >= s.length() - 1 || s.indexOf('/', slash + 1) >= 0) return "";
+        for (int i = 0; i < s.length(); i++) {
+            if (i == slash) continue;
+            if (!isSafeMimeTokenChar(s.charAt(i))) return "";
+        }
+        return s;
     }
 
     /**
@@ -445,6 +510,355 @@ public final class CastProtocolLogic {
         byte[] ab = a.getBytes(StandardCharsets.UTF_8);
         byte[] bb = b.getBytes(StandardCharsets.UTF_8);
         return MessageDigest.isEqual(ab, bb);
+    }
+
+    /**
+     * Parses an HTTP {@code Authorization: Bearer <32-hex-token>} header value.
+     * Returns the exact 32-char lowercase hex token, or {@code null} if malformed.
+     */
+    public static String parseBearerToken(String authHeader) {
+        if (authHeader == null || hasControlChars(authHeader)) return null;
+        String s = authHeader.trim();
+        if (s.length() < 39) return null; /* "Bearer " (7) + 32 hex */
+        if (!s.regionMatches(true, 0, "Bearer", 0, 6)) return null;
+        if (s.charAt(6) != ' ') return null;
+        int i = 6;
+        while (i < s.length() && s.charAt(i) == ' ') i++;
+        String tok = s.substring(i);
+        if (tok.length() != 32) return null;
+        for (int k = 0; k < 32; k++) {
+            char c = tok.charAt(k);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return null;
+        }
+        return tok;
+    }
+
+    public static String httpReasonPhrase(int statusCode) {
+        switch (statusCode) {
+            case 200: return "OK";
+            case 400: return "Bad Request";
+            case 401: return "Unauthorized";
+            case 403: return "Forbidden";
+            case 404: return "Not Found";
+            case 405: return "Method Not Allowed";
+            case 408: return "Request Timeout";
+            case 409: return "Conflict";
+            case 411: return "Length Required";
+            case 413: return "Payload Too Large";
+            case 415: return "Unsupported Media Type";
+            case 429: return "Too Many Requests";
+            case 500: return "Internal Server Error";
+            case 503: return "Service Unavailable";
+            default:  return "Error";
+        }
+    }
+
+    /** Strict Content-Length parse result for HTTP side-channel POST endpoints. */
+    public static final class ContentLengthResult {
+        public final boolean ok;
+        public final int httpStatus;
+        public final String errorMsg;
+        public final long length;
+
+        private ContentLengthResult(boolean ok, int httpStatus, String errorMsg, long length) {
+            this.ok = ok;
+            this.httpStatus = httpStatus;
+            this.errorMsg = errorMsg;
+            this.length = length;
+        }
+
+        public static ContentLengthResult ok(long length) {
+            return new ContentLengthResult(true, 200, "", length);
+        }
+
+        public static ContentLengthResult error(int status, String msg) {
+            return new ContentLengthResult(false, status, msg, -1L);
+        }
+    }
+
+    /**
+     * Strictly parses an HTTP {@code Content-Length} header before reading any request body.
+     * Rejects missing header with 411, duplicate/smuggled/invalid syntax with 400,
+     * values below {@code minBytes} with 400, and values above {@code maxBytes} with 413.
+     */
+    public static ContentLengthResult parseContentLength(String rawHeader, boolean duplicateHeader,
+                                                         boolean hasTransferEncoding,
+                                                         long minBytes, long maxBytes) {
+        if (duplicateHeader) {
+            return ContentLengthResult.error(400, "invalid_content_length");
+        }
+        if (rawHeader == null) {
+            return ContentLengthResult.error(411, "length_required");
+        }
+        if (hasTransferEncoding || hasControlChars(rawHeader)) {
+            return ContentLengthResult.error(400, "invalid_content_length");
+        }
+        String s = rawHeader.trim();
+        if (s.isEmpty()) {
+            return ContentLengthResult.error(411, "length_required");
+        }
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') {
+                return ContentLengthResult.error(400, "invalid_content_length");
+            }
+        }
+        long val = 0L;
+        boolean overflow = false;
+        for (int i = 0; i < s.length(); i++) {
+            int d = s.charAt(i) - '0';
+            if (val > (Long.MAX_VALUE - d) / 10L) {
+                overflow = true;
+                break;
+            }
+            val = val * 10L + d;
+        }
+        if (overflow || val > maxBytes) {
+            return ContentLengthResult.error(413, "payload_too_large");
+        }
+        if (val < minBytes) {
+            return ContentLengthResult.error(400, "empty_body");
+        }
+        return ContentLengthResult.ok(val);
+    }
+
+    /** Validates a batch identifier strictly matching {@code ^[0-9a-f]{16,32}$}. */
+    public static boolean isValidBatchId(String batchId) {
+        if (batchId == null) return false;
+        int len = batchId.length();
+        if (len < 16 || len > 32) return false;
+        for (int i = 0; i < len; i++) {
+            char c = batchId.charAt(i);
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+        }
+        return true;
+    }
+
+    private static int hexNibble(char c) {
+        if (c >= '0' && c <= '9') return c - '0';
+        if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
+        if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
+        return -1;
+    }
+
+    /**
+     * Decodes an RFC 3986 percent-encoded UTF-8 header value (matching JS {@code encodeURIComponent}).
+     * Rejects values exceeding {@code maxEncodedBytes}, non-printable ASCII, malformed {@code %XX},
+     * decoded NUL bytes, or invalid UTF-8 sequences by returning {@code null}.
+     * Does NOT treat {@code '+'} as space.
+     */
+    public static String decodePercentUtf8(String encoded, int maxEncodedBytes) {
+        if (encoded == null || encoded.isEmpty()) return "";
+        int n = encoded.length();
+        if (n > maxEncodedBytes) return null;
+        ByteArrayOutputStream raw = new ByteArrayOutputStream(n);
+        for (int i = 0; i < n; i++) {
+            char c = encoded.charAt(i);
+            if (c < 0x20 || c >= 0x7f) return null;
+            if (c == '%') {
+                if (i + 2 >= n) return null;
+                int hi = hexNibble(encoded.charAt(i + 1));
+                int lo = hexNibble(encoded.charAt(i + 2));
+                if (hi < 0 || lo < 0) return null;
+                int b = (hi << 4) | lo;
+                if (b == 0) return null;
+                raw.write(b);
+                i += 2;
+            } else {
+                raw.write((byte) c);
+            }
+        }
+        CharsetDecoder dec = StandardCharsets.UTF_8.newDecoder()
+            .onMalformedInput(CodingErrorAction.REPORT)
+            .onUnmappableCharacter(CodingErrorAction.REPORT);
+        try {
+            return dec.decode(ByteBuffer.wrap(raw.toByteArray())).toString();
+        } catch (CharacterCodingException e) {
+            return null;
+        }
+    }
+
+    private static int parseStrictNonNegInt(String raw, int maxVal) {
+        if (raw == null || hasControlChars(raw)) return -1;
+        String s = raw.trim();
+        if (s.isEmpty() || s.length() > 10) return -1;
+        long val = 0L;
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            val = val * 10L + (c - '0');
+            if (val > maxVal) return -1;
+        }
+        return (int) val;
+    }
+
+    /** Parsed and validated {@code X-Cast-*} headers for {@code POST /drop}. */
+    public static final class DropHeaders {
+        public final boolean ok;
+        public final int httpStatus;
+        public final String errorMsg;
+        public final int winId;
+        public final double x;
+        public final double y;
+        public final String decodedName;
+        public final String mime;
+        public final String batchId;
+        public final int index;
+        public final int count;
+
+        private DropHeaders(boolean ok, int httpStatus, String errorMsg,
+                            int winId, double x, double y,
+                            String decodedName, String mime,
+                            String batchId, int index, int count) {
+            this.ok = ok;
+            this.httpStatus = httpStatus;
+            this.errorMsg = errorMsg;
+            this.winId = winId;
+            this.x = x;
+            this.y = y;
+            this.decodedName = decodedName;
+            this.mime = mime;
+            this.batchId = batchId;
+            this.index = index;
+            this.count = count;
+        }
+
+        public static DropHeaders error(int status, String msg) {
+            return new DropHeaders(false, status, msg, 0, 0.0, 0.0, "", "", null, 0, 1);
+        }
+    }
+
+    /** Validates and decodes all {@code X-Cast-*} headers for {@code POST /drop}. */
+    public static DropHeaders parseDropHeaders(String winHeader, String xHeader, String yHeader,
+                                               String nameHeader, String mimeHeader,
+                                               String batchHeader, String indexHeader, String countHeader) {
+        int winId = parseStrictNonNegInt(winHeader, Integer.MAX_VALUE);
+        if (winId <= 0) return DropHeaders.error(400, "invalid_win");
+
+        double x = 0.0;
+        if (xHeader != null && !xHeader.trim().isEmpty()) {
+            if (hasControlChars(xHeader)) return DropHeaders.error(400, "invalid_coords");
+            try {
+                x = Double.parseDouble(xHeader.trim());
+            } catch (NumberFormatException e) {
+                return DropHeaders.error(400, "invalid_coords");
+            }
+            if (!Double.isFinite(x)) return DropHeaders.error(400, "invalid_coords");
+            x = Math.max(-MAX_DROP_COORD, Math.min(MAX_DROP_COORD, x));
+        }
+        double y = 0.0;
+        if (yHeader != null && !yHeader.trim().isEmpty()) {
+            if (hasControlChars(yHeader)) return DropHeaders.error(400, "invalid_coords");
+            try {
+                y = Double.parseDouble(yHeader.trim());
+            } catch (NumberFormatException e) {
+                return DropHeaders.error(400, "invalid_coords");
+            }
+            if (!Double.isFinite(y)) return DropHeaders.error(400, "invalid_coords");
+            y = Math.max(-MAX_DROP_COORD, Math.min(MAX_DROP_COORD, y));
+        }
+
+        String decodedName = "";
+        if (nameHeader != null && !nameHeader.isEmpty()) {
+            decodedName = decodePercentUtf8(nameHeader.trim(), MAX_DROP_NAME_HEADER_BYTES);
+            if (decodedName == null) return DropHeaders.error(400, "invalid_name");
+        }
+
+        String mime = "";
+        if (mimeHeader != null && !mimeHeader.isEmpty()) {
+            if (hasControlChars(mimeHeader)) return DropHeaders.error(400, "invalid_mime");
+            mime = sanitizeDropMime(mimeHeader);
+        }
+
+        int count = 1;
+        if (countHeader != null && !countHeader.trim().isEmpty()) {
+            count = parseStrictNonNegInt(countHeader, MAX_DROP_FILES);
+            if (count < 1) return DropHeaders.error(400, "invalid_count");
+        }
+
+        int index;
+        if (indexHeader == null || indexHeader.trim().isEmpty()) {
+            if (count > 1) return DropHeaders.error(400, "invalid_index");
+            index = 0;
+        } else {
+            index = parseStrictNonNegInt(indexHeader, count - 1);
+            if (index < 0) return DropHeaders.error(400, "invalid_index");
+        }
+
+        String batchId = null;
+        if (batchHeader != null && !batchHeader.trim().isEmpty()) {
+            String trimmedBatch = batchHeader.trim();
+            if (!isValidBatchId(trimmedBatch)) return DropHeaders.error(400, "invalid_batch");
+            batchId = trimmedBatch;
+        } else if (count > 1) {
+            return DropHeaders.error(400, "invalid_batch");
+        }
+
+        return new DropHeaders(true, 200, "", winId, x, y, decodedName, mime, batchId, index, count);
+    }
+
+    /** Result of parsing optional {@code ?seq=<n>} query parameter for {@code GET /clip/image}. */
+    public static final class SeqQueryResult {
+        public final boolean ok;
+        public final boolean hasSeq;
+        public final long seq;
+
+        private SeqQueryResult(boolean ok, boolean hasSeq, long seq) {
+            this.ok = ok;
+            this.hasSeq = hasSeq;
+            this.seq = seq;
+        }
+    }
+
+    /**
+     * Parses optional {@code seq=<positive-int64>} from a URL query string (without leading '?').
+     * Rejects duplicate, blank, negative, zero, non-numeric, or overflowing {@code seq} values.
+     * Ignores unrelated query parameters (never extracts auth tokens from query strings).
+     */
+    public static SeqQueryResult parseOptionalSeqQuery(String query) {
+        if (query == null || query.isEmpty()) {
+            return new SeqQueryResult(true, false, 0L);
+        }
+        if (hasControlChars(query)) {
+            return new SeqQueryResult(false, false, 0L);
+        }
+        boolean found = false;
+        long seqVal = 0L;
+        int start = 0;
+        int len = query.length();
+        while (start <= len) {
+            int amp = query.indexOf('&', start);
+            int end = amp >= 0 ? amp : len;
+            if (end > start) {
+                int eq = query.indexOf('=', start);
+                String k;
+                String v;
+                if (eq >= 0 && eq < end) {
+                    k = query.substring(start, eq);
+                    v = query.substring(eq + 1, end);
+                } else {
+                    k = query.substring(start, end);
+                    v = "";
+                }
+                if ("seq".equals(k)) {
+                    if (found || v.isEmpty()) return new SeqQueryResult(false, false, 0L);
+                    long parsed = 0L;
+                    for (int i = 0; i < v.length(); i++) {
+                        char c = v.charAt(i);
+                        if (c < '0' || c > '9') return new SeqQueryResult(false, false, 0L);
+                        int d = c - '0';
+                        if (parsed > (Long.MAX_VALUE - d) / 10L) return new SeqQueryResult(false, false, 0L);
+                        parsed = parsed * 10L + d;
+                    }
+                    if (parsed <= 0L) return new SeqQueryResult(false, false, 0L);
+                    found = true;
+                    seqVal = parsed;
+                }
+            }
+            if (amp < 0) break;
+            start = amp + 1;
+        }
+        return new SeqQueryResult(true, found, seqVal);
     }
 
     public static String computeWsAccept(String secWebSocketKey) {
@@ -804,6 +1218,45 @@ public final class CastProtocolLogic {
         return sb.toString();
     }
 
+    public static String buildClipboardImgJson(long seq, String mime, long size) {
+        StringBuilder sb = new StringBuilder(96);
+        sb.append("{\"t\":\"clipboard_img\",\"seq\":").append(seq)
+          .append(",\"mime\":");
+        appendJsonString(sb, mime != null ? mime : "");
+        sb.append(",\"size\":").append(Math.max(0L, size)).append('}');
+        return sb.toString();
+    }
+
+    public static String buildHttpErrorJson(String msg) {
+        StringBuilder sb = new StringBuilder(48);
+        sb.append("{\"ok\":false,\"msg\":");
+        appendJsonString(sb, msg != null ? msg : "");
+        sb.append('}');
+        return sb.toString();
+    }
+
+    public static String buildDropStagedJson(int index, int count) {
+        return "{\"ok\":true,\"staged\":true,\"index\":" + index + ",\"count\":" + count + "}";
+    }
+
+    public static String buildDropDeliveredJson(int count, boolean accepted, String guestDir) {
+        StringBuilder sb = new StringBuilder(128);
+        sb.append("{\"ok\":true,\"delivered\":true,\"count\":").append(count)
+          .append(",\"accepted\":").append(accepted)
+          .append(",\"guestDir\":");
+        appendJsonString(sb, guestDir != null ? guestDir : "");
+        sb.append('}');
+        return sb.toString();
+    }
+
+    public static String buildClipImageOkJson(String mime, long bytes) {
+        StringBuilder sb = new StringBuilder(96);
+        sb.append("{\"ok\":true,\"mime\":");
+        appendJsonString(sb, mime != null ? mime : "");
+        sb.append(",\"bytes\":").append(Math.max(0L, bytes)).append('}');
+        return sb.toString();
+    }
+
     public static String buildPingJson(long t0) {
         return "{\"t\":\"ping\",\"t0\":" + t0 + "}";
     }
@@ -911,6 +1364,8 @@ public final class CastProtocolLogic {
 
         public String text = "";
         public long seq;
+        public String mime = "";
+        public long size;
 
         public long t0;
         public long serverUs;
@@ -983,6 +1438,8 @@ public final class CastProtocolLogic {
             this.delAfter = src.delAfter;
             this.text = src.text;
             this.seq = src.seq;
+            this.mime = src.mime;
+            this.size = src.size;
             this.t0 = src.t0;
             this.serverUs = src.serverUs;
             this.stats = src.stats;
@@ -1082,6 +1539,8 @@ public final class CastProtocolLogic {
                     case "delAfter":   m.delAfter = (int) js.readLongOrSkip(); break;
                     case "text":       m.text = nn(readStringOrNull(js)); break;
                     case "seq":        m.seq = js.readLongOrSkip(); break;
+                    case "mime":       m.mime = nn(readStringOrNull(js)); break;
+                    case "size":       m.size = js.readLongOrSkip(); break;
                     case "t0":         m.t0 = js.readLongOrSkip(); break;
                     case "serverUs":   m.serverUs = js.readLongOrSkip(); break;
                     case "stats":      m.stats = readStatsOrNull(js); break;

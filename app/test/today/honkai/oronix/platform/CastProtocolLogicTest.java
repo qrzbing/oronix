@@ -331,9 +331,11 @@ public final class CastProtocolLogicTest {
         /* DEFAULT_FEATURES preserved untouched; buildFeatures appends v1.1 capabilities */
         checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window"),
             CastProtocolLogic.DEFAULT_FEATURES, "DEFAULT_FEATURES unchanged");
-        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "pointer-lock"),
+        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
+                "pointer-lock", "file-drop", "image-clipboard"),
             CastProtocolLogic.buildFeatures(false), "buildFeatures(false)");
-        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "pointer-lock", "launcher"),
+        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
+                "pointer-lock", "file-drop", "image-clipboard", "launcher"),
             CastProtocolLogic.buildFeatures(true), "buildFeatures(true)");
 
         /* Launcher LAN gating */
@@ -922,6 +924,268 @@ public final class CastProtocolLogicTest {
             "planImeDispatch preserves full uncapped commit on native Wayland route");
     }
 
+    private static void testDropAndImageClipboardSideChannel() {
+        /* 1. Constants & server_hello features (v=1 preserved) */
+        checkEq(1, CastProtocolLogic.PROTOCOL_VERSION, "PROTOCOL_VERSION remains 1");
+        checkEq(128L * 1024 * 1024, CastProtocolLogic.MAX_DROP_FILE_BYTES, "MAX_DROP_FILE_BYTES=128MiB");
+        checkEq(256L * 1024 * 1024, CastProtocolLogic.MAX_DROP_BATCH_BYTES, "MAX_DROP_BATCH_BYTES=256MiB");
+        checkEq(16, CastProtocolLogic.MAX_DROP_FILES, "MAX_DROP_FILES=16");
+        checkEq(2, CastProtocolLogic.MAX_CONCURRENT_DROPS, "MAX_CONCURRENT_DROPS=2");
+        checkEq(16 * 1024 * 1024, CastProtocolLogic.MAX_CLIP_IMAGE_BYTES, "MAX_CLIP_IMAGE_BYTES=16MiB");
+        checkEq(30_000, CastProtocolLogic.BODY_READ_TIMEOUT_MS, "BODY_READ_TIMEOUT_MS=30s");
+        checkEq(60_000L, CastProtocolLogic.DROP_BATCH_TTL_MS, "DROP_BATCH_TTL_MS=60s");
+        checkEq(5L * 60_000L, CastProtocolLogic.DROP_MAX_UPLOAD_MS, "DROP_MAX_UPLOAD_MS=5m");
+        checkEq(60_000L, CastProtocolLogic.CLIP_IMAGE_MAX_UPLOAD_MS, "CLIP_IMAGE_MAX_UPLOAD_MS=60s");
+        checkEq(5_000, CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS, "HEADER_PHASE_TIMEOUT_MS=5s");
+        checkEq(8192, CastProtocolLogic.MAX_HTTP_LINE_BYTES, "MAX_HTTP_LINE_BYTES=8KiB");
+        checkEq(32 * 1024, CastProtocolLogic.MAX_HTTP_HEADER_BLOCK_BYTES, "MAX_HTTP_HEADER_BLOCK_BYTES=32KiB");
+        check(Math.abs(CastProtocolLogic.MAX_DROP_COORD - 1_000_000.0) < 1e-9, "MAX_DROP_COORD=1e6");
+
+        /* 1b. Tightened C0/DEL control-char check & RFC 7230 header-name validation */
+        check(!CastProtocolLogic.hasControlChars(null), "null has no control chars");
+        check(!CastProtocolLogic.hasControlChars("Hello 123 ~!@# 中文"), "printable + UTF-8 allowed");
+        for (char c : new char[]{'\0', '\u0001', '\u0007', '\t', '\n', '\u000b', '\r', '\u001b', '\u001f', '\u007f'}) {
+            check(CastProtocolLogic.hasControlChars("a" + c + "b"), "rejects C0/DEL char 0x" + Integer.toHexString(c));
+        }
+
+        check(CastProtocolLogic.isValidHttpHeaderName("Host"), "Host valid header name");
+        check(CastProtocolLogic.isValidHttpHeaderName("X-Cast-Win"), "X-Cast-Win valid header name");
+        check(CastProtocolLogic.isValidHttpHeaderName("Content-Length"), "Content-Length valid");
+        check(CastProtocolLogic.isValidHttpHeaderName("!#$%&'*+-.^_`|~09azAZ"), "all RFC 7230 tchar valid");
+        for (String badHdr : new String[]{
+            null, "", "Host ", " Host", "X Cast", "X\tCast", "X:Cast", "X(Cast)",
+            "X/Cast", "X\"Cast", "X\r\n", "X\0", "头"
+        }) {
+            check(!CastProtocolLogic.isValidHttpHeaderName(badHdr), "rejects invalid header name: " + badHdr);
+        }
+        StringBuilder hdr129 = new StringBuilder(129);
+        for (int i = 0; i < 129; i++) hdr129.append('a');
+        check(!CastProtocolLogic.isValidHttpHeaderName(hdr129.toString()), "rejects >128B header name");
+
+        /* 1c. MIME token sanitization (type/subtype safe chars only, invalid ignored gracefully) */
+        checkEq("image/png", CastProtocolLogic.sanitizeDropMime("image/png"), "plain image/png");
+        checkEq("image/png", CastProtocolLogic.sanitizeDropMime("  IMAGE/PNG ; charset=utf-8 "), "normalizes case & strips params");
+        checkEq("image/svg+xml", CastProtocolLogic.sanitizeDropMime("image/svg+xml"), "allows + in subtype");
+        checkEq("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            CastProtocolLogic.sanitizeDropMime("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            "long vendor MIME allowed");
+        for (String badMime : new String[]{
+            null, "", "   ", "not-a-mime", "/png", "image/", "a/b/c",
+            "image/*", "image/p ng", "image/png(1)", "image/\"png\""
+        }) {
+            checkEq("", CastProtocolLogic.sanitizeDropMime(badMime), "invalid MIME ignored gracefully: " + badMime);
+        }
+
+        String sh = CastProtocolLogic.buildServerHelloJson("atlas-h264", CastProtocolLogic.buildFeatures(true));
+        CastProtocolLogic.ControlMessage shParsed = CastProtocolLogic.parseMessage(sh);
+        check(shParsed != null && shParsed.v == 1
+            && shParsed.features.contains("file-drop")
+            && shParsed.features.contains("image-clipboard")
+            && shParsed.features.contains("launcher"),
+            "server_hello v=1 includes file-drop & image-clipboard");
+
+        /* 2. Authorization: Bearer <32-hex-token> parsing */
+        String tok = "0123456789abcdef0123456789abcdef";
+        checkEq(tok, CastProtocolLogic.parseBearerToken("Bearer " + tok), "valid Bearer token");
+        checkEq(tok, CastProtocolLogic.parseBearerToken("bearer " + tok), "lowercase bearer scheme");
+        checkEq(tok, CastProtocolLogic.parseBearerToken("  BEARER   " + tok + "  "), "trimmed multi-space Bearer");
+        checkEq(null, CastProtocolLogic.parseBearerToken(null), "null auth rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken(""), "empty auth rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken("Basic " + tok), "Basic scheme rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken("Bearer" + tok), "missing space rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken("Bearer " + tok.toUpperCase()), "uppercase hex rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken("Bearer 0123456789abcdef0123456789abcde"), "31-char token rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken("Bearer " + tok + "0"), "33-char token rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken("Bearer 0123456789abcdef0123456789abcdeg"), "non-hex rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken("Bearer " + tok + " extra"), "trailing garbage rejected");
+        checkEq(null, CastProtocolLogic.parseBearerToken("Bearer " + tok + "\r\nX: 1"), "CRLF rejected");
+
+        /* 3. Strict Content-Length parsing */
+        CastProtocolLogic.ContentLengthResult cl0Drop = CastProtocolLogic.parseContentLength(
+            "0", false, false, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(cl0Drop.ok && cl0Drop.length == 0L, "drop allows 0-byte Content-Length");
+
+        CastProtocolLogic.ContentLengthResult cl0Clip = CastProtocolLogic.parseContentLength(
+            "0", false, false, 1L, CastProtocolLogic.MAX_CLIP_IMAGE_BYTES);
+        check(!cl0Clip.ok && cl0Clip.httpStatus == 400 && "empty_body".equals(cl0Clip.errorMsg),
+            "clip/image rejects 0-byte Content-Length with 400");
+
+        CastProtocolLogic.ContentLengthResult clMaxClip = CastProtocolLogic.parseContentLength(
+            Long.toString(CastProtocolLogic.MAX_CLIP_IMAGE_BYTES), false, false, 1L, CastProtocolLogic.MAX_CLIP_IMAGE_BYTES);
+        check(clMaxClip.ok && clMaxClip.length == CastProtocolLogic.MAX_CLIP_IMAGE_BYTES, "exact 16 MiB accepted");
+
+        CastProtocolLogic.ContentLengthResult clOverClip = CastProtocolLogic.parseContentLength(
+            Long.toString(CastProtocolLogic.MAX_CLIP_IMAGE_BYTES + 1L), false, false, 1L, CastProtocolLogic.MAX_CLIP_IMAGE_BYTES);
+        check(!clOverClip.ok && clOverClip.httpStatus == 413 && "payload_too_large".equals(clOverClip.errorMsg),
+            "16 MiB + 1 rejected with 413");
+
+        CastProtocolLogic.ContentLengthResult clMaxDrop = CastProtocolLogic.parseContentLength(
+            Long.toString(CastProtocolLogic.MAX_DROP_FILE_BYTES), false, false, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(clMaxDrop.ok && clMaxDrop.length == CastProtocolLogic.MAX_DROP_FILE_BYTES, "exact 128 MiB accepted");
+
+        CastProtocolLogic.ContentLengthResult clOverDrop = CastProtocolLogic.parseContentLength(
+            Long.toString(CastProtocolLogic.MAX_DROP_FILE_BYTES + 1L), false, false, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(!clOverDrop.ok && clOverDrop.httpStatus == 413, "128 MiB + 1 rejected with 413");
+
+        CastProtocolLogic.ContentLengthResult clOverflow = CastProtocolLogic.parseContentLength(
+            "99999999999999999999999999999", false, false, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(!clOverflow.ok && clOverflow.httpStatus == 413, "overflowing decimal rejected with 413");
+
+        CastProtocolLogic.ContentLengthResult clMissing = CastProtocolLogic.parseContentLength(
+            null, false, false, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(!clMissing.ok && clMissing.httpStatus == 411, "missing Content-Length -> 411");
+
+        CastProtocolLogic.ContentLengthResult clBlank = CastProtocolLogic.parseContentLength(
+            "   ", false, false, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(!clBlank.ok && clBlank.httpStatus == 411, "blank Content-Length -> 411");
+
+        CastProtocolLogic.ContentLengthResult clTeOnly = CastProtocolLogic.parseContentLength(
+            null, false, true, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(!clTeOnly.ok && clTeOnly.httpStatus == 411, "Transfer-Encoding without Content-Length -> 411");
+
+        CastProtocolLogic.ContentLengthResult clTeAndCl = CastProtocolLogic.parseContentLength(
+            "10", false, true, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(!clTeAndCl.ok && clTeAndCl.httpStatus == 400, "Transfer-Encoding + Content-Length -> 400");
+
+        CastProtocolLogic.ContentLengthResult clDup = CastProtocolLogic.parseContentLength(
+            "10", true, false, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+        check(!clDup.ok && clDup.httpStatus == 400, "duplicate Content-Length -> 400");
+
+        for (String badCl : new String[]{"-1", "+10", "10.5", "12abc", "10, 10", "10\r\n"}) {
+            CastProtocolLogic.ContentLengthResult r = CastProtocolLogic.parseContentLength(
+                badCl, false, false, 0L, CastProtocolLogic.MAX_DROP_FILE_BYTES);
+            check(!r.ok && r.httpStatus == 400, "bad Content-Length -> 400: " + badCl);
+        }
+
+        /* 4. RFC 3986 percent-UTF-8 decoding (X-Cast-Name) */
+        checkEq("", CastProtocolLogic.decodePercentUtf8(null, 1024), "null name -> empty");
+        checkEq("", CastProtocolLogic.decodePercentUtf8("", 1024), "empty name -> empty");
+        checkEq("a+b_c-1.txt", CastProtocolLogic.decodePercentUtf8("a+b_c-1.txt", 1024), "plus preserved (not form-encoded)");
+        checkEq("测试 😀%#1.png",
+            CastProtocolLogic.decodePercentUtf8("%E6%B5%8B%E8%AF%95%20%F0%9F%98%80%25%231.png", 1024),
+            "decodes UTF-8 CJK + emoji + reserved chars");
+        checkEq("中文", CastProtocolLogic.decodePercentUtf8("%e4%b8%ad%E6%96%87", 1024), "mixed-case hex");
+        StringBuilder name1024 = new StringBuilder(1024);
+        for (int i = 0; i < 1024; i++) name1024.append('a');
+        checkEq(1024, CastProtocolLogic.decodePercentUtf8(name1024.toString(), 1024).length(), "exact 1024 ASCII bytes accepted");
+        checkEq(null, CastProtocolLogic.decodePercentUtf8(name1024.toString() + "a", 1024), "1025 ASCII bytes rejected");
+        for (String badName : new String[]{
+            "abc%", "abc%2", "abc%ZZ", "a%00b", "%FF%FE", "%C0%AF", "%E6%B5",
+            "bad\nname", "bad\tname", "raw中文.png"
+        }) {
+            checkEq(null, CastProtocolLogic.decodePercentUtf8(badName, 1024), "rejects malformed name: " + badName);
+        }
+
+        /* 5. Batch ID validation */
+        check(CastProtocolLogic.isValidBatchId("0123456789abcdef"), "16-hex batch valid");
+        check(CastProtocolLogic.isValidBatchId("0123456789abcdef0123456789abcdef"), "32-hex batch valid");
+        for (String badBatch : new String[]{
+            null, "", "0123456789abcde", "0123456789abcdef0123456789abcdef0",
+            "0123456789ABCDEF", "0123456789abcdeg", "../0123456789abcd", "01234567-89abcdef"
+        }) {
+            check(!CastProtocolLogic.isValidBatchId(badBatch), "rejects bad batchId: " + badBatch);
+        }
+
+        /* 6. X-Cast-* drop header validation */
+        CastProtocolLogic.DropHeaders dhSingle = CastProtocolLogic.parseDropHeaders(
+            "7", null, null, null, null, null, null, null);
+        check(dhSingle.ok && dhSingle.winId == 7 && dhSingle.x == 0.0 && dhSingle.y == 0.0
+            && "".equals(dhSingle.decodedName) && "".equals(dhSingle.mime)
+            && dhSingle.batchId == null && dhSingle.index == 0 && dhSingle.count == 1,
+            "minimal single-file drop headers");
+
+        CastProtocolLogic.DropHeaders dhSingleFull = CastProtocolLogic.parseDropHeaders(
+            "12", "123.5", "456.25", "%E5%9B%BE%E7%89%87.png", "image/png",
+            "0123456789abcdef", "0", "1");
+        check(dhSingleFull.ok && dhSingleFull.winId == 12
+            && Math.abs(dhSingleFull.x - 123.5) < 1e-9 && Math.abs(dhSingleFull.y - 456.25) < 1e-9
+            && "图片.png".equals(dhSingleFull.decodedName) && "image/png".equals(dhSingleFull.mime)
+            && "0123456789abcdef".equals(dhSingleFull.batchId)
+            && dhSingleFull.index == 0 && dhSingleFull.count == 1,
+            "full single-file drop headers");
+
+        CastProtocolLogic.DropHeaders dhBatch = CastProtocolLogic.parseDropHeaders(
+            "4", "10", "20", "report.pdf", "application/pdf",
+            "abcdef0123456789abcdef0123456789", "2", "3");
+        check(dhBatch.ok && dhBatch.winId == 4 && dhBatch.index == 2 && dhBatch.count == 3
+            && "abcdef0123456789abcdef0123456789".equals(dhBatch.batchId),
+            "valid multi-file batch drop headers");
+
+        check(!CastProtocolLogic.parseDropHeaders(null, null, null, null, null, null, null, null).ok, "missing win rejected");
+        check(!CastProtocolLogic.parseDropHeaders("0", null, null, null, null, null, null, null).ok, "win=0 rejected");
+        check(!CastProtocolLogic.parseDropHeaders("-1", null, null, null, null, null, null, null).ok, "win<0 rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "NaN", "0", null, null, null, null, null).ok, "NaN x rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "Infinity", null, null, null, null, null).ok, "Inf y rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "abc", "0", null, null, null, null, null).ok, "non-num x rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "bad%ZZ", null, null, null, null).ok, "bad name rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", "text/plain\r\n", null, null, null).ok, "CRLF mime rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", "image/png\u0007", null, null, null).ok, "C0 BEL mime rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", "image/png\t", null, null, null).ok, "C0 TAB mime rejected");
+        CastProtocolLogic.DropHeaders dhWeirdMime = CastProtocolLogic.parseDropHeaders(
+            "1", "0", "0", "a.txt", "not a/valid mime!", null, null, null);
+        check(dhWeirdMime.ok && "".equals(dhWeirdMime.mime), "invalid MIME syntax ignored gracefully to empty string");
+        CastProtocolLogic.DropHeaders dhClampCoords = CastProtocolLogic.parseDropHeaders(
+            "1", "1e308", "-1e308", "a.txt", "IMAGE/PNG; q=1", null, null, null);
+        check(dhClampCoords.ok
+            && Math.abs(dhClampCoords.x - CastProtocolLogic.MAX_DROP_COORD) < 1e-9
+            && Math.abs(dhClampCoords.y - (-CastProtocolLogic.MAX_DROP_COORD)) < 1e-9
+            && Float.isFinite((float) (dhClampCoords.x * 2.0))
+            && "image/png".equals(dhClampCoords.mime),
+            "extreme finite coords clamped to [-1e6, 1e6] & MIME normalized");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, null, null, "0").ok, "count=0 rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, "0123456789abcdef", "0", "17").ok, "count=17 rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, null, "1", "1").ok, "index>=count rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, "0123456789abcdef", null, "2").ok, "missing index when count>1 rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, "0123456789abcdef", "2", "2").ok, "index==count rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, null, "0", "2").ok, "missing batch when count>1 rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, "badbatch", "0", "1").ok, "invalid batch when count==1 rejected");
+
+        /* 7. Optional ?seq=<n> query parsing (GET /clip/image) */
+        CastProtocolLogic.SeqQueryResult sqEmpty = CastProtocolLogic.parseOptionalSeqQuery("");
+        check(sqEmpty.ok && !sqEmpty.hasSeq, "empty query ok without seq");
+        CastProtocolLogic.SeqQueryResult sqNull = CastProtocolLogic.parseOptionalSeqQuery(null);
+        check(sqNull.ok && !sqNull.hasSeq, "null query ok without seq");
+        CastProtocolLogic.SeqQueryResult sqOther = CastProtocolLogic.parseOptionalSeqQuery("token=" + tok + "&foo=bar");
+        check(sqOther.ok && !sqOther.hasSeq, "unrelated query params ignored");
+        CastProtocolLogic.SeqQueryResult sqValid = CastProtocolLogic.parseOptionalSeqQuery("a=1&seq=42&b=2");
+        check(sqValid.ok && sqValid.hasSeq && sqValid.seq == 42L, "parses seq=42");
+        CastProtocolLogic.SeqQueryResult sqMax = CastProtocolLogic.parseOptionalSeqQuery("seq=" + Long.MAX_VALUE);
+        check(sqMax.ok && sqMax.hasSeq && sqMax.seq == Long.MAX_VALUE, "parses Long.MAX_VALUE seq");
+        for (String badQ : new String[]{
+            "seq=", "seq", "seq=0", "seq=-5", "seq=+1", "seq=abc",
+            "seq=1&seq=2", "seq=99999999999999999999999", "seq=1\r\n"
+        }) {
+            check(!CastProtocolLogic.parseOptionalSeqQuery(badQ).ok, "rejects bad seq query: " + badQ);
+        }
+
+        /* 8. Wire JSON builders & clipboard_img roundtrip */
+        String imgJson = CastProtocolLogic.buildClipboardImgJson(9, "image/png", 54321L);
+        checkEq("{\"t\":\"clipboard_img\",\"seq\":9,\"mime\":\"image/png\",\"size\":54321}", imgJson, "buildClipboardImgJson exact wire format");
+        CastProtocolLogic.ControlMessage imgParsed = CastProtocolLogic.parseMessage(imgJson);
+        check(imgParsed != null && "clipboard_img".equals(imgParsed.t)
+            && imgParsed.seq == 9L && "image/png".equals(imgParsed.mime) && imgParsed.size == 54321L,
+            "roundtrip clipboard_img");
+
+        checkEq("{\"ok\":false,\"msg\":\"unauthorized\"}",
+            CastProtocolLogic.buildHttpErrorJson("unauthorized"), "buildHttpErrorJson exact");
+        checkEq("{\"ok\":true,\"staged\":true,\"index\":1,\"count\":3}",
+            CastProtocolLogic.buildDropStagedJson(1, 3), "buildDropStagedJson exact");
+        checkEq("{\"ok\":true,\"delivered\":true,\"count\":3,\"accepted\":true,\"guestDir\":\"/run/user/0/dnd/cast-0123456789abcdef\"}",
+            CastProtocolLogic.buildDropDeliveredJson(3, true, "/run/user/0/dnd/cast-0123456789abcdef"),
+            "buildDropDeliveredJson exact");
+        checkEq("{\"ok\":true,\"mime\":\"image/webp\",\"bytes\":10240}",
+            CastProtocolLogic.buildClipImageOkJson("image/webp", 10240L), "buildClipImageOkJson exact");
+
+        checkEq("OK", CastProtocolLogic.httpReasonPhrase(200), "reason 200");
+        checkEq("Unauthorized", CastProtocolLogic.httpReasonPhrase(401), "reason 401");
+        checkEq("Method Not Allowed", CastProtocolLogic.httpReasonPhrase(405), "reason 405");
+        checkEq("Conflict", CastProtocolLogic.httpReasonPhrase(409), "reason 409");
+        checkEq("Length Required", CastProtocolLogic.httpReasonPhrase(411), "reason 411");
+        checkEq("Payload Too Large", CastProtocolLogic.httpReasonPhrase(413), "reason 413");
+        checkEq("Unsupported Media Type", CastProtocolLogic.httpReasonPhrase(415), "reason 415");
+        checkEq("Too Many Requests", CastProtocolLogic.httpReasonPhrase(429), "reason 429");
+    }
+
     public static void main(String[] args) throws Exception {
         testBinaryHeaders();
         testOriginChecks();
@@ -933,6 +1197,7 @@ public final class CastProtocolLogicTest {
         testOutboundQueueDropToNextIdr();
         testExternalVectorsFileIfPresent();
         testImeRoutingPlan();
+        testDropAndImageClipboardSideChannel();
         System.out.println("CastProtocolLogicTest: all " + passed + " checks passed");
     }
 }

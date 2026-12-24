@@ -7,6 +7,9 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 import android.view.DragAndDropPermissions;
 import android.view.DragEvent;
@@ -14,6 +17,7 @@ import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -45,7 +49,7 @@ import today.honkai.oronix.portal.SafPathResolver;
  */
 public final class DndBridge {
     private static final String TAG = "Oronix";
-    static final String GUEST_DND_DIR = "/run/user/0/dnd";
+    public static final String GUEST_DND_DIR = "/run/user/0/dnd";
     static final int MAX_STAGED_BATCHES = 12;
     static final long MAX_STAGED_BYTES = 256L * 1024 * 1024;
     static final long MAX_SINGLE_FILE_BYTES = 512L * 1024 * 1024;
@@ -150,6 +154,106 @@ public final class DndBridge {
 
     public static void onDragExited(int winId) {
         if (winId > 0) WaylandServer.dndLeave(winId);
+    }
+
+    public static void registerActiveBatchDir(File stageDir) {
+        if (stageDir != null) ACTIVE_BATCH_DIRS.add(stageDir.getAbsolutePath());
+    }
+
+    public static void unregisterActiveBatchDir(File stageDir) {
+        if (stageDir != null) ACTIVE_BATCH_DIRS.remove(stageDir.getAbsolutePath());
+    }
+
+    public static String sanitizeCastFileName(String decodedName, String rawMime, String fallbackStem) {
+        return DndLogic.ensureFileExtension(
+            decodedName, rawMime, MimeTypeMap.getSingleton()::getExtensionFromMimeType, fallbackStem);
+    }
+
+    /**
+     * Prunes older staged batches (preserving {@code stageDir}), builds file drop payloads
+     * (including dual {@code text/uri-list} + {@code image/*} offer for single image drops),
+     * and delivers synchronously to a Wayland or X11 window.
+     */
+    public static boolean deliverCastDrop(String instId, int winId, boolean isX11,
+                                          String title, String appId,
+                                          float waylandPx, float waylandPy,
+                                          float logicalX, float logicalY, int logicalW, int logicalH,
+                                          File dndRoot, File stageDir,
+                                          List<File> hostFiles, List<String> guestPaths, List<String> rawMimes) {
+        if (winId <= 0 || hostFiles == null || guestPaths == null || guestPaths.isEmpty()) return false;
+        if (dndRoot != null && stageDir != null) {
+            pruneStagedBatches(dndRoot, stageDir);
+        }
+        File singleImageHostFile = null;
+        String singleImageMime = null;
+        if (guestPaths.size() == 1 && hostFiles.size() == 1) {
+            File hf = hostFiles.get(0);
+            if (isSafeRegularChild(hf, stageDir)) {
+                String normMime = (rawMimes != null && !rawMimes.isEmpty())
+                    ? DndLogic.normalizeMime(rawMimes.get(0)) : "";
+                String imgMime = inferConcreteImageMime(normMime, hf.getName());
+                if (imgMime == null) {
+                    imgMime = sniffRasterImageMime(hf);
+                }
+                if (imgMime != null) {
+                    singleImageHostFile = hf;
+                    singleImageMime = imgMime;
+                }
+            }
+        }
+        List<DndLogic.PayloadEntry> entries = DndLogic.buildFileDropPayloads(
+            guestPaths, singleImageHostFile, singleImageMime);
+        if (entries.isEmpty()) return false;
+        if (isX11) {
+            List<String> socks = LinuxService.xwaylandSocketPathsForInstance(instId);
+            int lw = logicalW > 0 ? logicalW : 1280;
+            int lh = logicalH > 0 ? logicalH : 720;
+            return X11DndBridge.performDrop(socks, title, appId, logicalX, logicalY, lw, lh, entries);
+        }
+        return WaylandServer.dndDrop(winId, waylandPx, waylandPy, entries);
+    }
+
+    private static boolean isSafeRegularChild(File file, File parentDir) {
+        if (file == null || parentDir == null) return false;
+        try {
+            StructStat dirSt = Os.lstat(parentDir.getPath());
+            if (OsConstants.S_ISLNK(dirSt.st_mode) || !OsConstants.S_ISDIR(dirSt.st_mode)) return false;
+            StructStat fileSt = Os.lstat(file.getPath());
+            if (OsConstants.S_ISLNK(fileSt.st_mode) || !OsConstants.S_ISREG(fileSt.st_mode) || fileSt.st_size <= 0L) {
+                return false;
+            }
+            File canonParent = parentDir.getCanonicalFile();
+            File canonFile = file.getCanonicalFile();
+            return canonParent.equals(canonFile.getParentFile());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static String sniffRasterImageMime(File f) {
+        byte[] hdr = new byte[32];
+        int n = 0;
+        FileDescriptor fd = null;
+        try {
+            fd = Os.open(f.getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0);
+            StructStat st = Os.fstat(fd);
+            if (!OsConstants.S_ISREG(st.st_mode) || st.st_size <= 0L) return null;
+            n = Os.read(fd, hdr, 0, hdr.length);
+        } catch (Throwable ignored) {
+            return null;
+        } finally {
+            if (fd != null) {
+                try { Os.close(fd); } catch (Throwable ignored) {}
+            }
+        }
+        if (n <= 0) return null;
+        String detected = ClipboardLogic.detectImageMime(hdr, n);
+        if ("image/png".equals(detected) || "image/jpeg".equals(detected)
+            || "image/webp".equals(detected) || "image/gif".equals(detected)
+            || "image/bmp".equals(detected)) {
+            return detected;
+        }
+        return null;
     }
 
     public static boolean onDrop(WaylandActivity act, int winId, float x, float y,
@@ -427,7 +531,14 @@ public final class DndBridge {
     }
 
     private static void pruneStagedBatches(File dndRoot, File keepDir) {
+        if (dndRoot == null) return;
         synchronized (PRUNE_LOCK) {
+            try {
+                StructStat st = Os.lstat(dndRoot.getPath());
+                if (OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) return;
+            } catch (Throwable ignored) {
+                return;
+            }
             File[] children = dndRoot.listFiles();
             if (children == null || children.length == 0) return;
             String keepPath = keepDir != null ? keepDir.getAbsolutePath() : null;
@@ -435,7 +546,7 @@ public final class DndBridge {
             int totalCount = 0;
             long totalBytes = 0L;
             for (File child : children) {
-                long sz = treeBytes(child);
+                long sz = PosixFs.dirSizeNoFollow(child);
                 totalCount++;
                 totalBytes += sz;
                 String abs = child.getAbsolutePath();
@@ -452,16 +563,6 @@ public final class DndBridge {
                 totalBytes -= b.bytes;
             }
         }
-    }
-
-    private static long treeBytes(File f) {
-        if (f == null || !f.exists()) return 0L;
-        if (f.isFile()) return f.length();
-        File[] list = f.listFiles();
-        if (list == null) return 0L;
-        long sum = 0L;
-        for (File c : list) sum += treeBytes(c);
-        return sum;
     }
 
     private static void releasePerms(DragAndDropPermissions perms) {
