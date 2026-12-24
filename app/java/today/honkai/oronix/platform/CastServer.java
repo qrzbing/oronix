@@ -52,7 +52,10 @@ import today.honkai.oronix.display.WaylandWindowRegistry;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.input.ModifierRailLogic;
 import today.honkai.oronix.x11.WaylandClipboardBridge;
+import today.honkai.oronix.x11.X11ImeBridge;
 
 /**
  * Production Aquicast v1 emitter:
@@ -759,7 +762,7 @@ public final class CastServer {
                 handleKey(msg);
                 break;
             case "ime":
-                handleIme(msg);
+                handleIme(session, msg);
                 break;
             case "clipboard":
                 handleClientClipboard(msg.text);
@@ -967,12 +970,96 @@ public final class CastServer {
         WaylandServer.key(winId, ts, msg.code, msg.down ? 1 : 0, msg.mods, msg.locked);
     }
 
-    private void handleIme(CastProtocolLogic.ControlMessage msg) {
-        if (msg.winId <= 0) return;
-        byte[] commit = !msg.commit.isEmpty() ? msg.commit.getBytes(StandardCharsets.UTF_8) : null;
-        byte[] preedit = !msg.preedit.isEmpty() ? msg.preedit.getBytes(StandardCharsets.UTF_8) : null;
-        WaylandServer.imeUpdate(msg.winId, Math.max(0, msg.delBefore), Math.max(0, msg.delAfter),
-            commit, preedit, Math.max(0, msg.cursor));
+    private boolean isSessionActive(ClientSession session) {
+        return running && session != null && session.alive && activeClient == session;
+    }
+
+    private void ensureImeFocusIfNone(int winId) {
+        synchronized (inputLock) {
+            if (focusedWinId <= 0) {
+                focusedWinId = winId;
+                WaylandServer.setFocus(winId, true);
+            }
+        }
+    }
+
+    private void sendSyntheticKey(int winId, int evdev, boolean shift) {
+        if (winId <= 0 || evdev <= 0) return;
+        int ts = (int) (SystemClock.uptimeMillis() & 0xffffffffL);
+        synchronized (inputLock) {
+            if (shift) WaylandServer.setVirtualModifiers(winId, ModifierRailLogic.MOD_SHIFT);
+            try {
+                WaylandServer.key(winId, ts, evdev, 1, -1, -1);
+                WaylandServer.key(winId, ts, evdev, 0, -1, -1);
+            } finally {
+                if (shift) WaylandServer.setVirtualModifiers(winId, 0);
+            }
+        }
+    }
+
+    private void sendX11DeleteKeys(ClientSession session, int winId, int delBefore, int delAfter) {
+        for (int i = 0; i < delBefore && isSessionActive(session); i++) {
+            sendSyntheticKey(winId, 14, false); /* KEY_BACKSPACE */
+        }
+        for (int i = 0; i < delAfter && isSessionActive(session); i++) {
+            sendSyntheticKey(winId, 111, false); /* KEY_DELETE */
+        }
+    }
+
+    private void sendX11AsciiFallback(ClientSession session, int winId, String text) {
+        if (winId <= 0 || text == null || text.isEmpty()) return;
+        for (int i = 0; i < text.length() && isSessionActive(session); i++) {
+            char ch = text.charAt(i);
+            if (ch == '\r' && i + 1 < text.length() && text.charAt(i + 1) == '\n') continue;
+            int code = ImePolicyLogic.asciiToEvdev(ch);
+            if (code != 0) {
+                sendSyntheticKey(winId, code & 0xFF, (code & 0x100) != 0);
+            }
+        }
+    }
+
+    private void handleIme(ClientSession session, CastProtocolLogic.ControlMessage msg) {
+        int winId = msg.winId;
+        if (winId <= 0) return;
+        boolean isX11 = X11ImeBridge.isX11Window(winId);
+        boolean hasActiveTi = isX11 && WaylandServer.hasActiveTextInput(winId);
+        List<String> x11Socks = (isX11 && !hasActiveTi)
+            ? X11ImeBridge.candidateSocketsForWindow(winId)
+            : Collections.emptyList();
+        boolean bridgeBusy = isX11 && !hasActiveTi && X11ImeBridge.isBusy();
+        CastProtocolLogic.ImePlan plan = CastProtocolLogic.planImeDispatch(
+            winId, msg.commit, msg.preedit, msg.delBefore, msg.delAfter,
+            isX11, hasActiveTi, !x11Socks.isEmpty(), bridgeBusy);
+
+        if (plan.route == CastProtocolLogic.IME_ROUTE_NONE) return;
+        if (plan.route == CastProtocolLogic.IME_ROUTE_WAYLAND) {
+            byte[] commit = !msg.commit.isEmpty() ? msg.commit.getBytes(StandardCharsets.UTF_8) : null;
+            byte[] preedit = !msg.preedit.isEmpty() ? msg.preedit.getBytes(StandardCharsets.UTF_8) : null;
+            WaylandServer.imeUpdate(winId, Math.max(0, msg.delBefore), Math.max(0, msg.delAfter),
+                commit, preedit, Math.max(0, msg.cursor));
+            return;
+        }
+
+        ensureImeFocusIfNone(winId);
+        if (plan.delBeforeKeys > 0 || plan.delAfterKeys > 0) {
+            final int db = plan.delBeforeKeys;
+            final int da = plan.delAfterKeys;
+            X11ImeBridge.runOrdered(() -> {
+                if (isSessionActive(session)) sendX11DeleteKeys(session, winId, db, da);
+            });
+        }
+        if (!plan.hasCommit) return;
+
+        final String commitText = msg.commit;
+        if (plan.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE) {
+            X11ImeBridge.submit(x11Socks, commitText, () -> {
+                if (isSessionActive(session)) sendX11AsciiFallback(session, winId, commitText);
+            });
+        } else {
+            X11ImeBridge.runOrdered(() -> {
+                if (isSessionActive(session)) sendX11AsciiFallback(session, winId, commitText);
+            });
+        }
     }
 
     private void handleClientClipboard(String text) {

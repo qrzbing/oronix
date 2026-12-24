@@ -95,6 +95,8 @@ JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeHasTouch
     JNIEnv *env, jclass cls, jint winId);
 JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeHasTextInput(
     JNIEnv *env, jclass cls, jint winId);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeHasActiveTextInput(
+    JNIEnv *env, jclass cls, jint winId);
 JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeHasTablet(
     JNIEnv *env, jclass cls, jint winId);
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeTablet(

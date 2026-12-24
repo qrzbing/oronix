@@ -8,11 +8,14 @@ import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicInteger;
+import today.honkai.oronix.LinuxService;
+import today.honkai.oronix.WaylandServer;
 
 /**
  * Minimal host-side X11 Unicode/CJK input bridge over Xwayland's Unix domain socket.
@@ -40,11 +43,24 @@ public final class X11ImeBridge {
         final List<String> sockPaths;
         final String text;
         final Runnable onUnsupported;
+        final Runnable action;
 
         Job(List<String> sockPaths, String text, Runnable onUnsupported) {
             this.sockPaths = sockPaths;
             this.text = text;
             this.onUnsupported = onUnsupported;
+            this.action = null;
+        }
+
+        private Job(Runnable action) {
+            this.sockPaths = null;
+            this.text = null;
+            this.onUnsupported = null;
+            this.action = action;
+        }
+
+        static Job orderedAction(Runnable action) {
+            return new Job(action);
         }
     }
 
@@ -346,8 +362,37 @@ public final class X11ImeBridge {
         }
     }
 
+    public static boolean isX11Window(int winId) {
+        return winId > 0 && WaylandServer.isX11Window(winId);
+    }
+
+    public static List<String> candidateSocketsForWindow(int winId) {
+        if (winId <= 0) return Collections.emptyList();
+        String instId = WaylandServer.resolveInstanceIdForWindow(winId);
+        return LinuxService.xwaylandSocketPathsForInstance(instId);
+    }
+
+    public static boolean hasSocketForWindow(int winId) {
+        return isX11Window(winId) && !candidateSocketsForWindow(winId).isEmpty();
+    }
+
     public static boolean isBusy() {
         return IN_FLIGHT.get() > 0;
+    }
+
+    /**
+     * Runs {@code action} inline when idle, or enqueues it behind any in-flight X11 IME text jobs
+     * so synthetic evdev edits (e.g. Backspace/ASCII fallback) preserve strict FIFO ordering.
+     */
+    public static void runOrdered(Runnable action) {
+        if (action == null) return;
+        if (!isBusy()) {
+            action.run();
+            return;
+        }
+        ensureWorker();
+        IN_FLIGHT.incrementAndGet();
+        QUEUE.offer(Job.orderedAction(action));
     }
 
     public static void submit(List<String> sockPaths, String text, Runnable onUnsupported) {
@@ -376,15 +421,33 @@ public final class X11ImeBridge {
             } catch (InterruptedException e) {
                 continue;
             }
+            if (job.action != null) {
+                try {
+                    job.action.run();
+                } catch (Throwable t) {
+                    Log.w(TAG, "X11 IME ordered action failed: " + t.getMessage());
+                } finally {
+                    IN_FLIGHT.decrementAndGet();
+                }
+                continue;
+            }
             boolean ok = false;
             try {
                 for (String path : job.sockPaths) {
                     if (tryType(path, job.text)) { ok = true; break; }
                 }
+            } catch (Throwable t) {
+                Log.w(TAG, "X11 IME dispatch failed: " + t.getMessage());
             } finally {
                 IN_FLIGHT.decrementAndGet();
             }
-            if (!ok && job.onUnsupported != null) job.onUnsupported.run();
+            if (!ok && job.onUnsupported != null) {
+                try {
+                    job.onUnsupported.run();
+                } catch (Throwable t) {
+                    Log.w(TAG, "X11 IME fallback failed: " + t.getMessage());
+                }
+            }
         }
     }
 

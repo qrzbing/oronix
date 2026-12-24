@@ -1037,6 +1037,204 @@ static void test_virtual_modifiers_and_locked_mmb(void) {
     close(peer);
 }
 
+static void call_ime(int wid, int del_b, int del_a, const char *commit, const char *preedit, int cursor) {
+    struct wl_test_byte_array cb = { .len = commit ? (jsize)strlen(commit) : 0, .data = (const uint8_t *)commit };
+    struct wl_test_byte_array pb = { .len = preedit ? (jsize)strlen(preedit) : 0, .data = (const uint8_t *)preedit };
+    Java_today_honkai_oronix_WaylandServer_nativeImeUpdate(
+        &g_mock_env, g_cls, wid, del_b, del_a,
+        commit ? (jbyteArray)&cb : NULL,
+        preedit ? (jbyteArray)&pb : NULL,
+        cursor);
+}
+
+static void assert_preedit_ev(int idx, const char *expected_text, int32_t expected_cur) {
+    assert(idx >= 0 && g_evs[idx].op == 2);
+    uint32_t slen = g_evs[idx].args[0];
+    size_t cur_off;
+    if (!expected_text) {
+        assert(slen == 0U);
+        cur_off = 4;
+    } else {
+        size_t elen = strlen(expected_text);
+        assert(slen == (uint32_t)(elen + 1U));
+        assert(memcmp(g_evs[idx].raw + 4, expected_text, elen + 1) == 0);
+        cur_off = 4 + align4(slen);
+    }
+    int32_t cb = 0, ce = 0;
+    memcpy(&cb, g_evs[idx].raw + cur_off, 4);
+    memcpy(&ce, g_evs[idx].raw + cur_off + 4, 4);
+    assert(cb == expected_cur && ce == expected_cur);
+}
+
+static void assert_commit_ev(int idx, const char *expected_text) {
+    assert(idx >= 0 && g_evs[idx].op == 3);
+    size_t elen = strlen(expected_text);
+    assert(g_evs[idx].args[0] == (uint32_t)(elen + 1U));
+    assert(memcmp(g_evs[idx].raw + 4, expected_text, elen + 1) == 0);
+}
+
+static void test_text_input_ime(void) {
+    int peer = -1;
+    int cidx = setup_client(0, &peer);
+
+    send_u32_1(cidx, 1, 1, 2); /* get_registry(2) */
+    send_bind(cidx, 2, G_COMPOSITOR, "wl_compositor", 6, 3);
+    send_bind(cidx, 2, G_XDG_BASE,   "xdg_wm_base", 3, 4);
+    send_bind(cidx, 2, G_SEAT,       "wl_seat", 5, 5);
+    send_bind(cidx, 2, G_TEXT_INPUT, "zwp_text_input_manager_v3", 1, 6);
+
+    send_u32_1(cidx, 3, 0, 10);       /* surface 10 */
+    send_u32_2(cidx, 4, 2, 11, 10);   /* xdg_surface 11 */
+    send_u32_1(cidx, 11, 1, 12);      /* toplevel 12 */
+    send_req(cidx, 10, 6, NULL);      /* commit -> maps win */
+
+    struct wl_surf *surf = surf_get(&g_clients[cidx], 10);
+    assert(surf && surf->win_idx >= 0);
+    int wid = g_wins[surf->win_idx].win_id;
+
+    /* Before binding text_input object: neither hasTextInput nor hasActiveTextInput */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasTextInput(&g_mock_env, g_cls, wid) == JNI_FALSE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActiveTextInput(&g_mock_env, g_cls, wid) == JNI_FALSE);
+
+    /* Bind text_input 20, focus window, but do not enable yet */
+    send_u32_2(cidx, 6, 1, 20, 5); /* get_text_input(20, seat=5) */
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, wid, JNI_TRUE);
+    drain_client_out(cidx, peer);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasTextInput(&g_mock_env, g_cls, wid) == JNI_TRUE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActiveTextInput(&g_mock_env, g_cls, wid) == JNI_FALSE);
+
+    /* Updates while disabled are dropped without sending events */
+    clear_evs();
+    call_ime(wid, 0, 0, "abc", NULL, 0);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 0);
+
+    /* Enable + commit -> serial becomes 1, hasActiveTextInput becomes TRUE */
+    send_req(cidx, 20, 1, NULL); /* enable */
+    send_req(cidx, 20, 7, NULL); /* commit */
+    drain_client_out(cidx, peer);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActiveTextInput(&g_mock_env, g_cls, wid) == JNI_TRUE);
+
+    /* 1. Preedit update ("zhong", cursor=5) */
+    clear_evs();
+    call_ime(wid, 0, 0, NULL, "zhong", 5);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 2);
+    assert_preedit_ev(0, "zhong", 5);
+    assert(g_evs[1].obj == 20 && g_evs[1].op == 5 && g_evs[1].args[0] == 1U); /* done(serial=1) */
+
+    /* 2. Composition cancel (empty commit + empty preedit) MUST emit preedit_string(NULL, 0, 0) + done */
+    clear_evs();
+    call_ime(wid, 0, 0, NULL, NULL, 0);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 2);
+    assert_preedit_ev(0, NULL, 0);
+    assert(g_evs[1].obj == 20 && g_evs[1].op == 5 && g_evs[1].args[0] == 1U);
+
+    /* Second cancel when no preedit active sends done only (no spurious preedit_string) */
+    clear_evs();
+    call_ime(wid, 0, 0, NULL, NULL, 0);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 1);
+    assert(g_evs[0].obj == 20 && g_evs[0].op == 5 && g_evs[0].args[0] == 1U);
+
+    /* 3. Preedit followed by commit ("中文", empty preedit) emits commit_string + preedit_string(NULL) + done */
+    call_ime(wid, 0, 0, NULL, "zhongwen", 8);
+    drain_client_out(cidx, peer);
+    clear_evs();
+    call_ime(wid, 0, 0, "\xe4\xb8\xad\xe6\x96\x87", NULL, 0); /* "中文" */
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 3);
+    assert_commit_ev(0, "\xe4\xb8\xad\xe6\x96\x87");
+    assert_preedit_ev(1, NULL, 0);
+    assert(g_evs[2].obj == 20 && g_evs[2].op == 5 && g_evs[2].args[0] == 1U);
+
+    /* Direct commit without prior preedit emits commit_string + done (no spurious preedit_string) */
+    clear_evs();
+    call_ime(wid, 0, 0, "\xe4\xbd\xa0\xe5\xa5\xbd", NULL, 0); /* "你好" */
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 2);
+    assert_commit_ev(0, "\xe4\xbd\xa0\xe5\xa5\xbd");
+    assert(g_evs[1].obj == 20 && g_evs[1].op == 5);
+
+    /* 4. Out-of-bounds and mid-UTF-8 cursor clamping (including inside the FIRST multibyte char!) */
+    const char *zh = "\xe4\xb8\xad\xe6\x96\x87"; /* "中文": 6 bytes (0..3, 3..6) */
+    const int in_cursors[]  = { -5, 0, 1, 2, 3, 4, 5, 6, 99 };
+    const int exp_cursors[] = {  0, 0, 0, 0, 3, 3, 3, 6,  6 };
+    for (size_t k = 0; k < sizeof(in_cursors) / sizeof(in_cursors[0]); k++) {
+        clear_evs();
+        call_ime(wid, 0, 0, NULL, zh, in_cursors[k]);
+        drain_client_out(cidx, peer);
+        assert(g_nevs == 2);
+        assert_preedit_ev(0, zh, exp_cursors[k]);
+    }
+    /* 4-byte emoji "😀a" (5 bytes: 0..4, 4..5): offsets 1,2,3 must floor to 0 */
+    const char *emoji = "\xf0\x9f\x98\x80" "a";
+    for (int cur = 1; cur <= 3; cur++) {
+        clear_evs();
+        call_ime(wid, 0, 0, NULL, emoji, cur);
+        drain_client_out(cidx, peer);
+        assert(g_nevs == 2);
+        assert_preedit_ev(0, emoji, 0);
+    }
+    clear_evs();
+    call_ime(wid, 0, 0, NULL, emoji, 4);
+    drain_client_out(cidx, peer);
+    assert_preedit_ev(0, emoji, 4);
+
+    /* 5. delete_surrounding_text + commit_string + preedit_string combined */
+    clear_evs();
+    call_ime(wid, 3, 2, "ok", "next", 2);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 4);
+    assert(g_evs[0].obj == 20 && g_evs[0].op == 4 && g_evs[0].args[0] == 3U && g_evs[0].args[1] == 2U);
+    assert_commit_ev(1, "ok");
+    assert_preedit_ev(2, "next", 2);
+    assert(g_evs[3].obj == 20 && g_evs[3].op == 5);
+
+    /* 6. Multi-chunk (>4000B) UTF-8 commit while preedit is active clears preedit on first done */
+    char big[4500];
+    size_t blen = 0;
+    while (blen + 3 <= 4200) {
+        big[blen++] = '\xe4'; big[blen++] = '\xb8'; big[blen++] = '\xad'; /* 1400 x "中" = 4200 bytes */
+    }
+    big[blen] = '\0';
+    clear_evs();
+    call_ime(wid, 0, 0, big, NULL, 0);
+    drain_client_out(cidx, peer);
+    /* Expect: commit(3999B) + preedit(NULL) + done + commit(201B) + done */
+    assert(g_nevs == 5);
+    assert(g_evs[0].obj == 20 && g_evs[0].op == 3 && g_evs[0].args[0] == 3999U + 1U);
+    assert_preedit_ev(1, NULL, 0);
+    assert(g_evs[2].obj == 20 && g_evs[2].op == 5);
+    assert(g_evs[3].obj == 20 && g_evs[3].op == 3 && g_evs[3].args[0] == 201U + 1U);
+    assert(g_evs[4].obj == 20 && g_evs[4].op == 5);
+
+    /* 7. Focus loss clears enabled & has_preedit; refocus + enable starts clean */
+    call_ime(wid, 0, 0, NULL, "abc", 3);
+    drain_client_out(cidx, peer);
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, wid, JNI_FALSE);
+    drain_client_out(cidx, peer);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActiveTextInput(&g_mock_env, g_cls, wid) == JNI_FALSE);
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, wid, JNI_TRUE);
+    send_req(cidx, 20, 1, NULL); /* enable */
+    send_req(cidx, 20, 7, NULL); /* commit -> serial=2 */
+    drain_client_out(cidx, peer);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActiveTextInput(&g_mock_env, g_cls, wid) == JNI_TRUE);
+    clear_evs();
+    call_ime(wid, 0, 0, "x", NULL, 0);
+    drain_client_out(cidx, peer);
+    assert(g_nevs == 2); /* commit + done(serial=2), NO stale preedit clear from prior focus */
+    assert_commit_ev(0, "x");
+    assert(g_evs[1].obj == 20 && g_evs[1].op == 5 && g_evs[1].args[0] == 2U);
+
+    pthread_mutex_lock(&g_lock);
+    client_destroy(cidx);
+    pthread_mutex_unlock(&g_lock);
+    drain_deferred_gpu_work();
+    close(peer);
+}
+
 int main(void) {
     wl_test_gpu_reset();
     wl_test_jni_reset();
@@ -1050,6 +1248,7 @@ int main(void) {
     test_pointer_gestures();
     test_xkb_numpad_keymap();
     test_virtual_modifiers_and_locked_mmb();
+    test_text_input_ime();
 
     printf("ALL wl_input_gestures tests passed!\n");
     return 0;

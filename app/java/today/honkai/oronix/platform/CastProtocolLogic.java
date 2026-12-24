@@ -15,6 +15,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import today.honkai.oronix.core.JsonStream;
+import today.honkai.oronix.input.ImePolicyLogic;
 
 /**
  * Pure-JVM Aquicast v1 wire protocol logic (zero Android dependencies):
@@ -69,6 +70,12 @@ public final class CastProtocolLogic {
     public static final int DEFAULT_MAX_VIDEO_FRAMES = 8;
     public static final int DEFAULT_MAX_VIDEO_BYTES = 2 * 1024 * 1024;
     private static final int MAX_CONTROL_QUEUE_ITEMS = 256;
+
+    public static final int IME_ROUTE_NONE = 0;
+    public static final int IME_ROUTE_WAYLAND = 1;
+    public static final int IME_ROUTE_X11_BRIDGE = 2;
+    public static final int IME_ROUTE_X11_EVDEV = 3;
+    public static final int MAX_X11_IME_DELETE_KEYS = 64;
 
     private CastProtocolLogic() {}
 
@@ -540,6 +547,71 @@ public final class CastProtocolLogic {
 
     public static boolean canFetchAppListNow(long lastReqMs, long nowMs) {
         return lastReqMs <= 0L || nowMs < lastReqMs || (nowMs - lastReqMs) >= APP_LIST_MIN_INTERVAL_MS;
+    }
+
+    /** Routing plan for an inbound Aquicast {@code ime} message. */
+    public static final class ImePlan {
+        public final int route;
+        public final int delBeforeKeys;
+        public final int delAfterKeys;
+        public final boolean hasCommit;
+
+        public ImePlan(int route, int delBeforeKeys, int delAfterKeys, boolean hasCommit) {
+            this.route = route;
+            this.delBeforeKeys = delBeforeKeys;
+            this.delAfterKeys = delAfterKeys;
+            this.hasCommit = hasCommit;
+        }
+    }
+
+    public static int clampX11DeleteCount(int raw) {
+        if (raw <= 0) return 0;
+        return Math.min(raw, MAX_X11_IME_DELETE_KEYS);
+    }
+
+    private static boolean isX11BridgeFriendlyAscii(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\b' || c == 0x7f) return false;
+            if (c == '\r' && (i + 1 >= s.length() || s.charAt(i + 1) != '\n')) return false;
+        }
+        return true;
+    }
+
+    /**
+     * Decides how {@link CastServer} dispatches an Aquicast {@code ime} message across:
+     * <ul>
+     *   <li>{@link #IME_ROUTE_WAYLAND}: native Wayland windows or any window with an active
+     *       {@code zwp_text_input_v3} session (preserves full preedit/commit/cancel/delete semantics).</li>
+     *   <li>{@link #IME_ROUTE_X11_BRIDGE}: X11 windows without active {@code zwp_text_input_v3} when
+     *       committing non-ASCII text (CJK/punctuation/emoji) or ASCII while {@code X11ImeBridge} is
+     *       busy (preserving FIFO order and Qt5/WPS key pacing) and an X11 socket is available.</li>
+     *   <li>{@link #IME_ROUTE_X11_EVDEV}: X11 windows committing pure ASCII while idle, emitting
+     *       capped Backspace/Delete taps when {@code delBefore}/{@code delAfter} &gt; 0, or falling
+     *       back when no X11 socket is available.</li>
+     *   <li>{@link #IME_ROUTE_NONE}: invalid {@code winId} or preedit-only/cancel updates on X11.</li>
+     * </ul>
+     */
+    public static ImePlan planImeDispatch(int winId, String commit, String preedit,
+                                          int delBefore, int delAfter,
+                                          boolean isX11Window, boolean hasActiveTextInput,
+                                          boolean hasX11Socket, boolean x11BridgeBusy) {
+        if (winId <= 0) return new ImePlan(IME_ROUTE_NONE, 0, 0, false);
+        boolean hasCommit = commit != null && !commit.isEmpty();
+        if (!isX11Window || hasActiveTextInput) {
+            return new ImePlan(IME_ROUTE_WAYLAND, Math.max(0, delBefore), Math.max(0, delAfter), hasCommit);
+        }
+        int db = clampX11DeleteCount(delBefore);
+        int da = clampX11DeleteCount(delAfter);
+        if (!hasCommit) {
+            if (db == 0 && da == 0) return new ImePlan(IME_ROUTE_NONE, 0, 0, false);
+            return new ImePlan(IME_ROUTE_X11_EVDEV, db, da, false);
+        }
+        boolean hasNonAscii = ImePolicyLogic.containsNonAscii(commit);
+        if (hasX11Socket && (hasNonAscii || (x11BridgeBusy && isX11BridgeFriendlyAscii(commit)))) {
+            return new ImePlan(IME_ROUTE_X11_BRIDGE, db, da, true);
+        }
+        return new ImePlan(IME_ROUTE_X11_EVDEV, db, da, true);
     }
 
     /* ======================== 4. JSON CONTROL ENCODERS ======================== */

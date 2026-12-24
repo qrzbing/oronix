@@ -423,7 +423,10 @@ void dispatch_text_input(struct wl_client *c, uint32_t oid, struct wl_obj *o, ui
                 } else if (ti->p_state == -1) {
                     ti->enabled = 0;
                 }
-                if (re_en || !ti->enabled) ti->has_cur = 0;
+                if (re_en || !ti->enabled) {
+                    ti->has_cur = 0;
+                    ti->has_preedit = 0;
+                }
                 if (ti->enabled && ti->has_p_content) {
                     ti->hint = ti->p_hint; ti->purpose = ti->p_purpose;
                 }

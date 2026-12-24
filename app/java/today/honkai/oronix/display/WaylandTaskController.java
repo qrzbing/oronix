@@ -728,6 +728,7 @@ public final class WaylandTaskController {
             WaylandWindowRegistry.resolveWindowDisplay(e);
             WaylandWindowRegistry.resolveWindowIcon(e);
             WaylandWindowRegistry.WINDOWS.put(winId, e);
+            WaylandWindowRegistry.syncX11WindowCache(e);
             WaylandWindowRegistry.syncWindowCount();
             String logInst = WaylandWindowRegistry.effectiveInstanceId(e);
             AppLogStore.append(logInst, AppLogStore.CAT_EVENT, "wayland",
@@ -775,6 +776,7 @@ public final class WaylandTaskController {
             int closedParent = e != null ? e.parentWinId : 0;
             cancelLaunchWatchdog(e);
             windows.remove(winId);
+            WaylandWindowRegistry.removeX11WindowCache(winId);
             WaylandWindowRegistry.clearPopupsForWindow(winId);
             if (suppressedLegacyLiftParentId == winId) suppressedLegacyLiftParentId = 0;
             boolean hasNewer = false;

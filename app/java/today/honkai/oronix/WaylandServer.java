@@ -562,6 +562,7 @@ public final class WaylandServer {
 
     public static boolean hasTouch(int winId) { return started && winId > 0 && nativeHasTouch(winId); }
     public static boolean hasTextInput(int winId) { return started && winId > 0 && nativeHasTextInput(winId); }
+    public static boolean hasActiveTextInput(int winId) { return started && winId > 0 && nativeHasActiveTextInput(winId); }
     public static boolean hasTablet(int winId) { return started && winId > 0 && nativeHasTablet(winId); }
 
     public static int clientPid(int winId) {
@@ -816,6 +817,7 @@ public final class WaylandServer {
     private static native boolean nativeGetSoftCursorPos(int winId, float[] outXY);
     private static native boolean nativeHasTouch(int winId);
     private static native boolean nativeHasTextInput(int winId);
+    private static native boolean nativeHasActiveTextInput(int winId);
     private static native boolean nativeHasTablet(int winId);
     private static native void nativeTouch(int winId, int popupId, int kind, int timeMs, int pid, float x, float y);
     private static native void nativeTablet(int winId, int popupId, int kind, int toolKind, int timeMs,

@@ -51,6 +51,7 @@ void data_reset_on_stop(void);
 
 /* wl_seat.c */
 size_t utf8_clamp(const uint8_t *s, size_t len, size_t max);
+size_t utf8_floor_boundary(const uint8_t *s, size_t len, size_t pos);
 void send_ti_str(struct wl_client *c, uint32_t ti_id, uint16_t op, const uint8_t *s, size_t len, int has_cursor, int32_t cb, int32_t ce);
 void send_keyboard_leave(struct wl_client *c, uint32_t surf_id);
 void focus_win_keyboard(struct wl_win *win);

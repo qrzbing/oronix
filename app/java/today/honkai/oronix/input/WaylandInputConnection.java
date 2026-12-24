@@ -12,7 +12,6 @@ import android.widget.Toast;
 import java.nio.charset.StandardCharsets;
 import java.util.List;
 import today.honkai.oronix.I18n;
-import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.x11.X11ImeBridge;
@@ -165,16 +164,15 @@ final class WaylandInputConnection extends BaseInputConnection {
         private boolean manualNonAsciiWarned = false;
 
         static boolean isX11Window(int winId) {
-            return winId > 0 && WaylandServer.isX11Window(winId);
+            return X11ImeBridge.isX11Window(winId);
         }
 
         static List<String> candidateX11Sockets(int winId) {
-            String instId = winId > 0 ? WaylandServer.resolveInstanceIdForWindow(winId) : "";
-            return LinuxService.xwaylandSocketPathsForInstance(instId);
+            return X11ImeBridge.candidateSocketsForWindow(winId);
         }
 
         static boolean hasX11BridgeSocket(int winId) {
-            return isX11Window(winId) && !candidateX11Sockets(winId).isEmpty();
+            return X11ImeBridge.hasSocketForWindow(winId);
         }
 
         void commitKeyChars(Host host, String s) {

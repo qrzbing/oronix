@@ -651,6 +651,17 @@ static void harness_set_farr(JNIEnv *e, jfloatArray a, jsize start, jsize len, c
     memcpy(fa->data + start, buf, (size_t)len * sizeof(jfloat));
 }
 
+static jbyte *harness_get_barr(JNIEnv *e, jbyteArray a, jboolean *isCopy) {
+    (void)e;
+    if (isCopy) *isCopy = JNI_FALSE;
+    struct wl_test_byte_array *ba = (struct wl_test_byte_array *)a;
+    return ba ? (jbyte *)ba->data : NULL;
+}
+
+static void harness_rel_barr(JNIEnv *e, jbyteArray a, jbyte *elems, jint mode) {
+    (void)e; (void)a; (void)elems; (void)mode;
+}
+
 static const struct JNINativeInterface_ g_harness_jni_vtable = {
     .GetJavaVM = harness_get_vm,
     .NewGlobalRef = harness_new_gref,
@@ -661,6 +672,8 @@ static const struct JNINativeInterface_ g_harness_jni_vtable = {
     .GetIntArrayRegion = harness_get_iarr,
     .SetLongArrayRegion = harness_set_larr,
     .SetFloatArrayRegion = harness_set_farr,
+    .GetByteArrayElements = harness_get_barr,
+    .ReleaseByteArrayElements = harness_rel_barr,
     .GetArrayLength = harness_arr_len,
     .ExceptionCheck = harness_exc_check,
     .ExceptionDescribe = harness_exc_desc,

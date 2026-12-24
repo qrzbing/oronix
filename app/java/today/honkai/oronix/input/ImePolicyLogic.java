@@ -38,11 +38,11 @@ public final class ImePolicyLogic {
      * Maps US-ASCII characters matching wlbridge's MIN_XKB_KEYMAP to {@code evdev | (shift ? 0x100 : 0)},
      * or 0 when unmapped (e.g. non-ASCII or unsupported control characters).
      */
-    static int asciiToEvdev(char ch) {
+    public static int asciiToEvdev(char ch) {
         return ch < 128 ? ASCII_EVDEV[ch] : 0;
     }
 
-    static boolean containsNonAscii(CharSequence s) {
+    public static boolean containsNonAscii(CharSequence s) {
         if (s == null) return false;
         for (int i = 0; i < s.length(); i++) {
             if (s.charAt(i) > 0x7f) return true;

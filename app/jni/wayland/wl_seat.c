@@ -9,17 +9,28 @@ size_t utf8_clamp(const uint8_t *s, size_t len, size_t max) {
     return n > 0 ? n : max;
 }
 
+size_t utf8_floor_boundary(const uint8_t *s, size_t len, size_t pos) {
+    if (pos >= len) return len;
+    while (pos > 0 && (s[pos] & 0xC0) == 0x80) pos--;
+    return pos;
+}
+
 void send_ti_str(struct wl_client *c, uint32_t ti_id, uint16_t op,
                  const uint8_t *s, size_t len, int has_cursor, int32_t cb, int32_t ce) {
     uint8_t buf[4096];
-    if (len > 4000) len = utf8_clamp(s, len, 4000);
-    uint32_t slen = (uint32_t)len + 1U;
-    size_t pad = align4(slen);
     size_t pos = 0;
-    memcpy(buf + pos, &slen, 4); pos += 4;
-    for (size_t i = 0; i < len; i++) buf[pos + i] = s[i] ? s[i] : ' ';
-    memset(buf + pos + len, 0, pad - len);
-    pos += pad;
+    if (!s) {
+        uint32_t slen = 0U; /* Wayland NULL string (allow-null="true") */
+        memcpy(buf + pos, &slen, 4); pos += 4;
+    } else {
+        if (len > 4000) len = utf8_clamp(s, len, 4000);
+        uint32_t slen = (uint32_t)len + 1U;
+        size_t pad = align4(slen);
+        memcpy(buf + pos, &slen, 4); pos += 4;
+        for (size_t i = 0; i < len; i++) buf[pos + i] = s[i] ? s[i] : ' ';
+        memset(buf + pos + len, 0, pad - len);
+        pos += pad;
+    }
     if (has_cursor) {
         memcpy(buf + pos, &cb, 4); pos += 4;
         memcpy(buf + pos, &ce, 4); pos += 4;
@@ -35,6 +46,7 @@ static void send_ti_enter(struct wl_client *c, uint32_t surf_id) {
         if (ti->focused_surf) wl_send_raw(c, i, 1, &ti->focused_surf, 4, -1); /* leave */
         ti->focused_surf = surf_id;
         ti->enabled = 0;
+        ti->has_preedit = 0;
         ti->p_state = 0;
         wl_send_raw(c, i, 0, &surf_id, 4, -1); /* enter */
     }
@@ -51,6 +63,7 @@ static void send_ti_leave(struct wl_client *c, uint32_t surf_id) {
         int was = ti->enabled;
         ti->focused_surf = 0;
         ti->enabled = 0;
+        ti->has_preedit = 0;
         ti->p_state = 0;
         if (was && wid > 0) queue_cb_ints(CB_IME_STATE, wid, 0, 0, 0, 0, 0);
     }
