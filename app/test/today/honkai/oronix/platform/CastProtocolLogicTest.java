@@ -329,7 +329,7 @@ public final class CastProtocolLogicTest {
     }
 
     private static void testExternalVectorsFileIfPresent() throws IOException {
-        Path p = Paths.get("/home/hack/dev/aquicast/spec/vectors/vectors.json");
+        Path p = Paths.get("../aquicast/spec/vectors/vectors.json");
         if (!Files.isRegularFile(p)) return;
         byte[] data = Files.readAllBytes(p);
         JsonStream js = new JsonStream(new ByteArrayInputStream(data));

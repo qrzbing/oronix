@@ -184,8 +184,8 @@ public final class CastAtlasLogicTest {
         checkClose(0.9998046875, br[2], "br u1");
         checkClose(0.9996527777777778, br[3], "br v1");
 
-        /* Dynamic verification against /home/hack/dev/aquicast/spec/vectors/vectors.json if present */
-        Path p = Paths.get("/home/hack/dev/aquicast/spec/vectors/vectors.json");
+        /* Dynamic verification against sibling ../aquicast/spec/vectors/vectors.json if present */
+        Path p = Paths.get("../aquicast/spec/vectors/vectors.json");
         if (!Files.isRegularFile(p)) return;
         JsonStream js = new JsonStream(new ByteArrayInputStream(Files.readAllBytes(p)));
         js.expect('{');
