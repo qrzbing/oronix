@@ -61,6 +61,7 @@ public final class NixStoreLogic {
             "oronix-gpu-tools",
             "oronix-gpu-info",
             "oronix-gpu-smoke",
+            "oronix-doctor",
             "oronix-ai-tools",
             "oronix-ai-devices",
             "oronix-llama-webui",

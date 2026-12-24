@@ -479,6 +479,7 @@ public final class NixStoreLogicTest {
                 "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-box64-wine.drv",
                 "/nix/store/99999999999999999999999999999999-oronix-gpu-tools.drv",
                 "/nix/store/99999999999999999999999999999998-oronix-gpu-smoke.drv",
+                "/nix/store/99999999999999999999999999999997-oronix-doctor.drv",
                 "/nix/store/dddddddddddddddddddddddddddddddd-oronix-gpu-info.drv",
                 "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-oronix-ai-tools.drv",
                 "/nix/store/ffffffffffffffffffffffffffffffff-oronix-ai-devices.drv",

@@ -4,6 +4,46 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## v0.5.4 (2026-12-25)
+
+### 中文
+
+#### 新增功能
+- **非高通 GPU（天玑 Mali / 小米玄戒 O1）双侧 `PanVK-kbase` 与宿主系统 Vulkan（Mode 2A）硬件加速**：
+  - **宿主多后端 Vulkan 合成器（`wlgpu_vk.c` + `wl_jni.c`）**：新增 `g_lifecycle_lock` 保护的无锁 `nativeInitGpu(driverPath, targetMode)` 单目标初始化接口、3-bit `WLGPU_MODE_*`（`TURNIP`/`PANVK`/`SYSVK`）状态位图与 `HudLogic` 后端标识；支持 **Mode 1**（自定义 Turnip / PanVK ICD，加载前按 `sysconf(_SC_PAGESIZE)` 动态预检 16 KB `PT_LOAD` 页对齐与 `O_NOFOLLOW`）与 **Mode 2A**（懒加载系统 `/system/lib64/libvulkan.so` + `DRM_FORMAT_MOD_LINEAR` + `VK_EXT_queue_family_foreign` + 1×1 `AHardwareBuffer` 启动自检，保持 `libwlbridge.so` 零静态 `libvulkan`/`libEGL` 依赖）
+  - **多厂商驱动目录、四态宿主 GPU 模式与独立双熔断器（`TurnipLogic` + `TurnipStore` + `TurnipActivity`）**：零破坏扩展 `drivers.json`（保持 `schemaVersion: 1`，增量支持 `families.panvk`、`unsupportedRules` 与 `familyRules`），自动匹配 Mali v6–v14 / 天玑 / 玄戒 O1 并拦截暂不支持的玄戒 O3 v15 / PowerVR / Maleoon / Xclipse 防止误装黑屏；新增四态 `host_gpu_mode`（`auto`/`system`/`custom`/`off`）与独立 `HOST_SYSVK_LOCK` 系统 Vulkan 熔断器（高通 Adreno `"auto"` 行为与 `v0.5.3` 保持 100% 一致）；通过 `<rtDir>/wl-dmabuf` 标记动态控制 `PANVK_KBASE_DRI3`；泛化 `zinkkopper.c` 同时过滤 `/dev/mali0` PanVK 的 `VK_KHR_display` 扩展
+- **只读 GPU / 设备节点探针与一键脱敏诊断上报**：
+  - 新增零副作用只读系统 Vulkan 探针 `wlgpu_probe.c`（`nativeProbeSystemVulkan`，受 `HOST_SYSVK_LOCK` 熔断器守卫）与 `/dev/mali0`、`/dev/kgsl-3d0`、`/dev/dma_heap/system`、`/dev/dri/renderD128` 只读权限探测
+  - 在 **日志 → 诊断报告** 新增一键脱敏上报（默认指向零存储 Cloudflare Worker `https://oronix-doctor.honkai.today/diag`，仅 HTTPS、禁重定向、≤ 64 KiB 截断与二次脱敏，返回 `OX-XXXXXX` 短码方便在社区/Issue 快速定位）
+- **配套零编译系统体检工具 `Oronix Doctor`（`oronix-packages`）**：
+  - 伴生仓上线纯 Python 3 标准库单 `.drv` 体检工具 `oronix-doctor`（内置 14 项 `janux`/GPU/Wayland/Xwayland/PulseAudio/幽灵手柄/Portal/字体/Nix 缓存确定性探针、48 列自适应手机终端摘要与加固 `127.0.0.1` Local WebUI），已内置进「桌面入门套件」与「GPU 性能基准演示」并在商店精选置顶；同步刷新内置离线种子清单并将 `oronix-doctor` 与 `oronix-gpu-smoke` 加入零编译胶水白名单
+
+#### 优化改进
+- **Nix 实例缺失图形底座（`oronix-runtime`）一键修复横幅**：`FlakeAssetSync.isRuntimeBaseMissing()` 与 `InstanceDetailActivity` 检测到 Nix 实例缺少 `runtime` GC root（如建实例中途网络中断）时，在详情页顶部展示醒目警示横幅，点击即可一键补装
+- **文档与测试扩充**：更新中英双语 GPU 加速、架构与安全文档；新增 `wlgpu_vk_mode_test` 与 `zinkkopper_test` 两套 Host C 单测，并扩充 `TurnipLogicTest`、`DiagnosticsLogicTest`、`HudLogicTest`、`GuestConfigLogicTest`、`NixStoreLogicTest` 与 `wl_glock_decouple_test`
+
+#### Bug 修复
+- **修复 Firefox ≥ 155 在 Android SELinux 下的共享内存崩溃（Mozilla Bug 2045119）**：`janux`（`jx_procfs.c` / `jx_dispatch.c` / `jx_main.c`）针对 Android 10–17 SELinux 拒绝 `open("/proc/self/fd/<memfd>", O_RDONLY)`（`-EACCES`）新增严格白名单且零 TOCTOU 的 `F_DUPFD[_CLOEXEC]` 只读回退（仅放行自身 `/memfd:mozilla-ipc` + `O_RDONLY` + `F_SEAL_FUTURE_WRITE`），并补齐 `< 5.1` 老内核 `-ENOSYS` 兜底，彻底根治子进程 `IPDL protocol error: Shared memory PlatformHandle is not safe to map`（`SIGSEGV`）且无需依赖有害的 `MOZ_SHM_NO_SEALS=1`
+
+### English
+
+#### Added
+- **Non-Adreno GPU (MediaTek Dimensity Mali / Xiaomi XRING O1) dual-side `PanVK-kbase` & Host System Vulkan (Mode 2A) acceleration**:
+  - **Multi-backend Host Vulkan presenter (`wlgpu_vk.c` + `wl_jni.c`)**: added `g_lifecycle_lock`-serialized, `g_lock`-free single-target `nativeInitGpu(driverPath, targetMode)`, 3-bit `WLGPU_MODE_*` (`TURNIP`/`PANVK`/`SYSVK`) status bits, and `HudLogic` backend labels; supports **Mode 1** (custom Turnip / PanVK ICD with dynamic `sysconf(_SC_PAGESIZE)` 16 KB `PT_LOAD` alignment pre-check and `O_NOFOLLOW`) and **Mode 2A** (lazy-`dlopen` system `/system/lib64/libvulkan.so` with `DRM_FORMAT_MOD_LINEAR`, `VK_EXT_queue_family_foreign`, and 1×1 `AHardwareBuffer` startup self-test while keeping zero static `libvulkan`/`libEGL` `DT_NEEDED` in `libwlbridge.so`)
+  - **Multi-vendor driver catalog, 4-state host GPU mode & independent dual circuit breakers (`TurnipLogic` + `TurnipStore` + `TurnipActivity`)**: extended `drivers.json` without breaking `schemaVersion: 1` (`families.panvk`, `unsupportedRules`, `familyRules`), matching Mali v6–v14 / Dimensity / XRING O1 while blocking unsupported Mali-G2 (v15) / PowerVR / Maleoon / Xclipse GPUs; added 4-state `host_gpu_mode` (`auto`/`system`/`custom`/`off`) and an isolated `HOST_SYSVK_LOCK` System Vulkan circuit breaker (preserving identical Qualcomm Adreno `"auto"` behavior); dynamically gates `PANVK_KBASE_DRI3` via `<rtDir>/wl-dmabuf`; generalized `zinkkopper.c` to filter `VK_KHR_display` for `/dev/mali0` PanVK ICDs as well
+- **Read-only GPU / device-node probes & one-tap redacted diagnostics upload**:
+  - Added side-effect-free System Vulkan probe (`wlgpu_probe.c` / `nativeProbeSystemVulkan`, guarded by `HOST_SYSVK_LOCK`) plus read-only `/dev/mali0`, `/dev/kgsl-3d0`, `/dev/dma_heap/system`, and `/dev/dri/renderD128` permission checks
+  - Added one-tap redacted diagnostics upload in **Logs → Diagnostics** (defaulting to zero-storage Cloudflare Worker `https://oronix-doctor.honkai.today/diag`, HTTPS-only, no redirects, ≤ 64 KiB UTF-8 truncation, returning an `OX-XXXXXX` reference code)
+- **Companion zero-compile diagnostics app `Oronix Doctor` (`oronix-packages`)**:
+  - Shipped single-derivation pure-Python3 `oronix-doctor` (14 deterministic probes across `janux`, GPU, Wayland, Xwayland, PulseAudio, ghost gamepads, Portal, fonts, and Nix caches, adaptive mobile terminal summary, and hardened `127.0.0.1` local WebUI), pre-bundled in `Starter Desktop` and `GPU Benchmark Demo` and pinned in Featured Store; refreshed bundled offline preset/featured seeds and added `oronix-doctor` & `oronix-gpu-smoke` to the zero-compile glue allowlist
+
+#### Improved
+- **One-tap missing graphical base (`oronix-runtime`) repair banner**: `FlakeAssetSync.isRuntimeBaseMissing()` and `InstanceDetailActivity` now surface an actionable warning banner when a Nix instance lacks its pinned `runtime` GC root (e.g. after an interrupted setup), allowing one-tap installation
+- **Documentation & test coverage**: updated bilingual GPU acceleration, architecture, and security docs; added `wlgpu_vk_mode_test` and `zinkkopper_test` C host test suites alongside expanded `TurnipLogicTest`, `DiagnosticsLogicTest`, `HudLogicTest`, `GuestConfigLogicTest`, `NixStoreLogicTest`, and `wl_glock_decouple_test`
+
+#### Fixed
+- **Firefox ≥ 155 shared-memory child crashes under Android SELinux (Mozilla Bug 2045119)**: added a strictly scoped, zero-TOCTOU `F_DUPFD[_CLOEXEC]` fallback in `janux` (`jx_procfs.c` / `jx_dispatch.c` / `jx_main.c`) for `open("/proc/self/fd/<memfd>", O_RDONLY)` `-EACCES` on own-process `/memfd:mozilla-ipc` descriptors with `F_SEAL_FUTURE_WRITE`, plus an automatic `< 5.1` kernel `-ENOSYS` fallback, resolving `IPDL protocol error: Shared memory PlatformHandle is not safe to map` (`SIGSEGV`) without requiring `MOZ_SHM_NO_SEALS=1`
+
 ## v0.5.3 (2026-12-24)
 
 ### 中文
