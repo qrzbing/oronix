@@ -228,6 +228,7 @@ int present_dmabuf_unlocked(struct dmabuf_present_req *req) {
         return 0;
     }
     if (req->ext_vsync) wlgpu_win_set_tx_wake(gw, 1, req->ext_vsync_armed);
+    wlgpu_win_set_stream_culled(gw, req->stream_culled);
     wlgpu_win_ref(gw);
     uint32_t snap_gen = wlgpu_win_detach_gen(gw);
     ANativeWindow *nw = req->nw;
@@ -329,6 +330,7 @@ static void drain_win_mailboxes(void) {
             .sx = sx, .sy = sy, .sw = sw, .sh = sh,
             .nonblock = (age < 50U), .max_busy = max_busy,
             .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
+            .stream_culled = (w->stream_active && w->stream_culled) ? 1 : 0,
             .flush_on_release = 1, .skip_release_on_busy = 1,
             .live_win_idx = i, .live_popup_idx = -1, .live_id = snap_win_id,
         };
@@ -476,8 +478,8 @@ static void collect_stream_layers_locked(struct wlgpu_stream_layer *layers, int 
     int win_idxs[WLGPU_STREAM_MAX_WINS];
     int nwins = 0;
     for (int i = 0; i < MAX_WINS && nwins < WLGPU_STREAM_MAX_WINS; i++) {
-        if (g_wins[i].in_use && g_wins[i].stream_active && g_wins[i].nw &&
-            g_wins[i].stream_tile_w > 0 && g_wins[i].stream_tile_h > 0) {
+        if (g_wins[i].in_use && g_wins[i].stream_active && !g_wins[i].stream_culled &&
+            g_wins[i].nw && g_wins[i].stream_tile_w > 0 && g_wins[i].stream_tile_h > 0) {
             win_idxs[nwins++] = i;
         }
     }

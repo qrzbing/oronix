@@ -34,6 +34,7 @@ struct wlgpu_win {
     int has_slot;
     int ext_vsync;
     int ext_wake;
+    int stream_culled;
     uint32_t tx_done_seq;
     uint64_t tx_done_us;
     void *user_data;
@@ -169,7 +170,7 @@ struct wl_test_float_array {
 
 struct wl_test_int_array {
     jsize len;
-    jint data[16];
+    jint data[MAX_WINS * 4];
 };
 
 struct wl_test_long_array {

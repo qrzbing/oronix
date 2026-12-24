@@ -9,6 +9,42 @@
 /* Serializes stream sink open/close/layout control calls (never acquired under g_lock or by server_loop). */
 static pthread_mutex_t g_stream_ctl_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static void set_sub_tree_stream_culled_locked(struct wl_client *c, struct wl_surf *s, int culled, int depth) {
+    if (!c || !s || depth >= MAX_SUB_DEPTH) return;
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) continue;
+        struct wl_surf *cs = surf_get(c, cid);
+        if (cs) {
+            if (cs->sub_layer) wlgpu_win_set_stream_culled(cs->sub_layer, culled);
+            set_sub_tree_stream_culled_locked(c, cs, culled, depth + 1);
+        }
+    }
+    for (int i = 0; i < s->p_stack.n; i++) {
+        uint32_t cid = s->p_stack.ids[i];
+        if (cid == s->id || slist_find(&s->c_stack, cid) >= 0) continue;
+        struct wl_surf *cs = surf_get(c, cid);
+        if (cs) {
+            if (cs->sub_layer) wlgpu_win_set_stream_culled(cs->sub_layer, culled);
+            set_sub_tree_stream_culled_locked(c, cs, culled, depth + 1);
+        }
+    }
+}
+
+static void sync_win_stream_culled_locked(struct wl_win *win, int culled) {
+    if (!win || !win->in_use) return;
+    if (win->gpu) wlgpu_win_set_stream_culled(win->gpu, culled);
+    int wi = (int)(win - g_wins);
+    struct wl_client *c = &g_clients[win->client_idx];
+    if (c->in_use) set_sub_tree_stream_culled_locked(c, surf_get(c, win->surf_id), culled, 0);
+    for (int i = 0; i < MAX_POPUPS; i++) {
+        struct wl_popup *p = &g_popups[i];
+        if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+        if (p->gpu) wlgpu_win_set_stream_culled(p->gpu, culled);
+        if (c->in_use) set_sub_tree_stream_culled_locked(c, surf_get(c, p->surf_id), culled, 0);
+    }
+}
+
 /* --- JNI exports: server lifecycle, GPU queries, window/popup surfaces & focus --- */
 
 JNIEXPORT jint JNICALL
@@ -196,6 +232,7 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
             p->needs_resync = 0;
         }
         cursor_collect_detach_for_nw(win->nw, win->win_id, &det);
+        sync_win_stream_culled_locked(win, 0);
         if (win->gpu) {
             wlgpu_win_set_tx_wake(win->gpu, 0, 0);
             gw_list_push_cancel(&det, win->gpu);
@@ -203,12 +240,16 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         ANativeWindow *old_nw = win->nw;
         win->nw = NULL;
         if (win->stream_active) {
+            int was_culled = win->stream_culled;
             win->stream_active = 0;
+            win->stream_culled = 0;
             win->stream_slot = 0;
             win->stream_tile_x = win->stream_tile_y = win->stream_tile_w = win->stream_tile_h = 0;
             win->stream_saved_valid = 0;
             win->refresh_hz = 0.0f;
-            if (wlgpu_stream_sink_request_resubmit()) wake_server();
+            if (!was_culled && wlgpu_stream_sink_request_resubmit()) wake_server();
+        } else {
+            win->stream_culled = 0;
         }
         win->ext_vsync_armed = 0;
         win->ext_vsync_next_us = 0;
@@ -256,6 +297,8 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
     win->scale120 = new_s120;
     win->unmaximized = new_unmax;
     win->external_vsync = new_ext;
+    win->stream_culled = 0;
+    sync_win_stream_culled_locked(win, 0);
     if (nw_changed || ext_changed) {
         win->ext_vsync_armed = 0;
         win->ext_vsync_last_us = 0;
@@ -375,6 +418,7 @@ static jboolean detach_surface_impl(JNIEnv *env, jint winId, ANativeWindow *expe
         win_mailbox_discard(c, win, c->in_use && !c->dead);
         if (c->in_use) collect_detach_sub_tree(c, surf_get(c, win->surf_id), &det, 0);
         cursor_collect_detach_for_nw(win->nw, win->win_id, &det);
+        sync_win_stream_culled_locked(win, 0);
         if (win->gpu) {
             wlgpu_win_set_tx_wake(win->gpu, 0, 0);
             gw_list_push_cancel(&det, win->gpu);
@@ -382,12 +426,16 @@ static jboolean detach_surface_impl(JNIEnv *env, jint winId, ANativeWindow *expe
         old_nw = win->nw;
         win->nw = NULL;
         if (win->stream_active) {
+            int was_culled = win->stream_culled;
             win->stream_active = 0;
+            win->stream_culled = 0;
             win->stream_slot = 0;
             win->stream_tile_x = win->stream_tile_y = win->stream_tile_w = win->stream_tile_h = 0;
             win->stream_saved_valid = 0;
             win->refresh_hz = 0.0f;
-            if (wlgpu_stream_sink_request_resubmit()) wake_server();
+            if (!was_culled && wlgpu_stream_sink_request_resubmit()) wake_server();
+        } else {
+            win->stream_culled = 0;
         }
         win->external_vsync = 0;
         win->ext_vsync_armed = 0;
@@ -427,7 +475,8 @@ Java_today_honkai_oronix_WaylandServer_nativeDetachSurfaceIfMatch(
 
 /* Caller holds g_lock. Detaches a streamed window's layers into det & restores pre-stream state. */
 static void detach_stream_win_locked(struct wl_win *win, struct gw_list *det,
-                                     ANativeWindow **old_nws, int *n_old_nws, int max_nws) {
+                                     ANativeWindow **old_nws, int *n_old_nws, int max_nws,
+                                     int notify_restore) {
     if (!win || !win->in_use || !win->stream_active) return;
     int wi = (int)(win - g_wins);
     struct wl_client *c = &g_clients[win->client_idx];
@@ -442,6 +491,7 @@ static void detach_stream_win_locked(struct wl_win *win, struct gw_list *det,
         p->needs_attach_flush = 0;
         p->needs_resync = 0;
     }
+    sync_win_stream_culled_locked(win, 0);
     if (win->gpu) {
         wlgpu_win_set_tx_wake(win->gpu, 0, 0);
         gw_list_push_cancel(det, win->gpu);
@@ -451,6 +501,7 @@ static void detach_stream_win_locked(struct wl_win *win, struct gw_list *det,
     }
     win->nw = NULL;
     win->stream_active = 0;
+    win->stream_culled = 0;
     win->stream_slot = 0;
     win->stream_tile_x = win->stream_tile_y = win->stream_tile_w = win->stream_tile_h = 0;
     if (win->stream_saved_valid) {
@@ -475,7 +526,7 @@ static void detach_stream_win_locked(struct wl_win *win, struct gw_list *det,
     win->needs_attach_flush = 0;
     win->needs_resync = 0;
 
-    if (c->in_use && !c->dead) {
+    if (notify_restore && c->in_use && !c->dead) {
         sync_client_output_scale(c);
         struct wl_surf *root = surf_get(c, win->surf_id);
         if (root) {
@@ -487,11 +538,13 @@ static void detach_stream_win_locked(struct wl_win *win, struct gw_list *det,
         }
         sync_win_popups_scale(c, win, 1);
         flush_or_wake(c);
+    } else if (c->in_use && !c->dead) {
+        flush_or_wake(c);
     }
 }
 
 /* Caller holds g_stream_ctl_lock (and NOT g_lock). */
-static void stream_sink_close_ctl_locked(JNIEnv *env) {
+static void stream_sink_close_ctl_locked(JNIEnv *env, int notify_restore) {
     struct gw_list det;
     gw_list_init(&det);
     ANativeWindow *old_nws[MAX_WINS];
@@ -500,7 +553,7 @@ static void stream_sink_close_ctl_locked(JNIEnv *env) {
     pthread_mutex_lock(&g_lock);
     for (int i = 0; i < MAX_WINS; i++) {
         if (g_wins[i].in_use && g_wins[i].stream_active) {
-            detach_stream_win_locked(&g_wins[i], &det, old_nws, &n_old_nws, MAX_WINS);
+            detach_stream_win_locked(&g_wins[i], &det, old_nws, &n_old_nws, MAX_WINS, notify_restore);
         }
     }
     pthread_mutex_unlock(&g_lock);
@@ -523,7 +576,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
     if (!enc_nw) return JNI_FALSE;
 
     pthread_mutex_lock(&g_stream_ctl_lock);
-    stream_sink_close_ctl_locked(env);
+    stream_sink_close_ctl_locked(env, 0);
     int ok = wlgpu_stream_sink_open(enc_nw, (int32_t)width, (int32_t)height, target_fps);
     ANativeWindow_release(enc_nw);
     pthread_mutex_unlock(&g_stream_ctl_lock);
@@ -534,7 +587,7 @@ JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(JNIEnv *env, jclass cls) {
     (void)cls;
     pthread_mutex_lock(&g_stream_ctl_lock);
-    stream_sink_close_ctl_locked(env);
+    stream_sink_close_ctl_locked(env, 1);
     pthread_mutex_unlock(&g_stream_ctl_lock);
 }
 
@@ -544,12 +597,12 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
     jintArray jWinIds, jintArray jTileRects, jintArray jLogicalSizes, jintArray jScales120) {
     (void)cls;
     jsize n = jWinIds ? (*env)->GetArrayLength(env, jWinIds) : 0;
-    if (n < 0 || n > WLGPU_STREAM_MAX_WINS) return JNI_FALSE;
+    if (n < 0 || n > MAX_WINS) return JNI_FALSE;
 
-    jint win_ids[WLGPU_STREAM_MAX_WINS];
-    jint tile_rects[WLGPU_STREAM_MAX_WINS * 4];
-    jint log_sizes[WLGPU_STREAM_MAX_WINS * 2];
-    jint scales120[WLGPU_STREAM_MAX_WINS];
+    jint win_ids[MAX_WINS];
+    jint tile_rects[MAX_WINS * 4];
+    jint log_sizes[MAX_WINS * 2];
+    jint scales120[MAX_WINS];
     if (n > 0) {
         if (!jTileRects || !jLogicalSizes || !jScales120) return JNI_FALSE;
         if ((*env)->GetArrayLength(env, jTileRects) < 4 * n ||
@@ -561,10 +614,21 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
         (*env)->GetIntArrayRegion(env, jTileRects, 0, 4 * n, tile_rects);
         (*env)->GetIntArrayRegion(env, jLogicalSizes, 0, 2 * n, log_sizes);
         (*env)->GetIntArrayRegion(env, jScales120, 0, n, scales120);
+        int visible_cnt = 0;
         for (jsize k = 0; k < n; k++) {
-            if (tile_rects[4 * k + 2] <= 0 || tile_rects[4 * k + 3] <= 0 ||
-                log_sizes[2 * k + 0] <= 0 || log_sizes[2 * k + 1] <= 0) {
+            int32_t tw = (int32_t)tile_rects[4 * k + 2];
+            int32_t th = (int32_t)tile_rects[4 * k + 3];
+            if (log_sizes[2 * k + 0] <= 0 || log_sizes[2 * k + 1] <= 0) {
                 return JNI_FALSE;
+            }
+            if (tw < 0 || th < 0 || ((tw == 0) != (th == 0))) {
+                return JNI_FALSE;
+            }
+            if (tw > 0 && th > 0) {
+                visible_cnt++;
+                if (visible_cnt > WLGPU_STREAM_MAX_WINS) {
+                    return JNI_FALSE;
+                }
             }
         }
     }
@@ -592,12 +656,14 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
             if (win_ids[k] == w->win_id) { keep = 1; break; }
         }
         if (!keep) {
-            detach_stream_win_locked(w, &det, old_nws, &n_old_nws, MAX_WINS);
+            detach_stream_win_locked(w, &det, old_nws, &n_old_nws, MAX_WINS, 1);
         }
     }
     for (jsize k = 0; k < n; k++) {
         struct wl_win *win = find_win((int)win_ids[k]);
         if (!win || !win->in_use || win->stream_active || !win->nw) continue;
+        /* Never preempt active WaylandPresentation external display surface. */
+        if (win->external_vsync) continue;
         int wi = (int)(win - g_wins);
         struct wl_client *oc = &g_clients[win->client_idx];
         win_mailbox_discard(oc, win, oc->in_use && !oc->dead);
@@ -645,7 +711,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
 
         struct wl_win *win = find_win((int)win_ids[k]);
         if (!win || !win->in_use) continue;
-        if (!win->stream_active && win->nw != NULL) continue; /* concurrent local attach won */
+        if (!win->stream_active && win->nw != NULL) continue; /* concurrent local attach or active external display won */
 
         int32_t tx = (int32_t)tile_rects[4 * k + 0];
         int32_t ty = (int32_t)tile_rects[4 * k + 1];
@@ -654,12 +720,17 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
         int32_t lw = (int32_t)log_sizes[2 * k + 0];
         int32_t lh = (int32_t)log_sizes[2 * k + 1];
         int32_t s120 = scales120[k] > 0 ? (int32_t)scales120[k] : 120;
+        int now_culled = (tw == 0 && th == 0);
+        int was_culled = (win->stream_active && win->stream_culled);
+
         int32_t pw = log_to_phys(lw, s120);
         int32_t ph = log_to_phys(lh, s120);
         if (pw < 1) pw = 1;
-        if (pw > tw) pw = tw;
         if (ph < 1) ph = 1;
-        if (ph > th) ph = th;
+        if (!now_culled) {
+            if (pw > tw) pw = tw;
+            if (ph > th) ph = th;
+        }
 
         int entering = !win->stream_active;
         if (entering) {
@@ -676,6 +747,72 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
             win->nw = enc_nw;
             (void)wlgpu_win_ensure(&win->gpu);
             win->stream_active = 1;
+            win->external_vsync = 1;
+            win->stream_culled = now_culled;
+            sync_win_stream_culled_locked(win, now_culled);
+            win->ext_vsync_armed = 0;
+            win->ext_vsync_last_us = 0;
+            win->ext_vsync_next_us = 0;
+            win->ext_tx_seen_seq = win->gpu ? wlgpu_win_tx_done_seq(win->gpu, NULL) : 0U;
+            if (win->gpu) wlgpu_win_set_tx_wake(win->gpu, 1, 0);
+            win->attach_seq++;
+            win->needs_attach_flush = 1;
+            win->needs_resync = 0;
+            int wi = (int)(win - g_wins);
+            for (int pi = 0; pi < MAX_POPUPS; pi++) {
+                struct wl_popup *p = &g_popups[pi];
+                if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+                p->needs_attach_flush = 1;
+                p->needs_resync = 0;
+            }
+        }
+
+        struct wl_client *c = &g_clients[win->client_idx];
+
+        if (now_culled) {
+            win->stream_slot = (int)k;
+            win->stream_tile_x = 0;
+            win->stream_tile_y = 0;
+            win->stream_tile_w = 0;
+            win->stream_tile_h = 0;
+            win->stream_culled = 1;
+            win->refresh_hz = (float)sink_fps;
+            sync_win_stream_culled_locked(win, 1);
+            if (win->gpu) wlgpu_win_set_tx_wake(win->gpu, 1, 0);
+            win->ext_vsync_armed = 0;
+            win->ext_vsync_next_us = 0;
+
+            if (!win->configured) {
+                win->disp_w = pw;
+                win->disp_h = ph;
+                win->phys_w = pw;
+                win->phys_h = ph;
+                win->scale120 = s120;
+                win->unmaximized = 0;
+                win->geom_gen++;
+                if (c->in_use && !c->dead) {
+                    sync_client_output_scale(c);
+                    for (uint32_t oi = 1; oi < c->objs_hi; oi++) {
+                        if (c->objs[oi].type == OBJ_OUTPUT) {
+                            wl_send_raw(c, win->surf_id, 0, &oi, 4, -1); /* wl_surface.enter */
+                        }
+                    }
+                    struct wl_surf *root = surf_get(c, win->surf_id);
+                    if (root) {
+                        send_frac_scale(c, root);
+                        send_tree_frac_scale(c, root, 0);
+                    }
+                    send_win_configure(win);
+                    flush_or_wake(c);
+                }
+            }
+            continue;
+        }
+
+        win->stream_culled = 0;
+        sync_win_stream_culled_locked(win, 0);
+        if (was_culled) {
+            win->ext_tx_seen_seq = win->gpu ? wlgpu_win_tx_done_seq(win->gpu, NULL) : 0U;
         }
 
         int scale_changed = (win->scale120 != s120);
@@ -700,28 +837,8 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
             win->geom_gen++;
         }
 
-        if (entering) {
-            win->external_vsync = 1;
-            win->ext_vsync_armed = 0;
-            win->ext_vsync_last_us = 0;
-            win->ext_vsync_next_us = 0;
-            win->ext_tx_seen_seq = win->gpu ? wlgpu_win_tx_done_seq(win->gpu, NULL) : 0U;
-            if (win->gpu) wlgpu_win_set_tx_wake(win->gpu, 1, 0);
-            win->attach_seq++;
-            win->needs_attach_flush = 1;
-            win->needs_resync = 0;
-            int wi = (int)(win - g_wins);
-            for (int pi = 0; pi < MAX_POPUPS; pi++) {
-                struct wl_popup *p = &g_popups[pi];
-                if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
-                p->needs_attach_flush = 1;
-                p->needs_resync = 0;
-            }
-        }
-
-        struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
-            int need_scale = (scale_changed || !win->configured);
+            int need_scale = (entering || scale_changed || !win->configured);
             if (scale_changed || entering) sync_client_output_scale(c);
             if (!win->configured) {
                 for (uint32_t oi = 1; oi < c->objs_hi; oi++) {
@@ -738,7 +855,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
             if (!win->configured || geom_changed || scale_changed || unmax_changed) {
                 send_win_configure(win);
             }
-            if (entering) {
+            if (entering || was_culled) {
                 if (root && surf_tree_has_frame_cb(c, root, 0)) win_request_vsync_locked(win);
                 int wi = (int)(win - g_wins);
                 for (int pi = 0; pi < MAX_POPUPS; pi++) {
@@ -749,9 +866,12 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
                 }
             }
             if (scale_changed || geom_changed) {
-                sync_win_popups_scale(c, win, scale_changed);
+                sync_win_popups_scale(c, win, need_scale);
             }
             flush_or_wake(c);
+        }
+        if (was_culled) {
+            (void)wlgpu_stream_sink_request_resubmit();
         }
     }
 

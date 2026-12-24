@@ -127,6 +127,7 @@ struct dmabuf_present_req {
     int max_busy;
     int ext_vsync;
     int ext_vsync_armed;
+    int stream_culled;
     int flush_on_release;
     int skip_release_on_busy;
     int live_win_idx;

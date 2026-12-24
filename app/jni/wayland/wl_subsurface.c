@@ -149,8 +149,10 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
 
     if (h.win && h.win->stream_active) {
         if (send_scale) send_tree_frac_scale(c, root, 0);
-        wlgpu_stream_sink_mark_dirty();
-        wake_server();
+        if (!h.win->stream_culled) {
+            wlgpu_stream_sink_mark_dirty();
+            wake_server();
+        }
         return;
     }
 
@@ -383,6 +385,7 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
         int32_t z = (s->sub && s->sub->z_order != 0) ? s->sub->z_order : h.base_z;
         int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
 
+        int sub_culled = (h.win && h.win->stream_active && h.win->stream_culled) ? 1 : 0;
         buf->refs++;
         int rc = 0;
         if (buf->is_dmabuf) {
@@ -393,11 +396,18 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
                 .z_order = z, .hz = win_target_refresh_hz(h.win),
                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
                 .nonblock = 0, .flush_on_release = 0,
+                .stream_culled = sub_culled,
                 .live_win_idx = -1, .live_popup_idx = -1,
             };
             rc = present_dmabuf_unlocked(&req);
             deferred = req.out_released;
         } else {
+            if (sub_culled) {
+                struct wlgpu_win *sgw = wlgpu_win_ensure(&s->sub_layer);
+                if (sgw) wlgpu_win_set_stream_culled(sgw, 1);
+            } else if (s->sub_layer) {
+                wlgpu_win_set_stream_culled(s->sub_layer, 0);
+            }
             rc = present_shm_unlocked(c, &s->sub_layer, h.nw, px, py, pw, ph, z, 0.0f,
                                       buf, sx, sy, sw, sh);
         }

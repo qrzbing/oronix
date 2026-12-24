@@ -117,6 +117,11 @@ void wlgpu_win_set_tx_wake(struct wlgpu_win *gw, int ext_vsync, int wake) {
     pthread_mutex_unlock(&gw->lock);
 }
 
+void wlgpu_win_set_stream_culled(struct wlgpu_win *gw, int culled) {
+    if (!gw) return;
+    __atomic_store_n(&gw->stream_culled, culled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
 uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *gw, uint64_t *out_us) {
     if (!gw) {
         if (out_us) *out_us = 0;
@@ -392,7 +397,9 @@ int wlgpu_stream_stage_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd,
     pthread_cond_signal(&gw->cond);
     pthread_mutex_unlock(&gw->lock);
 
-    wlgpu_stream_sink_mark_dirty();
+    if (!__atomic_load_n(&gw->stream_culled, __ATOMIC_ACQUIRE)) {
+        wlgpu_stream_sink_mark_dirty();
+    }
     if (do_wake) {
         void (*cb)(void) = __atomic_load_n(&g_wake_cb, __ATOMIC_ACQUIRE);
         if (cb) cb();

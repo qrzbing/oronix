@@ -101,6 +101,7 @@ struct wlgpu_win {
     int want_wake;
     int ext_vsync;
     int ext_wake;
+    int stream_culled;        /* atomic: 1 while streamed window is occluded (stage without dirtying sink) */
     uint32_t tx_done_seq;
     uint64_t tx_done_us;
     ASurfaceControl *sc;

@@ -204,6 +204,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
                                 .nonblock = 1, .max_busy = has_frame_cb ? 4 : 2,
                                 .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
+                                .stream_culled = (w->stream_active && w->stream_culled) ? 1 : 0,
                                 .flush_on_release = 0, .skip_release_on_busy = 1,
                                 .live_win_idx = snap_wi, .live_popup_idx = -1, .live_id = snap_wid,
                             };
@@ -249,7 +250,10 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                         float hz = win_target_refresh_hz(w);
                         if (w->external_vsync) {
                             struct wlgpu_win *gw = wlgpu_win_ensure(&w->gpu);
-                            if (gw) wlgpu_win_set_tx_wake(gw, 1, w->ext_vsync_armed);
+                            if (gw) {
+                                wlgpu_win_set_tx_wake(gw, 1, w->ext_vsync_armed);
+                                wlgpu_win_set_stream_culled(gw, w->stream_active && w->stream_culled);
+                            }
                         }
                         int rc = present_shm_unlocked(c, &w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
                                                       pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh);

@@ -204,7 +204,8 @@ void dismiss_popup_tree_collect(int pidx, struct gw_list *det) {
         p->mapped = 0;
         sync_win_popup_z_orders(p->win_idx);
         if (p->win_idx >= 0 && p->win_idx < MAX_WINS &&
-            g_wins[p->win_idx].in_use && g_wins[p->win_idx].stream_active) {
+            g_wins[p->win_idx].in_use && g_wins[p->win_idx].stream_active &&
+            !g_wins[p->win_idx].stream_culled) {
             wlgpu_stream_sink_mark_dirty();
             wake_server();
         }
@@ -330,7 +331,8 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
     memset(p, 0, sizeof(*p));
     if (was_mapped) {
         sync_win_popup_z_orders(wi);
-        if (wi >= 0 && wi < MAX_WINS && g_wins[wi].in_use && g_wins[wi].stream_active) {
+        if (wi >= 0 && wi < MAX_WINS && g_wins[wi].in_use &&
+            g_wins[wi].stream_active && !g_wins[wi].stream_culled) {
             wlgpu_stream_sink_mark_dirty();
             wake_server();
         }
@@ -358,6 +360,7 @@ void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
         popup_root_disp_rect(w, p, ps, s120, &dx, &dy, &dw, &dh);
         int32_t pz = p->z_base > 0 ? p->z_base : POPUP_BASE_Z;
 
+        int pop_culled = (w && w->stream_active && w->stream_culled) ? 1 : 0;
         buf->refs++;
         int rc = 0;
         if (buf->is_dmabuf) {
@@ -368,11 +371,18 @@ void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
                 .z_order = pz, .hz = 0.0f,
                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
                 .nonblock = 0, .flush_on_release = 0,
+                .stream_culled = pop_culled,
                 .live_win_idx = -1, .live_popup_idx = pidx, .live_id = snap_pid,
             };
             rc = present_dmabuf_unlocked(&req);
             deferred = req.out_released;
         } else {
+            if (pop_culled) {
+                struct wlgpu_win *pgw = wlgpu_win_ensure(&p->gpu);
+                if (pgw) wlgpu_win_set_stream_culled(pgw, 1);
+            } else if (p->gpu) {
+                wlgpu_win_set_stream_culled(p->gpu, 0);
+            }
             rc = present_shm_unlocked(c, &p->gpu, host_nw, dx, dy, dw, dh, pz, 0.0f,
                                       buf, sx, sy, sw, sh);
         }

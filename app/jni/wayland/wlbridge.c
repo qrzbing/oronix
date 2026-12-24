@@ -96,6 +96,7 @@ void wl_server_set_allow_data_control(int allow) {
 
 void win_request_vsync_locked(struct wl_win *w) {
     if (!w || !w->in_use || !w->nw) return;
+    if (w->stream_active && w->stream_culled) return;
     if (!w->external_vsync) {
         queue_cb(CB_VSYNC, w->win_id, NULL, NULL);
         return;
@@ -137,12 +138,13 @@ void drain_external_vsyncs_locked(uint64_t now) {
     for (int i = 0; i < MAX_WINS; i++) {
         struct wl_win *w = &g_wins[i];
         if (!w->in_use || !w->external_vsync) continue;
-        if (!w->nw) {
+        if (!w->nw || (w->stream_active && w->stream_culled)) {
             if (w->ext_vsync_armed) {
                 w->ext_vsync_armed = 0;
                 w->ext_vsync_next_us = 0;
                 if (w->gpu) wlgpu_win_set_tx_wake(w->gpu, 1, 0);
             }
+            if (w->gpu) w->ext_tx_seen_seq = wlgpu_win_tx_done_seq(w->gpu, NULL);
             continue;
         }
         if (!w->ext_vsync_armed) {
@@ -190,7 +192,8 @@ int ext_vsync_poll_timeout_locked(uint64_t now) {
     int min_ms = -1;
     for (int i = 0; i < MAX_WINS; i++) {
         struct wl_win *w = &g_wins[i];
-        if (!w->in_use || !w->external_vsync || !w->nw || !w->ext_vsync_armed) continue;
+        if (!w->in_use || !w->external_vsync || !w->nw ||
+            (w->stream_active && w->stream_culled) || !w->ext_vsync_armed) continue;
         if (w->gpu) {
             uint64_t tx_us = 0;
             uint32_t seq = wlgpu_win_tx_done_seq(w->gpu, &tx_us);

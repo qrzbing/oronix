@@ -354,6 +354,7 @@ void destroy_win(struct wl_win *w, int notify_java) {
     int wid = w->win_id;
     int was_mapped = w->mapped;
     int was_stream = w->stream_active;
+    int was_culled = w->stream_culled;
     cursor_on_win_destroy(wid);
     struct wl_client *c = &g_clients[w->client_idx];
     win_mailbox_discard(c, w, c->in_use && !c->dead);
@@ -396,7 +397,7 @@ void destroy_win(struct wl_win *w, int notify_java) {
     w->dialog_id = 0;
     w->dialog_modal = 0;
     memset(w, 0, sizeof(*w));
-    if (was_stream) {
+    if (was_stream && !was_culled) {
         if (wlgpu_stream_sink_request_resubmit()) wake_server();
     }
     if (c->in_use && !c->dead) sync_client_output_scale(c);

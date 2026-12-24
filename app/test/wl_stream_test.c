@@ -43,7 +43,8 @@ static jboolean call_set_layout(jint epoch, int n, const jint *wids, const jint 
     struct wl_test_int_array a_t = { .len = n * 4 };
     struct wl_test_int_array a_l = { .len = n * 2 };
     struct wl_test_int_array a_s = { .len = n };
-    if (n > 0) {
+    if (n > 0 && wids && tiles && logs && scales) {
+        assert(n <= MAX_WINS);
         memcpy(a_w.data, wids, (size_t)n * sizeof(jint));
         memcpy(a_t.data, tiles, (size_t)(n * 4) * sizeof(jint));
         memcpy(a_l.data, logs, (size_t)(n * 2) * sizeof(jint));
@@ -147,12 +148,18 @@ int main(void) {
         assert(call_set_layout(1, 1, w, t, l, s) == JNI_TRUE);
     }
     assert(win1->stream_active == 1 && win1->nw == &enc_nw1);
+    wl_test_drain_client_out(cidx, peer);
+    wl_test_clear_evs();
     assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
         &g_wl_jni_env, g_cls, (jobject)&enc_nw2, 2560, 1440, 60) == JNI_TRUE);
     assert(g_wl_gpu.cnt_sink_close == 1 && g_wl_gpu.cnt_sink_open == 2);
-    /* win1 was cleanly detached and restored to pre-stream 1080x2400@360! */
-    assert(win1->stream_active == 0 && win1->nw == NULL && win1->external_vsync == 0);
+    /* win1 was cleanly detached and restored to pre-stream 1080x2400@360 QUIETLY (zero configure flash)! */
+    assert(win1->stream_active == 0 && win1->stream_culled == 0 && win1->nw == NULL && win1->external_vsync == 0);
     assert(win1->disp_w == 1080 && win1->disp_h == 2400 && win1->scale120 == 360);
+    wl_test_drain_client_out(cidx, peer);
+    assert(wl_test_find_ev(12, 0, 0) < 0); /* ZERO transient xdg_toplevel.configure on reopen */
+    assert(wl_test_find_ev(11, 0, 0) < 0); /* ZERO transient xdg_surface.configure on reopen */
+    assert(wl_test_find_ev(13, 0, 0) < 0); /* ZERO transient wp_fractional_scale.preferred_scale */
 
     /* Reattach local_nw1 + render 1 local frame so win1->gpu->has_slot == 1 before streaming */
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
@@ -399,10 +406,12 @@ int main(void) {
     pthread_join(g_race.th, NULL);
     wl_test_drain_client_out(cidx, peer);
     assert(g_wl_gpu.cnt_sink_close == sclose_before + 1);
-    assert(win1->stream_active == 0 && win1->nw == NULL && win1->external_vsync == 0);
-    /* Pre-stream geometry/scale restored & has_slot preserved! */
+    assert(win1->stream_active == 0 && win1->stream_culled == 0 && win1->nw == NULL && win1->external_vsync == 0);
+    /* Pre-stream geometry/scale restored with configure notification & has_slot preserved! */
     assert(win1->disp_w == 1080 && win1->disp_h == 2400 && win1->scale120 == 360);
-    assert(win1->gpu && win1->gpu->has_slot == 1);
+    assert(win1->gpu && win1->gpu->has_slot == 1 && win1->gpu->stream_culled == 0);
+    assert(wl_test_find_ev(12, 0, 0) >= 0); /* nativeStreamSinkClose notifies restore configure */
+    assert(wl_test_find_ev(13, 0, 0) >= 0); /* nativeStreamSinkClose notifies restore frac scale */
     assert(wl_test_find_ev(200, 0, 0) >= 0); /* Buffer released cleanly after abort */
     /* Closed sink returns 0 submitted & JNI_FALSE on LookupMeta */
     assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSubmittedCount(&g_wl_jni_env, g_cls) == 0);
@@ -421,6 +430,277 @@ int main(void) {
     wl_test_drain_client_out(cidx, peer);
     assert(g_wl_gpu.last_rect.nw == &local_nw1);
     assert(wl_test_find_ev(200, 0, 0) >= 0);
+
+    /* --- Suite 7: External projection (WIN_FLAG_EXTERNAL_VSYNC) non-preemption guard --- */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_wl_jni_env, g_cls, (jobject)&enc_nw1, 2560, 1440, 60) == JNI_TRUE);
+    ANativeWindow ext_nw = { .dummy = 99 };
+    struct wl_win *win_ext = NULL;
+    int wid_ext = create_mapped_win(cidx, 70, 71, 72, 73, &win_ext);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid_ext, (jobject)&ext_nw,
+        1920, 1080, 1920, 1080, 120, WIN_FLAG_EXTERNAL_VSYNC) == JNI_TRUE);
+    wl_test_run_pending();
+    wl_test_attach_commit(cidx, 70, 200, 0, 0, 1);
+    assert(win_ext->nw == &ext_nw && win_ext->external_vsync == 1 && win_ext->stream_active == 0);
+
+    /* Layout containing both normal phone win1 and active WaylandPresentation win_ext:
+     * win1 is taken into stream, win_ext MUST NOT be preempted (visible OR culled)! */
+    {
+        jint w[2] = { wid1, wid_ext };
+        jint t[8] = { 0, 0, 1248, 688, 1312, 0, 1248, 688 };
+        jint l[4] = { 1248, 688, 1248, 688 };
+        jint s[2] = { 120, 120 };
+        assert(call_set_layout(15, 2, w, t, l, s) == JNI_TRUE);
+    }
+    assert(win1->stream_active == 1 && win1->nw == &enc_nw1 && win1->stream_culled == 0);
+    assert(win_ext->nw == &ext_nw && win_ext->external_vsync == 1 &&
+           win_ext->stream_active == 0 && win_ext->stream_culled == 0 &&
+           win_ext->disp_w == 1920 && win_ext->disp_h == 1080);
+    {
+        jint w[2] = { wid1, wid_ext };
+        jint t[8] = { 0, 0, 1248, 688, 0, 0, 0, 0 };
+        jint l[4] = { 1248, 688, 1248, 688 };
+        jint s[2] = { 120, 120 };
+        assert(call_set_layout(16, 2, w, t, l, s) == JNI_TRUE);
+    }
+    assert(win_ext->nw == &ext_nw && win_ext->external_vsync == 1 &&
+           win_ext->stream_active == 0 && win_ext->stream_culled == 0);
+    t_now = 1800 * MS;
+    assert(wl_stream_maybe_composite_at(t_now) == 1);
+    for (int i = 0; i < g_wl_gpu.last_composite_nlayers; i++) {
+        assert(g_wl_gpu.last_composite_layers[i].gw != win_ext->gpu);
+    }
+    assert(Java_today_honkai_oronix_WaylandServer_nativeDetachSurfaceIfMatch(
+        &g_wl_jni_env, g_cls, wid_ext, (jobject)&ext_nw) == JNI_TRUE);
+    assert(win_ext->nw == NULL && win_ext->external_vsync == 0);
+
+    /* --- Suite 8: >4 windows validation + Mode 3 stream_culled occlusion residency --- */
+    ANativeWindow local_nw3 = { .dummy = 3 };
+    struct wl_win *win5 = NULL, *win6 = NULL, *win7 = NULL;
+    int wid5 = create_mapped_win(cidx, 80, 81, 82, 83, &win5); /* brand-new unconfigured */
+    int wid6 = create_mapped_win(cidx, 90, 91, 92, 93, &win6); /* brand-new unconfigured */
+    int wid7 = create_mapped_win(cidx, 110, 111, 112, 113, &win7);
+    assert(win5->configured == 0 && win6->configured == 0);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid3, (jobject)&local_nw2, 1080, 2400, 1080, 2400, 360, 0) == JNI_TRUE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid4, (jobject)&local_nw2, 1080, 2400, 1080, 2400, 360, 0) == JNI_TRUE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid7, (jobject)&local_nw3, 1080, 2400, 1080, 2400, 360, 0) == JNI_TRUE);
+    wl_test_run_pending();
+
+    /* Reject >4 visible tiles */
+    {
+        jint w[5] = { wid1, wid3, wid4, wid5, wid6 };
+        jint t[20] = {
+            0, 0, 1248, 688,   1312, 0, 1248, 688,
+            0, 752, 1248, 688, 1312, 752, 1248, 688,
+            0, 0, 1248, 688
+        };
+        jint l[10] = { 1248, 688, 1248, 688, 1248, 688, 1248, 688, 1248, 688 };
+        jint s[5] = { 120, 120, 120, 120, 120 };
+        assert(call_set_layout(19, 5, w, t, l, s) == JNI_FALSE);
+    }
+    /* Reject invalid half-zero / negative tile rects & invalid logical sizes & n > MAX_WINS */
+    {
+        jint w[1] = { wid1 }, l[2] = { 1248, 688 }, s[1] = { 120 };
+        jint t_hz1[4] = { 0, 0, 0, 688 };
+        jint t_hz2[4] = { 0, 0, 1248, 0 };
+        jint t_neg1[4] = { 0, 0, -1, 688 };
+        jint t_neg2[4] = { 0, 0, 1248, -1 };
+        jint t_ok[4] = { 0, 0, 0, 0 };
+        jint l_bad[2] = { 0, 688 };
+        assert(call_set_layout(19, 1, w, t_hz1, l, s) == JNI_FALSE);
+        assert(call_set_layout(19, 1, w, t_hz2, l, s) == JNI_FALSE);
+        assert(call_set_layout(19, 1, w, t_neg1, l, s) == JNI_FALSE);
+        assert(call_set_layout(19, 1, w, t_neg2, l, s) == JNI_FALSE);
+        assert(call_set_layout(19, 1, w, t_ok, l_bad, s) == JNI_FALSE);
+        struct wl_test_int_array too_many = { .len = MAX_WINS + 1 };
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
+            &g_wl_jni_env, g_cls, 19,
+            (jintArray)&too_many, (jintArray)&too_many, (jintArray)&too_many, (jintArray)&too_many) == JNI_FALSE);
+    }
+
+    /* Accept 6 windows: 2 visible (win1, win3) + 4 culled (win4, win5, win6, win7) */
+    wl_test_drain_client_out(cidx, peer);
+    wl_test_clear_evs();
+    {
+        jint w[6] = { wid1, wid3, wid4, wid5, wid6, wid7 };
+        jint t[24] = {
+               0, 0, 1248, 688, /* win1 visible */
+            1312, 0, 1248, 688, /* win3 visible */
+               0, 0,    0,   0, /* win4 culled (already configured 1080x2400@360) */
+               0, 0,    0,   0, /* win5 culled (brand-new unconfigured -> 1 configure) */
+               0, 0,    0,   0, /* win6 culled (brand-new unconfigured -> 800x600@1.5x = 1200x900) */
+               0, 0,    0,   0, /* win7 culled (already configured 1080x2400@360) */
+        };
+        jint l[12] = { 1248, 688, 1248, 688, 1248, 688, 1248, 688, 800, 600, 1248, 688 };
+        jint s[6] = { 120, 120, 120, 120, 180, 120 };
+        assert(call_set_layout(20, 6, w, t, l, s) == JNI_TRUE);
+    }
+    wl_test_drain_client_out(cidx, peer);
+    assert(win1->stream_active == 1 && win1->stream_culled == 0 && win1->gpu->stream_culled == 0);
+    assert(win3->stream_active == 1 && win3->stream_culled == 0 && win3->gpu->stream_culled == 0);
+    assert(win4->stream_active == 1 && win4->stream_culled == 1 && win4->gpu->stream_culled == 1);
+    assert(win5->stream_active == 1 && win5->stream_culled == 1 && win5->gpu->stream_culled == 1);
+    assert(win6->stream_active == 1 && win6->stream_culled == 1 && win6->gpu->stream_culled == 1);
+    assert(win7->stream_active == 1 && win7->stream_culled == 1 && win7->gpu->stream_culled == 1);
+    assert(win4->stream_tile_w == 0 && win4->stream_tile_h == 0 && win4->ext_vsync_armed == 0);
+    assert(win5->stream_tile_w == 0 && win5->stream_tile_h == 0 && win5->ext_vsync_armed == 0);
+    /* Brand-new offscreen windows got exactly ONE initial configure (no tile clamp!) */
+    assert(win5->configured == 1 && win5->disp_w == 1248 && win5->disp_h == 688 && win5->scale120 == 120);
+    assert(wl_test_count_ev(82, 0) == 1);
+    assert(win6->configured == 1 && win6->disp_w == 1200 && win6->disp_h == 900 && win6->scale120 == 180);
+    assert(wl_test_count_ev(92, 0) == 1);
+    /* Already-configured offscreen windows got ZERO configure & kept prior geometry */
+    assert(wl_test_count_ev(42, 0) == 0 && win4->disp_w == 1080 && win4->disp_h == 2400 && win4->scale120 == 360);
+    assert(wl_test_count_ev(112, 0) == 0 && win7->disp_w == 1080 && win7->disp_h == 2400 && win7->scale120 == 360);
+
+    /* Commit visible win3 and composite layout epoch 20 -> returns to strict 0 FPS idle */
+    wl_test_attach_commit(cidx, 30, 200, 0, 0, 1);
+    t_now = 2000 * MS;
+    assert(wl_stream_maybe_composite_at(t_now) == 1);
+    for (int i = 0; i < g_wl_gpu.last_composite_nlayers; i++) {
+        struct wlgpu_win *lgw = g_wl_gpu.last_composite_layers[i].gw;
+        assert(lgw != win4->gpu && lgw != win5->gpu && lgw != win6->gpu && lgw != win7->gpu);
+    }
+    assert(wlgpu_stream_sink_poll_timeout_ms(t_now + 1 * MS) == -1);
+
+    /* Culled window commits (dmabuf, SHM, and subsurface) stage last_slot with ZERO dirty & paused frame_cb! */
+    wl_test_drain_client_out(cidx, peer);
+    wl_test_clear_evs();
+    jlong sub_before = Java_today_honkai_oronix_WaylandServer_nativeStreamSubmittedCount(&g_wl_jni_env, g_cls);
+    wl_test_send_u32_1(cidx, 80, 3, 700); /* win5 wl_surface.frame(700) */
+    wl_test_attach_commit(cidx, 80, 200, 0, 0, 1); /* dmabuf on culled win5 */
+    assert(win5->gpu->has_slot == 1);
+    assert(win5->ext_vsync_armed == 0 && win5->gpu->ext_wake == 0);
+    assert(g_wl_gpu.sink_dirty == 0);
+    assert(wlgpu_stream_sink_poll_timeout_ms(t_now + 50 * MS) == -1);
+    assert(wl_stream_maybe_composite_at(t_now + 50 * MS) == 0);
+
+    wl_test_send_u32_1(cidx, 90, 3, 701); /* win6 wl_surface.frame(701) */
+    wl_test_attach_commit(cidx, 90, 301, 0, 0, 1); /* SHM on culled win6 */
+    assert(win6->gpu->has_slot == 1);
+    assert(win6->ext_vsync_armed == 0 && win6->gpu->ext_wake == 0);
+    assert(g_wl_gpu.sink_dirty == 0);
+    assert(wlgpu_stream_sink_poll_timeout_ms(t_now + 60 * MS) == -1);
+
+    /* Subsurface commit + restack on culled win5 MUST also avoid marking sink dirty */
+    wl_test_send_u32_1(cidx, 3, 0, 120);
+    wl_test_send_u32_3(cidx, 6, 1, 121, 120, 80); /* get_subsurface(121, 120, parent=80) */
+    wl_test_attach_commit(cidx, 120, 301, 0, 0, 1);
+    wl_test_send_req(cidx, 80, 6, NULL); /* parent commit flushes synced subsurface */
+    struct wl_surf *s_sub5 = surf_get(&g_clients[cidx], 120);
+    assert(s_sub5 && s_sub5->sub_layer && s_sub5->sub_layer->has_slot == 1 && s_sub5->sub_layer->stream_culled == 1);
+    assert(g_wl_gpu.sink_dirty == 0);
+    assert(wlgpu_stream_sink_poll_timeout_ms(t_now + 70 * MS) == -1);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSubmittedCount(&g_wl_jni_env, g_cls) == sub_before);
+
+    /* Advancing external vsync while culled MUST NOT fire paused frame_cb 700 or 701 */
+    pthread_mutex_lock(&g_lock);
+    drain_external_vsyncs_locked(now_us() + 100000ULL);
+    pthread_mutex_unlock(&g_lock);
+    wl_test_drain_client_out(cidx, peer);
+    assert(wl_test_find_ev(700, 0, 0) < 0);
+    assert(wl_test_find_ev(701, 0, 0) < 0);
+
+    /* Scroll win1 (visible -> culled) and win5 (culled -> visible) with SAME logical size 1248x688@120:
+     * ZERO xdg_toplevel.configure emitted, win5 pending frame_cb wakes & staged last_slot composites! */
+    wl_test_clear_evs();
+    {
+        jint w[6] = { wid1, wid3, wid4, wid5, wid6, wid7 };
+        jint t[24] = {
+               0, 0,    0,   0, /* win1 scrolled offscreen (culled) */
+            1312, 0, 1248, 688, /* win3 stays visible */
+               0, 0,    0,   0, /* win4 stays culled */
+               0, 0, 1248, 688, /* win5 scrolled onscreen (visible, same 1248x688@120) */
+               0, 0,    0,   0, /* win6 stays culled */
+               0, 0,    0,   0, /* win7 stays culled */
+        };
+        jint l[12] = { 1248, 688, 1248, 688, 1248, 688, 1248, 688, 800, 600, 1248, 688 };
+        jint s[6] = { 120, 120, 120, 120, 180, 120 };
+        assert(call_set_layout(21, 6, w, t, l, s) == JNI_TRUE);
+    }
+    wl_test_drain_client_out(cidx, peer);
+    assert(wl_test_count_ev(12, 0) == 0);  /* win1 visible -> culled: ZERO configure! */
+    assert(wl_test_count_ev(82, 0) == 0);  /* win5 culled -> visible (same size): ZERO configure! */
+    assert(wl_test_count_ev(32, 0) == 0);
+    assert(wl_test_count_ev(42, 0) == 0);
+    assert(wl_test_count_ev(92, 0) == 0);
+    assert(wl_test_count_ev(112, 0) == 0);
+    assert(win1->stream_culled == 1 && win1->gpu->stream_culled == 1 && win1->ext_vsync_armed == 0);
+    assert(win5->stream_culled == 0 && win5->gpu->stream_culled == 0 && s_sub5->sub_layer->stream_culled == 0);
+    assert(win5->ext_vsync_armed == 1); /* pending frame_cb 700 woken immediately! */
+
+    /* Immediate composite picks up win5's staged last_slot + subsurface without waiting for a new commit */
+    t_now = 2100 * MS;
+    assert(wlgpu_stream_sink_poll_timeout_ms(t_now) == 0);
+    assert(wl_stream_maybe_composite_at(t_now) == 1);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSubmittedCount(&g_wl_jni_env, g_cls) == sub_before + 1);
+    {
+        int saw_win5 = 0, saw_sub5 = 0, saw_win3 = 0, saw_win1 = 0;
+        for (int i = 0; i < g_wl_gpu.last_composite_nlayers; i++) {
+            struct wlgpu_win *lgw = g_wl_gpu.last_composite_layers[i].gw;
+            if (lgw == win5->gpu) saw_win5 = 1;
+            if (lgw == s_sub5->sub_layer) saw_sub5 = 1;
+            if (lgw == win3->gpu) saw_win3 = 1;
+            if (lgw == win1->gpu) saw_win1 = 1;
+        }
+        assert(saw_win5 && saw_sub5 && saw_win3 && !saw_win1);
+    }
+
+    /* External vsync now fires win5's woken frame_cb 700 (while still-culled win6's 701 stays paused!) */
+    wl_test_clear_evs();
+    pthread_mutex_lock(&g_lock);
+    drain_external_vsyncs_locked(now_us() + 20000ULL);
+    pthread_mutex_unlock(&g_lock);
+    wl_test_drain_client_out(cidx, peer);
+    assert(wl_test_find_ev(700, 0, 0) >= 0);
+    assert(wl_test_find_ev(701, 0, 0) < 0);
+
+    /* Scroll win1 back culled -> visible (same 1248x688@120): STILL ZERO configure! */
+    wl_test_clear_evs();
+    {
+        jint w[6] = { wid1, wid3, wid4, wid5, wid6, wid7 };
+        jint t[24] = {
+               0, 0, 1248, 688, /* win1 back to visible */
+            1312, 0, 1248, 688, /* win3 stays visible */
+               0, 0,    0,   0,
+               0, 0,    0,   0, /* win5 back to culled */
+               0, 0,    0,   0,
+               0, 0,    0,   0,
+        };
+        jint l[12] = { 1248, 688, 1248, 688, 1248, 688, 1248, 688, 800, 600, 1248, 688 };
+        jint s[6] = { 120, 120, 120, 120, 180, 120 };
+        assert(call_set_layout(22, 6, w, t, l, s) == JNI_TRUE);
+    }
+    wl_test_drain_client_out(cidx, peer);
+    assert(wl_test_count_ev(12, 0) == 0);
+    assert(wl_test_count_ev(82, 0) == 0);
+    assert(win1->stream_culled == 0 && win1->gpu->stream_culled == 0);
+    assert(win5->stream_culled == 1 && win5->gpu->stream_culled == 1);
+
+    /* Quiet detach on nativeStreamSinkOpen across 6 mixed visible+culled windows:
+     * restores pre-stream fields & clears stream_culled with ZERO transient configure! */
+    wl_test_clear_evs();
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_wl_jni_env, g_cls, (jobject)&enc_nw2, 1920, 1080, 60) == JNI_TRUE);
+    wl_test_drain_client_out(cidx, peer);
+    assert(wl_test_count_ev(12, 0) == 0);
+    assert(wl_test_count_ev(32, 0) == 0);
+    assert(wl_test_count_ev(42, 0) == 0);
+    assert(wl_test_count_ev(82, 0) == 0);
+    assert(wl_test_count_ev(92, 0) == 0);
+    assert(wl_test_count_ev(112, 0) == 0);
+    assert(win1->stream_active == 0 && win1->stream_culled == 0 && win1->gpu->stream_culled == 0 &&
+           win1->disp_w == 1080 && win1->disp_h == 2400 && win1->scale120 == 360);
+    assert(win5->stream_active == 0 && win5->stream_culled == 0 && win5->gpu->stream_culled == 0 &&
+           s_sub5->sub_layer->stream_culled == 0);
+    assert(win7->stream_active == 0 && win7->stream_culled == 0 && win7->gpu->stream_culled == 0 &&
+           win7->disp_w == 1080 && win7->disp_h == 2400 && win7->scale120 == 360);
+
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_wl_jni_env, g_cls);
 
     /* Teardown & zero-leak check */
     wl_test_teardown_client(cidx, peer);

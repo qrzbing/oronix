@@ -181,6 +181,11 @@ void wlgpu_win_set_tx_wake(struct wlgpu_win *gw, int ext_vsync, int wake) {
     pthread_mutex_unlock(&gw->lock);
 }
 
+void wlgpu_win_set_stream_culled(struct wlgpu_win *gw, int culled) {
+    if (!gw) return;
+    __atomic_store_n(&gw->stream_culled, culled ? 1 : 0, __ATOMIC_RELEASE);
+}
+
 uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *gw, uint64_t *out_us) {
     if (!gw) {
         if (out_us) *out_us = 0;
@@ -213,7 +218,9 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
     gw->attached = 1;
     gw->has_slot = 1;
     if (nw && __atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) && nw == g_wl_gpu.sink_nw) {
-        __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+        if (!__atomic_load_n(&gw->stream_culled, __ATOMIC_ACQUIRE)) {
+            __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+        }
         wl_test_gpu_simulate_tx_complete(gw, now_us());
     }
     int rc = g_wl_gpu.present_rect_rc;
@@ -244,7 +251,9 @@ int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeW
         gw->attached = 1;
         gw->has_slot = 1;
         if (nw && __atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) && nw == g_wl_gpu.sink_nw) {
-            __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+            if (!__atomic_load_n(&gw->stream_culled, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+            }
             wl_test_gpu_simulate_tx_complete(gw, now_us());
         }
         rc = g_wl_gpu.present_try_rc;
@@ -274,7 +283,9 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
         gw->attached = 1;
         gw->has_slot = 1;
         if (nw && __atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) && nw == g_wl_gpu.sink_nw) {
-            __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+            if (!__atomic_load_n(&gw->stream_culled, __ATOMIC_ACQUIRE)) {
+                __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+            }
             wl_test_gpu_simulate_tx_complete(gw, now_us());
         }
         rc = g_wl_gpu.present_shm_rc;

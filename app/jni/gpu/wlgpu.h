@@ -39,6 +39,7 @@ void wlgpu_win_unref(struct wlgpu_win *w);
 uint32_t wlgpu_win_cancel_wait(struct wlgpu_win *w);
 uint32_t wlgpu_win_detach_gen(const struct wlgpu_win *w);
 void wlgpu_win_set_tx_wake(struct wlgpu_win *w, int ext_vsync, int wake);
+void wlgpu_win_set_stream_culled(struct wlgpu_win *w, int culled);
 uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *out_us);
 
 /* Blit imported dmabuf (optional src crop when sw>0 && sh>0) into a pooled AHardwareBuffer
