@@ -97,7 +97,7 @@
   "setsec.cast_state_connected": "Connected",
   "setsec.cast_state_listening": "Port %d",
   "setsec.cast_status_title": "Aquicast Emitter",
-  "setsec.cast_sub": "Stream Linux Wayland windows to any WebCodecs browser with per-window input, IME, and clipboard",
+  "setsec.cast_sub": "Experimental. Stream up to 4 Linux Wayland windows to a browser (WebCodecs or plain-HTTP MSE) with per-window input, IME, and clipboard",
   "setsec.compat_data_control_sub": "Off by default. Exposes ext/zwlr_data_control_manager_v1 so CLI tools can read/write clipboard without window focus; keep off to prevent background cross-instance clipboard snooping (normal GUI copy/paste is unaffected).",
   "setsec.compat_data_control_title": "CLI Clipboard Access (wl-copy / wl-paste)",
   "setsec.cut_36_sub": "Good for small single-side punch-holes; avoids cutouts deeper than 36 dp",

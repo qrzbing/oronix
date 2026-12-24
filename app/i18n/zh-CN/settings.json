@@ -97,7 +97,7 @@
   "setsec.cast_state_connected": "已连接",
   "setsec.cast_state_listening": "端口 %d",
   "setsec.cast_status_title": "Aquicast 发射端",
-  "setsec.cast_sub": "将 Linux Wayland 窗口串流到支持 WebCodecs 的浏览器，支持逐窗键鼠、中文输入法与剪贴板",
+  "setsec.cast_sub": "实验性功能。将最多 4 个 Linux Wayland 窗口串流到浏览器（WebCodecs 或明文 HTTP MSE），支持逐窗键鼠、中文输入法与剪贴板",
   "setsec.compat_data_control_sub": "默认关闭。开启后向容器暴露 ext/zwlr_data_control_manager_v1 以支持无焦点命令行工具读写剪贴板；关闭可防止后台进程跨实例静默读取剪贴板（不影响常规图形应用复制粘贴）。",
   "setsec.compat_data_control_title": "命令行剪贴板访问 (wl-copy / wl-paste)",
   "setsec.cut_36_sub": "适合单边小孔径打孔屏，超过 36 dp 仍自动避让",
