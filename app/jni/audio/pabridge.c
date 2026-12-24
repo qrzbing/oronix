@@ -6,8 +6,7 @@
  * local Android apps cannot inject audio. Using TCP avoids AF_UNIX SCM_CREDENTIALS
  * UID mismatch under janux fake-root and disables SHM/memfd/srbchannel transport.
  *
- * shortcut: playback-only (no recording), PCM-only (no AC3/DTS passthrough), and mono
- * scalar volume gain (averaged cvolume); extend if recording or balance is needed.
+ * Playback + opt-in microphone capture via AAudio (PCM-only, mono scalar volume gain).
  */
 #include "pabridge_priv.h"
 
@@ -23,8 +22,17 @@ static struct pa_client g_clients[MAX_CLIENTS];
 uint32_t g_sink_vol = PA_VOL_NORM;
 int g_sink_muted = 0;
 int32_t g_sink_gain_q16 = 65536;
+uint32_t g_source_vol = PA_VOL_NORM;
+int g_source_muted = 0;
+int32_t g_source_gain_q16 = 65536;
 int32_t g_host_gain_q16 = 65536;
+int g_mic_enabled = 0;
+int g_mic_preset = PA_MIC_PRESET_VOICE_COMM;
+uint32_t g_mic_preset_gen = 0;
+uint32_t g_source_gen = 0;
 int g_global_streams = 0;
+int g_global_record_streams = 0;
+int g_active_record_streams = 0;
 static uint32_t g_next_client_id = 1;
 uint32_t g_server_cookie = 0;
 
@@ -87,11 +95,33 @@ void pa_active_streams_delta(int delta) {
     }
 }
 
+void pa_active_record_streams_delta(int delta) {
+    int prev = __atomic_load_n(&g_active_record_streams, __ATOMIC_RELAXED);
+    for (;;) {
+        int next = prev + delta;
+        if (next < 0) next = 0;
+        if (__atomic_compare_exchange_n(&g_active_record_streams, &prev, next, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            break;
+        }
+    }
+}
+
 void wake_fd(int efd) {
     if (efd < 0) return;
     uint64_t one = 1;
     ssize_t r = write(efd, &one, sizeof(one));
     (void)r;
+}
+
+void wake_all_clients(void) {
+    pthread_mutex_lock(&g_srv_lock);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (g_clients[i].in_use && g_clients[i].efd >= 0) {
+            wake_fd(g_clients[i].efd);
+        }
+    }
+    pthread_mutex_unlock(&g_srv_lock);
 }
 
 uint64_t now_ms(void) {
@@ -196,6 +226,7 @@ static void *client_thread(void *arg) {
     for (int i = 0; i < MAX_CLIENT_STREAMS; i++) stream_destroy(&c->streams[i]);
     free(c->in_buf); c->in_buf = NULL; c->in_cap = 0;
     free(c->out_buf); c->out_buf = NULL; c->out_cap = 0;
+    free(c->rec_tx_buf); c->rec_tx_buf = NULL; c->rec_tx_cap = 0;
 
     pthread_mutex_lock(&g_srv_lock);
     int fd = c->fd, efd = c->efd;
@@ -260,6 +291,8 @@ static void *accept_thread(void *arg) {
             slot->idx = g_next_client_id++;
             slot->fd = cfd;
             slot->efd = efd;
+            slot->seen_source_gen = __atomic_load_n(&g_source_gen, __ATOMIC_ACQUIRE);
+            slot->seen_mic_enabled = __atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE);
             if (pthread_create(&slot->th, NULL, client_thread, slot) != 0) {
                 slot->in_use = 0;
                 slot->fd = slot->efd = -1;
@@ -362,7 +395,11 @@ Java_today_honkai_oronix_PulseServer_nativeStart(JNIEnv *env, jclass cls, jstrin
     __atomic_store_n(&g_sink_vol, PA_VOL_NORM, __ATOMIC_RELAXED);
     __atomic_store_n(&g_sink_muted, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_sink_gain_q16, 65536, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_source_vol, PA_VOL_NORM, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_source_muted, 0, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_source_gain_q16, 65536, __ATOMIC_RELAXED);
     __atomic_store_n(&g_host_gain_q16, 65536, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_active_record_streams, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g_active_lock);
     g_active_streams = 0;
     g_notified_active = 0;
@@ -432,4 +469,37 @@ Java_today_honkai_oronix_PulseServer_nativeSetHostGain(JNIEnv *env, jclass cls, 
     if (q16 < 0) q16 = 0;
     else if (q16 > 65536) q16 = 65536;
     __atomic_store_n(&g_host_gain_q16, q16, __ATOMIC_RELEASE);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_PulseServer_nativeSetMicEnabled(JNIEnv *env, jclass cls, jboolean enabled) {
+    (void)env; (void)cls;
+    int want = enabled ? 1 : 0;
+    int prev = __atomic_exchange_n(&g_mic_enabled, want, __ATOMIC_ACQ_REL);
+    if (prev != want) {
+        __atomic_fetch_add(&g_source_gen, 1, __ATOMIC_RELEASE);
+        wake_all_clients();
+        LOGI("PulseAudio microphone capture %s", want ? "enabled" : "disabled");
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_PulseServer_nativeSetMicPreset(JNIEnv *env, jclass cls, jint preset) {
+    (void)env; (void)cls;
+    int p = (int)preset;
+    if (p < PA_MIC_PRESET_VOICE_COMM || p > PA_MIC_PRESET_UNPROCESSED) {
+        p = PA_MIC_PRESET_VOICE_COMM;
+    }
+    int prev = __atomic_exchange_n(&g_mic_preset, p, __ATOMIC_ACQ_REL);
+    if (prev != p) {
+        __atomic_fetch_add(&g_mic_preset_gen, 1, __ATOMIC_RELEASE);
+        wake_all_clients();
+        LOGI("PulseAudio microphone input preset set to %d", p);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_PulseServer_nativeHasActiveRecordStreams(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return __atomic_load_n(&g_active_record_streams, __ATOMIC_ACQUIRE) > 0 ? JNI_TRUE : JNI_FALSE;
 }

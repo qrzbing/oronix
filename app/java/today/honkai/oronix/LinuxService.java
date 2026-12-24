@@ -20,11 +20,13 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.AppProcessRunner;
 import today.honkai.oronix.platform.AudioFocusController;
+import today.honkai.oronix.platform.AudioFocusLogic;
 import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.platform.ProcInstanceMapper;
 import today.honkai.oronix.platform.SessionManager;
@@ -150,6 +152,23 @@ public final class LinuxService extends Service {
     public static void syncAudioFocusPolicy() {
         LinuxService svc = instance;
         if (svc != null) svc.audioFocus.onPolicyChanged();
+    }
+
+    public static void syncMicPolicy(Context ctx) {
+        Context app = ctx != null ? ctx.getApplicationContext() : instance;
+        if (app != null) {
+            PulseServer.setMicConfig(
+                PrefsStore.isMicEffectivelyEnabled(app),
+                AudioFocusLogic.micPresetNativeCode(PrefsStore.getMicPreset(app)));
+        }
+        LinuxService svc = instance;
+        if (svc != null) {
+            MAIN.post(() -> {
+                try {
+                    if (instance == svc && SessionManager.runningCount() > 0) svc.updateForegroundNotif();
+                } catch (Throwable ignored) {}
+            });
+        }
     }
 
     public static void syncWakeLockState() {
@@ -314,6 +333,7 @@ public final class LinuxService extends Service {
     public void onCreate() {
         super.onCreate();
         audioFocus.attach(this, ACTION_RESTORE_AUDIO);
+        syncMicPolicy(this);
         CastServer.addStatusListener(castStatusListener);
         worker = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "OronixSvcWorker");

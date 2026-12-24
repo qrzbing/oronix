@@ -243,6 +243,24 @@ public final class AudioFocusLogicTest {
         checkGain(1.0f, d.targetGain, "reset restores 1.0 gain");
     }
 
+    private static void testMicPolicyAndPresets() {
+        checkEq(AudioFocusLogic.MIC_PRESET_VOICE_COMM, AudioFocusLogic.normalizeMicPreset(null), "null preset -> voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_VOICE_COMM, AudioFocusLogic.normalizeMicPreset(""), "empty preset -> voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_VOICE_COMM, AudioFocusLogic.normalizeMicPreset("unknown"), "unknown preset -> voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_VOICE_COMM, AudioFocusLogic.normalizeMicPreset("voice_comm"), "voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_GENERIC, AudioFocusLogic.normalizeMicPreset("generic"), "generic");
+        checkEq(AudioFocusLogic.MIC_PRESET_UNPROCESSED, AudioFocusLogic.normalizeMicPreset("unprocessed"), "unprocessed");
+
+        checkEq(AudioFocusLogic.MIC_PRESET_NATIVE_VOICE_COMM, AudioFocusLogic.micPresetNativeCode(null), "native voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_NATIVE_GENERIC, AudioFocusLogic.micPresetNativeCode("generic"), "native generic");
+        checkEq(AudioFocusLogic.MIC_PRESET_NATIVE_UNPROCESSED, AudioFocusLogic.micPresetNativeCode("unprocessed"), "native unprocessed");
+
+        check(!AudioFocusLogic.isEffectiveMicEnabled(false, false), "off + no perm -> disabled");
+        check(!AudioFocusLogic.isEffectiveMicEnabled(false, true), "off + perm -> disabled");
+        check(!AudioFocusLogic.isEffectiveMicEnabled(true, false), "on + no perm -> disabled");
+        check(AudioFocusLogic.isEffectiveMicEnabled(true, true), "on + perm -> enabled");
+    }
+
     public static void main(String[] args) {
         testPolicyNormalizationAndGainMatrix();
         testStandardLifecycleAndDebounce();
@@ -250,6 +268,7 @@ public final class AudioFocusLogicTest {
         testDuckOnlyAndIgnorePolicies();
         testBecomingNoisyInteractions();
         testLivePolicySwitchingAndReset();
+        testMicPolicyAndPresets();
         System.out.println("AudioFocusLogicTest: all " + passed + " checks passed");
     }
 }

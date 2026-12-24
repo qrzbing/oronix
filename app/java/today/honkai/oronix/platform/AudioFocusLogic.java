@@ -11,6 +11,14 @@ public final class AudioFocusLogic {
     public static final String POLICY_DUCK_ONLY = "duck_only";
     public static final String POLICY_IGNORE = "ignore";
 
+    public static final String MIC_PRESET_VOICE_COMM = "voice_comm";
+    public static final String MIC_PRESET_GENERIC = "generic";
+    public static final String MIC_PRESET_UNPROCESSED = "unprocessed";
+
+    public static final int MIC_PRESET_NATIVE_VOICE_COMM = 0;
+    public static final int MIC_PRESET_NATIVE_GENERIC = 1;
+    public static final int MIC_PRESET_NATIVE_UNPROCESSED = 2;
+
     public static final float GAIN_FULL = 1.0f;
     public static final float GAIN_DUCK = 0.25f;
     public static final float GAIN_MUTE = 0.0f;
@@ -65,6 +73,23 @@ public final class AudioFocusLogic {
         if (POLICY_DUCK_ONLY.equals(raw)) return POLICY_DUCK_ONLY;
         if (POLICY_IGNORE.equals(raw)) return POLICY_IGNORE;
         return POLICY_STANDARD;
+    }
+
+    public static String normalizeMicPreset(String raw) {
+        if (MIC_PRESET_GENERIC.equals(raw)) return MIC_PRESET_GENERIC;
+        if (MIC_PRESET_UNPROCESSED.equals(raw)) return MIC_PRESET_UNPROCESSED;
+        return MIC_PRESET_VOICE_COMM;
+    }
+
+    public static int micPresetNativeCode(String preset) {
+        String norm = normalizeMicPreset(preset);
+        if (MIC_PRESET_GENERIC.equals(norm)) return MIC_PRESET_NATIVE_GENERIC;
+        if (MIC_PRESET_UNPROCESSED.equals(norm)) return MIC_PRESET_NATIVE_UNPROCESSED;
+        return MIC_PRESET_NATIVE_VOICE_COMM;
+    }
+
+    public static boolean isEffectiveMicEnabled(boolean prefEnabled, boolean permissionGranted) {
+        return prefEnabled && permissionGranted;
     }
 
     public static float focusGainFor(String policy, FocusChange state) {

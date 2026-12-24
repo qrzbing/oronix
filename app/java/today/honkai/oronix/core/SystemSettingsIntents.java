@@ -56,6 +56,21 @@ public final class SystemSettingsIntents {
         }
     }
 
+    public static boolean hasRecordAudioPermission(Context ctx) {
+        return ctx != null
+            && ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static void openAppDetailsSettings(Activity act) {
+        if (act == null) return;
+        try {
+            act.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + act.getPackageName())));
+        } catch (Throwable t) {
+            Toast.makeText(act, I18n.t(S.rel_battery_open_failed), Toast.LENGTH_LONG).show();
+        }
+    }
+
     public static boolean isIgnoringBatteryOptimizations(Context ctx) {
         if (ctx == null) return true;
         try {

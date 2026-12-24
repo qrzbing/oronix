@@ -46,19 +46,37 @@
 #define MAX_FRAME_LEN      (4U * 1024U * 1024U)
 #define MAX_OUT_BUF        (256U * 1024U)
 #define MAX_CLIENTS        16
-#define MAX_CLIENT_STREAMS 8
+#define MAX_CLIENT_STREAMS 12
 #define MAX_GLOBAL_STREAMS 12
+#define MAX_GLOBAL_RECORD_STREAMS 4
 #define MAX_RING_BYTES     (2U * 1024U * 1024U)
 #define AUTH_TIMEOUT_MS    5000
 #define SINK_NAME          "oronix-sink"
+#define SOURCE_NAME        "oronix-source"
 #define DEFAULT_RATE       48000U
 #define HOST_GAIN_RAMP_FRAMES 128U
+
+#define PA_SUB_MASK_SOURCE 0x0002U
+#define PA_SUB_MASK_SERVER 0x0080U
+#define PA_SUB_EVT_SOURCE  0x0001U
+#define PA_SUB_EVT_SERVER  0x0007U
+#define PA_SUB_EVT_NEW     0x0000U
+#define PA_SUB_EVT_CHANGE  0x0010U
+#define PA_SUB_EVT_REMOVE  0x0020U
+
+enum {
+    PA_MIC_PRESET_VOICE_COMM = 0,
+    PA_MIC_PRESET_GENERIC = 1,
+    PA_MIC_PRESET_UNPROCESSED = 2,
+};
 
 enum {
     CMD_ERROR = 0,
     CMD_REPLY = 2,
     CMD_CREATE_PLAYBACK_STREAM = 3,
     CMD_DELETE_PLAYBACK_STREAM = 4,
+    CMD_CREATE_RECORD_STREAM = 5,
+    CMD_DELETE_RECORD_STREAM = 6,
     CMD_EXIT = 7,
     CMD_AUTH = 8,
     CMD_SET_CLIENT_NAME = 9,
@@ -76,31 +94,47 @@ enum {
     CMD_GET_CLIENT_INFO_LIST = 28,
     CMD_GET_SINK_INPUT_INFO = 29,
     CMD_GET_SINK_INPUT_INFO_LIST = 30,
+    CMD_GET_SOURCE_OUTPUT_INFO = 31,
     CMD_GET_SOURCE_OUTPUT_INFO_LIST = 32,
     CMD_GET_SAMPLE_INFO_LIST = 34,
     CMD_SUBSCRIBE = 35,
     CMD_SET_SINK_VOLUME = 36,
     CMD_SET_SINK_INPUT_VOLUME = 37,
+    CMD_SET_SOURCE_VOLUME = 38,
     CMD_SET_SINK_MUTE = 39,
+    CMD_SET_SOURCE_MUTE = 40,
     CMD_CORK_PLAYBACK_STREAM = 41,
     CMD_FLUSH_PLAYBACK_STREAM = 42,
     CMD_TRIGGER_PLAYBACK_STREAM = 43,
     CMD_SET_DEFAULT_SINK = 44,
+    CMD_SET_DEFAULT_SOURCE = 45,
     CMD_SET_PLAYBACK_STREAM_NAME = 46,
+    CMD_SET_RECORD_STREAM_NAME = 47,
+    CMD_GET_RECORD_LATENCY = 57,
+    CMD_CORK_RECORD_STREAM = 58,
+    CMD_FLUSH_RECORD_STREAM = 59,
     CMD_PREBUF_PLAYBACK_STREAM = 60,
     CMD_REQUEST = 61,
+    CMD_OVERFLOW = 62,
     CMD_UNDERFLOW = 63,
     CMD_PLAYBACK_STREAM_KILLED = 64,
+    CMD_RECORD_STREAM_KILLED = 65,
+    CMD_SUBSCRIBE_EVENT = 66,
     CMD_SET_SINK_INPUT_MUTE = 69,
     CMD_SET_PLAYBACK_STREAM_BUFFER_ATTR = 72,
+    CMD_SET_RECORD_STREAM_BUFFER_ATTR = 73,
     CMD_UPDATE_PLAYBACK_STREAM_SAMPLE_RATE = 74,
+    CMD_UPDATE_RECORD_STREAM_SAMPLE_RATE = 75,
+    CMD_UPDATE_RECORD_STREAM_PROPLIST = 80,
     CMD_UPDATE_PLAYBACK_STREAM_PROPLIST = 81,
     CMD_UPDATE_CLIENT_PROPLIST = 82,
+    CMD_REMOVE_RECORD_STREAM_PROPLIST = 83,
     CMD_REMOVE_PLAYBACK_STREAM_PROPLIST = 84,
     CMD_REMOVE_CLIENT_PROPLIST = 85,
     CMD_STARTED = 86,
     CMD_GET_CARD_INFO_LIST = 89,
     CMD_SET_SINK_PORT = 96,
+    CMD_SET_SOURCE_PORT = 97,
 };
 
 enum {
@@ -132,6 +166,8 @@ struct pa_client;
 
 struct pa_stream {
     int in_use;
+    int is_record;
+    int peak_detect;
     int active_counted;
     uint32_t channel;
     uint32_t si_idx;
@@ -143,8 +179,8 @@ struct pa_stream {
     int32_t gain_q16;
     aaudio_format_t out_fmt;
     uint32_t in_bps, out_bps, frame_in, frame_out;
-    uint32_t maxlength, tlength, prebuf, minreq;
-    uint32_t req_max, req_tl, req_pre, req_min;
+    uint32_t maxlength, tlength, prebuf, minreq, fragsize;
+    uint32_t req_max, req_tl, req_pre, req_min, req_frag;
     int adjust_latency;
     int early_requests;
     uint32_t tlength_frames, prebuf_frames, drain_tail_frames;
@@ -153,15 +189,19 @@ struct pa_stream {
     int hw_started;
     int need_reopen;
     uint32_t hw_rate;
+    uint32_t hw_ch;
+    aaudio_format_t hw_fmt;
+    uint32_t hw_frame_bytes;
     uint32_t hw_burst_frames;
     uint32_t hw_buf_frames;
     int32_t hw_perf_mode;
     int hw_mmap;
+    uint32_t rec_preset_gen;
     uint32_t consec_err_reopens;
     uint64_t hw_opened_at_ms;
     uint64_t next_reopen_ms;
 
-    /* Lock-free SPSC ring & atomic control state shared between client_thread and aaudio_data_cb. */
+    /* Lock-free SPSC ring & atomic control state shared between client_thread and AAudio cb. */
     uint8_t *ring;
     uint64_t ring_cap_frames; /* power of 2 */
     uint64_t wpos_frames;     /* producer-written monotonic frames */
@@ -175,6 +215,7 @@ struct pa_stream {
     uint64_t last_underrun_log_ms;
     uint64_t drain_silence_frames;
     uint64_t hw_latency_us;
+    uint64_t rec_sent_bytes;
     uint8_t partial_buf[64];
     uint32_t partial_in;
     int64_t in_flight_req;
@@ -184,6 +225,7 @@ struct pa_stream {
     int drain_done;
     int notify_started;
     int notify_underflow;
+    int notify_overflow;
     uint32_t drain_tag;
 
     /* Consumer-only resampler (4-point Catmull-Rom) and anti-click ramp state. */
@@ -210,6 +252,9 @@ struct pa_client {
     int efd;
     uint32_t ver;
     int authorized;
+    uint32_t sub_mask;
+    uint32_t seen_source_gen;
+    int seen_mic_enabled;
     uint8_t hdr[PA_DESC_BYTES];
     uint32_t hdr_got;
     uint32_t in_len, in_chan, in_flags, in_got, in_cap;
@@ -217,6 +262,8 @@ struct pa_client {
     uint8_t *in_buf;
     uint8_t *out_buf;
     size_t out_len, out_cap, out_off;
+    uint8_t *rec_tx_buf;
+    size_t rec_tx_cap;
     struct pa_stream streams[MAX_CLIENT_STREAMS];
 };
 
@@ -251,13 +298,24 @@ extern uint8_t g_cookie[PA_COOKIE_LEN];
 extern uint32_t g_sink_vol;
 extern int g_sink_muted;
 extern int32_t g_sink_gain_q16;
+extern uint32_t g_source_vol;
+extern int g_source_muted;
+extern int32_t g_source_gain_q16;
 extern int32_t g_host_gain_q16;
+extern int g_mic_enabled;
+extern int g_mic_preset;
+extern uint32_t g_mic_preset_gen;
+extern uint32_t g_source_gen;
 extern int g_global_streams;
+extern int g_global_record_streams;
+extern int g_active_record_streams;
 extern uint32_t g_server_cookie;
 
 void wake_fd(int efd);
+void wake_all_clients(void);
 uint64_t now_ms(void);
 void pa_active_streams_delta(int delta);
+void pa_active_record_streams_delta(int delta);
 
 /* pa_proto.c */
 int32_t vol_to_q16(uint32_t vol, int muted);
@@ -292,13 +350,16 @@ void tw_tv(struct pa_wr *w, uint32_t sec, uint32_t usec);
 void tw_empty_proplist(struct pa_wr *w);
 void tw_pcm_format_info(struct pa_wr *w, const struct pa_spec *ss);
 
+size_t client_out_free(const struct pa_client *c);
 int client_send(struct pa_client *c, struct pa_wr *w);
+int client_send_raw(struct pa_client *c, uint32_t chan, const uint8_t *data, size_t len);
 int send_ack(struct pa_client *c, uint32_t tag);
 int send_err(struct pa_client *c, uint32_t tag, uint32_t code);
 
 /* pa_aaudio.c */
 void stream_close_hw(struct pa_stream *s);
 int stream_open_hw(struct pa_stream *s);
+int stream_open_record_hw(struct pa_stream *s);
 void stream_ensure_started(struct pa_stream *s);
 void stream_set_active(struct pa_stream *s, int active);
 void stream_destroy(struct pa_stream *s);
@@ -307,9 +368,14 @@ void stream_destroy(struct pa_stream *s);
 void sync_host_gain_silent(struct pa_stream *s);
 aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
                                              void *audio, int32_t num_frames);
+aaudio_data_callback_result_t aaudio_rec_data_cb(AAudioStream *hw, void *ud,
+                                                 void *audio, int32_t num_frames);
 void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_tl,
                          uint32_t req_pre, uint32_t req_min, uint64_t cap_frames);
+void stream_compute_record_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_frag,
+                                uint64_t cap_frames);
 void push_frames(struct pa_stream *s, const uint8_t *src, size_t nframes);
+size_t pull_record_frames(struct pa_stream *s, uint8_t *dst, size_t max_out_frames);
 
 /* pa_cmd.c */
 int handle_cmd(struct pa_client *c);

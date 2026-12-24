@@ -245,7 +245,18 @@ public final class WakeLockController {
             .build();
 
         if (Build.VERSION.SDK_INT >= 34) {
-            svc.startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
+            if (PrefsStore.isMicEffectivelyEnabled(svc)) {
+                try {
+                    svc.startForeground(NOTIF_ID, notif,
+                        fgsType | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+                    return;
+                } catch (SecurityException e) {
+                    Log.w(TAG, "startForeground(MICROPHONE) deferred, falling back to SPECIAL_USE: "
+                        + e.getMessage());
+                }
+            }
+            svc.startForeground(NOTIF_ID, notif, fgsType);
         } else {
             svc.startForeground(NOTIF_ID, notif);
         }

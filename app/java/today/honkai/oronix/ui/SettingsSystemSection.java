@@ -1,5 +1,6 @@
 package today.honkai.oronix.ui;
 
+import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
@@ -16,6 +17,7 @@ import java.util.Arrays;
 import java.util.List;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
+import today.honkai.oronix.PulseServer;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.GuestConfigLogic;
@@ -36,6 +38,7 @@ import today.honkai.oronix.store.NixGcHelper;
  */
 final class SettingsSystemSection implements SettingsSectionActivity.SectionController {
     private static final int REQ_STORAGE = 310;
+    private static final int REQ_MIC = 311;
 
     private final SettingsSectionActivity.Host host;
 
@@ -76,6 +79,9 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         } else if (SettingsSectionActivity.SECTION_STORAGE.equals(section)
                 || SettingsSectionActivity.SECTION_RELIABILITY.equals(section)) {
             host.render();
+        } else if (SettingsSectionActivity.SECTION_AUDIO.equals(section)) {
+            LinuxService.syncMicPolicy(act);
+            host.render();
         }
     }
 
@@ -93,6 +99,16 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             }
             lastStorageGranted = SystemSettingsIntents.hasAllFilesAccess(act);
             if (SettingsSectionActivity.SECTION_BINDS.equals(section)) host.render();
+        } else if (req == REQ_MIC) {
+            boolean granted = SystemSettingsIntents.hasRecordAudioPermission(act);
+            if (granted) {
+                PrefsStore.setMicEnabled(act, true);
+                Toast.makeText(act, I18n.t(S.setsec_audio_mic_granted), Toast.LENGTH_SHORT).show();
+            } else {
+                PrefsStore.setMicEnabled(act, false);
+                Toast.makeText(act, I18n.t(S.setsec_audio_mic_denied), Toast.LENGTH_LONG).show();
+            }
+            if (SettingsSectionActivity.SECTION_AUDIO.equals(section)) host.render();
         }
     }
 
@@ -484,12 +500,12 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         form.footer(I18n.t(S.setsec_stor_footer));
     }
 
-    /* ======================== AUDIO FOCUS ======================== */
+    /* ======================== AUDIO & MICROPHONE ======================== */
 
     private void renderAudio(FormBuilder form) {
         Activity act = host.activity();
-        host.page().setTitle(I18n.t(S.main_set_audio_focus));
-        host.page().setSubtitle(I18n.t(S.setsec_audio_focus_sub));
+        host.page().setTitle(I18n.t(S.main_set_audio));
+        host.page().setSubtitle(I18n.t(S.setsec_audio_sub));
 
         List<FormBuilder.RadioOption> opts = Arrays.asList(
             FormBuilder.RadioOption.of(AudioFocusLogic.POLICY_STANDARD,
@@ -499,10 +515,57 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             FormBuilder.RadioOption.of(AudioFocusLogic.POLICY_IGNORE,
                 I18n.t(S.setsec_audio_focus_ignore_title), I18n.t(S.setsec_audio_focus_ignore_sub))
         );
-        form.radioCard(6, opts, PrefsStore.getAudioFocusPolicy(act), key -> {
+        form.radioSection(I18n.t(S.main_set_audio_focus), opts, PrefsStore.getAudioFocusPolicy(act), key -> {
             PrefsStore.setAudioFocusPolicy(act, key);
             host.render();
         }).footer(I18n.t(S.setsec_audio_focus_footer));
+
+        boolean micPerm = SystemSettingsIntents.hasRecordAudioPermission(act);
+        boolean micPref = PrefsStore.isMicEnabled(act);
+        boolean micEffective = AudioFocusLogic.isEffectiveMicEnabled(micPref, micPerm);
+        String micSub;
+        if (micEffective) {
+            micSub = PulseServer.hasActiveRecordStreams()
+                ? I18n.t(S.setsec_audio_mic_sub_active)
+                : I18n.t(S.setsec_audio_mic_sub_on);
+        } else if (micPref) {
+            micSub = I18n.t(S.setsec_audio_mic_sub_need_perm);
+        } else {
+            micSub = I18n.t(S.setsec_audio_mic_sub_off);
+        }
+
+        form.section(I18n.t(S.setsec_audio_mic_sec), card -> {
+            card.toggle(I18n.t(S.setsec_audio_mic_title), micSub, micEffective, on -> {
+                if (on) {
+                    if (SystemSettingsIntents.hasRecordAudioPermission(act)) {
+                        PrefsStore.setMicEnabled(act, true);
+                        host.render();
+                    } else {
+                        act.requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, REQ_MIC);
+                    }
+                } else {
+                    PrefsStore.setMicEnabled(act, false);
+                    host.render();
+                }
+            });
+            if (!micPerm) {
+                card.action(I18n.t(S.setsec_audio_mic_perm_title), I18n.t(S.setsec_audio_mic_perm_sub), false,
+                    () -> SystemSettingsIntents.openAppDetailsSettings(act));
+            }
+        });
+
+        List<FormBuilder.RadioOption> presetOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(AudioFocusLogic.MIC_PRESET_VOICE_COMM,
+                I18n.t(S.setsec_audio_mic_preset_voice_title), I18n.t(S.setsec_audio_mic_preset_voice_sub)),
+            FormBuilder.RadioOption.of(AudioFocusLogic.MIC_PRESET_GENERIC,
+                I18n.t(S.setsec_audio_mic_preset_generic_title), I18n.t(S.setsec_audio_mic_preset_generic_sub)),
+            FormBuilder.RadioOption.of(AudioFocusLogic.MIC_PRESET_UNPROCESSED,
+                I18n.t(S.setsec_audio_mic_preset_raw_title), I18n.t(S.setsec_audio_mic_preset_raw_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_audio_mic_preset_sec), presetOpts, PrefsStore.getMicPreset(act), key -> {
+            PrefsStore.setMicPreset(act, key);
+            host.render();
+        }).footer(I18n.t(S.setsec_audio_mic_footer));
     }
 
     private void calculateStorageSizesAsync() {

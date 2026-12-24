@@ -20,6 +20,8 @@ public final class PulseServer {
     private static volatile int listenPort = 0;
     private static volatile boolean activeStreams = false;
     private static volatile ActiveStreamsListener activeStreamsListener;
+    private static volatile boolean micEnabled = false;
+    private static volatile int micPreset = 0;
 
     public static synchronized int acquire(File runtimeDir) {
         if (listenPort > 0) {
@@ -29,6 +31,8 @@ public final class PulseServer {
         if (runtimeDir == null) return 0;
         Native.ensureLoaded();
         String cookiePath = new File(runtimeDir, COOKIE_NAME).getAbsolutePath();
+        nativeSetMicPreset(micPreset);
+        nativeSetMicEnabled(micEnabled);
         int port = nativeStart(cookiePath);
         if (port > 0) {
             listenPort = port;
@@ -63,6 +67,19 @@ public final class PulseServer {
         if (listenPort > 0) nativeSetHostGain(gain);
     }
 
+    public static synchronized void setMicConfig(boolean enabled, int preset) {
+        micEnabled = enabled;
+        micPreset = preset;
+        if (listenPort > 0) {
+            nativeSetMicPreset(preset);
+            nativeSetMicEnabled(enabled);
+        }
+    }
+
+    public static boolean hasActiveRecordStreams() {
+        return listenPort > 0 && nativeHasActiveRecordStreams();
+    }
+
     /* Invoked from native client_thread without holding PulseServer.class monitor. */
     static void onNativeActiveStreamsChanged(boolean active) {
         activeStreams = active;
@@ -78,4 +95,7 @@ public final class PulseServer {
     private static native int nativeStart(String cookiePath);
     private static native void nativeStop();
     private static native void nativeSetHostGain(float gain);
+    private static native void nativeSetMicEnabled(boolean enabled);
+    private static native void nativeSetMicPreset(int preset);
+    private static native boolean nativeHasActiveRecordStreams();
 }
