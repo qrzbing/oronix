@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import today.honkai.oronix.core.JsonStream;
 
 public final class CastAtlasLogicTest {
@@ -584,6 +586,298 @@ public final class CastAtlasLogicTest {
             "mode3 culled tile ptrLocked refreshed to true");
     }
 
+    private static void checkLayoutsPixelEqual(CastAtlasLogic.AtlasLayout expected,
+                                               CastAtlasLogic.AtlasLayout actual, String label) {
+        checkEq(expected.canvasW, actual.canvasW, label + " canvasW");
+        checkEq(expected.canvasH, actual.canvasH, label + " canvasH");
+        checkEq(expected.fps, actual.fps, label + " fps");
+        checkEq(expected.gutter, actual.gutter, label + " gutter");
+        checkEq(expected.codec, actual.codec, label + " codec");
+        checkEq(expected.tiles.size(), actual.tiles.size(), label + " tile count");
+        for (int i = 0; i < expected.tiles.size(); i++) {
+            CastAtlasLogic.Tile e = expected.tiles.get(i);
+            CastAtlasLogic.Tile a = actual.tiles.get(i);
+            checkEq(e.winId, a.winId, label + " tile[" + i + "].winId");
+            checkEq(e.streamId, a.streamId, label + " tile[" + i + "].streamId");
+            checkEq(e.x, a.x, label + " tile[" + i + "].x");
+            checkEq(e.y, a.y, label + " tile[" + i + "].y");
+            checkEq(e.w, a.w, label + " tile[" + i + "].w");
+            checkEq(e.h, a.h, label + " tile[" + i + "].h");
+            checkEq(e.lw, a.lw, label + " tile[" + i + "].lw");
+            checkEq(e.lh, a.lh, label + " tile[" + i + "].lh");
+            checkEq(e.scale120, a.scale120, label + " tile[" + i + "].scale120");
+        }
+    }
+
+    private static void testFanOutMultiBrowserLayoutAndThermalGuardrail() {
+        checkEq(30, CastAtlasLogic.THERMAL_GUARD_4K_FPS, "THERMAL_GUARD_4K_FPS=30");
+
+        /* 1. ClientView sanitization & helpers */
+        CastAtlasLogic.ClientView winModeView = new CastAtlasLogic.ClientView(
+            "cid1", "window", 1280, 800, 1.5, 2, Arrays.asList(3, 3, 0, -1, 4), 10L);
+        check(winModeView.isWindowMode(), "window mode recognized");
+        checkEq(1, winModeView.cols, "window mode forces cols=1");
+        checkEq(Arrays.asList(3, 4), winModeView.visibleWinIds, "visibleWinIds deduped positive");
+        CastAtlasLogic.ViewportSpec vs = winModeView.toViewportSpec();
+        check(vs.vw == 1280 && vs.vh == 800 && Math.abs(vs.dpr - 1.5) < 1e-9 && vs.cols == 1
+            && vs.visibleWinIds.equals(Arrays.asList(3, 4)), "toViewportSpec matches ClientView");
+
+        CastAtlasLogic.ClientView badView = new CastAtlasLogic.ClientView(
+            null, "bogus", -10, -20, Double.NaN, 9, null, 0L);
+        check(!badView.isWindowMode() && "workspace".equals(badView.mode) && "".equals(badView.clientId)
+            && badView.vw == 0 && badView.vh == 0 && Math.abs(badView.dpr - 1.0) < 1e-9
+            && badView.cols == 1 && badView.visibleWinIds.isEmpty(), "ClientView sanitizes invalid fields");
+
+        List<CastAtlasLogic.WindowSpec> six = new ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            six.add(new CastAtlasLogic.WindowSpec(i, "win-" + i, "app-" + i, i == 6 ? 1 : 0, i == 2, i == 3, i == 5));
+        }
+
+        /* 2. N=0 delegates to legacy pack() */
+        CastAtlasLogic.AtlasLayout n0 = CastAtlasLogic.packFanOut(
+            1, six, null, Collections.emptyList(), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        CastAtlasLogic.AtlasLayout legacy4 = CastAtlasLogic.pack(1, six, null, CastProtocolLogic.CODEC_H264, 60, false);
+        checkLayoutsPixelEqual(legacy4, n0, "N=0 delegates to pack()");
+
+        /* 3. N=1 (workspace & window, viewport & legacy vw=0) pixel-identical to v1.1 */
+        CastAtlasLogic.ClientView n1Ws = new CastAtlasLogic.ClientView(
+            "ws1", "workspace", 1440, 900, 2.0, 2, Arrays.asList(1, 2), 1L);
+        CastAtlasLogic.AtlasLayout expectedN1Ws = CastAtlasLogic.packViewport(
+            1, six, null, n1Ws.toViewportSpec(), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        CastAtlasLogic.AtlasLayout actualN1Ws = CastAtlasLogic.packFanOut(
+            1, six, null, Collections.singletonList(n1Ws), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        checkLayoutsPixelEqual(expectedN1Ws, actualN1Ws, "N=1 workspace pixel-identical to packViewport");
+        for (CastAtlasLogic.Tile t : actualN1Ws.tiles) {
+            check(!t.claimed, "N=1 workspace tile " + t.winId + " not claimed");
+        }
+
+        CastAtlasLogic.ClientView n1Win = new CastAtlasLogic.ClientView(
+            "vr1", "window", 1600, 1200, 1.5, 2, Collections.singletonList(3), 1L);
+        CastAtlasLogic.AtlasLayout expectedN1Win = CastAtlasLogic.packViewport(
+            1, six, null, n1Win.toViewportSpec(), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        CastAtlasLogic.AtlasLayout actualN1Win = CastAtlasLogic.packFanOut(
+            1, six, null, Collections.singletonList(n1Win), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        checkLayoutsPixelEqual(expectedN1Win, actualN1Win, "N=1 window pixel-identical to packViewport");
+        check(actualN1Win.findTile(3).claimed && !actualN1Win.findTile(1).claimed,
+            "N=1 window mode marks only claimed winId=3");
+
+        CastAtlasLogic.ClientView n1LegacyNoVp = new CastAtlasLogic.ClientView(
+            "old1", "workspace", 0, 0, 1.0, 1, Collections.emptyList(), 1L);
+        CastAtlasLogic.AtlasLayout actualN1Legacy = CastAtlasLogic.packFanOut(
+            1, six, null, Collections.singletonList(n1LegacyNoVp), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        checkLayoutsPixelEqual(legacy4, actualN1Legacy, "N=1 vw=0 pixel-identical to legacy pack()");
+
+        /* 4. N=2..4 viewing different windows: 2x1 and 2x2 fixed atlases (1440p and 4K) */
+        CastAtlasLogic.ClientView vA = new CastAtlasLogic.ClientView("a", "window", 1280, 800, 1.5, 1, Collections.singletonList(1), 40L);
+        CastAtlasLogic.ClientView vB = new CastAtlasLogic.ClientView("b", "window", 1280, 800, 2.0, 1, Collections.singletonList(2), 30L);
+        CastAtlasLogic.ClientView vC = new CastAtlasLogic.ClientView("c", "window", 1280, 800, 1.0, 1, Collections.singletonList(3), 20L);
+        CastAtlasLogic.ClientView vD = new CastAtlasLogic.ClientView("d", "window", 1280, 800, 1.25, 1, Collections.singletonList(4), 10L);
+
+        /* N=2, |V|=2 @ 1440p60 */
+        CastAtlasLogic.AtlasLayout f2Auto = CastAtlasLogic.packFanOut(
+            1, six, null, Arrays.asList(vA, vB), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(f2Auto.canvasW == 2560 && f2Auto.canvasH == 1440 && f2Auto.fps == 60, "N=2 |V|=2 1440p60");
+        checkEq(2, f2Auto.visibleCount(), "N=2 visibleCount=2");
+        CastAtlasLogic.Tile f2t1 = f2Auto.findTile(1);
+        CastAtlasLogic.Tile f2t2 = f2Auto.findTile(2);
+        check(f2t1.x == 0 && f2t1.y == 0 && f2t1.w == 1248 && f2t1.h == 1440 && f2t1.scale120 == 180 && f2t1.claimed,
+            "1440p 2x1 tile1 1248x1440 scale=1.5 claimed");
+        check(f2t2.x == 1312 && f2t2.y == 0 && f2t2.w == 1248 && f2t2.h == 1440 && f2t2.scale120 == 240 && f2t2.claimed,
+            "1440p 2x1 tile2 1248x1440 scale=2.0 claimed");
+        checkEq(64, f2t2.x - (f2t1.x + f2t1.w), "1440p 2x1 64px gutter");
+        check(f2Auto.findTile(3).streamId == 0 && !f2Auto.findTile(3).claimed, "offscreen tile3 culled & unclaimed");
+
+        /* N=2, |V|=2 @ 4K60 */
+        CastAtlasLogic.AtlasLayout f24k = CastAtlasLogic.packFanOut(
+            1, six, null, Arrays.asList(vA, vB), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_HEVC, 60, true);
+        check(f24k.canvasW == 3840 && f24k.canvasH == 2160 && f24k.fps == 60, "N=2 |V|=2 4K stays 60fps");
+        check(f24k.findTile(1).w == 1888 && f24k.findTile(1).h == 2160
+            && f24k.findTile(2).x == 1952 && f24k.findTile(2).w == 1888 && f24k.findTile(2).h == 2160,
+            "4K 2x1 cells 1888x2160 with 64px gutter");
+
+        /* N=3, |V|=3 @ 1440p60 and 4K30 thermal wall guardrail */
+        CastAtlasLogic.AtlasLayout f3Auto = CastAtlasLogic.packFanOut(
+            1, six, null, Arrays.asList(vA, vB, vC), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(f3Auto.canvasW == 2560 && f3Auto.canvasH == 1440 && f3Auto.fps == 60, "1440p |V|=3 stays 60fps");
+        check(f3Auto.sameCanvas(f2Auto), "1440p |V|=2 -> |V|=3 keeps identical canvas (zero reopen)");
+        check(f3Auto.findTile(1).w == 1248 && f3Auto.findTile(1).h == 688
+            && f3Auto.findTile(3).x == 0 && f3Auto.findTile(3).y == 752 && f3Auto.findTile(3).h == 688,
+            "1440p 2x2 cells 1248x688 with 64px gutters");
+
+        CastAtlasLogic.AtlasLayout f34k = CastAtlasLogic.packFanOut(
+            1, six, null, Arrays.asList(vA, vB, vC), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_HEVC, 60, true);
+        check(f34k.canvasW == 3840 && f34k.canvasH == 2160 && f34k.fps == CastAtlasLogic.THERMAL_GUARD_4K_FPS,
+            "4K |V|=3 enforces thermal wall guardrail 30fps");
+        check(!f34k.sameCanvas(f24k), "4K 60fps -> 30fps detected as canvas change");
+        for (int id : new int[]{1, 2, 3}) {
+            CastAtlasLogic.Tile t = f34k.findTile(id);
+            check(t.x % 16 == 0 && t.y % 16 == 0 && t.w == 1888 && t.h == 1040 && t.h % 16 == 0
+                && t.x + t.w <= 3840 && t.y + t.h <= 2160, "4K 2x2 tile " + id + " macroblock-aligned 1888x1040");
+        }
+        checkEq(64, f34k.findTile(2).x - (f34k.findTile(1).x + f34k.findTile(1).w), "4K 2x2 h-gutter 64");
+        checkEq(64, f34k.findTile(3).y - (f34k.findTile(1).y + f34k.findTile(1).h), "4K 2x2 v-gutter 64");
+
+        /* N=4, |V|=4 @ 1440p60 and 4K30 */
+        CastAtlasLogic.AtlasLayout f4Auto = CastAtlasLogic.packFanOut(
+            1, six, null, Arrays.asList(vA, vB, vC, vD), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(f4Auto.canvasW == 2560 && f4Auto.canvasH == 1440 && f4Auto.fps == 60 && f4Auto.sameCanvas(f2Auto),
+            "1440p |V|=4 stays 60fps on same canvas");
+        check(f4Auto.findTile(4).x == 1312 && f4Auto.findTile(4).y == 752
+            && f4Auto.findTile(4).w == 1248 && f4Auto.findTile(4).h == 688, "1440p |V|=4 bottom-right cell");
+
+        CastAtlasLogic.AtlasLayout f44k = CastAtlasLogic.packFanOut(
+            1, six, null, Arrays.asList(vA, vB, vC, vD), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_HEVC, 60, true);
+        check(f44k.canvasW == 3840 && f44k.canvasH == 2160 && f44k.fps == 30 && f44k.sameCanvas(f34k),
+            "4K |V|=4 enforces 30fps and shares canvas with |V|=3");
+
+        /* Direct computeFanOutCanvas checks (idle, |V|=1, |V|=2, |V|>=3, fixedAtlas flag) */
+        CastAtlasLogic.FanOutCanvasChoice idleChoice = CastAtlasLogic.computeFanOutCanvas(
+            2, 0, vA, true, CastAtlasLogic.DEFAULT_CAPS);
+        check(idleChoice.fps == 60 && !idleChoice.fixedAtlas, "N>=2 |V|=0 idle @ 60fps non-fixed");
+        CastAtlasLogic.FanOutCanvasChoice oneChoice = CastAtlasLogic.computeFanOutCanvas(
+            2, 1, vA, false, CastAtlasLogic.DEFAULT_CAPS);
+        CastAtlasLogic.CanvasChoice adaptA = CastAtlasLogic.computeAdaptiveCanvas(
+            vA.vw, vA.vh, vA.dpr, false, CastAtlasLogic.DEFAULT_CAPS);
+        check(oneChoice.canvasW == adaptA.canvasW && oneChoice.canvasH == adaptA.canvasH
+            && oneChoice.scale120 == adaptA.scale120 && oneChoice.fps == 60 && !oneChoice.fixedAtlas,
+            "N>=2 |V|=1 matches master computeAdaptiveCanvas @ 60fps");
+        CastAtlasLogic.FanOutCanvasChoice two4k = CastAtlasLogic.computeFanOutCanvas(
+            2, 2, vA, true, CastAtlasLogic.DEFAULT_CAPS);
+        check(two4k.canvasW == 3840 && two4k.canvasH == 2160 && two4k.fps == 60 && two4k.fixedAtlas,
+            "computeFanOutCanvas 4K |V|=2 -> 60fps fixedAtlas=true");
+        CastAtlasLogic.FanOutCanvasChoice three4k = CastAtlasLogic.computeFanOutCanvas(
+            3, 3, vA, true, CastAtlasLogic.DEFAULT_CAPS);
+        check(three4k.canvasW == 3840 && three4k.canvasH == 2160 && three4k.fps == 30 && three4k.fixedAtlas,
+            "computeFanOutCanvas 4K |V|=3 -> 30fps fixedAtlas=true");
+
+        /* 5. |V| > 4 strict MRU selection, metadata/claimed preservation, and click promotion */
+        CastAtlasLogic.ClientView wsHub = new CastAtlasLogic.ClientView("hub", "workspace", 1440, 900, 1.5, 2, Arrays.asList(1, 2), 40L);
+        CastAtlasLogic.ClientView vr3 = new CastAtlasLogic.ClientView("vr3", "window", 1280, 800, 1.5, 1, Collections.singletonList(3), 30L);
+        CastAtlasLogic.ClientView vr4 = new CastAtlasLogic.ClientView("vr4", "window", 1280, 800, 1.5, 1, Collections.singletonList(4), 20L);
+        CastAtlasLogic.ClientView vr5 = new CastAtlasLogic.ClientView("vr5", "window", 1280, 800, 1.5, 1, Collections.singletonList(5), 10L);
+
+        List<Integer> mru1 = CastAtlasLogic.selectFanOutVisibleIds(six, Arrays.asList(vr5, vr4, vr3, wsHub));
+        checkEq(Arrays.asList(1, 2, 3, 4), mru1, "MRU selects top 4 by lastInteractSeq desc");
+
+        Set<Integer> claimed1 = CastAtlasLogic.computeClaimedWinIds(six, Arrays.asList(wsHub, vr3, vr4, vr5));
+        check(!claimed1.contains(1) && !claimed1.contains(2)
+            && claimed1.contains(3) && claimed1.contains(4) && claimed1.contains(5) && !claimed1.contains(6),
+            "claimed includes only window-mode live windows (including evicted win5)");
+
+        CastAtlasLogic.Planner planner = new CastAtlasLogic.Planner();
+        CastAtlasLogic.AtlasLayout p1 = planner.reconcileFanOut(
+            six, Arrays.asList(wsHub, vr3, vr4, vr5), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, p1.epoch, "fanout initial epoch=1");
+        checkEq(6, p1.tiles.size(), "all 6 live windows present");
+        checkEq(4, p1.visibleCount(), "4 visible slots filled");
+        CastAtlasLogic.Tile evicted5 = p1.findTile(5);
+        check(evicted5.streamId == 0 && evicted5.x == 0 && evicted5.y == 0 && evicted5.w == 0 && evicted5.h == 0
+            && evicted5.lw > 0 && evicted5.lh > 0 && "win-5".equals(evicted5.title)
+            && "app-5".equals(evicted5.appId) && evicted5.ptrLocked && evicted5.claimed,
+            "evicted 5th window keeps streamId=0, metadata, ptrLocked, and claimed=true");
+
+        /* Clicking between already-visible windows (vr4 seq 20 -> 50) does NOT swap quadrants or bump epoch */
+        CastAtlasLogic.ClientView vr4Clicked = new CastAtlasLogic.ClientView("vr4", "window", 1280, 800, 1.5, 1, Collections.singletonList(4), 50L);
+        CastAtlasLogic.AtlasLayout p1Stable = planner.reconcileFanOut(
+            six, Arrays.asList(wsHub, vr3, vr4Clicked, vr5), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, p1Stable.epoch, "focusing already-visible window keeps epoch=1 (zero tile churn)");
+        check(p1Stable.sameGeometry(p1), "stable cell order prevents quadrant swapping on click");
+
+        /* Clicking evicted 5th window (vr5 seq 10 -> 60) promotes win5 into V and evicts LRU (vr3 seq=30) */
+        CastAtlasLogic.ClientView vr5Clicked = new CastAtlasLogic.ClientView("vr5", "window", 1280, 800, 1.5, 1, Collections.singletonList(5), 60L);
+        CastAtlasLogic.AtlasLayout p2 = planner.reconcileFanOut(
+            six, Arrays.asList(wsHub, vr3, vr4Clicked, vr5Clicked), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(2, p2.epoch, "promoting evicted window bumps epoch=2");
+        check(p2.findTile(5).streamId == CastAtlasLogic.STREAM_ID_ATLAS && p2.findTile(5).w == 1248,
+            "win5 promoted into visible atlas");
+        check(p2.findTile(3).streamId == 0 && p2.findTile(3).claimed,
+            "LRU win3 evicted to streamId=0 while keeping claimed=true");
+
+        /* 6. N>=2 watching the SAME 1 window (|V|=1): master viewport & isResizeOwner arbitration */
+        CastAtlasLogic.ClientView masterB = new CastAtlasLogic.ClientView("b", "window", 1600, 1000, 2.0, 1, Collections.singletonList(1), 100L);
+        CastAtlasLogic.ClientView followerA = new CastAtlasLogic.ClientView("a", "workspace", 1024, 768, 1.0, 1, Collections.singletonList(1), 50L);
+        List<CastAtlasLogic.ClientView> sharedWinViews = Arrays.asList(followerA, masterB);
+
+        Map<Integer, CastAtlasLogic.ClientView> owners = CastAtlasLogic.resolveWindowOwners(six, sharedWinViews);
+        checkEq("b", owners.get(1).clientId, "resolveWindowOwners picks highest lastInteractSeq");
+        check(CastAtlasLogic.isResizeOwner("b", 1, sharedWinViews), "master b owns resize for win1");
+        check(!CastAtlasLogic.isResizeOwner("a", 1, sharedWinViews), "follower a blocked from resizing win1");
+        check(!CastAtlasLogic.isResizeOwner("unknown", 1, sharedWinViews), "unknown client blocked");
+        check(CastAtlasLogic.isResizeOwner("b", 99, sharedWinViews), "unlisted win falls back to top MRU view");
+        check(!CastAtlasLogic.isResizeOwner("a", 99, sharedWinViews), "unlisted win rejects non-top view");
+        check(!CastAtlasLogic.isResizeOwner("b", 0, sharedWinViews), "invalid winId<=0 rejected");
+        check(CastAtlasLogic.isResizeOwner("only", 1, Collections.singletonList(followerA)), "N=1 always allows resize");
+        check(CastAtlasLogic.isResizeOwner("any", 1, Collections.emptyList()), "N=0 always allows resize");
+
+        /* Distinct windows: each client owns its own window even if the other has higher global seq */
+        check(CastAtlasLogic.isResizeOwner("a", 1, Arrays.asList(vA, vB)), "vA owns win1");
+        check(CastAtlasLogic.isResizeOwner("b", 2, Arrays.asList(vA, vB)), "vB owns win2 even with lower seq than vA");
+        check(!CastAtlasLogic.isResizeOwner("a", 2, Arrays.asList(vA, vB)), "vA cannot resize vB's win2");
+
+        /* Tie-break on equal lastInteractSeq preserves original list order */
+        CastAtlasLogic.ClientView tie1 = new CastAtlasLogic.ClientView("t1", "window", 1280, 800, 1.0, 1, Collections.singletonList(1), 77L);
+        CastAtlasLogic.ClientView tie2 = new CastAtlasLogic.ClientView("t2", "window", 1280, 800, 1.0, 1, Collections.singletonList(1), 77L);
+        check(CastAtlasLogic.isResizeOwner("t1", 1, Arrays.asList(tie1, tie2)), "stable tie-break picks first view");
+        check(!CastAtlasLogic.isResizeOwner("t2", 1, Arrays.asList(tie1, tie2)), "stable tie-break rejects second view");
+
+        CastAtlasLogic.AtlasLayout sameWinLay = CastAtlasLogic.packFanOut(
+            1, six, null, sharedWinViews, CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        CastAtlasLogic.CanvasChoice expectedMasterB = CastAtlasLogic.computeAdaptiveCanvas(
+            1600, 1000, 2.0, false, CastAtlasLogic.DEFAULT_CAPS);
+        check(sameWinLay.canvasW == expectedMasterB.canvasW && sameWinLay.canvasH == expectedMasterB.canvasH
+            && sameWinLay.fps == 60 && sameWinLay.findTile(1).scale120 == expectedMasterB.scale120,
+            "N>=2 |V|=1 uses master viewport via computeAdaptiveCanvas @ 60fps");
+
+        /* Master without viewport (vw=0) falls back to 1080p60 */
+        CastAtlasLogic.ClientView noVpMaster = new CastAtlasLogic.ClientView("m0", "window", 0, 0, 1.0, 1, Collections.singletonList(1), 200L);
+        CastAtlasLogic.AtlasLayout fallback1080 = CastAtlasLogic.packFanOut(
+            1, six, null, Arrays.asList(followerA, noVpMaster), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(fallback1080.canvasW == 1920 && fallback1080.canvasH == 1080 && fallback1080.fps == 60,
+            "N>=2 |V|=1 with master vw=0 falls back to 1080p60");
+
+        /* 7. Flipping claimed flag alone (workspace -> window on same visible window) bumps epoch */
+        CastAtlasLogic.Planner claimPlanner = new CastAtlasLogic.Planner();
+        CastAtlasLogic.ClientView c1Ws = new CastAtlasLogic.ClientView("c1", "workspace", 1280, 800, 1.5, 1, Collections.singletonList(1), 20L);
+        CastAtlasLogic.ClientView c2Ws = new CastAtlasLogic.ClientView("c2", "workspace", 1280, 800, 1.5, 1, Collections.singletonList(1), 10L);
+        CastAtlasLogic.AtlasLayout cp1 = claimPlanner.reconcileFanOut(
+            six, Arrays.asList(c1Ws, c2Ws), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, cp1.epoch, "claim test initial epoch=1");
+        check(!cp1.findTile(1).claimed, "two workspace views -> claimed=false");
+
+        CastAtlasLogic.ClientView c2Win = new CastAtlasLogic.ClientView("c2", "window", 1280, 800, 1.5, 1, Collections.singletonList(1), 10L);
+        CastAtlasLogic.AtlasLayout cp2 = claimPlanner.reconcileFanOut(
+            six, Arrays.asList(c1Ws, c2Win), CastProtocolLogic.CODEC_H264, 60, false);
+        check(cp2.sameGeometry(cp1), "workspace->window flip on follower keeps identical geometry");
+        check(!cp2.sameClaimedState(cp1), "sameClaimedState detects claimed flip");
+        checkEq(2, cp2.epoch, "claimed flip alone bumps epoch=2");
+        check(cp2.findTile(1).claimed, "win1 now marked claimed=true");
+
+        /* Metadata-only update with unchanged geometry & claimed keeps epoch */
+        List<CastAtlasLogic.WindowSpec> sixRenamed = new ArrayList<>(six);
+        sixRenamed.set(0, new CastAtlasLogic.WindowSpec(1, "renamed", "app-1", 0, true, true, true));
+        CastAtlasLogic.AtlasLayout cp2Meta = claimPlanner.reconcileFanOut(
+            sixRenamed, Arrays.asList(c1Ws, c2Win), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(2, cp2Meta.epoch, "metadata-only update preserves epoch=2");
+        checkEq("renamed", cp2Meta.findTile(1).title, "metadata refreshed in fan-out");
+
+        /* Empty visibleWinIds fallback anchors on focused window */
+        CastAtlasLogic.ClientView empty1 = new CastAtlasLogic.ClientView("e1", "workspace", 1280, 800, 1.0, 2, Collections.emptyList(), 20L);
+        CastAtlasLogic.ClientView empty2 = new CastAtlasLogic.ClientView("e2", "window", 1280, 800, 1.0, 1, Collections.emptyList(), 10L);
+        List<Integer> fbIds = CastAtlasLogic.selectFanOutVisibleIds(six, Arrays.asList(empty1, empty2));
+        checkEq(Arrays.asList(2, 3), fbIds, "empty visibleWinIds falls back to focused win2 + cols=2 neighbor win3");
+
+        /* Locked canvas override keeps fixed-atlas tiles strictly inside encoder-verified bounds */
+        CastAtlasLogic.AtlasLayout lockedDowngrade = CastAtlasLogic.packFanOut(
+            1, six, null, Arrays.asList(vA, vB, vC, vD), CastAtlasLogic.DEFAULT_CAPS,
+            CastProtocolLogic.CODEC_H264, 60, true, 1920, 1080);
+        check(lockedDowngrade.canvasW == 1920 && lockedDowngrade.canvasH == 1080, "locked canvas respected");
+        for (int id : new int[]{1, 2, 3, 4}) {
+            CastAtlasLogic.Tile t = lockedDowngrade.findTile(id);
+            check(t.streamId == CastAtlasLogic.STREAM_ID_ATLAS && t.x >= 0 && t.y >= 0
+                && t.x + t.w <= 1920 && t.y + t.h <= 1080, "locked fan-out tile " + id + " fits bounds");
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testZeroToFourWindowsPacking();
         test4kOptIn();
@@ -593,6 +887,7 @@ public final class CastAtlasLogicTest {
         testAdaptiveCanvasDeviceProfilesAndHysteresis();
         testMode3ConstantCanvasAndCulling();
         testPointerLockPropagationAndMetadataEpoch();
+        testFanOutMultiBrowserLayoutAndThermalGuardrail();
         System.out.println("CastAtlasLogicTest: all " + passed + " checks passed");
     }
 }

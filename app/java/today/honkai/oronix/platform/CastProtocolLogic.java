@@ -50,6 +50,11 @@ public final class CastProtocolLogic {
     public static final int ERR_AUTH = 4001;
     public static final int ERR_PROTOCOL = 4002;
     public static final int ERR_SUPERSEDED = 4003;
+    public static final int ERR_MAX_CLIENTS = 4004;
+
+    public static final int MAX_FANOUT_CLIENTS = 4;
+    public static final String MODE_WORKSPACE = "workspace";
+    public static final String MODE_WINDOW = "window";
 
     public static final String PROFILE_ATLAS_H264 = "atlas-h264";
     public static final String PROFILE_ATLAS_HEVC = "atlas-hevc";
@@ -86,10 +91,10 @@ public final class CastProtocolLogic {
 
     private static final List<String> V11_FEATURES_BASE = Collections.unmodifiableList(
         Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
-            "pointer-lock", "file-drop", "image-clipboard"));
+            "pointer-lock", "file-drop", "image-clipboard", "fanout"));
     private static final List<String> V11_FEATURES_LAUNCHER = Collections.unmodifiableList(
         Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
-            "pointer-lock", "file-drop", "image-clipboard", "launcher"));
+            "pointer-lock", "file-drop", "image-clipboard", "fanout", "launcher"));
 
     public static final int DEFAULT_MAX_VIDEO_FRAMES = 8;
     public static final int DEFAULT_MAX_VIDEO_BYTES = 2 * 1024 * 1024;
@@ -622,16 +627,48 @@ public final class CastProtocolLogic {
         return ContentLengthResult.ok(val);
     }
 
-    /** Validates a batch identifier strictly matching {@code ^[0-9a-f]{16,32}$}. */
-    public static boolean isValidBatchId(String batchId) {
-        if (batchId == null) return false;
-        int len = batchId.length();
-        if (len < 16 || len > 32) return false;
+    private static boolean isLowerHexInRange(String s, int minLen, int maxLen) {
+        if (s == null) return false;
+        int len = s.length();
+        if (len < minLen || len > maxLen) return false;
         for (int i = 0; i < len; i++) {
-            char c = batchId.charAt(i);
+            char c = s.charAt(i);
             if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
         }
         return true;
+    }
+
+    /** Validates a batch identifier strictly matching {@code ^[0-9a-f]{16,32}$}. */
+    public static boolean isValidBatchId(String batchId) {
+        return isLowerHexInRange(batchId, 16, 32);
+    }
+
+    /** Validates a fan-out session clientId strictly matching {@code ^[0-9a-f]{16,32}$}. */
+    public static boolean isValidClientId(String clientId) {
+        return isLowerHexInRange(clientId, 16, 32);
+    }
+
+    /**
+     * Trims and validates {@code raw} as a fan-out {@code clientId}.
+     * Returns {@code ""} when absent or invalid (degrading to legacy single-client mode).
+     */
+    public static String normalizeClientId(String raw) {
+        if (raw == null || hasControlChars(raw)) return "";
+        String s = raw.trim();
+        return isValidClientId(s) ? s : "";
+    }
+
+    /** Normalizes a client UI mode string to {@link #MODE_WINDOW} or {@link #MODE_WORKSPACE}. */
+    public static String normalizeClientMode(String raw) {
+        if (raw == null || hasControlChars(raw)) return MODE_WORKSPACE;
+        return MODE_WINDOW.equals(raw.trim()) ? MODE_WINDOW : MODE_WORKSPACE;
+    }
+
+    /** Returns {@code true} iff {@code raw} (trimmed) is {@code "workspace"} or {@code "window"}. */
+    public static boolean isRecognizedClientMode(String raw) {
+        if (raw == null || hasControlChars(raw)) return false;
+        String s = raw.trim();
+        return MODE_WORKSPACE.equals(s) || MODE_WINDOW.equals(s);
     }
 
     private static int hexNibble(char c) {
@@ -931,6 +968,38 @@ public final class CastProtocolLogic {
         return null;
     }
 
+    public static String negotiateSharedProfile(List<List<String>> allClientProfiles, boolean hevcSupported) {
+        return negotiateSharedProfile(allClientProfiles, hevcSupported, CODEC_PREF_AUTO);
+    }
+
+    /**
+     * Computes the shared video profile across all active fan-out sessions:
+     * every session must support baseline {@link #PROFILE_ATLAS_H264}; selects
+     * {@link #PROFILE_ATLAS_HEVC} only when hardware HEVC is enabled, {@code codecPref}
+     * is not forced to H.264, and every active session advertises {@link #PROFILE_ATLAS_HEVC}.
+     */
+    public static String negotiateSharedProfile(List<List<String>> allClientProfiles,
+                                                boolean hevcSupported, String codecPref) {
+        if (allClientProfiles == null || allClientProfiles.isEmpty()) return null;
+        boolean allSupportHevc = true;
+        for (List<String> profiles : allClientProfiles) {
+            if (profiles == null || profiles.isEmpty()) return null;
+            boolean hasH264 = false;
+            boolean hasHevc = false;
+            for (String p : profiles) {
+                if (PROFILE_ATLAS_H264.equals(p)) hasH264 = true;
+                else if (PROFILE_ATLAS_HEVC.equals(p)) hasHevc = true;
+            }
+            if (!hasH264) return null;
+            if (!hasHevc) allSupportHevc = false;
+        }
+        String pref = normalizeCodecPref(codecPref);
+        if (!hevcSupported || CODEC_PREF_H264.equals(pref)) {
+            return PROFILE_ATLAS_H264;
+        }
+        return allSupportHevc ? PROFILE_ATLAS_HEVC : PROFILE_ATLAS_H264;
+    }
+
     public static String codecStringForProfile(String profile) {
         return PROFILE_ATLAS_HEVC.equals(profile) ? CODEC_HEVC : CODEC_H264;
     }
@@ -1183,6 +1252,7 @@ public final class CastProtocolLogic {
               .append(",\"focused\":").append(t.focused)
               .append(",\"imeActive\":").append(t.imeActive)
               .append(",\"ptrLocked\":").append(t.ptrLocked)
+              .append(",\"claimed\":").append(t.claimed)
               .append('}');
         }
         sb.append("]}");
@@ -1380,6 +1450,12 @@ public final class CastProtocolLogic {
         public final String instId;
         public final String appKey;
 
+        /* Aquicast v1.2 fan-out additive fields: clientId, mode, hasMode, pinWinId */
+        public final String clientId;
+        public final String mode;
+        public final boolean hasMode;
+        public final int pinWinId;
+
         public ControlMessage() {
             this.vw = 0;
             this.vh = 0;
@@ -1388,10 +1464,15 @@ public final class CastProtocolLogic {
             this.visible = Collections.emptyList();
             this.instId = "";
             this.appKey = "";
+            this.clientId = "";
+            this.mode = MODE_WORKSPACE;
+            this.hasMode = false;
+            this.pinWinId = 0;
         }
 
         private ControlMessage(ControlMessage src, int vw, int vh, double dpr, int cols,
-                               List<Integer> visible, String instId, String appKey) {
+                               List<Integer> visible, String instId, String appKey,
+                               String clientId, String mode, boolean hasMode, int pinWinId) {
             this.t = src.t;
             this.v = src.v;
             this.auth = src.auth;
@@ -1450,10 +1531,14 @@ public final class CastProtocolLogic {
             this.visible = visible != null ? visible : Collections.emptyList();
             this.instId = instId != null ? instId : "";
             this.appKey = appKey != null ? appKey : "";
+            this.clientId = clientId != null ? clientId : "";
+            this.mode = mode != null ? mode : MODE_WORKSPACE;
+            this.hasMode = hasMode;
+            this.pinWinId = Math.max(0, pinWinId);
         }
     }
 
-    /** Parses any Aquicast v1 / v1.1 JSON control message using {@link JsonStream}, ignoring unknown fields. */
+    /** Parses any Aquicast v1 / v1.1 / v1.2 JSON control message using {@link JsonStream}, ignoring unknown fields. */
     public static ControlMessage parseMessage(String json) {
         if (json == null || json.isEmpty()) return null;
         try {
@@ -1468,6 +1553,10 @@ public final class CastProtocolLogic {
             List<Integer> visible = Collections.emptyList();
             String instId = "";
             String appKey = "";
+            String clientId = "";
+            String mode = MODE_WORKSPACE;
+            boolean hasMode = false;
+            int pinWinId = 0;
             boolean hasX = false;
             boolean hasY = false;
             while (!js.tryConsume('}')) {
@@ -1477,6 +1566,20 @@ public final class CastProtocolLogic {
                     case "t":          m.t = nn(readStringOrNull(js)); break;
                     case "v":          m.v = (int) js.readLongOrSkip(); break;
                     case "auth":       m.auth = nn(readStringOrNull(js)); break;
+                    case "clientId":   clientId = normalizeClientId(readStringOrNull(js)); break;
+                    case "mode": {
+                        String rawMode = readStringOrNull(js);
+                        if (isRecognizedClientMode(rawMode)) {
+                            mode = normalizeClientMode(rawMode);
+                            hasMode = true;
+                        }
+                        break;
+                    }
+                    case "pinWinId": {
+                        long pv = js.readLongOrSkip();
+                        pinWinId = (pv > 0L && pv <= Integer.MAX_VALUE) ? (int) pv : 0;
+                        break;
+                    }
                     case "profiles":   m.profiles = readStringListOrSkip(js); break;
                     case "features":   m.features = readStringListOrSkip(js); break;
                     case "profile":    m.profile = nn(readStringOrNull(js)); break;
@@ -1550,7 +1653,8 @@ public final class CastProtocolLogic {
             }
             if (js.peekNonWs() >= 0 || m.t.isEmpty()) return null;
             m.hasPos = hasX && hasY;
-            return new ControlMessage(m, vw, vh, dpr, cols, visible, instId, appKey);
+            return new ControlMessage(m, vw, vh, dpr, cols, visible, instId, appKey,
+                clientId, mode, hasMode, pinWinId);
         } catch (IOException e) {
             return null;
         }
@@ -1724,12 +1828,45 @@ public final class CastProtocolLogic {
         public synchronized OfferResult offerVideo(int type, int flags, int streamId,
                                                    long seq, long layoutEpoch, long encLatUs, long ptsUs,
                                                    byte[] src, int off, int len) {
-            if (closed || src == null || len <= 0) return new OfferResult(false, false, false);
+            if (closed || src == null || len <= 0 || off < 0 || off > src.length - len) {
+                return new OfferResult(false, false, false);
+            }
+            return offerVideoLocked(type, flags, streamId, seq, layoutEpoch, encLatUs, ptsUs,
+                src, off, len, true);
+        }
 
+        /**
+         * Zero-copy video frame enqueue for 1-to-N fan-out: stores the exact
+         * {@code sharedImmutablePayload} reference without copying while allocating a fresh
+         * per-session 24-byte binary header so {@link #FLAG_DISCONTINUITY} is stamped independently.
+         */
+        public synchronized OfferResult offerSharedVideo(int type, int flags, int streamId,
+                                                         long seq, long layoutEpoch, long encLatUs, long ptsUs,
+                                                         byte[] sharedImmutablePayload) {
+            if (closed || sharedImmutablePayload == null || sharedImmutablePayload.length == 0) {
+                return new OfferResult(false, false, false);
+            }
+            return offerVideoLocked(type, flags, streamId, seq, layoutEpoch, encLatUs, ptsUs,
+                sharedImmutablePayload, 0, sharedImmutablePayload.length, false);
+        }
+
+        /**
+         * Marks a newly joined session as waiting for its initial keyframe so leading DELTA frames
+         * emitted before its fresh IDR are dropped cleanly without setting {@code discontinuityPending}
+         * unless already set.
+         */
+        public synchronized void markWaitingForKey() {
+            if (closed) return;
+            waitingForKey = true;
+        }
+
+        private OfferResult offerVideoLocked(int type, int flags, int streamId,
+                                             long seq, long layoutEpoch, long encLatUs, long ptsUs,
+                                             byte[] src, int off, int len, boolean copyPayload) {
             if (type == TYPE_CONFIG) {
                 byte[] hdr = encodeBinaryHeader(TYPE_CONFIG, flags, streamId, 0L, 0L, 0L, 0L);
-                byte[] copy = Arrays.copyOfRange(src, off, off + len);
-                q.addLast(new OutboundFrame(0x82, TYPE_CONFIG, hdr, copy, false));
+                byte[] payload = copyPayload ? Arrays.copyOfRange(src, off, off + len) : src;
+                q.addLast(new OutboundFrame(0x82, TYPE_CONFIG, hdr, payload, false));
                 notifyAll();
                 return new OfferResult(true, false, false);
             }
@@ -1748,8 +1885,8 @@ public final class CastProtocolLogic {
                     return new OfferResult(false, true, true);
                 }
                 byte[] hdr = encodeBinaryHeader(TYPE_DELTA, flags, streamId, seq, layoutEpoch, encLatUs, ptsUs);
-                byte[] copy = Arrays.copyOfRange(src, off, off + len);
-                q.addLast(new OutboundFrame(0x82, TYPE_DELTA, hdr, copy, false));
+                byte[] payload = copyPayload ? Arrays.copyOfRange(src, off, off + len) : src;
+                q.addLast(new OutboundFrame(0x82, TYPE_DELTA, hdr, payload, false));
                 queuedVideoFrames++;
                 queuedVideoBytes += frameBytes;
                 notifyAll();
@@ -1758,11 +1895,11 @@ public final class CastProtocolLogic {
 
             if (type == TYPE_KEY) {
                 int effFlags = flags;
-                if (waitingForKey || discontinuityPending) {
+                if (discontinuityPending) {
                     effFlags |= FLAG_DISCONTINUITY;
-                    waitingForKey = false;
                     discontinuityPending = false;
                 }
+                waitingForKey = false;
                 if (queuedVideoFrames >= maxVideoFrames || queuedVideoBytes + frameBytes > maxVideoBytes) {
                     int purged = purgeDeltasLocked();
                     if (purged > 0) effFlags |= FLAG_DISCONTINUITY;
@@ -1772,8 +1909,8 @@ public final class CastProtocolLogic {
                     }
                 }
                 byte[] hdr = encodeBinaryHeader(TYPE_KEY, effFlags, streamId, seq, layoutEpoch, encLatUs, ptsUs);
-                byte[] copy = Arrays.copyOfRange(src, off, off + len);
-                q.addLast(new OutboundFrame(0x82, TYPE_KEY, hdr, copy, false));
+                byte[] payload = copyPayload ? Arrays.copyOfRange(src, off, off + len) : src;
+                q.addLast(new OutboundFrame(0x82, TYPE_KEY, hdr, payload, false));
                 queuedVideoFrames++;
                 queuedVideoBytes += frameBytes;
                 notifyAll();

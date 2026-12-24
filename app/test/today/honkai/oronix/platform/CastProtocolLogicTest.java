@@ -332,10 +332,10 @@ public final class CastProtocolLogicTest {
         checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window"),
             CastProtocolLogic.DEFAULT_FEATURES, "DEFAULT_FEATURES unchanged");
         checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
-                "pointer-lock", "file-drop", "image-clipboard"),
+                "pointer-lock", "file-drop", "image-clipboard", "fanout"),
             CastProtocolLogic.buildFeatures(false), "buildFeatures(false)");
         checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
-                "pointer-lock", "file-drop", "image-clipboard", "launcher"),
+                "pointer-lock", "file-drop", "image-clipboard", "fanout", "launcher"),
             CastProtocolLogic.buildFeatures(true), "buildFeatures(true)");
 
         /* Launcher LAN gating */
@@ -496,8 +496,10 @@ public final class CastProtocolLogicTest {
         CastAtlasLogic.AtlasLayout ptrLay = new CastAtlasLogic.AtlasLayout(
             2, 64, 1, CastProtocolLogic.CODEC_H264, 2560, 1440, 60, ptrTiles);
         String ptrLayJson = CastProtocolLogic.buildLayoutJson(ptrLay);
-        check(ptrLayJson.contains("\"imeActive\":false,\"ptrLocked\":true}"), "layout emits ptrLocked:true after imeActive");
-        check(ptrLayJson.contains("\"imeActive\":true,\"ptrLocked\":false}"), "layout emits ptrLocked:false after imeActive");
+        check(ptrLayJson.contains("\"imeActive\":false,\"ptrLocked\":true,\"claimed\":false}"),
+            "layout emits ptrLocked:true and claimed:false after imeActive");
+        check(ptrLayJson.contains("\"imeActive\":true,\"ptrLocked\":false,\"claimed\":false}"),
+            "layout emits ptrLocked:false and claimed:false after imeActive");
         check(CastProtocolLogic.parseMessage(ptrLayJson) != null, "layout with ptrLocked parses cleanly");
 
         /* 3. buildWinMetaJson 3-arg and 4-arg overloads */
@@ -1186,6 +1188,317 @@ public final class CastProtocolLogicTest {
         checkEq("Too Many Requests", CastProtocolLogic.httpReasonPhrase(429), "reason 429");
     }
 
+    private static void testFanOutV12ProtocolAndSharedQueue() {
+        /* 1. Constants, features, and 4004 max_clients wire encoding */
+        checkEq(4004, CastProtocolLogic.ERR_MAX_CLIENTS, "ERR_MAX_CLIENTS=4004");
+        checkEq(4, CastProtocolLogic.MAX_FANOUT_CLIENTS, "MAX_FANOUT_CLIENTS=4");
+        checkEq("workspace", CastProtocolLogic.MODE_WORKSPACE, "MODE_WORKSPACE");
+        checkEq("window", CastProtocolLogic.MODE_WINDOW, "MODE_WINDOW");
+
+        String shBase = CastProtocolLogic.buildServerHelloJson("atlas-hevc", CastProtocolLogic.buildFeatures(false));
+        CastProtocolLogic.ControlMessage shBaseMsg = CastProtocolLogic.parseMessage(shBase);
+        check(shBaseMsg != null && shBaseMsg.v == 1 && shBaseMsg.features.contains("fanout")
+            && !shBaseMsg.features.contains("launcher"), "server_hello v=1 base features include fanout");
+
+        String shLaunch = CastProtocolLogic.buildServerHelloJson("atlas-h264", CastProtocolLogic.buildFeatures(true));
+        CastProtocolLogic.ControlMessage shLaunchMsg = CastProtocolLogic.parseMessage(shLaunch);
+        check(shLaunchMsg != null && shLaunchMsg.v == 1 && shLaunchMsg.features.contains("fanout")
+            && shLaunchMsg.features.contains("launcher"), "server_hello v=1 launcher features include fanout");
+
+        String maxClientsErr = CastProtocolLogic.buildErrorJson(CastProtocolLogic.ERR_MAX_CLIENTS, "max_clients");
+        CastProtocolLogic.ControlMessage errMsg = CastProtocolLogic.parseMessage(maxClientsErr);
+        check(errMsg != null && "error".equals(errMsg.t) && errMsg.code == 4004
+            && "max_clients".equals(errMsg.msg), "4004 max_clients error roundtrip");
+        byte[] close4004 = CastProtocolLogic.encodeWsClosePayload(CastProtocolLogic.ERR_MAX_CLIENTS, "max_clients");
+        checkEq(4004, ((close4004[0] & 0xff) << 8) | (close4004[1] & 0xff), "ws close code 4004");
+        checkEq("max_clients", new String(close4004, 2, close4004.length - 2, StandardCharsets.UTF_8),
+            "ws close 4004 reason");
+
+        /* 2. clientId validation & normalization (16..32 lower hex) */
+        check(CastProtocolLogic.isValidClientId("0123456789abcdef"), "16-char lower hex clientId valid");
+        check(CastProtocolLogic.isValidClientId("a1b2c3d4e5f6071890ab"), "20-char lower hex clientId valid");
+        check(CastProtocolLogic.isValidClientId("0123456789abcdef0123456789abcdef"), "32-char lower hex clientId valid");
+        for (String badCid : new String[]{
+            null, "", "0123456789abcde", "0123456789abcdef0123456789abcdef0",
+            "0123456789ABCDEF", "A1b2c3d4e5f60718", "0123456789abcdeg",
+            "01234567-89abcdef", "../0123456789abcd", "0123456789abcdef\n",
+            " 0123456789abcdef "
+        }) {
+            check(!CastProtocolLogic.isValidClientId(badCid), "isValidClientId rejects: " + badCid);
+        }
+        checkEq("0123456789abcdef", CastProtocolLogic.normalizeClientId("  0123456789abcdef  "),
+            "normalizeClientId trims ASCII spaces around valid id");
+        for (String badNorm : new String[]{
+            null, "", "0123456789abcde", "0123456789abcdef0123456789abcdef0",
+            "0123456789ABCDEF", "0123456789abcdeg", "01234567-89abcdef",
+            "\n0123456789abcdef", "0123456789abcdef\r"
+        }) {
+            checkEq("", CastProtocolLogic.normalizeClientId(badNorm),
+                "normalizeClientId degrades invalid to empty: " + badNorm);
+        }
+
+        /* 3. mode normalization & recognition */
+        check(CastProtocolLogic.isRecognizedClientMode("workspace"), "workspace recognized");
+        check(CastProtocolLogic.isRecognizedClientMode("window"), "window recognized");
+        check(CastProtocolLogic.isRecognizedClientMode("  window  "), "trimmed window recognized");
+        check(!CastProtocolLogic.isRecognizedClientMode(null), "null mode unrecognized");
+        check(!CastProtocolLogic.isRecognizedClientMode(""), "empty mode unrecognized");
+        check(!CastProtocolLogic.isRecognizedClientMode("WINDOW"), "uppercase mode unrecognized");
+        check(!CastProtocolLogic.isRecognizedClientMode("xr"), "unknown mode unrecognized");
+        check(!CastProtocolLogic.isRecognizedClientMode("window\n"), "control char mode unrecognized");
+
+        checkEq("window", CastProtocolLogic.normalizeClientMode("window"), "normalize window");
+        checkEq("window", CastProtocolLogic.normalizeClientMode("  window "), "normalize trimmed window");
+        checkEq("workspace", CastProtocolLogic.normalizeClientMode("workspace"), "normalize workspace");
+        checkEq("workspace", CastProtocolLogic.normalizeClientMode("bogus"), "normalize unknown -> workspace");
+        checkEq("workspace", CastProtocolLogic.normalizeClientMode(null), "normalize null -> workspace");
+
+        /* 4. parseMessage for clientId, mode, hasMode, pinWinId */
+        CastProtocolLogic.ControlMessage chWin = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"0123456789abcdef0123456789abcdef\","
+                + "\"clientId\":\"a1b2c3d4e5f60718\",\"mode\":\"window\",\"pinWinId\":7,"
+                + "\"profiles\":[\"atlas-hevc\",\"atlas-h264\"],\"vw\":1280,\"vh\":800,\"dpr\":1.5}");
+        check(chWin != null && "a1b2c3d4e5f60718".equals(chWin.clientId)
+            && "window".equals(chWin.mode) && chWin.hasMode && chWin.pinWinId == 7,
+            "client_hello parses valid clientId/mode/pinWinId");
+
+        CastProtocolLogic.ControlMessage chLegacy = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"tok\",\"profiles\":[\"atlas-h264\"]}");
+        check(chLegacy != null && "".equals(chLegacy.clientId)
+            && "workspace".equals(chLegacy.mode) && !chLegacy.hasMode && chLegacy.pinWinId == 0,
+            "legacy client_hello defaults clientId='', mode='workspace', hasMode=false, pinWinId=0");
+
+        CastProtocolLogic.ControlMessage chBadCid = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"tok\",\"clientId\":\"TOO-SHORT\","
+                + "\"mode\":\"invalid\",\"pinWinId\":-9,\"profiles\":[\"atlas-h264\"]}");
+        check(chBadCid != null && "".equals(chBadCid.clientId)
+            && "workspace".equals(chBadCid.mode) && !chBadCid.hasMode && chBadCid.pinWinId == 0,
+            "invalid clientId/mode/pinWinId degrade cleanly");
+
+        CastProtocolLogic.ControlMessage chOverflowPin = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"tok\",\"clientId\":12345,"
+                + "\"mode\":null,\"pinWinId\":999999999999,\"profiles\":[\"atlas-h264\"]}");
+        check(chOverflowPin != null && "".equals(chOverflowPin.clientId)
+            && !chOverflowPin.hasMode && chOverflowPin.pinWinId == 0,
+            "non-string clientId/null mode/overflow pinWinId degrade cleanly");
+
+        CastProtocolLogic.ControlMessage vpWithMode = CastProtocolLogic.parseMessage(
+            "{\"t\":\"viewport\",\"w\":1280,\"h\":800,\"dpr\":1.5,\"cols\":1,\"visible\":[3],\"mode\":\"window\"}");
+        check(vpWithMode != null && "window".equals(vpWithMode.mode) && vpWithMode.hasMode,
+            "viewport with mode='window' sets hasMode=true");
+
+        CastProtocolLogic.ControlMessage vpWsMode = CastProtocolLogic.parseMessage(
+            "{\"t\":\"viewport\",\"w\":1280,\"h\":800,\"dpr\":1.5,\"cols\":2,\"visible\":[1,2],\"mode\":\"workspace\"}");
+        check(vpWsMode != null && "workspace".equals(vpWsMode.mode) && vpWsMode.hasMode,
+            "viewport with mode='workspace' sets hasMode=true");
+
+        CastProtocolLogic.ControlMessage vpNoMode = CastProtocolLogic.parseMessage(
+            "{\"t\":\"viewport\",\"w\":1280,\"h\":800,\"dpr\":1.5,\"cols\":1,\"visible\":[3]}");
+        check(vpNoMode != null && "workspace".equals(vpNoMode.mode) && !vpNoMode.hasMode,
+            "viewport without mode leaves hasMode=false so caller preserves existing mode");
+
+        /* 5. buildLayoutJson emits claimed:true|false on both visible and culled tiles */
+        List<CastAtlasLogic.Tile> claimedTiles = Arrays.asList(
+            new CastAtlasLogic.Tile(1, 1, 0, 0, 1248, 1440, 1248, 1440, 120, "zed", "zed", 0, true, false, false, true),
+            new CastAtlasLogic.Tile(2, 1, 1312, 0, 1248, 1440, 1248, 1440, 120, "foot", "foot", 0, false, false, false, false),
+            new CastAtlasLogic.Tile(3, 0, 0, 0, 0, 0, 1248, 1440, 120, "evicted", "app3", 0, false, false, true, true)
+        );
+        CastAtlasLogic.AtlasLayout claimedLay = new CastAtlasLogic.AtlasLayout(
+            5, 64, 1, CastProtocolLogic.CODEC_H264, 2560, 1440, 60, claimedTiles);
+        String claimedJson = CastProtocolLogic.buildLayoutJson(claimedLay);
+        check(claimedJson.contains("\"winId\":1,") && claimedJson.contains("\"ptrLocked\":false,\"claimed\":true}"),
+            "visible claimed tile emits claimed:true");
+        check(claimedJson.contains("\"winId\":2,") && claimedJson.contains("\"ptrLocked\":false,\"claimed\":false}"),
+            "visible unclaimed tile emits claimed:false");
+        check(claimedJson.contains("\"winId\":3,\"streamId\":0,\"x\":0,\"y\":0,\"w\":0,\"h\":0,")
+            && claimedJson.contains("\"ptrLocked\":true,\"claimed\":true}"),
+            "culled claimed tile emits claimed:true");
+        check(CastProtocolLogic.parseMessage(claimedJson) != null, "layout with claimed parses cleanly");
+
+        /* 6. negotiateSharedProfile heterogeneous codec intersection */
+        List<String> hevcAndH264 = Arrays.asList("atlas-hevc", "atlas-h264");
+        List<String> h264AndHevc = Arrays.asList("atlas-h264", "atlas-hevc");
+        List<String> h264Only = Collections.singletonList("atlas-h264");
+        List<String> hevcOnly = Collections.singletonList("atlas-hevc");
+
+        checkEq(null, CastProtocolLogic.negotiateSharedProfile(null, true, "auto"), "null session list -> null");
+        checkEq(null, CastProtocolLogic.negotiateSharedProfile(Collections.emptyList(), true, "auto"), "empty session list -> null");
+        checkEq("atlas-hevc", CastProtocolLogic.negotiateSharedProfile(
+            Arrays.asList(hevcAndH264, h264AndHevc, hevcAndH264), true, "auto"),
+            "all HEVC+H264 with hw HEVC -> HEVC");
+        checkEq("atlas-hevc", CastProtocolLogic.negotiateSharedProfile(
+            Arrays.asList(hevcAndH264, h264AndHevc), true),
+            "2-arg overload defaults to auto -> HEVC");
+        checkEq("atlas-h264", CastProtocolLogic.negotiateSharedProfile(
+            Arrays.asList(hevcAndH264, hevcAndH264, h264Only), true, "auto"),
+            "mixed HEVC + H264-only -> H264");
+        checkEq("atlas-h264", CastProtocolLogic.negotiateSharedProfile(
+            Arrays.asList(hevcAndH264, hevcAndH264), true, CastProtocolLogic.CODEC_PREF_H264),
+            "codecPref=h264 forces H264 even when all support HEVC");
+        checkEq("atlas-h264", CastProtocolLogic.negotiateSharedProfile(
+            Arrays.asList(hevcAndH264, hevcAndH264), false, CastProtocolLogic.CODEC_PREF_HEVC),
+            "!hevcSupported forces H264 even when codecPref=hevc");
+        checkEq(null, CastProtocolLogic.negotiateSharedProfile(
+            Arrays.asList(hevcAndH264, hevcOnly), true, "auto"),
+            "missing baseline atlas-h264 -> null");
+        checkEq(null, CastProtocolLogic.negotiateSharedProfile(
+            Arrays.asList(hevcAndH264, Collections.emptyList()), true, "auto"),
+            "empty client profile list -> null");
+        checkEq(null, CastProtocolLogic.negotiateSharedProfile(
+            Arrays.asList(hevcAndH264, null), true, "auto"),
+            "null client profile list -> null");
+
+        /* 7. OutboundQueue.offerSharedVideo zero-copy fan-out + slow-client isolation */
+        CastProtocolLogic.OutboundQueue[] queues = new CastProtocolLogic.OutboundQueue[]{
+            new CastProtocolLogic.OutboundQueue(8, 2 * 1024 * 1024),
+            new CastProtocolLogic.OutboundQueue(8, 2 * 1024 * 1024),
+            new CastProtocolLogic.OutboundQueue(8, 2 * 1024 * 1024),
+            new CastProtocolLogic.OutboundQueue(8, 2 * 1024 * 1024)
+        };
+        byte[] sharedCfg = new byte[]{0, 0, 0, 1, 0x67, 0x64};
+        byte[] sharedDelta = new byte[128];
+        sharedDelta[0] = 0x41;
+        byte[] sharedKey = new byte[256];
+        sharedKey[0] = 0x65;
+
+        for (CastProtocolLogic.OutboundQueue q : queues) {
+            check(q.offerText("{\"t\":\"layout\",\"epoch\":1}"), "enqueue layout on queue");
+            CastProtocolLogic.OfferResult cr = q.offerSharedVideo(
+                CastProtocolLogic.TYPE_CONFIG, 0, 1, 0, 0, 0, 0, sharedCfg);
+            check(cr.enqueued && !cr.dropped && !cr.requestSync, "shared CONFIG accepted");
+        }
+        /* Keep q[0] undrained; actively drain q[1..3] so only q[0] overflows */
+        for (int qi = 1; qi < 4; qi++) {
+            CastProtocolLogic.OutboundFrame txt = queues[qi].poll();
+            CastProtocolLogic.OutboundFrame cfg = queues[qi].poll();
+            check(txt != null && txt.wsFirstByte == 0x81, "healthy queue got layout");
+            check(cfg != null && cfg.payload == sharedCfg, "shared CONFIG keeps exact reference identity");
+        }
+
+        for (int seq = 1; seq <= 8; seq++) {
+            for (int qi = 0; qi < 4; qi++) {
+                CastProtocolLogic.OfferResult r = queues[qi].offerSharedVideo(
+                    CastProtocolLogic.TYPE_DELTA, 0, 1, seq, 1, 1000, seq * 16666L, sharedDelta);
+                check(r.enqueued && !r.dropped && !r.requestSync, "delta " + seq + " accepted on q" + qi);
+                if (qi > 0) {
+                    CastProtocolLogic.OutboundFrame f = queues[qi].poll();
+                    check(f != null && f.payload == sharedDelta, "shared DELTA exact reference identity on q" + qi);
+                }
+            }
+        }
+        /* 9th DELTA overflows ONLY q[0]; q[1..3] accept cleanly with zero drops */
+        CastProtocolLogic.OfferResult q0Ov = queues[0].offerSharedVideo(
+            CastProtocolLogic.TYPE_DELTA, 0, 1, 9, 1, 1000, 9 * 16666L, sharedDelta);
+        check(!q0Ov.enqueued && q0Ov.dropped && q0Ov.requestSync, "q0 overflows on 9th shared delta");
+        check(queues[0].isWaitingForKey() && queues[0].droppedFrames() == 9L && queues[0].size() == 2,
+            "q0 enters waitingForKey, purges deltas, preserves layout+CONFIG");
+        for (int qi = 1; qi < 4; qi++) {
+            CastProtocolLogic.OfferResult r = queues[qi].offerSharedVideo(
+                CastProtocolLogic.TYPE_DELTA, 0, 1, 9, 1, 1000, 9 * 16666L, sharedDelta);
+            check(r.enqueued && !r.dropped && !r.requestSync && queues[qi].droppedFrames() == 0L,
+                "q" + qi + " unaffected by q0 overflow");
+            CastProtocolLogic.OutboundFrame f = queues[qi].poll();
+            check(f != null && f.payload == sharedDelta, "q" + qi + " polled 9th shared delta");
+        }
+
+        /* 10th DELTA dropped by q[0] without spamming requestSync, accepted by q[1..3] */
+        CastProtocolLogic.OfferResult q0d10 = queues[0].offerSharedVideo(
+            CastProtocolLogic.TYPE_DELTA, 0, 1, 10, 1, 1000, 10 * 16666L, sharedDelta);
+        check(!q0d10.enqueued && q0d10.dropped && !q0d10.requestSync, "q0 drops 10th delta without resync spam");
+        for (int qi = 1; qi < 4; qi++) {
+            check(queues[qi].offerSharedVideo(
+                CastProtocolLogic.TYPE_DELTA, 0, 1, 10, 1, 1000, 10 * 16666L, sharedDelta).enqueued,
+                "q" + qi + " accepts 10th delta");
+            queues[qi].poll();
+        }
+
+        /* Recovery KEY frame fanned out to all 4 queues: ONLY q[0] gets FLAG_DISCONTINUITY */
+        CastProtocolLogic.OutboundFrame[] keyFrames = new CastProtocolLogic.OutboundFrame[4];
+        for (int qi = 0; qi < 4; qi++) {
+            CastProtocolLogic.OfferResult kr = queues[qi].offerSharedVideo(
+                CastProtocolLogic.TYPE_KEY, 0, 1, 11, 2, 12000, 11 * 16666L, sharedKey);
+            check(kr.enqueued && !kr.dropped && !queues[qi].isWaitingForKey(), "q" + qi + " accepts shared KEY");
+        }
+        /* Poll q[0]: preserved TEXT -> preserved CONFIG(sharedCfg) -> KEY(FLAG_DISCONTINUITY) */
+        CastProtocolLogic.OutboundFrame q0Txt = queues[0].poll();
+        CastProtocolLogic.OutboundFrame q0Cfg = queues[0].poll();
+        keyFrames[0] = queues[0].poll();
+        check(q0Txt != null && q0Txt.wsFirstByte == 0x81, "q0 preserved TEXT");
+        check(q0Cfg != null && q0Cfg.payload == sharedCfg, "q0 preserved CONFIG ref");
+        check(keyFrames[0] != null && keyFrames[0].payload == sharedKey, "q0 KEY zero-copy ref");
+        CastProtocolLogic.BinaryHeader h0 = CastProtocolLogic.decodeBinaryHeader(
+            keyFrames[0].header, 0, keyFrames[0].header.length);
+        check(h0 != null && (h0.flags & CastProtocolLogic.FLAG_DISCONTINUITY) != 0,
+            "q0 KEY stamped with FLAG_DISCONTINUITY");
+
+        for (int qi = 1; qi < 4; qi++) {
+            keyFrames[qi] = queues[qi].poll();
+            check(keyFrames[qi] != null && keyFrames[qi].payload == sharedKey,
+                "q" + qi + " KEY zero-copy ref matches sharedKey");
+            check(keyFrames[qi].header != keyFrames[0].header,
+                "q" + qi + " allocated independent 24B header");
+            CastProtocolLogic.BinaryHeader hi = CastProtocolLogic.decodeBinaryHeader(
+                keyFrames[qi].header, 0, keyFrames[qi].header.length);
+            check(hi != null && (hi.flags & CastProtocolLogic.FLAG_DISCONTINUITY) == 0,
+                "q" + qi + " KEY does NOT have FLAG_DISCONTINUITY");
+            checkEq(0L, queues[qi].droppedFrames(), "q" + qi + " zero dropped frames");
+        }
+
+        /* Byte-cap overflow (>2 MiB) on qSlow only via offerSharedVideo */
+        CastProtocolLogic.OutboundQueue qSlow = new CastProtocolLogic.OutboundQueue(8, 2 * 1024 * 1024);
+        CastProtocolLogic.OutboundQueue qFast = new CastProtocolLogic.OutboundQueue(8, 2 * 1024 * 1024);
+        byte[] huge = new byte[1_200_000];
+        check(qSlow.offerSharedVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, 1, 1, 1000, 1, huge).enqueued,
+            "qSlow 1.2MB delta fits");
+        check(qFast.offerSharedVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, 1, 1, 1000, 1, huge).enqueued,
+            "qFast 1.2MB delta fits");
+        check(qFast.poll().payload == huge, "qFast drains 1.2MB delta zero-copy");
+        CastProtocolLogic.OfferResult slowByteOv = qSlow.offerSharedVideo(
+            CastProtocolLogic.TYPE_DELTA, 0, 1, 2, 1, 1000, 2, huge);
+        check(!slowByteOv.enqueued && slowByteOv.dropped && slowByteOv.requestSync && qSlow.isWaitingForKey(),
+            "qSlow byte-cap overflow triggers Drop-to-Next-IDR");
+        check(qFast.offerSharedVideo(CastProtocolLogic.TYPE_DELTA, 0, 1, 2, 1, 1000, 2, huge).enqueued
+            && qFast.droppedFrames() == 0L, "qFast unaffected by qSlow byte-cap overflow");
+
+        /* 8. markWaitingForKey() for late-joining sessions */
+        CastProtocolLogic.OutboundQueue qLate = new CastProtocolLogic.OutboundQueue();
+        qLate.markWaitingForKey();
+        check(qLate.isWaitingForKey(), "markWaitingForKey sets waitingForKey");
+        CastProtocolLogic.OfferResult lateDelta = qLate.offerSharedVideo(
+            CastProtocolLogic.TYPE_DELTA, 0, 1, 50, 1, 500, 50, sharedDelta);
+        check(!lateDelta.enqueued && lateDelta.dropped && !lateDelta.requestSync && qLate.size() == 0,
+            "late joiner drops leading DELTA cleanly without requesting sync");
+        CastProtocolLogic.OfferResult lateKey = qLate.offerSharedVideo(
+            CastProtocolLogic.TYPE_KEY, 0, 1, 51, 1, 5000, 51, sharedKey);
+        check(lateKey.enqueued && !lateKey.dropped && !qLate.isWaitingForKey(),
+            "late joiner resumes on fresh IDR");
+        CastProtocolLogic.OutboundFrame lateKeyFrame = qLate.poll();
+        check(lateKeyFrame != null && lateKeyFrame.payload == sharedKey, "late joiner receives shared KEY ref");
+        CastProtocolLogic.BinaryHeader lateHdr = CastProtocolLogic.decodeBinaryHeader(
+            lateKeyFrame.header, 0, lateKeyFrame.header.length);
+        check(lateHdr != null && (lateHdr.flags & CastProtocolLogic.FLAG_DISCONTINUITY) == 0,
+            "late joiner initial IDR does NOT stamp spurious FLAG_DISCONTINUITY");
+
+        /* markWaitingForKey preserves already-pending discontinuity */
+        qLate.onSlowWrite();
+        qLate.markWaitingForKey();
+        qLate.offerSharedVideo(CastProtocolLogic.TYPE_KEY, 0, 1, 52, 1, 5000, 52, sharedKey);
+        CastProtocolLogic.OutboundFrame lateDiscKey = qLate.poll();
+        CastProtocolLogic.BinaryHeader lateDiscHdr = CastProtocolLogic.decodeBinaryHeader(
+            lateDiscKey.header, 0, lateDiscKey.header.length);
+        check(lateDiscHdr != null && (lateDiscHdr.flags & CastProtocolLogic.FLAG_DISCONTINUITY) != 0,
+            "markWaitingForKey preserves existing discontinuityPending");
+
+        /* Invalid shared payload rejected cleanly */
+        check(!qLate.offerSharedVideo(CastProtocolLogic.TYPE_KEY, 0, 1, 53, 1, 0, 53, null).enqueued,
+            "null shared payload rejected");
+        check(!qLate.offerSharedVideo(CastProtocolLogic.TYPE_KEY, 0, 1, 53, 1, 0, 53, new byte[0]).enqueued,
+            "empty shared payload rejected");
+        qLate.close();
+        qLate.markWaitingForKey();
+        check(!qLate.isWaitingForKey(), "markWaitingForKey on closed queue is no-op");
+    }
+
     public static void main(String[] args) throws Exception {
         testBinaryHeaders();
         testOriginChecks();
@@ -1198,6 +1511,7 @@ public final class CastProtocolLogicTest {
         testExternalVectorsFileIfPresent();
         testImeRoutingPlan();
         testDropAndImageClipboardSideChannel();
+        testFanOutV12ProtocolAndSharedQueue();
         System.out.println("CastProtocolLogicTest: all " + passed + " checks passed");
     }
 }

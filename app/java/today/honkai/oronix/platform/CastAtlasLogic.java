@@ -27,6 +27,7 @@ public final class CastAtlasLogic {
     public static final long MAX_PX_AUTO = 2560L * 1440L;
     public static final long MAX_PX_4K = 3840L * 2160L;
     public static final int DEFAULT_FPS = 60;
+    public static final int THERMAL_GUARD_4K_FPS = 30;
     public static final long RESIZE_DEBOUNCE_MS = 200L;
     public static final long VIEWPORT_REOPEN_DEBOUNCE_MS = 600L;
     public static final double REOPEN_MIN_UTIL = 0.50;
@@ -128,6 +129,52 @@ public final class CastAtlasLogic {
         }
     }
 
+    /** Immutable per-session view descriptor for 1-to-N multi-browser fan-out planning. */
+    public static final class ClientView {
+        public final String clientId;
+        public final String mode;
+        public final int vw;
+        public final int vh;
+        public final double dpr;
+        public final int cols;
+        public final List<Integer> visibleWinIds;
+        public final long lastInteractSeq;
+
+        public ClientView(String clientId, String mode, int vw, int vh, double dpr,
+                          int cols, List<Integer> visibleWinIds, long lastInteractSeq) {
+            this.clientId = clientId != null ? clientId : "";
+            this.mode = CastProtocolLogic.normalizeClientMode(mode);
+            this.vw = Math.max(0, vw);
+            this.vh = Math.max(0, vh);
+            this.dpr = (Double.isFinite(dpr) && dpr > 0.0) ? dpr : 1.0;
+            this.cols = CastProtocolLogic.MODE_WINDOW.equals(this.mode) ? 1 : ((cols == 2) ? 2 : 1);
+            if (visibleWinIds == null || visibleWinIds.isEmpty()) {
+                this.visibleWinIds = Collections.emptyList();
+            } else {
+                List<Integer> dedup = new ArrayList<>();
+                Set<Integer> seen = new HashSet<>();
+                for (Integer id : visibleWinIds) {
+                    if (id != null && id.intValue() > 0 && seen.add(id)) {
+                        dedup.add(id);
+                        if (dedup.size() >= CastProtocolLogic.MAX_VISIBLE_IDS) break;
+                    }
+                }
+                this.visibleWinIds = dedup.isEmpty()
+                    ? Collections.emptyList()
+                    : Collections.unmodifiableList(dedup);
+            }
+            this.lastInteractSeq = lastInteractSeq;
+        }
+
+        public boolean isWindowMode() {
+            return CastProtocolLogic.MODE_WINDOW.equals(mode);
+        }
+
+        public ViewportSpec toViewportSpec() {
+            return new ViewportSpec(vw, vh, dpr, cols, visibleWinIds);
+        }
+    }
+
     public static final class CanvasChoice {
         public final int canvasW;
         public final int canvasH;
@@ -138,6 +185,87 @@ public final class CastAtlasLogic {
             this.canvasH = canvasH;
             this.scale120 = scale120;
         }
+    }
+
+    /** Multi-client fan-out canvas and thermal-guardrail fps choice. */
+    public static final class FanOutCanvasChoice {
+        public final int canvasW;
+        public final int canvasH;
+        public final int fps;
+        public final int scale120;
+        public final boolean fixedAtlas;
+
+        public FanOutCanvasChoice(int canvasW, int canvasH, int fps, int scale120, boolean fixedAtlas) {
+            this.canvasW = canvasW;
+            this.canvasH = canvasH;
+            this.fps = fps;
+            this.scale120 = scale120;
+            this.fixedAtlas = fixedAtlas;
+        }
+    }
+
+    public static FanOutCanvasChoice computeFanOutCanvas(int clientCount, int visibleCount,
+                                                         ClientView masterView, boolean allow4k,
+                                                         EncoderCaps caps) {
+        return computeFanOutCanvas(clientCount, visibleCount, masterView, allow4k, DEFAULT_FPS, caps);
+    }
+
+    /**
+     * Computes fan-out canvas size, frame-rate cap (including the 4K 30 fps thermal wall guardrail
+     * when {@code N >= 2 && |V| >= 3}), default fractional scale, and whether the canvas is a fixed
+     * multi-window atlas tier ({@code fixedAtlas == true} for {@code N >= 2 && |V| >= 2}).
+     */
+    public static FanOutCanvasChoice computeFanOutCanvas(int clientCount, int visibleCount,
+                                                         ClientView masterView, boolean allow4k,
+                                                         int baseFps, EncoderCaps caps) {
+        int effFps = baseFps > 0 ? baseFps : DEFAULT_FPS;
+        if (clientCount <= 0) {
+            return new FanOutCanvasChoice(CANVAS_1080P_W, CANVAS_1080P_H, effFps, MIN_SCALE120, false);
+        }
+        if (clientCount == 1) {
+            if (masterView != null && masterView.vw > 0 && masterView.vh > 0) {
+                CanvasChoice c = computeAdaptiveCanvas(masterView.vw, masterView.vh, masterView.dpr, allow4k, caps);
+                return new FanOutCanvasChoice(c.canvasW, c.canvasH, effFps, c.scale120, false);
+            }
+            int[] sz = canvasSizeForCount(Math.min(Math.max(0, visibleCount), MAX_WINDOWS), allow4k);
+            return new FanOutCanvasChoice(sz[0], sz[1], effFps, MIN_SCALE120, false);
+        }
+        /* N >= 2 */
+        if (visibleCount <= 0) {
+            return new FanOutCanvasChoice(CANVAS_1080P_W, CANVAS_1080P_H, effFps, MIN_SCALE120, false);
+        }
+        if (visibleCount == 1) {
+            CanvasChoice c = (masterView != null && masterView.vw > 0 && masterView.vh > 0)
+                ? computeAdaptiveCanvas(masterView.vw, masterView.vh, masterView.dpr, allow4k, caps)
+                : new CanvasChoice(CANVAS_1080P_W, CANVAS_1080P_H, MIN_SCALE120);
+            return new FanOutCanvasChoice(c.canvasW, c.canvasH, effFps, c.scale120, false);
+        }
+        /* N >= 2 && |V| >= 2: fixed 2x1 or 2x2 atlas tier */
+        int rawW = allow4k ? CANVAS_4K_W : CANVAS_1440P_W;
+        int rawH = allow4k ? CANVAS_4K_H : CANVAS_1440P_H;
+        int[] bounded = clampFixedCanvasToCaps(rawW, rawH, caps);
+        int defaultScale120 = (masterView != null) ? clampScale120(masterView.dpr) : MIN_SCALE120;
+        int outFps = (visibleCount >= 3 && allow4k) ? Math.min(effFps, THERMAL_GUARD_4K_FPS) : effFps;
+        return new FanOutCanvasChoice(bounded[0], bounded[1], outFps, defaultScale120, true);
+    }
+
+    private static int[] clampFixedCanvasToCaps(int targetW, int targetH, EncoderCaps caps) {
+        EncoderCaps c = (caps != null) ? caps : EncoderCaps.DEFAULT_CAPS;
+        int stepW = Math.max(16, c.alignW);
+        int stepH = Math.max(16, c.alignH);
+        int maxW = alignDown(c.maxW, stepW);
+        if (maxW < stepW) maxW = c.maxW;
+        int maxH = alignDown(c.maxH, stepH);
+        if (maxH < stepH) maxH = c.maxH;
+        int rawMinW = Math.min(Math.max(320, c.minW), c.maxW);
+        int rawMinH = Math.min(Math.max(240, c.minH), c.maxH);
+        int minW = alignUp(rawMinW, stepW);
+        if (minW > maxW) minW = maxW;
+        int minH = alignUp(rawMinH, stepH);
+        if (minH > maxH) minH = maxH;
+        int cw = clamp(alignDown(targetW, stepW), minW, maxW);
+        int ch = clamp(alignDown(targetH, stepH), minH, maxH);
+        return new int[]{cw, ch};
     }
 
     /**
@@ -269,19 +397,28 @@ public final class CastAtlasLogic {
         public final boolean focused;
         public final boolean imeActive;
         public final boolean ptrLocked;
+        public final boolean claimed;
 
         public Tile(int winId, int streamId, int x, int y, int w, int h,
                     int lw, int lh, int scale120,
                     String title, String appId, int parentWinId,
                     boolean focused, boolean imeActive) {
             this(winId, streamId, x, y, w, h, lw, lh, scale120,
-                title, appId, parentWinId, focused, imeActive, false);
+                title, appId, parentWinId, focused, imeActive, false, false);
         }
 
         public Tile(int winId, int streamId, int x, int y, int w, int h,
                     int lw, int lh, int scale120,
                     String title, String appId, int parentWinId,
                     boolean focused, boolean imeActive, boolean ptrLocked) {
+            this(winId, streamId, x, y, w, h, lw, lh, scale120,
+                title, appId, parentWinId, focused, imeActive, ptrLocked, false);
+        }
+
+        public Tile(int winId, int streamId, int x, int y, int w, int h,
+                    int lw, int lh, int scale120,
+                    String title, String appId, int parentWinId,
+                    boolean focused, boolean imeActive, boolean ptrLocked, boolean claimed) {
             this.winId = winId;
             this.streamId = streamId;
             this.x = x;
@@ -297,6 +434,7 @@ public final class CastAtlasLogic {
             this.focused = focused;
             this.imeActive = imeActive;
             this.ptrLocked = ptrLocked;
+            this.claimed = claimed;
         }
 
         public double scale() {
@@ -398,6 +536,18 @@ public final class CastAtlasLogic {
                 if (a.winId != b.winId || a.streamId != b.streamId
                         || a.x != b.x || a.y != b.y || a.w != b.w || a.h != b.h
                         || a.lw != b.lw || a.lh != b.lh || a.scale120 != b.scale120) {
+                    return false;
+                }
+            }
+            return true;
+        }
+
+        public boolean sameClaimedState(AtlasLayout other) {
+            if (other == null || tiles.size() != other.tiles.size()) return false;
+            for (int i = 0; i < tiles.size(); i++) {
+                Tile a = tiles.get(i);
+                Tile b = other.tiles.get(i);
+                if (a.winId != b.winId || a.claimed != b.claimed) {
                     return false;
                 }
             }
@@ -590,6 +740,319 @@ public final class CastAtlasLogic {
             }
         }
         return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, effFps, tiles);
+    }
+
+    private static List<ClientView> sortViewsByMru(List<ClientView> views) {
+        if (views == null || views.isEmpty()) return Collections.emptyList();
+        List<ClientView> sorted = new ArrayList<>(views.size());
+        for (ClientView v : views) {
+            if (v != null) sorted.add(v);
+        }
+        sorted.sort((a, b) -> Long.compare(b.lastInteractSeq, a.lastInteractSeq));
+        return sorted;
+    }
+
+    private static List<WindowSpec> dedupeLiveWindows(List<WindowSpec> windows,
+                                                      Map<Integer, WindowSpec> liveById,
+                                                      int cap) {
+        List<WindowSpec> ordered = new ArrayList<>();
+        if (windows != null) {
+            for (WindowSpec w : windows) {
+                if (w != null && w.winId > 0 && !liveById.containsKey(w.winId)) {
+                    liveById.put(w.winId, w);
+                    ordered.add(w);
+                    if (ordered.size() >= cap) break;
+                }
+            }
+        }
+        return ordered;
+    }
+
+    /**
+     * Selects up to {@link #MAX_WINDOWS} visible window IDs from the union of all online client
+     * views ordered by {@code lastInteractSeq} descending (stable tie-break on original list order).
+     * Falls back to the highest-priority view's anchor strategy when no view lists a live window.
+     */
+    public static List<Integer> selectFanOutVisibleIds(List<WindowSpec> available, List<ClientView> views) {
+        Map<Integer, WindowSpec> liveById = new HashMap<>();
+        List<WindowSpec> ordered = dedupeLiveWindows(available, liveById, MAX_STREAM_WINDOWS);
+        if (ordered.isEmpty()) return Collections.emptyList();
+        List<ClientView> sorted = sortViewsByMru(views);
+        return selectFanOutVisibleIdsSorted(ordered, liveById, sorted);
+    }
+
+    private static List<Integer> selectFanOutVisibleIdsSorted(List<WindowSpec> ordered,
+                                                              Map<Integer, WindowSpec> liveById,
+                                                              List<ClientView> sortedViews) {
+        List<Integer> out = new ArrayList<>(MAX_WINDOWS);
+        Set<Integer> seen = new HashSet<>();
+        for (ClientView v : sortedViews) {
+            for (int id : v.visibleWinIds) {
+                if (liveById.containsKey(id) && seen.add(id)) {
+                    out.add(id);
+                    if (out.size() >= MAX_WINDOWS) {
+                        return Collections.unmodifiableList(out);
+                    }
+                }
+            }
+        }
+        if (!out.isEmpty()) return Collections.unmodifiableList(out);
+
+        int n = ordered.size();
+        int anchor = n - 1;
+        for (int i = 0; i < n; i++) {
+            if (ordered.get(i).focused) {
+                anchor = i;
+                break;
+            }
+        }
+        int topCols = sortedViews.isEmpty() ? 1 : sortedViews.get(0).cols;
+        int want = Math.min(topCols, n);
+        int start = (anchor + want <= n) ? anchor : Math.max(0, n - want);
+        for (int i = 0; i < want; i++) {
+            out.add(ordered.get(start + i).winId);
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /**
+     * Maps each live window ID explicitly listed in any view's {@code visibleWinIds} to its master
+     * (highest-{@code lastInteractSeq}, stable tie-break) {@link ClientView}.
+     */
+    public static Map<Integer, ClientView> resolveWindowOwners(List<WindowSpec> available,
+                                                               List<ClientView> views) {
+        Map<Integer, WindowSpec> liveById = new HashMap<>();
+        dedupeLiveWindows(available, liveById, MAX_STREAM_WINDOWS);
+        if (liveById.isEmpty()) return Collections.emptyMap();
+        List<ClientView> sorted = sortViewsByMru(views);
+        return resolveWindowOwnersSorted(liveById, sorted);
+    }
+
+    private static Map<Integer, ClientView> resolveWindowOwnersSorted(Map<Integer, WindowSpec> liveById,
+                                                                      List<ClientView> sortedViews) {
+        if (sortedViews.isEmpty() || liveById.isEmpty()) return Collections.emptyMap();
+        Map<Integer, ClientView> owners = new HashMap<>();
+        for (ClientView v : sortedViews) {
+            for (int id : v.visibleWinIds) {
+                if (liveById.containsKey(id) && !owners.containsKey(id)) {
+                    owners.put(id, v);
+                }
+            }
+        }
+        return owners.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(owners);
+    }
+
+    /**
+     * Returns the set of live window IDs claimed by at least one online {@code mode="window"} view.
+     */
+    public static Set<Integer> computeClaimedWinIds(List<WindowSpec> available, List<ClientView> views) {
+        Map<Integer, WindowSpec> liveById = new HashMap<>();
+        dedupeLiveWindows(available, liveById, MAX_STREAM_WINDOWS);
+        return computeClaimedWinIdsMap(liveById, views);
+    }
+
+    private static Set<Integer> computeClaimedWinIdsMap(Map<Integer, WindowSpec> liveById,
+                                                        List<ClientView> views) {
+        if (liveById.isEmpty() || views == null || views.isEmpty()) return Collections.emptySet();
+        Set<Integer> claimed = new HashSet<>();
+        for (ClientView v : views) {
+            if (v != null && v.isWindowMode()) {
+                for (int id : v.visibleWinIds) {
+                    if (liveById.containsKey(id)) claimed.add(id);
+                }
+            }
+        }
+        return claimed.isEmpty() ? Collections.emptySet() : Collections.unmodifiableSet(claimed);
+    }
+
+    /**
+     * Arbitration guard preventing multi-client resize ping-pong loops (Ruling 4):
+     * returns {@code true} iff {@code clientId} matches the highest-{@code lastInteractSeq} view
+     * requesting {@code winId} (or {@code views} has &le;1 view, or no view lists {@code winId}
+     * and {@code clientId} is the highest-{@code lastInteractSeq} view).
+     */
+    public static boolean isResizeOwner(String clientId, int winId, List<ClientView> views) {
+        if (winId <= 0) return false;
+        List<ClientView> sorted = sortViewsByMru(views);
+        if (sorted.size() <= 1) return true;
+        if (clientId == null) return false;
+        for (ClientView v : sorted) {
+            if (v.visibleWinIds.contains(winId)) {
+                return clientId.equals(v.clientId);
+            }
+        }
+        return clientId.equals(sorted.get(0).clientId);
+    }
+
+    /** Multi-browser fan-out packer (convenience overload without locked encoder canvas). */
+    public static AtlasLayout packFanOut(int epoch, List<WindowSpec> windows,
+                                         Map<Integer, ResizePref> resizePrefs,
+                                         List<ClientView> views, EncoderCaps caps,
+                                         String codec, int baseFps, boolean allow4k) {
+        return packFanOut(epoch, windows, resizePrefs, views, caps, codec, baseFps, allow4k, 0, 0);
+    }
+
+    /**
+     * Multi-browser 1-to-N fan-out packer:
+     * <ul>
+     *   <li>{@code N == 0}: delegates to {@link #pack}.</li>
+     *   <li>{@code N == 1}: delegates to {@link #packViewport} (or {@link #pack} when viewport is
+     *       unspecified) for pixel-identical v1.1 behavior, then tags {@code claimed} flags.</li>
+     *   <li>{@code N >= 2}: packs up to 4 MRU visible union windows into an adaptive canvas
+     *       ({@code |V| == 1}) or fixed {@code 2x1}/{@code 2x2} atlas ({@code |V| >= 2}) with
+     *       4K 30 fps thermal wall guardrail for {@code |V| >= 3}, preserving offscreen windows
+     *       as culled ({@code streamId=0}) tiles up to {@link #MAX_STREAM_WINDOWS}.</li>
+     * </ul>
+     */
+    public static AtlasLayout packFanOut(int epoch, List<WindowSpec> windows,
+                                         Map<Integer, ResizePref> resizePrefs,
+                                         List<ClientView> views, EncoderCaps caps,
+                                         String codec, int baseFps, boolean allow4k,
+                                         int lockedCanvasW, int lockedCanvasH) {
+        List<ClientView> sortedViews = sortViewsByMru(views);
+        if (sortedViews.isEmpty()) {
+            return pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+        }
+        if (sortedViews.size() == 1) {
+            ClientView single = sortedViews.get(0);
+            AtlasLayout base = (single.vw > 0 && single.vh > 0)
+                ? packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
+                    codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH)
+                : pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+            if (!single.isWindowMode() || base.tiles.isEmpty()) return base;
+            Set<Integer> claimedIds = computeClaimedWinIds(windows, sortedViews);
+            if (claimedIds.isEmpty()) return base;
+            List<Tile> tagged = new ArrayList<>(base.tiles.size());
+            for (Tile t : base.tiles) {
+                tagged.add(new Tile(t.winId, t.streamId, t.x, t.y, t.w, t.h, t.lw, t.lh, t.scale120,
+                    t.title, t.appId, t.parentWinId, t.focused, t.imeActive, t.ptrLocked,
+                    claimedIds.contains(t.winId)));
+            }
+            return new AtlasLayout(base.epoch, base.gutter, base.streamId, base.codec,
+                base.canvasW, base.canvasH, base.fps, tagged);
+        }
+
+        /* N >= 2 */
+        Map<Integer, WindowSpec> liveById = new HashMap<>();
+        List<WindowSpec> ordered = dedupeLiveWindows(windows, liveById, MAX_STREAM_WINDOWS);
+        ClientView topView = sortedViews.get(0);
+        if (ordered.isEmpty()) {
+            FanOutCanvasChoice idle = computeFanOutCanvas(sortedViews.size(), 0, topView, allow4k, baseFps, caps);
+            int cw = (lockedCanvasW > 0 && lockedCanvasH > 0) ? lockedCanvasW : idle.canvasW;
+            int ch = (lockedCanvasW > 0 && lockedCanvasH > 0) ? lockedCanvasH : idle.canvasH;
+            return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, idle.fps, Collections.emptyList());
+        }
+
+        List<Integer> mruVisibleIds = selectFanOutVisibleIdsSorted(ordered, liveById, sortedViews);
+        Map<Integer, ClientView> owners = resolveWindowOwnersSorted(liveById, sortedViews);
+        Set<Integer> claimedIds = computeClaimedWinIdsMap(liveById, sortedViews);
+
+        ClientView masterView = topView;
+        if (mruVisibleIds.size() == 1) {
+            ClientView winOwner = owners.get(mruVisibleIds.get(0));
+            if (winOwner != null) masterView = winOwner;
+        }
+        FanOutCanvasChoice choice = computeFanOutCanvas(
+            sortedViews.size(), mruVisibleIds.size(), masterView, allow4k, baseFps, caps);
+        int cw;
+        int ch;
+        int availW;
+        int availH;
+        if (lockedCanvasW > 0 && lockedCanvasH > 0) {
+            cw = lockedCanvasW;
+            ch = lockedCanvasH;
+            if (choice.fixedAtlas) {
+                availW = cw;
+                availH = ch;
+            } else {
+                availW = Math.min(choice.canvasW, cw);
+                availH = Math.min(choice.canvasH, ch);
+            }
+        } else {
+            cw = choice.canvasW;
+            ch = choice.canvasH;
+            availW = cw;
+            availH = ch;
+        }
+
+        /* Assign atlas cells in stable slot order so clicking between active windows does not swap quadrants */
+        Set<Integer> visibleSet = new HashSet<>(mruVisibleIds);
+        List<Integer> cellWinIds = new ArrayList<>(mruVisibleIds.size());
+        for (WindowSpec w : ordered) {
+            if (visibleSet.contains(w.winId)) cellWinIds.add(w.winId);
+        }
+        int[][] visibleCells = computeCells(cellWinIds.size(), availW, availH);
+        Map<Integer, int[]> cellByWinId = new HashMap<>(cellWinIds.size() * 2);
+        for (int i = 0; i < cellWinIds.size(); i++) {
+            cellByWinId.put(cellWinIds.get(i), visibleCells[i]);
+        }
+        int refCellW = visibleCells[0][2];
+        int refCellH = visibleCells[0][3];
+
+        List<Tile> tiles = new ArrayList<>(ordered.size());
+        for (WindowSpec w : ordered) {
+            boolean claimed = claimedIds.contains(w.winId);
+            int[] cell = cellByWinId.get(w.winId);
+            ClientView owner = owners.get(w.winId);
+            ResizePref pref = resizePrefs != null ? resizePrefs.get(w.winId) : null;
+            if (cell != null) {
+                int cx = cell[0];
+                int cy = cell[1];
+                int cellW = cell[2];
+                int cellH = cell[3];
+                int defaultScale120 = (cellWinIds.size() == 1)
+                    ? choice.scale120
+                    : (owner != null ? clampScale120(owner.dpr) : choice.scale120);
+                int scale120;
+                int tileW;
+                int tileH;
+                int lw;
+                int lh;
+                if (pref != null && pref.lw > 0 && pref.lh > 0) {
+                    scale120 = pref.scale120;
+                    int maxLw = Math.max(1, (int) Math.floor(cellW * 120.0 / scale120));
+                    int maxLh = Math.max(1, (int) Math.floor(cellH * 120.0 / scale120));
+                    int minLw = Math.min(MIN_LOGICAL_W, maxLw);
+                    int minLh = Math.min(MIN_LOGICAL_H, maxLh);
+                    int clampedLw = clamp(pref.lw, minLw, maxLw);
+                    int clampedLh = clamp(pref.lh, minLh, maxLh);
+                    tileW = clamp(alignEven((int) Math.round(clampedLw * scale120 / 120.0)), 2, cellW);
+                    tileH = clamp(alignEven((int) Math.round(clampedLh * scale120 / 120.0)), 2, cellH);
+                    lw = Math.max(1, (int) Math.round(tileW * 120.0 / scale120));
+                    lh = Math.max(1, (int) Math.round(tileH * 120.0 / scale120));
+                } else {
+                    scale120 = (pref != null) ? pref.scale120 : defaultScale120;
+                    tileW = cellW;
+                    tileH = cellH;
+                    lw = Math.max(1, (int) Math.round(cellW * 120.0 / scale120));
+                    lh = Math.max(1, (int) Math.round(cellH * 120.0 / scale120));
+                }
+                tiles.add(new Tile(w.winId, STREAM_ID_ATLAS, cx, cy, tileW, tileH,
+                    lw, lh, scale120, w.title, w.appId, w.parentWinId,
+                    w.focused, w.imeActive, w.ptrLocked, claimed));
+            } else {
+                int culledScale120 = (pref != null)
+                    ? pref.scale120
+                    : (owner != null ? clampScale120(owner.dpr) : choice.scale120);
+                int culledLw;
+                int culledLh;
+                if (pref != null && pref.lw > 0 && pref.lh > 0) {
+                    int maxLw = Math.max(1, (int) Math.floor(refCellW * 120.0 / culledScale120));
+                    int maxLh = Math.max(1, (int) Math.floor(refCellH * 120.0 / culledScale120));
+                    int minLw = Math.min(MIN_LOGICAL_W, maxLw);
+                    int minLh = Math.min(MIN_LOGICAL_H, maxLh);
+                    culledLw = clamp(pref.lw, minLw, maxLw);
+                    culledLh = clamp(pref.lh, minLh, maxLh);
+                } else {
+                    culledLw = Math.max(1, (int) Math.round(refCellW * 120.0 / culledScale120));
+                    culledLh = Math.max(1, (int) Math.round(refCellH * 120.0 / culledScale120));
+                }
+                tiles.add(new Tile(w.winId, 0, 0, 0, 0, 0,
+                    culledLw, culledLh, culledScale120, w.title, w.appId, w.parentWinId,
+                    w.focused, w.imeActive, w.ptrLocked, claimed));
+            }
+        }
+        return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, choice.fps, tiles);
     }
 
     private static List<Integer> selectVisibleWinIds(List<WindowSpec> ordered,
@@ -790,7 +1253,54 @@ public final class CastAtlasLogic {
             return candidate;
         }
 
+        /** Multi-browser fan-out reconcile (convenience overload without locked encoder canvas). */
+        public AtlasLayout reconcileFanOut(List<WindowSpec> available, List<ClientView> views,
+                                           String codec, int baseFps, boolean allow4k) {
+            return reconcileFanOut(available, views, codec, baseFps, allow4k, 0, 0);
+        }
+
+        /**
+         * Multi-browser 1-to-N fan-out reconcile: bumps {@code epoch} when canvas, tile geometry,
+         * or any tile's {@code claimed} flag changes (or on first call), while preserving stable
+         * slot ordering up to {@link #MAX_STREAM_WINDOWS}.
+         */
+        public AtlasLayout reconcileFanOut(List<WindowSpec> available, List<ClientView> views,
+                                           String codec, int baseFps, boolean allow4k,
+                                           int lockedCanvasW, int lockedCanvasH) {
+            List<ClientView> activeViews = sortViewsByMru(views);
+            boolean useStreamCap = activeViews.size() >= 2 || hasViewport();
+            if (!useStreamCap) {
+                for (ClientView v : activeViews) {
+                    if (v.vw > 0 && v.vh > 0) {
+                        useStreamCap = true;
+                        break;
+                    }
+                }
+            }
+            int cap = useStreamCap ? MAX_STREAM_WINDOWS : MAX_WINDOWS;
+            List<WindowSpec> ordered = selectOrdered(available, cap);
+            int probeEpoch = current != null ? current.epoch : 1;
+            AtlasLayout candidate = packFanOut(probeEpoch, ordered, resizePrefs, activeViews,
+                encoderCaps, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+            if (current == null || !candidate.sameGeometry(current) || !candidate.sameClaimedState(current)) {
+                int nextEpoch = ++epoch;
+                AtlasLayout bumped = (nextEpoch == candidate.epoch)
+                    ? candidate
+                    : new AtlasLayout(nextEpoch, candidate.gutter, candidate.streamId,
+                        candidate.codec, candidate.canvasW, candidate.canvasH, candidate.fps, candidate.tiles);
+                current = bumped;
+                return bumped;
+            }
+            /* Geometry & claimed state unchanged: keep epoch, refresh metadata snapshot */
+            current = candidate;
+            return candidate;
+        }
+
         private List<WindowSpec> selectOrdered(List<WindowSpec> available) {
+            return selectOrdered(available, hasViewport() ? MAX_STREAM_WINDOWS : MAX_WINDOWS);
+        }
+
+        private List<WindowSpec> selectOrdered(List<WindowSpec> available, int cap) {
             Map<Integer, WindowSpec> byId = new HashMap<>();
             List<WindowSpec> input = new ArrayList<>();
             if (available != null) {
@@ -806,7 +1316,6 @@ public final class CastAtlasLogic {
             slotOrder.removeIf(id -> !liveIds.contains(id));
             resizePrefs.keySet().removeIf(id -> !liveIds.contains(id));
 
-            int cap = hasViewport() ? MAX_STREAM_WINDOWS : MAX_WINDOWS;
             while (slotOrder.size() > cap) {
                 slotOrder.remove(slotOrder.size() - 1);
             }
