@@ -1034,6 +1034,21 @@ public final class CastServer {
         }
     }
 
+    private void syncFocusWithLayout(CastAtlasLogic.AtlasLayout layout) {
+        if (layout == null || layout.tiles.isEmpty()) return;
+        synchronized (inputLock) {
+            if (focusedWinId > 0 && layout.findTile(focusedWinId) != null) return;
+            focusedWinId = 0;
+            for (CastAtlasLogic.Tile t : layout.tiles) {
+                if (t.focused && t.streamId > 0) {
+                    focusedWinId = t.winId;
+                    WaylandServer.setFocus(t.winId, true);
+                    break;
+                }
+            }
+        }
+    }
+
     private void syncLockedPointerWithLayout(CastAtlasLogic.AtlasLayout layout, boolean reapplyIfVisible) {
         synchronized (inputLock) {
             if (lockedPtrWinId <= 0) return;
@@ -1524,6 +1539,7 @@ public final class CastServer {
             WaylandServer.setStreamLayout(layout.epoch,
                 layout.winIdsArray(), layout.tileRectsArray(),
                 layout.logicalSizesArray(), layout.scales120Array());
+            syncFocusWithLayout(layout);
             syncLockedPointerWithLayout(layout, true);
         }
         if (!removed.isEmpty()) {
