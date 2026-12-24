@@ -4,6 +4,42 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## [Unreleased]
+
+### 中文
+
+#### 新增功能
+- **全局默认 Linux 原生文件对话框与容器内 `zenity` / `kdialog` Portal 后端**：
+  - 全局文件对话框默认切换为「Linux 原生」（**设置 → 外观与窗口 → 文件对话框**，平滑迁移旧 `ext_display_file_dialog` 偏好），不再默认导出 `GTK_USE_PORTAL=1`；仅在显式选择 Android SAF 且未处于外接投屏/Aquicast 串流时，通过 `/run/user/0/portal-use-android-filechooser` 正向标记同时导出 `GTK_USE_PORTAL=1` 与 `GDK_DEBUG=portals`（兼容 GTK 4.18–4.24）
+  - 始终保持 D-Bus `org.freedesktop.portal.FileChooser` v3 接口可见，新增纯 JVM `PortalFileChooserLogic` 并在 `PortalFileChooser` 中为 Zed 等纯 Portal 应用按序调用容器内原生 Wayland 选择器（`zenity` → `kdialog`，零 Shell 注入、`GTK_USE_PORTAL=0`/`GDK_DEBUG=no-portals` 防递归、`/bin/sh` 隔离非 POSIX 登录 Shell、支持打开/多选/目录/保存与过滤器及 `CancelGate` 防 PID 复用竞态取消、`O_NOFOLLOW`+`fstat` 输出读取）；直接返回真实容器路径（零 SAF 拷贝与 `SaveWatcher` 写回开销），均未安装时弹提示并平滑回退 Android SAF
+- **Aquicast 串流 X11 中文输入法回退（`CastServer` → `X11ImeBridge`）**：
+  - 新增 `WaylandServer.hasActiveTextInput(winId)`（C 层 `nativeHasActiveTextInput`）与纯 JVM `CastProtocolLogic.planImeDispatch`，对未启用 `zwp_text_input_v3` 的串流 X11 窗口（WPS / Wine / Ghidra 等）自动经 `X11ImeBridge` 路由中文提交与同连接 XTEST 退格/删除（限长 512 字符、队列上限 64、支持断连/切窗即时取消、`handleKey` 忙时自动入队保序，避免快打中文+回车/退格乱序）
+
+#### 优化改进
+- **Aquicast Web 客户端检查更新交互优化**：设置页已安装按钮文案改为「检查更新」，`CastWebStore.downloadOrUpdateWithStatus` 区分版本号/包体变更与已是最新状态，并在已是最新时弹出明确提示
+- **测试覆盖扩充**：纯 JVM 单测增至 **33 套**（37 个纯 JVM 类，新增 `PortalFileChooserLogicTest` 541 项校验并扩充 `CastProtocolLogicTest` / `GuestConfigLogicTest` / `DbusCodecTest` / `wl_input_gestures_test`）
+
+#### Bug 修复
+- **Wayland `zwp_text_input_v3` 首字多字节光标越界与取消拼写残留下划线**：`wl_seat.c` 新增 `utf8_floor_boundary` 替代首字回退时返回非法中间字节的 `utf8_clamp`，避免 Rust/winit/Zed 解析预编辑光标 panic；`wl_jni_input.c` 追踪 `has_preedit` 并在取消/提交时显式下发 `preedit_string(NULL, 0, 0)` 清除残留预编辑下划线
+- **`WaylandWindowRegistry` 跨线程查窗安全**：新增无锁 `ConcurrentHashMap` 缓存 `WIN_X11_CACHE`，消除 `Cast-Client` 线程并发读写主线程 `SparseArray` 的竞态
+
+### English
+
+#### Added
+- **Global Linux-native file dialogs & in-container `zenity` / `kdialog` Portal backend**:
+  - Made Linux-native file dialogs the global default (**Settings → Appearance & Window → File Dialogs**, migrating legacy `ext_display_file_dialog`), removing default `GTK_USE_PORTAL=1`; only exports `GTK_USE_PORTAL=1` and `GDK_DEBUG=portals` (required for GTK 4.18–4.24) via the positive `/run/user/0/portal-use-android-filechooser` marker when Android SAF is explicitly opted in and neither external projection nor Aquicast is active
+  - Kept `org.freedesktop.portal.FileChooser` v3 exposed on D-Bus so pure-portal apps like Zed work seamlessly via a new pure-JVM `PortalFileChooserLogic` and sequential in-container Wayland chooser runner (`zenity` → `kdialog`, shell-quoted argv, `GTK_USE_PORTAL=0`/`GDK_DEBUG=no-portals` anti-recursion, forced POSIX `/bin/sh`, Open/Multiple/Directory/Save + filter translation, `CancelGate` PID-reuse-safe cancellation, and `O_NOFOLLOW`+`fstat` output reads), returning real container paths directly with zero SAF staging and gracefully falling back to Android SAF with a Toast when neither binary is installed
+- **Aquicast X11 IME fallback (`CastServer` → `X11ImeBridge`)**:
+  - Added `WaylandServer.hasActiveTextInput(winId)` (`nativeHasActiveTextInput`) and pure-JVM `CastProtocolLogic.planImeDispatch` to route streamed X11 window CJK commits and same-transport XTEST Backspace/Delete through `X11ImeBridge` (512-char commit cap, 64-job queue cap, per-step disconnect/focus-switch cancellation, and busy-time `handleKey` ordering so fast mixed CJK + Enter/Backspace typing stays strictly in order)
+
+#### Improved
+- **Aquicast Web Client check-for-updates UX**: renamed the installed Web Client action button to "Check for Updates" and added `CastWebStore.downloadOrUpdateWithStatus` so up-to-date checks display an explicit "already up to date" Toast
+- **Expanded test coverage**: grew pure-JVM coverage to **33 test suites** (37 pure-JVM classes, adding `PortalFileChooserLogicTest` with 541 checks and expanding `CastProtocolLogicTest`, `GuestConfigLogicTest`, `DbusCodecTest`, and `wl_input_gestures_test`)
+
+#### Fixed
+- **Wayland `zwp_text_input_v3` mid-UTF-8 preedit cursor & lingering preedit underline**: added `utf8_floor_boundary` in `wl_seat.c` so cursors inside the first multibyte character floor cleanly to `0` instead of sending invalid UTF-8 byte offsets to Rust/winit/Zed, and tracked `has_preedit` in `wl_jni_input.c` to emit explicit `preedit_string(NULL, 0, 0)` on cancel/commit
+- **Off-main-thread `WaylandWindowRegistry` safety**: added lock-free `WIN_X11_CACHE` (`ConcurrentHashMap`) so `CastServer` queries never touch main-thread `SparseArray` state concurrently
+
 ## v0.5.1 (2026-12-24)
 
 ### 中文
