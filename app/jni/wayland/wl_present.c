@@ -502,6 +502,21 @@ static void collect_stream_layers_locked(struct wlgpu_stream_layer *layers, int 
         int win_first_layer = *nlayers;
         int32_t rdx = 0, rdy = 0, rdw = 0, rdh = 0;
         win_root_disp_rect(c, w, root, &rdx, &rdy, &rdw, &rdh);
+        if ((rdw > w->stream_tile_w || rdh > w->stream_tile_h) && rdw > 0 && rdh > 0 &&
+            root->c_stack.n == 0) {
+            /* Stubborn fixed-size app (e.g. glmark2/games ignoring configure): aspect-fit inside tile. */
+            if ((int64_t)rdw * w->stream_tile_h >= (int64_t)rdh * w->stream_tile_w) {
+                rdh = (int32_t)(((int64_t)rdh * w->stream_tile_w) / rdw);
+                rdw = w->stream_tile_w;
+            } else {
+                rdw = (int32_t)(((int64_t)rdw * w->stream_tile_h) / rdh);
+                rdh = w->stream_tile_h;
+            }
+            if (rdw < 1) rdw = 1;
+            if (rdh < 1) rdh = 1;
+            rdx = (w->stream_tile_w - rdw) / 2;
+            rdy = (w->stream_tile_h - rdh) / 2;
+        }
         collect_stream_surf_tree_locked(c, root, w, w->gpu, 0, 0, rdx, rdy, rdw, rdh,
                                         0, win_first_layer, layers, nlayers, cap);
 
