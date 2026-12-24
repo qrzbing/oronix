@@ -45,12 +45,33 @@ void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
     *out_fy = to_fixed(win_d2v_y(win, ry) - oy, eff_s120);
 }
 
+static void unmap_stream_fit(const struct wl_win *win, float *x, float *y) {
+    if (!win || !win->stream_active || !win->stream_fit_active ||
+        win->stream_fit_w <= 0 || win->stream_fit_h <= 0 ||
+        win->stream_fit_src_w <= 0 || win->stream_fit_src_h <= 0) {
+        return;
+    }
+    double ux = ((double)(*x) - (double)win->stream_fit_x) *
+                (double)win->stream_fit_src_w / (double)win->stream_fit_w;
+    double uy = ((double)(*y) - (double)win->stream_fit_y) *
+                (double)win->stream_fit_src_h / (double)win->stream_fit_h;
+    if (!(ux == ux) || ux < 0.0) ux = 0.0;
+    else if (ux > (double)win->stream_fit_src_w) ux = (double)win->stream_fit_src_w;
+    if (!(uy == uy) || uy < 0.0) uy = 0.0;
+    else if (uy > (double)win->stream_fit_src_h) uy = (double)win->stream_fit_src_h;
+    *x = (float)ux;
+    *y = (float)uy;
+}
+
 static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
                              uint32_t timeMs, float x, float y, int arg) {
     int wi = (int)(win - g_wins);
     struct wl_client *c = &g_clients[win->client_idx];
     uint32_t root_sid = win->surf_id;
     int hit_pi = -1;
+    if (popupId == 0 && (kind == 0 || kind == 1 || kind == 2)) {
+        unmap_stream_fit(win, &x, &y);
+    }
     float rx = x, ry = y;
 
     if (kind == 5 || kind == 6) {
@@ -231,7 +252,8 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
                 mb_u32(&m, timeMs); mb_i32(&m, fx); mb_i32(&m, fy);
                 wl_send_raw(c, i, 2, m.b, m.n, -1); /* wl_pointer.motion */
             }
-            if (dfx != 0 || dfy != 0) {
+            if ((dfx != 0 || dfy != 0) &&
+                !(win->stream_active && win->ptr_lock_reported && !win->stream_ptr_locked)) {
                 uint64_t tus = timeMs ? ((uint64_t)timeMs * 1000ULL) : now_us();
                 send_relative_motion(c, tus, dfx, dfy, dfx, dfy);
             }
@@ -313,6 +335,68 @@ Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(JNIEnv *env, jclass c
             ptr_constraints_unlock_win(c, wi, 1, 1);
             flush_or_wake(c);
         }
+    }
+    pthread_mutex_unlock(&g_lock);
+    drain_cbs(env);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(
+    JNIEnv *env, jclass cls, jint winId, jboolean locked) {
+    (void)cls;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (!win || !win->in_use) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    int wi = (int)(win - g_wins);
+    struct wl_client *c = &g_clients[win->client_idx];
+    if (!c->in_use || c->dead) {
+        pthread_mutex_unlock(&g_lock);
+        return;
+    }
+    invalidate_client_ptr_view_locked(c, win->win_id);
+    if (locked) {
+        if (!win->stream_active || win->stream_culled) {
+            pthread_mutex_unlock(&g_lock);
+            return;
+        }
+        win->stream_ptr_locked = 1;
+        win->ptr_constr_inhibited = 0;
+        struct wl_ptr_constraint *want = ptr_wanted_lock_for_win(c, wi);
+        if (want && want->surf_id) {
+            if (c->focused_ptr_surf != want->surf_id) {
+                int32_t fx = 0, fy = 0;
+                int32_t lw = 0, lh = 0;
+                struct wl_surf *ws = surf_get(c, want->surf_id);
+                if (ws && surf_log_size(ws, &lw, &lh) && lw > 0 && lh > 0) {
+                    fx = lw * 128;
+                    fy = lh * 128;
+                } else if (win->phys_w > 0 && win->phys_h > 0) {
+                    int32_t s120 = win_eff_scale120(c, win);
+                    lw = phys_to_log(win->phys_w, s120);
+                    lh = phys_to_log(win->phys_h, s120);
+                    if (lw > 0 && lh > 0) {
+                        fx = lw * 128;
+                        fy = lh * 128;
+                    }
+                }
+                if (want->has_region) ptr_constraint_clamp_pos(c, want, &fx, &fy);
+                ensure_pointer_enter(c, want->surf_id, fx, fy);
+                send_pointer_frame(c);
+            }
+            if (win->focused) {
+                ptr_constraint_maybe_activate(c, want);
+            }
+        }
+        sync_client_ptr_locks(c);
+        flush_or_wake(c);
+    } else {
+        win->stream_ptr_locked = 0;
+        ptr_locks_deactivate_win(c, wi, 1, 1);
+        sync_client_ptr_locks(c);
+        flush_or_wake(c);
     }
     pthread_mutex_unlock(&g_lock);
     drain_cbs(env);
@@ -708,6 +792,9 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
         int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
+            if (popupId == 0 && (kind == 0 || kind == 1)) {
+                unmap_stream_fit(win, &x, &y);
+            }
             int32_t eff_s120 = win_eff_scale120(c, win);
             uint32_t target = win->surf_id;
             float lx_px = win_d2v_x(win, x), ly_px = win_d2v_y(win, y);

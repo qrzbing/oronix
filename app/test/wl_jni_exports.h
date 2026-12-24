@@ -80,6 +80,8 @@ JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativePointerRelat
     JNIEnv *env, jclass cls, jint winId, jfloat dx, jfloat dy, jlong timeUs);
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativePointerUnlock(
     JNIEnv *env, jclass cls, jint winId);
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(
+    JNIEnv *env, jclass cls, jint winId, jboolean locked);
 JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(
     JNIEnv *env, jclass cls, jint winId);
 JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeHasPointerGestures(

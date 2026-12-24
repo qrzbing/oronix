@@ -46,6 +46,24 @@ static void send_constraint(int cidx, uint32_t mgr, uint16_t op,
     wl_test_send_req(cidx, mgr, op, &m);
 }
 
+static jboolean call_set_layout(jint epoch, int n, const jint *wids, const jint *tiles,
+                                const jint *logs, const jint *scales) {
+    struct wl_test_int_array a_w = { .len = n };
+    struct wl_test_int_array a_t = { .len = n * 4 };
+    struct wl_test_int_array a_l = { .len = n * 2 };
+    struct wl_test_int_array a_s = { .len = n };
+    if (n > 0 && wids && tiles && logs && scales) {
+        assert(n <= MAX_WINS);
+        memcpy(a_w.data, wids, (size_t)n * sizeof(jint));
+        memcpy(a_t.data, tiles, (size_t)(n * 4) * sizeof(jint));
+        memcpy(a_l.data, logs, (size_t)(n * 2) * sizeof(jint));
+        memcpy(a_s.data, scales, (size_t)n * sizeof(jint));
+    }
+    return Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
+        &g_mock_env, g_cls, epoch,
+        (jintArray)&a_w, (jintArray)&a_t, (jintArray)&a_l, (jintArray)&a_s);
+}
+
 int main(void) {
     wl_test_gpu_reset();
     wl_test_jni_set_hooks(&(struct wl_test_jni_hooks){
@@ -451,6 +469,305 @@ int main(void) {
     pthread_mutex_unlock(&g_lock);
     drain_deferred_gpu_work();
     close(peer3);
+
+    /* 11. ptr_view_valid invalidation across nativeAttachSurface & nativeStreamSetLayout transitions
+     *     (portrait <-> landscape / scale / cull / detach -> zero phantom relative_motion jump!) */
+    wl_test_gpu_enable_mock(1);
+    int peer4 = -1;
+    int cidx4 = setup_client(3, &peer4);
+    send_u32_1(cidx4, 1, 1, 2);
+    send_bind(cidx4, 2, G_COMPOSITOR, "wl_compositor", 6, 3);
+    send_bind(cidx4, 2, G_XDG_BASE,   "xdg_wm_base", 3, 4);
+    send_bind(cidx4, 2, G_SEAT,       "wl_seat", 5, 5);
+    send_bind(cidx4, 2, G_REL_PTR,    "zwp_relative_pointer_manager_v1", 1, 6);
+    send_bind(cidx4, 2, G_PTR_CONSTR, "zwp_pointer_constraints_v1", 1, 7);
+    send_bind(cidx4, 2, G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1, 8);
+
+    send_u32_1(cidx4, 3, 0, 10);
+    send_u32_2(cidx4, 4, 2, 11, 10);
+    send_u32_1(cidx4, 11, 1, 12);
+    send_u32_2(cidx4, 8, 1, 13, 10);
+    send_req(cidx4, 10, 6, NULL); /* initial commit maps window */
+    send_u32_1(cidx4, 5, 0, 20);  /* wl_pointer */
+    send_u32_2(cidx4, 6, 1, 21, 20); /* zwp_relative_pointer_v1 */
+    drain_client_out(cidx4, peer4);
+
+    struct wl_surf *s4 = surf_get(&g_clients[cidx4], 10);
+    assert(s4 && s4->win_idx >= 0);
+    struct wl_win *w4 = &g_wins[s4->win_idx];
+    int wid4 = w4->win_id;
+    s4->c_dw = 1080; s4->c_dh = 1920;
+
+    ANativeWindow local_nw = { .dummy = 41 };
+    ANativeWindow enc_nw1 = { .dummy = 42 };
+    ANativeWindow enc_nw2 = { .dummy = 43 };
+
+    /* Local attach (portrait 1080x2400 @ 240) + focus + establish ptr_view_valid */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid4, (jobject)&local_nw, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 10, 100.0f, 100.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 20, 120.0f, 110.0f, 0);
+    assert(g_clients[cidx4].ptr_view_valid == 1);
+    drain_client_out(cidx4, peer4);
+
+    /* Local geometry change via nativeAttachSurface (portrait -> landscape) MUST clear ptr_view_valid */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid4, (jobject)&local_nw, 2400, 1080, 2400, 1080, 240, 0) == JNI_TRUE);
+    assert(g_clients[cidx4].ptr_view_valid == 0);
+    drain_client_out(cidx4, peer4);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 30, 1200.0f, 500.0f, 0);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(20, 2, 0) >= 0); /* motion sent */
+    assert(find_ev(21, 0, 0) < 0);  /* ZERO phantom relative_motion jump! */
+    assert(g_clients[cidx4].ptr_view_valid == 1);
+
+    /* Local scale change via nativeAttachSurface MUST also clear ptr_view_valid */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid4, (jobject)&local_nw, 2400, 1080, 2400, 1080, 360, 0) == JNI_TRUE);
+    assert(g_clients[cidx4].ptr_view_valid == 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 40, 800.0f, 400.0f, 0);
+    assert(g_clients[cidx4].ptr_view_valid == 1);
+    drain_client_out(cidx4, peer4);
+
+    /* 12. Host-Coordinated Stream Pointer Lock full lifecycle */
+    /* 12a. Pre-existing active local PERSISTENT lock -> entering stream deactivates local lock
+     *      and reports CB_PTR_LOCK(1) to stream host! */
+    clear_evs(); clear_lock_cbs();
+    send_constraint(cidx4, 7, 1, 30, 10, 20, 0, PTR_LIFETIME_PERSISTENT);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(30, 0, 0) >= 0); /* local locked */
+    assert(w4->ptr_locked == 1 && w4->ptr_lock_reported == 1 && w4->stream_ptr_locked == 0);
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].win_id == wid4 && g_lock_cbs[0].locked == 1);
+
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_mock_env, g_cls, (jobject)&enc_nw1, 1920, 1080, 60) == JNI_TRUE);
+    clear_evs(); clear_lock_cbs();
+    {
+        jint w[1] = { wid4 }, t[4] = { 0, 0, 1920, 1080 }, l[2] = { 1920, 1080 }, s[1] = { 120 };
+        assert(call_set_layout(1, 1, w, t, l, s) == JNI_TRUE);
+    }
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_active == 1 && w4->stream_ptr_locked == 0 && w4->ptr_locked == 0 && w4->ptr_lock_reported == 1);
+    assert(g_clients[cidx4].ptr_view_valid == 0); /* entering stream cleared ptr_view_valid */
+    assert(find_ev(30, 1, 0) >= 0); /* stale local lock deactivated (unlocked sent to guest) */
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].win_id == wid4 && g_lock_cbs[0].locked == 1);
+
+    /* Destroy lock while inactive in stream -> CB_PTR_LOCK(0) MUST fire! */
+    clear_evs(); clear_lock_cbs();
+    send_req(cidx4, 30, 0, NULL); /* destroy inactive OBJ_LOCKED_PTR */
+    drain_client_out(cidx4, peer4);
+    assert(w4->ptr_lock_reported == 0 && w4->stream_ptr_locked == 0);
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].win_id == wid4 && g_lock_cbs[0].locked == 0);
+
+    /* 12b. Guest creates OBJ_LOCKED_PTR while stream_active=1 (even BEFORE pointer enter!)
+     *      -> pc->active stays 0, CB_PTR_LOCK(1) fires immediately; unlocked motion emits
+     *      wl_pointer.motion and suppresses relative_motion (no osu! phantom drift!). */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 4, 50, 0.0f, 0.0f, 0); /* leave */
+    assert(g_clients[cidx4].focused_ptr_surf == 0);
+    drain_client_out(cidx4, peer4);
+
+    clear_evs(); clear_lock_cbs();
+    send_constraint(cidx4, 7, 1, 31, 10, 20, 0, PTR_LIFETIME_PERSISTENT);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(31, 0, 0) < 0); /* NOT activated until browser confirms Pointer Lock */
+    assert(w4->ptr_locked == 0 && w4->stream_ptr_locked == 0 && w4->ptr_lock_reported == 1);
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].win_id == wid4 && g_lock_cbs[0].locked == 1);
+
+    /* Unlocked mouse moves in stream while ptr_lock_reported=1 && !stream_ptr_locked:
+     * MUST deliver wl_pointer.motion, MUST NOT deliver relative_motion, MUST NOT activate lock! */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 60, 400.0f, 300.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 70, 450.0f, 320.0f, 0);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(20, 2, 0) >= 0); /* wl_pointer.motion delivered */
+    assert(find_ev(21, 0, 0) < 0);  /* relative_motion suppressed! */
+    assert(find_ev(31, 0, 0) < 0);  /* still not locked! */
+    assert(g_nlock_cbs == 0);
+
+    /* 12c. Host confirms DOM Pointer Lock even if pointer was left (top-bar Lock button):
+     *      auto-enters center (lw*128, lh*128) + sends locked + nativePointerRelative + kind=5/6 */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 4, 75, 0.0f, 0.0f, 0); /* leave */
+    assert(g_clients[cidx4].focused_ptr_surf == 0);
+    s4->c_dw = 1920; s4->c_dh = 1080;
+    drain_client_out(cidx4, peer4);
+
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    int enter_i = find_ev(20, 0, 0);
+    int lock_i = find_ev(31, 0, 0);
+    assert(enter_i >= 0 && lock_i > enter_i);
+    assert((int32_t)g_evs[enter_i].args[2] == 1920 * 128 && (int32_t)g_evs[enter_i].args[3] == 1080 * 128);
+    assert(w4->stream_ptr_locked == 1 && w4->ptr_locked == 1 && w4->ptr_lock_reported == 1);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasActivePointerConstraint(&g_mock_env, g_cls, wid4) == JNI_TRUE);
+    assert(g_nlock_cbs == 0); /* already reported 1 */
+
+    /* nativePointerRelative delivers raw 1:1 deltas, kind=5/6 delivers buttons without touching ptr_view_x/y */
+    g_clients[cidx4].ptr_view_valid = 1;
+    g_clients[cidx4].ptr_view_x = 123.0f;
+    g_clients[cidx4].ptr_view_y = 456.0f;
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 5, 80, 0.0f, 0.0f, 0x110);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 6, 81, 0.0f, 0.0f, 0x110);
+    drain_client_out(cidx4, peer4);
+    assert(g_clients[cidx4].ptr_view_valid == 1 &&
+           g_clients[cidx4].ptr_view_x == 123.0f && g_clients[cidx4].ptr_view_y == 456.0f);
+    assert(find_ev(20, 3, 0) >= 0);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerRelative(&g_mock_env, g_cls, wid4, 15.0f, -8.0f, 82000LL);
+    drain_client_out(cidx4, peer4);
+    int rli = find_ev(21, 0, 0);
+    assert(rli >= 0 && (int32_t)g_evs[rli].args[2] == 15 * 256 && (int32_t)g_evs[rli].args[3] == -8 * 256);
+    assert(g_clients[cidx4].ptr_view_valid == 0);
+
+    /* 12d. Seamless encoder reopen (nativeStreamSinkOpen + nativeStreamSetLayout):
+     *      preserves stream_ptr_locked=1 and active lock while clearing ptr_view_valid=0! */
+    g_clients[cidx4].ptr_view_valid = 1;
+    g_clients[cidx4].ptr_view_win_id = wid4;
+    clear_evs(); clear_lock_cbs();
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_mock_env, g_cls, (jobject)&enc_nw2, 1080, 1920, 60) == JNI_TRUE);
+    assert(g_clients[cidx4].ptr_view_valid == 0);
+    assert(w4->stream_ptr_locked == 1 && w4->ptr_locked == 1 && w4->ptr_lock_reported == 1);
+    {
+        jint w[1] = { wid4 }, t[4] = { 0, 0, 1080, 1920 }, l[2] = { 1080, 1920 }, s[1] = { 120 };
+        assert(call_set_layout(2, 1, w, t, l, s) == JNI_TRUE);
+    }
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_active == 1 && w4->stream_ptr_locked == 1 && w4->ptr_locked == 1 && w4->ptr_lock_reported == 1);
+    assert(g_clients[cidx4].ptr_view_valid == 0);
+    assert(find_ev(31, 1, 0) < 0); /* ZERO transient unlocked! */
+    assert(find_ev(31, 0, 0) < 0); /* ZERO duplicate locked! */
+    assert(g_nlock_cbs == 0);      /* ZERO CB_PTR_LOCK flicker! */
+
+    /* 12e. Browser Esc -> nativeStreamSetPointerLock(JNI_FALSE):
+     *      sends unlocked, CB_PTR_LOCK stays 1 (PERSISTENT), next JNI_TRUE immediately re-locks! */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_FALSE);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(31, 1, 0) >= 0); /* zwp_locked_pointer_v1.unlocked */
+    assert(w4->stream_ptr_locked == 0 && w4->ptr_locked == 0 && w4->ptr_lock_reported == 1);
+    assert(g_nlock_cbs == 0); /* stays 1 so browser knows guest still wants lock on next click */
+
+    /* Unlocked motion after browser Esc sends wl_pointer.motion and suppresses relative_motion */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 90, 200.0f, 200.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 95, 240.0f, 210.0f, 0);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(20, 2, 0) >= 0 && find_ev(21, 0, 0) < 0 && find_ev(31, 0, 0) < 0);
+
+    /* Next browser confirmation immediately re-locks */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(31, 0, 0) >= 0);
+    assert(w4->stream_ptr_locked == 1 && w4->ptr_locked == 1 && w4->ptr_lock_reported == 1);
+    assert(g_nlock_cbs == 0);
+
+    /* 12f. Culling a stream-locked window (tw=0, th=0) deactivates lock & clears stream_ptr_locked */
+    g_clients[cidx4].ptr_view_valid = 1;
+    g_clients[cidx4].ptr_view_win_id = wid4;
+    clear_evs(); clear_lock_cbs();
+    {
+        jint w[1] = { wid4 }, t[4] = { 0, 0, 0, 0 }, l[2] = { 1080, 1920 }, s[1] = { 120 };
+        assert(call_set_layout(3, 1, w, t, l, s) == JNI_TRUE);
+    }
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_culled == 1 && w4->stream_ptr_locked == 0 && w4->ptr_locked == 0);
+    assert(g_clients[cidx4].ptr_view_valid == 0);
+    assert(find_ev(31, 1, 0) >= 0); /* unlocked sent on cull */
+    assert(w4->ptr_lock_reported == 1); /* PERSISTENT guest lock still wanted once unculled */
+    /* Stale lock confirmation while culled must be ignored */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_ptr_locked == 0 && w4->ptr_locked == 0 && find_ev(31, 0, 0) < 0);
+
+    /* Uncull -> re-lock -> guest destroys ACTIVE PERSISTENT OBJ_LOCKED_PTR -> CB_PTR_LOCK(0) & reset! */
+    {
+        jint w[1] = { wid4 }, t[4] = { 0, 0, 1080, 1920 }, l[2] = { 1080, 1920 }, s[1] = { 120 };
+        assert(call_set_layout(4, 1, w, t, l, s) == JNI_TRUE);
+    }
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_ptr_locked == 1 && w4->ptr_locked == 1);
+
+    clear_evs(); clear_lock_cbs();
+    send_req(cidx4, 31, 0, NULL); /* guest destroys ACTIVE PERSISTENT OBJ_LOCKED_PTR */
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(31, 1, 0) < 0); /* never send unlocked after client destroy */
+    assert(w4->stream_ptr_locked == 0 && w4->ptr_locked == 0 && w4->ptr_lock_reported == 0);
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].win_id == wid4 && g_lock_cbs[0].locked == 0);
+
+    /* 12g. Leaving stream via nativeStreamSinkClose clears stream_ptr_locked & reports CB_PTR_LOCK(0),
+     *      and stale nativeStreamSetPointerLock(JNI_TRUE) after leaving stream is ignored. */
+    clear_evs(); clear_lock_cbs();
+    send_constraint(cidx4, 7, 1, 32, 10, 20, 0, PTR_LIFETIME_PERSISTENT);
+    drain_client_out(cidx4, peer4);
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].locked == 1);
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_ptr_locked == 1 && w4->ptr_locked == 1);
+
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_mock_env, g_cls);
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_active == 0 && w4->stream_ptr_locked == 0 && w4->ptr_locked == 0 && w4->ptr_lock_reported == 0);
+    assert(find_ev(32, 1, 0) >= 0); /* unlocked sent on stream close */
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].win_id == wid4 && g_lock_cbs[0].locked == 0);
+
+    /* Stale nativeStreamSetPointerLock(JNI_TRUE) after leaving stream is ignored */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_ptr_locked == 0 && w4->ptr_locked == 0 && find_ev(32, 0, 0) < 0 && g_nlock_cbs == 0);
+
+    /* 12h. Quiet reopen followed by sink close (window never re-entered layout) cleanly resets lock */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_mock_env, g_cls, (jobject)&enc_nw1, 1920, 1080, 60) == JNI_TRUE);
+    {
+        jint w[1] = { wid4 }, t[4] = { 0, 0, 1920, 1080 }, l[2] = { 1920, 1080 }, s[1] = { 120 };
+        assert(call_set_layout(5, 1, w, t, l, s) == JNI_TRUE);
+    }
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_ptr_locked == 1 && w4->ptr_locked == 1 && w4->ptr_lock_reported == 1);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_mock_env, g_cls, (jobject)&enc_nw2, 1080, 1920, 60) == JNI_TRUE);
+    assert(w4->stream_active == 0 && w4->stream_ptr_locked == 1);
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_mock_env, g_cls);
+    drain_client_out(cidx4, peer4);
+    assert(w4->stream_ptr_locked == 0 && w4->ptr_locked == 0 && w4->ptr_lock_reported == 0);
+    assert(find_ev(32, 1, 0) >= 0);
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].locked == 0);
+
+    /* 12i. wl_pointer.release while INACTIVE OBJ_LOCKED_PTR in stream -> CB_PTR_LOCK(0) */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_mock_env, g_cls, (jobject)&enc_nw1, 1920, 1080, 60) == JNI_TRUE);
+    clear_lock_cbs();
+    {
+        jint w[1] = { wid4 }, t[4] = { 0, 0, 1920, 1080 }, l[2] = { 1920, 1080 }, s[1] = { 120 };
+        assert(call_set_layout(6, 1, w, t, l, s) == JNI_TRUE);
+    }
+    drain_client_out(cidx4, peer4);
+    assert(w4->ptr_lock_reported == 1 && w4->ptr_locked == 0);
+    clear_lock_cbs();
+    send_req(cidx4, 20, 1, NULL); /* wl_pointer.release */
+    drain_client_out(cidx4, peer4);
+    assert(w4->ptr_lock_reported == 0 && w4->stream_ptr_locked == 0);
+    assert(g_nlock_cbs == 1 && g_lock_cbs[0].locked == 0);
+
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_mock_env, g_cls);
+    pthread_mutex_lock(&g_lock);
+    client_destroy(cidx4);
+    pthread_mutex_unlock(&g_lock);
+    drain_deferred_gpu_work();
+    close(peer4);
+    assert(g_wl_gpu.live_gws == 0 && g_wl_gpu.live_gbufs == 0);
 
     printf("ALL wl_pointer_constraints tests passed!\n");
     return 0;
