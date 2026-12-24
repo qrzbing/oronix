@@ -133,6 +133,7 @@ public final class DesktopWindowManagerLogic {
 
     private final ChromeMetrics metrics;
     private final List<WinState> zStack = new ArrayList<>();
+    private final List<WinState> taskbarOrder = new ArrayList<>();
     private int workX, workY, workW, workH;
     private int screenW, screenH;
     private int cascadeIndex = 0;
@@ -187,6 +188,11 @@ public final class DesktopWindowManagerLogic {
     /** Returns windows ordered bottom-to-top (matching ascending zRank). */
     public List<WinState> orderedWindows() {
         return Collections.unmodifiableList(zStack);
+    }
+
+    /** Returns windows in stable creation order for taskbar rendering (never reordered on focus). */
+    public List<WinState> taskbarWindows() {
+        return Collections.unmodifiableList(taskbarOrder);
     }
 
     public int topVisibleWinId() {
@@ -261,6 +267,7 @@ public final class DesktopWindowManagerLogic {
         saveRestore(s);
 
         zStack.add(s);
+        taskbarOrder.add(s);
         enforceParentOrdering();
         reindexZ();
         return s;
@@ -276,6 +283,12 @@ public final class DesktopWindowManagerLogic {
         for (int i = 0; i < zStack.size(); i++) {
             if (zStack.get(i).winId == winId) {
                 zStack.remove(i);
+                break;
+            }
+        }
+        for (int i = 0; i < taskbarOrder.size(); i++) {
+            if (taskbarOrder.get(i).winId == winId) {
+                taskbarOrder.remove(i);
                 break;
             }
         }

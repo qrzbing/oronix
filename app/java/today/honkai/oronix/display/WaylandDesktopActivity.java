@@ -753,7 +753,7 @@ public final class WaylandDesktopActivity extends Activity
     private void rebuildTaskbar() {
         if (taskbarWindows == null || wm == null) return;
         taskbarWindows.removeAllViews();
-        List<DesktopWindowManagerLogic.WinState> list = wm.orderedWindows();
+        List<DesktopWindowManagerLogic.WinState> list = wm.taskbarWindows();
         for (int i = 0; i < list.size(); i++) {
             DesktopWindowManagerLogic.WinState s = list.get(i);
             final int wid = s.winId;

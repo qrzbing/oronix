@@ -20,6 +20,7 @@ public final class DesktopWindowManagerLogicTest {
         testDragMoveSnapAndTearOff();
         testResizeConstraintsAndTopClamp();
         testMaximizeMinimizeFullscreenCycle();
+        testStableTaskbarOrder();
         System.out.println("DesktopWindowManagerLogicTest: " + passed + " checks passed");
     }
 
@@ -180,5 +181,30 @@ public final class DesktopWindowManagerLogicTest {
         check(wm.isAltTabActive() && p1 != 1, "preview active");
         int cancelled = wm.cancelAltTab();
         check(cancelled == 1 && !wm.isAltTabActive(), "cancel returns origin 1");
+    }
+
+    private static void testStableTaskbarOrder() {
+        DesktopWindowManagerLogic wm = makeWm();
+        wm.addWindow(101, 0, 0, 500, 320);
+        wm.addWindow(102, 0, 0, 500, 320);
+        wm.addWindow(103, 0, 0, 500, 320);
+
+        /* Focus/raise changes Z-order, NOT taskbar creation order */
+        wm.focusAndRaise(101);
+        wm.focusAndRaise(102);
+        wm.setMinimized(101, true);
+        wm.focusAndRaise(101);
+        List<DesktopWindowManagerLogic.WinState> tb = wm.taskbarWindows();
+        check(tb.size() == 3, "taskbar has 3 windows");
+        check(tb.get(0).winId == 101 && tb.get(1).winId == 102 && tb.get(2).winId == 103,
+            "taskbar order stays stable across focus and minimize");
+        List<DesktopWindowManagerLogic.WinState> z = wm.orderedWindows();
+        check(z.get(z.size() - 1).winId == 101, "z-order still places focused window on top");
+
+        /* Removing middle window keeps remaining order intact */
+        wm.removeWindow(102);
+        tb = wm.taskbarWindows();
+        check(tb.size() == 2 && tb.get(0).winId == 101 && tb.get(1).winId == 103,
+            "removing middle window preserves remaining taskbar order");
     }
 }
