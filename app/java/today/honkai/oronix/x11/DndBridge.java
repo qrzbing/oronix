@@ -14,6 +14,7 @@ import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -45,7 +46,7 @@ import today.honkai.oronix.portal.SafPathResolver;
  */
 public final class DndBridge {
     private static final String TAG = "Oronix";
-    static final String GUEST_DND_DIR = "/run/user/0/dnd";
+    public static final String GUEST_DND_DIR = "/run/user/0/dnd";
     static final int MAX_STAGED_BATCHES = 12;
     static final long MAX_STAGED_BYTES = 256L * 1024 * 1024;
     static final long MAX_SINGLE_FILE_BYTES = 512L * 1024 * 1024;
@@ -150,6 +151,81 @@ public final class DndBridge {
 
     public static void onDragExited(int winId) {
         if (winId > 0) WaylandServer.dndLeave(winId);
+    }
+
+    public static void registerActiveBatchDir(File stageDir) {
+        if (stageDir != null) ACTIVE_BATCH_DIRS.add(stageDir.getAbsolutePath());
+    }
+
+    public static void unregisterActiveBatchDir(File stageDir) {
+        if (stageDir != null) ACTIVE_BATCH_DIRS.remove(stageDir.getAbsolutePath());
+    }
+
+    public static String sanitizeCastFileName(String decodedName, String rawMime, String fallbackStem) {
+        return DndLogic.ensureFileExtension(
+            decodedName, rawMime, MimeTypeMap.getSingleton()::getExtensionFromMimeType, fallbackStem);
+    }
+
+    /**
+     * Prunes older staged batches (preserving {@code stageDir}), builds file drop payloads
+     * (including dual {@code text/uri-list} + {@code image/*} offer for single image drops),
+     * and delivers synchronously to a Wayland or X11 window.
+     */
+    public static boolean deliverCastDrop(String instId, int winId, boolean isX11,
+                                          String title, String appId,
+                                          float waylandPx, float waylandPy,
+                                          float logicalX, float logicalY, int logicalW, int logicalH,
+                                          File dndRoot, File stageDir,
+                                          List<File> hostFiles, List<String> guestPaths, List<String> rawMimes) {
+        if (winId <= 0 || hostFiles == null || guestPaths == null || guestPaths.isEmpty()) return false;
+        if (dndRoot != null && stageDir != null) {
+            pruneStagedBatches(dndRoot, stageDir);
+        }
+        File singleImageHostFile = null;
+        String singleImageMime = null;
+        if (guestPaths.size() == 1 && hostFiles.size() == 1) {
+            File hf = hostFiles.get(0);
+            if (hf != null && hf.isFile() && hf.length() > 0L) {
+                String normMime = (rawMimes != null && !rawMimes.isEmpty())
+                    ? DndLogic.normalizeMime(rawMimes.get(0)) : "";
+                String imgMime = inferConcreteImageMime(normMime, hf.getName());
+                if (imgMime == null) {
+                    imgMime = sniffRasterImageMime(hf);
+                }
+                if (imgMime != null) {
+                    singleImageHostFile = hf;
+                    singleImageMime = imgMime;
+                }
+            }
+        }
+        List<DndLogic.PayloadEntry> entries = DndLogic.buildFileDropPayloads(
+            guestPaths, singleImageHostFile, singleImageMime);
+        if (entries.isEmpty()) return false;
+        if (isX11) {
+            List<String> socks = LinuxService.xwaylandSocketPathsForInstance(instId);
+            int lw = logicalW > 0 ? logicalW : 1280;
+            int lh = logicalH > 0 ? logicalH : 720;
+            return X11DndBridge.performDrop(socks, title, appId, logicalX, logicalY, lw, lh, entries);
+        }
+        return WaylandServer.dndDrop(winId, waylandPx, waylandPy, entries);
+    }
+
+    private static String sniffRasterImageMime(File f) {
+        byte[] hdr = new byte[32];
+        int n;
+        try (InputStream is = new FileInputStream(f)) {
+            n = is.read(hdr);
+        } catch (Throwable ignored) {
+            return null;
+        }
+        if (n <= 0) return null;
+        String detected = ClipboardLogic.detectImageMime(hdr, n);
+        if ("image/png".equals(detected) || "image/jpeg".equals(detected)
+            || "image/webp".equals(detected) || "image/gif".equals(detected)
+            || "image/bmp".equals(detected)) {
+            return detected;
+        }
+        return null;
     }
 
     public static boolean onDrop(WaylandActivity act, int winId, float x, float y,
