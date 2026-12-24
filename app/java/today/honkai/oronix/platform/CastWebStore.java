@@ -150,13 +150,29 @@ public final class CastWebStore {
         }
     }
 
+    public static final class UpdateResult {
+        public final CastWebLogic.InstalledWebMeta meta;
+        public final boolean updated;
+
+        public UpdateResult(CastWebLogic.InstalledWebMeta meta, boolean updated) {
+            this.meta = meta;
+            this.updated = updated;
+        }
+    }
+
     public static CastWebLogic.InstalledWebMeta downloadOrUpdate(Context ctx, HttpClient.CancelToken cancel)
             throws Exception {
-        return downloadOrUpdate(ctx, cancel, null);
+        return downloadOrUpdateWithStatus(ctx, cancel, null).meta;
     }
 
     public static CastWebLogic.InstalledWebMeta downloadOrUpdate(Context ctx, HttpClient.CancelToken cancel,
                                                                  InstanceProvisioner.InstallListener progress)
+            throws Exception {
+        return downloadOrUpdateWithStatus(ctx, cancel, progress).meta;
+    }
+
+    public static UpdateResult downloadOrUpdateWithStatus(Context ctx, HttpClient.CancelToken cancel,
+                                                          InstanceProvisioner.InstallListener progress)
             throws Exception {
         if (ctx == null) throw new IOException("Context is null");
         if (cancel != null) cancel.check();
@@ -206,7 +222,7 @@ public final class CastWebStore {
                         recordMirrorOk(cand);
                         if (!res.etag.isEmpty()) writeTextAtomic(ef, res.etag + "\n");
                         if (progress != null) progress.onStage(I18n.t(S.setsec_stor_dl_done), 100);
-                        return installed;
+                        return new UpdateResult(installed, false);
                     }
                     CastWebLogic.WebManifest parsed = CastWebLogic.parseManifest(res.body);
                     if (parsed == null) {
@@ -250,7 +266,8 @@ public final class CastWebStore {
                 else ef.delete();
                 clearMetaCache();
                 if (progress != null) progress.onStage(I18n.t(S.setsec_stor_dl_done), 100);
-                return refreshed;
+                boolean versionChanged = installed == null || !manifest.version.equals(installed.version);
+                return new UpdateResult(refreshed, versionChanged);
             }
 
             /* Download verified HTML bundle to temp file in same directory, then atomic Os.rename. */
@@ -320,7 +337,7 @@ public final class CastWebStore {
             AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast",
                 "Installed Aquicast Web Client " + meta.version + " (" + meta.size + " B)");
             if (progress != null) progress.onStage(I18n.t(S.setsec_stor_dl_done), 100);
-            return meta;
+            return new UpdateResult(meta, true);
         }
     }
 

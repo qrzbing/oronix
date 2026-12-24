@@ -644,13 +644,15 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         Context app = act.getApplicationContext();
         AsyncActionRunner.runWithProgress(act, p, I18n.t(S.setsec_cast_web_dl_title),
             I18n.t(S.setsec_cast_web_stage_manifest), true, I18n.t(S.setsec_op_failed),
-            (cancel, progress) -> CastWebStore.downloadOrUpdate(app, cancel, progress),
-            meta -> {
+            (cancel, progress) -> CastWebStore.downloadOrUpdateWithStatus(app, cancel, progress),
+            res -> {
+                CastWebLogic.InstalledWebMeta meta = res != null ? res.meta : null;
                 cachedCastWebMeta = meta;
                 castWebMetaLoaded = true;
                 String ver = meta != null && !meta.version.isEmpty()
                     ? (meta.version.startsWith("v") ? meta.version : ("v" + meta.version)) : "v1";
-                Toast.makeText(act, I18n.t(S.setsec_cast_web_dl_ok, ver), Toast.LENGTH_SHORT).show();
+                int toastKey = (res == null || res.updated) ? S.setsec_cast_web_dl_ok : S.setsec_cast_web_up_to_date;
+                Toast.makeText(act, I18n.t(toastKey, ver), Toast.LENGTH_SHORT).show();
                 host.render();
             },
             null,
