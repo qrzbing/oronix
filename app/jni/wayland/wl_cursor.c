@@ -419,8 +419,17 @@ void cursor_sync_from_tablet_locked(struct wl_win *win, struct wl_client *c,
 }
 
 void cursor_collect_detach_for_nw(ANativeWindow *nw, int win_id, struct gw_list *det) {
-    int matches_nw = (nw != NULL && g_cursor.attached_nw == nw);
     int matches_win = (win_id > 0 && g_cursor.win_id == win_id);
+    int matches_nw = (nw != NULL && g_cursor.attached_nw == nw);
+    if (matches_nw && win_id > 0 && !matches_win) {
+        for (int i = 0; i < MAX_WINS; i++) {
+            if (g_wins[i].in_use && g_wins[i].win_id != win_id &&
+                g_wins[i].nw == nw && !g_wins[i].desk_hidden) {
+                matches_nw = 0;
+                break;
+            }
+        }
+    }
     if (!matches_nw && !matches_win) return;
     if (g_cursor.gpu) {
         gw_list_push_cancel(det, g_cursor.gpu);
@@ -495,11 +504,13 @@ int cursor_prepare_fast_move_locked(struct wl_win *win, struct cursor_fast_move_
             wlgpu_win_ref(gw);
             ANativeWindow *nw = win->nw;
             ANativeWindow_acquire(nw);
+            int32_t dox = (win->desk_active && !win->stream_active) ? win->desk_x : 0;
+            int32_t doy = (win->desk_active && !win->stream_active) ? win->desk_y : 0;
             out->gw = gw;
             out->nw = nw;
             out->snap_gen = wlgpu_win_detach_gen(gw);
-            out->dx = round_f32(g_cursor.x) - g_cursor.uploaded_hx_d;
-            out->dy = round_f32(g_cursor.y) - g_cursor.uploaded_hy_d;
+            out->dx = round_f32(g_cursor.x) - g_cursor.uploaded_hx_d + dox;
+            out->dy = round_f32(g_cursor.y) - g_cursor.uploaded_hy_d + doy;
             out->dw = g_cursor.uploaded_dw;
             out->dh = g_cursor.uploaded_dh;
             g_cursor.needs_move = 0;
@@ -957,11 +968,14 @@ void drain_soft_cursor(void) {
         }
         int want_custom = (cs != NULL && cs->cursor_has_buf != 0);
 
+        int32_t dox = (win->desk_active && !win->stream_active) ? win->desk_x : 0;
+        int32_t doy = (win->desk_active && !win->stream_active) ? win->desk_y : 0;
+
         if (want_custom) {
             int32_t dw = 0, dh = 0, hx_d = 0, hy_d = 0;
             cursor_compute_custom_rect(win, cs, custom_hx, custom_hy, eff_s120, &dw, &dh, &hx_d, &hy_d);
-            int32_t dx = round_f32(g_cursor.x) - hx_d;
-            int32_t dy = round_f32(g_cursor.y) - hy_d;
+            int32_t dx = round_f32(g_cursor.x) - hx_d + dox;
+            int32_t dy = round_f32(g_cursor.y) - hy_d + doy;
             int same_uploaded = (g_cursor.gpu != NULL &&
                                  (g_cursor.uploaded_kind == 2 || g_cursor.uploaded_kind == 3) &&
                                  g_cursor.uploaded_cidx == cidx &&
@@ -996,8 +1010,8 @@ void drain_soft_cursor(void) {
         int32_t sz = cursor_default_size_px(win, eff_s120);
         int32_t hx_d = is_tablet ? (sz / 2) : cursor_default_hotspot(sz);
         int32_t hy_d = hx_d;
-        int32_t dx = round_f32(g_cursor.x) - hx_d;
-        int32_t dy = round_f32(g_cursor.y) - hy_d;
+        int32_t dx = round_f32(g_cursor.x) - hx_d + dox;
+        int32_t dy = round_f32(g_cursor.y) - hy_d + doy;
 
         if (g_cursor.gpu && g_cursor.uploaded_kind == want_kind &&
             g_cursor.uploaded_dw == sz && g_cursor.uploaded_dh == sz &&

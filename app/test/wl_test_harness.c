@@ -397,6 +397,24 @@ void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWind
     leave_op_lock(gw);
 }
 
+void wlgpu_batch_set_rect(const struct wlgpu_rect_item *items, int count) {
+    for (int i = 0; i < count; i++) {
+        wlgpu_win_set_rect(items[i].gw, items[i].expected_gen, items[i].nw,
+                           items[i].dx, items[i].dy, items[i].dw, items[i].dh,
+                           items[i].z_order, items[i].visible);
+    }
+}
+
+int wlgpu_desk_flush_step(ANativeWindow *nw, int32_t w, int32_t h, int min_frames) {
+    maybe_assert_glock_unlocked("wlgpu_desk_flush_step");
+    (void)nw; (void)w; (void)h; (void)min_frames;
+    return 0;
+}
+
+void wlgpu_desk_flush_shutdown(void) {
+    maybe_assert_glock_unlocked("wlgpu_desk_flush_shutdown");
+}
+
 void wlgpu_win_detach(struct wlgpu_win *gw) {
     maybe_assert_glock_unlocked("wlgpu_win_detach");
     if (!gw) return;
@@ -715,6 +733,13 @@ static jbyte *harness_get_barr(JNIEnv *e, jbyteArray a, jboolean *isCopy) {
     return ba ? (jbyte *)ba->data : NULL;
 }
 
+static void harness_get_barr_region(JNIEnv *e, jbyteArray a, jsize start, jsize len, jbyte *buf) {
+    (void)e;
+    struct wl_test_byte_array *ba = (struct wl_test_byte_array *)a;
+    assert(ba && start >= 0 && start + len <= ba->len);
+    memcpy(buf, ba->data + start, (size_t)len);
+}
+
 static void harness_rel_barr(JNIEnv *e, jbyteArray a, jbyte *elems, jint mode) {
     (void)e; (void)a; (void)elems; (void)mode;
 }
@@ -731,6 +756,7 @@ static const struct JNINativeInterface_ g_harness_jni_vtable = {
     .GetIntArrayRegion = harness_get_iarr,
     .SetLongArrayRegion = harness_set_larr,
     .SetFloatArrayRegion = harness_set_farr,
+    .GetByteArrayRegion = harness_get_barr_region,
     .GetByteArrayElements = harness_get_barr,
     .ReleaseByteArrayElements = harness_rel_barr,
     .GetArrayLength = harness_arr_len,

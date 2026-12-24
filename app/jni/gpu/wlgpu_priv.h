@@ -56,6 +56,7 @@
 
 /* Optional API 30/31 ASurfaceControl symbols resolved once via dlsym (core API 29 symbols linked directly). */
 struct wlgpu_sc_api {
+    void (*scAcquire)(ASurfaceControl *);
     void (*txSetCrop)(ASurfaceTransaction *, ASurfaceControl *, const ARect *);
     void (*txSetPosition)(ASurfaceTransaction *, ASurfaceControl *, int32_t, int32_t);
     void (*txSetScale)(ASurfaceTransaction *, ASurfaceControl *, float, float);

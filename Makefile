@@ -79,7 +79,8 @@ WL_TESTS := \
 	wl_cursor_test \
 	wl_external_display_test \
 	wl_tablet_cursor_test \
-	wl_stream_test
+	wl_stream_test \
+	wl_desktop_test
 WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
 WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
 
@@ -295,6 +296,7 @@ test-java:
 			app/java/today/honkai/oronix/input/ModifierRailLogic.java \
 			app/java/today/honkai/oronix/input/TrackpadLogic.java \
 			app/java/today/honkai/oronix/input/WaylandInputLogic.java \
+			app/java/today/honkai/oronix/display/DesktopWindowManagerLogic.java \
 			app/java/today/honkai/oronix/display/ExternalDisplayLogic.java \
 			app/java/today/honkai/oronix/display/HudLogic.java \
 			app/java/today/honkai/oronix/display/ViewportLayoutLogic.java \
@@ -328,6 +330,7 @@ test-java:
 			app/test/today/honkai/oronix/input/ModifierRailLogicTest.java \
 			app/test/today/honkai/oronix/input/TrackpadLogicTest.java \
 			app/test/today/honkai/oronix/input/WaylandInputLogicTest.java \
+			app/test/today/honkai/oronix/display/DesktopWindowManagerLogicTest.java \
 			app/test/today/honkai/oronix/display/ExternalDisplayLogicTest.java \
 			app/test/today/honkai/oronix/display/HudLogicTest.java \
 			app/test/today/honkai/oronix/display/ViewportLayoutLogicTest.java \
@@ -361,6 +364,7 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.ModifierRailLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.TrackpadLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.WaylandInputLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.DesktopWindowManagerLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ExternalDisplayLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.HudLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ViewportLayoutLogicTest && \

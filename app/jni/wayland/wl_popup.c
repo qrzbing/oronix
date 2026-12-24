@@ -5,8 +5,10 @@
 int popup_root_disp_rect(const struct wl_win *w, const struct wl_popup *p,
                          const struct wl_surf *ps, int32_t s120,
                          int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
-    int32_t ox = p->phys_x;
-    int32_t oy = p->phys_y;
+    int32_t dox = (w && w->desk_active && !w->stream_active) ? w->desk_x : 0;
+    int32_t doy = (w && w->desk_active && !w->stream_active) ? w->desk_y : 0;
+    int32_t ox = p->phys_x + dox;
+    int32_t oy = p->phys_y + doy;
     int32_t vw = log_to_phys(p->log_w, s120); if (vw < 1) vw = 1;
     int32_t vh = log_to_phys(p->log_h, s120); if (vh < 1) vh = 1;
     if (ps && root_phys_rect(ps, s120, vw, vh, dx, dy, dw, dh)) {

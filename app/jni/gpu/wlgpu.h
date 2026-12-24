@@ -126,6 +126,29 @@ void wlgpu_cursor_move(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow
 void wlgpu_win_set_rect(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                         int32_t z_order, int visible);
+
+struct wlgpu_rect_item {
+    struct wlgpu_win *gw;
+    uint32_t expected_gen;
+    ANativeWindow *nw;
+    int32_t dx, dy, dw, dh, z_order;
+    int visible;
+};
+
+/* Atomically applies geometry/z-order/visibility updates across multiple existing layers in
+ * a single ASurfaceTransaction (preventing inter-layer tearing during window drags).
+ * Must be called without holding g_lock; acquires each layer's op_lock individually (never nested). */
+void wlgpu_batch_set_rect(const struct wlgpu_rect_item *items, int count);
+
+/* Transient 16x16 transparent full-viewport flush layer for Single-Window Desktop Mode.
+ * Works around OEM SurfaceFlinger/SkiaGL partial-update bugs where moving/shrinking a
+ * CLIENT-composited ASurfaceControl leaves stale pixels in unused FramebufferSurface slots.
+ * Runs only for a handful of VSync frames after geometry changes, then hides itself (0 idle cost).
+ * Pass nw=NULL (or w<=0/h<=0) to hide/detach. Returns 1 while more VSync steps remain, else 0.
+ * Must be called without holding g_lock. */
+int wlgpu_desk_flush_step(ANativeWindow *nw, int32_t w, int32_t h, int min_frames);
+void wlgpu_desk_flush_shutdown(void);
+
 /* Detach ASurfaceControl under per-layer op_lock. Must be called without holding g_lock. */
 void wlgpu_win_detach(struct wlgpu_win *w);
 /* Detach and release all GPU slots under op_lock, then drop owner ref. Must be called without holding g_lock. */

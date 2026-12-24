@@ -297,6 +297,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
 
     /* Drain deferred GPU detaches/destroys/dmabuf frees OUTSIDE g_lock before wlgpu_shutdown. */
     drain_deferred_gpu_work();
+    wlgpu_desk_flush_shutdown();
     pthread_mutex_lock(&g_stream_ctl_lock);
     wlgpu_stream_sink_close();
     pthread_mutex_unlock(&g_stream_ctl_lock);
@@ -353,6 +354,18 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
             wlgpu_win_set_tx_wake(win->gpu, 0, 0);
             gw_list_push_cancel(&det, win->gpu);
         }
+        if (win->deco_gpu) {
+            gw_list_push_cancel(&det, win->deco_gpu);
+        }
+        cursor_pix_unref(win->deco_pix);
+        win->deco_pix = NULL;
+        win->deco_dirty = 0;
+        win->desk_active = 0;
+        win->desk_floating = 0;
+        win->desk_hidden = 0;
+        win->desk_x = 0;
+        win->desk_y = 0;
+        win->desk_z_base = 0;
         ANativeWindow *old_nw = win->nw;
         win->nw = NULL;
         int was_stream = win->stream_active;
@@ -425,6 +438,19 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
     win->scale120 = new_s120;
     win->unmaximized = new_unmax;
     win->external_vsync = new_ext;
+    if (win->desk_active) {
+        if (win->deco_gpu) defer_detach_gpu_win(win->deco_gpu);
+        cursor_pix_unref(win->deco_pix);
+        win->deco_pix = NULL;
+        win->deco_dirty = 0;
+        win->desk_active = 0;
+        win->desk_floating = 0;
+        win->desk_hidden = 0;
+        win->desk_x = 0;
+        win->desk_y = 0;
+        win->desk_z_base = 0;
+        geom_changed = 1;
+    }
     win->stream_culled = 0;
     win->stream_fit_active = 0;
     int had_stale_stream_lock = (win->stream_ptr_locked || win->ptr_lock_reported != win->ptr_locked);
@@ -562,6 +588,18 @@ static jboolean detach_surface_impl(JNIEnv *env, jint winId, ANativeWindow *expe
             wlgpu_win_set_tx_wake(win->gpu, 0, 0);
             gw_list_push_cancel(&det, win->gpu);
         }
+        if (win->deco_gpu) {
+            gw_list_push_cancel(&det, win->deco_gpu);
+        }
+        cursor_pix_unref(win->deco_pix);
+        win->deco_pix = NULL;
+        win->deco_dirty = 0;
+        win->desk_active = 0;
+        win->desk_floating = 0;
+        win->desk_hidden = 0;
+        win->desk_x = 0;
+        win->desk_y = 0;
+        win->desk_z_base = 0;
         old_nw = win->nw;
         win->nw = NULL;
         if (win->stream_active) {
@@ -638,6 +676,18 @@ static void detach_stream_win_locked(struct wl_win *win, struct gw_list *det,
         wlgpu_win_set_tx_wake(win->gpu, 0, 0);
         gw_list_push_cancel(det, win->gpu);
     }
+    if (win->deco_gpu) {
+        gw_list_push_cancel(det, win->deco_gpu);
+    }
+    cursor_pix_unref(win->deco_pix);
+    win->deco_pix = NULL;
+    win->deco_dirty = 0;
+    win->desk_active = 0;
+    win->desk_floating = 0;
+    win->desk_hidden = 0;
+    win->desk_x = 0;
+    win->desk_y = 0;
+    win->desk_z_base = 0;
     if (win->nw && *n_old_nws < max_nws) {
         old_nws[(*n_old_nws)++] = win->nw;
     }
@@ -1267,6 +1317,281 @@ Java_today_honkai_oronix_WaylandServer_nativeRequestClose(JNIEnv *env, jclass cl
         }
     }
     pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeAttachDesktopWindow(
+    JNIEnv *env, jclass cls, jint winId, jobject jSurface,
+    jint deskX, jint deskY, jint dispW, jint dispH, jint scale, jint zRank, jint flags) {
+    (void)cls;
+    int hidden = (flags & WIN_FLAG_HIDDEN) ? 1 : 0;
+    int floating = (flags & WIN_FLAG_FLOATING) ? 1 : 0;
+    ANativeWindow *nw = hidden ? NULL : wl_from_surface(env, jSurface);
+    int32_t z_base = DESK_WIN_Z_BASE + (zRank > 0 ? zRank : 0) * DESK_WIN_Z_STRIDE;
+    struct gw_list det;
+    gw_list_init(&det);
+
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (!win) {
+        pthread_mutex_unlock(&g_lock);
+        if (nw) ANativeWindow_release(nw);
+        return JNI_FALSE;
+    }
+
+    int nw_changed = (win->nw != nw);
+    if (nw_changed && win->nw != NULL) {
+        int wi = (int)(win - g_wins);
+        struct wl_client *oc = &g_clients[win->client_idx];
+        if (!nw) win_mailbox_discard(oc, win, oc->in_use && !oc->dead);
+        if (oc->in_use) collect_detach_sub_tree(oc, surf_get(oc, win->surf_id), &det, 0);
+        for (int i = 0; i < MAX_POPUPS; i++) {
+            struct wl_popup *p = &g_popups[i];
+            if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+            if (oc->in_use) collect_detach_sub_tree(oc, surf_get(oc, p->surf_id), &det, 0);
+            if (p->gpu) gw_list_push_cancel(&det, p->gpu);
+            p->geom_gen++;
+            p->needs_attach_flush = 0;
+            p->needs_resync = 0;
+        }
+        cursor_collect_detach_for_nw(win->nw, win->win_id, &det);
+        sync_win_stream_culled_locked(win, 0);
+        if (win->gpu) {
+            wlgpu_win_set_tx_wake(win->gpu, 0, 0);
+            gw_list_push_cancel(&det, win->gpu);
+        }
+        if (win->deco_gpu) {
+            gw_list_push_cancel(&det, win->deco_gpu);
+        }
+        ANativeWindow *old_nw = win->nw;
+        win->nw = NULL;
+        int was_stream = win->stream_active;
+        if (win->stream_active) {
+            int was_culled = win->stream_culled;
+            win->stream_active = 0;
+            win->stream_culled = 0;
+            win->stream_fit_active = 0;
+            win->stream_ptr_locked = 0;
+            win->stream_slot = 0;
+            win->stream_tile_x = win->stream_tile_y = win->stream_tile_w = win->stream_tile_h = 0;
+            win->stream_saved_valid = 0;
+            win->refresh_hz = 0.0f;
+            if (!was_culled && wlgpu_stream_sink_request_resubmit()) wake_server();
+        } else {
+            win->stream_culled = 0;
+            win->stream_fit_active = 0;
+        }
+        if (was_stream && oc->in_use) {
+            invalidate_client_ptr_view_locked(oc, win->win_id);
+            ptr_locks_deactivate_win(oc, wi, !oc->dead, 0);
+            sync_client_ptr_locks(oc);
+        }
+        win->ext_vsync_armed = 0;
+        win->ext_vsync_next_us = 0;
+        win->external_vsync = 0;
+        win->geom_gen++;
+        win->needs_attach_flush = 0;
+        win->needs_resync = 0;
+        uint32_t my_seq = ++win->attach_seq;
+        win->attach_pending++;
+        pthread_mutex_unlock(&g_lock);
+
+        gw_list_detach_and_free(&det);
+        ANativeWindow_release(old_nw);
+
+        pthread_mutex_lock(&g_lock);
+        win = find_win(winId);
+        if (win && win->attach_pending > 0) win->attach_pending--;
+        if (!win || win->attach_seq != my_seq) {
+            pthread_mutex_unlock(&g_lock);
+            if (nw) ANativeWindow_release(nw);
+            drain_cbs(env);
+            return win ? JNI_TRUE : JNI_FALSE;
+        }
+    } else if (nw_changed) {
+        win->attach_seq++;
+    }
+    ANativeWindow *dup_nw = (!nw_changed && nw != NULL) ? nw : NULL;
+
+    int32_t new_s120 = scale >= 120 ? scale : 120;
+    int32_t prev_dx = win->desk_x, prev_dy = win->desk_y;
+    int prev_active = win->desk_active;
+    int prev_hidden = win->desk_hidden;
+    int prev_floating = win->desk_floating;
+    int32_t prev_z = win->desk_z_base;
+    int scale_changed = (win->scale120 != new_s120);
+    int size_changed = 0;
+    if (dispW > 0 && dispH > 0) {
+        if (win->disp_w != dispW || win->disp_h != dispH ||
+            win->phys_w != dispW || win->phys_h != dispH) {
+            size_changed = 1;
+        }
+        win->disp_w = dispW;
+        win->disp_h = dispH;
+        win->phys_w = dispW;
+        win->phys_h = dispH;
+    }
+
+    win->nw = nw;
+    win->desk_active = 1;
+    win->desk_hidden = hidden || (nw == NULL);
+    win->desk_floating = floating;
+    win->desk_x = deskX;
+    win->desk_y = deskY;
+    win->desk_z_base = z_base;
+    win->scale120 = new_s120;
+    win->unmaximized = 0;
+    win->external_vsync = 0;
+    win->stream_culled = 0;
+    win->stream_fit_active = 0;
+    win->stream_ptr_locked = 0;
+    sync_win_stream_culled_locked(win, 0);
+
+    int pos_or_z_changed = (!prev_active || prev_hidden != win->desk_hidden ||
+                            prev_dx != deskX || prev_dy != deskY || prev_z != z_base);
+    int float_changed = (!prev_active || prev_floating != floating);
+    if (nw_changed || size_changed || scale_changed || pos_or_z_changed || float_changed) {
+        win->geom_gen++;
+    }
+    if (win->deco_pix && !win->desk_hidden) {
+        if (deskX != prev_dx || deskY != prev_dy) {
+            win->deco_x += (deskX - prev_dx);
+            win->deco_y += (deskY - prev_dy);
+        }
+        if (nw_changed || prev_hidden) {
+            win->deco_dirty = 1;
+        } else if (pos_or_z_changed && win->deco_dirty == 0) {
+            win->deco_dirty = 2;
+        }
+    } else if (win->desk_hidden && win->deco_gpu) {
+        win->deco_dirty = 3;
+    }
+
+    struct wl_client *c = &g_clients[win->client_idx];
+    if (nw_changed || scale_changed || size_changed || pos_or_z_changed) {
+        invalidate_client_ptr_view_locked(c, win->win_id);
+    }
+    if (c->in_use && !c->dead) {
+        sync_client_output_scale(c);
+        int need_scale = (scale_changed || !win->configured);
+        if (!win->configured) {
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type == OBJ_OUTPUT) {
+                    wl_send_raw(c, win->surf_id, 0, &i, 4, -1); /* wl_surface.enter */
+                }
+            }
+        }
+        struct wl_surf *root = surf_get(c, win->surf_id);
+        if (need_scale && root) {
+            send_frac_scale(c, root);
+            send_tree_frac_scale(c, root, 0);
+        }
+        if (!win->desk_hidden && (!win->configured || size_changed || scale_changed || float_changed)) {
+            send_win_configure(win);
+        }
+        if (!win->desk_hidden && win->focused) focus_win_keyboard(win);
+        if (nw && !win->desk_hidden && root) {
+            if (nw_changed || prev_hidden) win->needs_attach_flush = 1;
+            if (nw_changed || prev_hidden || size_changed || scale_changed || pos_or_z_changed) {
+                win->needs_resync = 1;
+            }
+            if (surf_tree_has_frame_cb(c, root, 0)) win_request_vsync_locked(win);
+        }
+        if (nw && !win->desk_hidden) {
+            int wi = (int)(win - g_wins);
+            for (int i = 0; i < MAX_POPUPS; i++) {
+                struct wl_popup *p = &g_popups[i];
+                if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+                if (nw_changed || prev_hidden) p->needs_attach_flush = 1;
+                p->needs_resync = 1;
+                struct wl_surf *ps = surf_get(c, p->surf_id);
+                if (ps && surf_tree_has_frame_cb(c, ps, 0)) win_request_vsync_locked(win);
+            }
+        }
+        cursor_sync_client_surfaces_locked(c, win, need_scale, nw != NULL && !win->desk_hidden);
+        if (scale_changed || size_changed) {
+            sync_win_popups_scale(c, win, scale_changed);
+        }
+        cursor_on_win_geom_change(win, nw_changed, scale_changed, size_changed || pos_or_z_changed);
+        flush_or_wake(c);
+        if (nw || win->deco_dirty != 0) wake_server();
+    } else if (nw && !win->desk_hidden) {
+        win->needs_attach_flush = 1;
+        win->needs_resync = 1;
+        cursor_on_win_geom_change(win, nw_changed, scale_changed, size_changed || pos_or_z_changed);
+        wake_server();
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (dup_nw) ANativeWindow_release(dup_nw);
+    drain_cbs(env);
+    return JNI_TRUE;
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeSetDesktopDeco(
+    JNIEnv *env, jclass cls, jint winId, jbyteArray jRgba, jint w, jint h, jint dx, jint dy) {
+    (void)cls;
+    struct cursor_pix *pix = NULL;
+    if (jRgba && w > 0 && h > 0 && w <= 8192 && h <= 8192) {
+        size_t need = (size_t)w * (size_t)h * 4U;
+        jsize len = (*env)->GetArrayLength(env, jRgba);
+        if (len >= 0 && (size_t)len >= need) {
+            pix = cursor_pix_alloc((uint32_t)w, (uint32_t)h);
+            if (pix) {
+                (*env)->GetByteArrayRegion(env, jRgba, 0, (jsize)need, (jbyte *)pix->rgba);
+                if ((*env)->ExceptionCheck(env)) {
+                    (*env)->ExceptionClear(env);
+                    cursor_pix_unref(pix);
+                    pix = NULL;
+                }
+            }
+        }
+    }
+
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = find_win(winId);
+    if (win && win->in_use) {
+        cursor_pix_unref(win->deco_pix);
+        win->deco_pix = pix;
+        pix = NULL;
+        if (win->deco_pix) {
+            win->deco_x = dx;
+            win->deco_y = dy;
+            win->deco_w = w;
+            win->deco_h = h;
+            win->deco_dirty = 1;
+        } else {
+            win->deco_x = win->deco_y = win->deco_w = win->deco_h = 0;
+            if (win->deco_gpu) win->deco_dirty = 3;
+            else win->deco_dirty = 0;
+        }
+        wake_server();
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (pix) cursor_pix_unref(pix);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeDesktopVsync(JNIEnv *env, jclass cls, jint timeMs) {
+    (void)env; (void)cls;
+    pthread_mutex_lock(&g_lock);
+    for (int i = 0; i < MAX_WINS; i++) {
+        struct wl_win *w = &g_wins[i];
+        if (w->in_use && w->desk_active && !w->desk_hidden && w->nw && !w->external_vsync) {
+            fire_win_vsync_locked(w, (uint32_t)timeMs);
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeStepDesktopDamageFlush(
+    JNIEnv *env, jclass cls, jobject jSurface, jint w, jint h, jint minFrames) {
+    (void)cls;
+    ANativeWindow *nw = jSurface ? wl_from_surface(env, jSurface) : NULL;
+    int more = wlgpu_desk_flush_step(nw, (int32_t)w, (int32_t)h, (int)minFrames);
+    if (nw) ANativeWindow_release(nw);
+    return more ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL

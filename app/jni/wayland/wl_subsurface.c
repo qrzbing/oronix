@@ -168,7 +168,7 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
     if (host_win_idx >= 0) {
         struct wl_win *w = &g_wins[host_win_idx];
         int32_t dx, dy, dw, dh;
-        if (w->gpu && w->nw && !w->stream_active && win_root_disp_rect(c, w, root, &dx, &dy, &dw, &dh)) {
+        if (w->gpu && w->nw && !w->stream_active && !w->desk_hidden && win_root_disp_rect(c, w, root, &dx, &dy, &dw, &dh)) {
             struct rect_op *op = &ops[nops++];
             op->gw = w->gpu;
             wlgpu_win_ref(op->gw);
@@ -176,8 +176,21 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
             op->nw = w->nw;
             ANativeWindow_acquire(op->nw);
             op->dx = dx; op->dy = dy; op->dw = dw; op->dh = dh;
-            op->z = DMABUF_BASE_Z;
+            op->z = win_base_z(w);
             op->visible = 1;
+        }
+        if (w->desk_active && !w->desk_hidden && w->deco_gpu && w->deco_dirty == 2 &&
+            w->nw && w->deco_w > 0 && w->deco_h > 0 && nops < 256) {
+            struct rect_op *op = &ops[nops++];
+            op->gw = w->deco_gpu;
+            wlgpu_win_ref(op->gw);
+            op->expected_gen = wlgpu_win_detach_gen(op->gw);
+            op->nw = w->nw;
+            ANativeWindow_acquire(op->nw);
+            op->dx = w->deco_x; op->dy = w->deco_y; op->dw = w->deco_w; op->dh = w->deco_h;
+            op->z = win_base_z(w) - 1;
+            op->visible = 1;
+            w->deco_dirty = 0;
         }
     } else if (host_popup_idx >= 0) {
         struct wl_popup *p = &g_popups[host_popup_idx];
@@ -200,11 +213,22 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
                                send_scale, ops, &nops, 256, 0);
     if (nops == 0) return;
 
-    pthread_mutex_unlock(&g_lock);
+    struct wlgpu_rect_item batch[256];
     for (int i = 0; i < nops; i++) {
-        wlgpu_win_set_rect(ops[i].gw, ops[i].expected_gen, ops[i].nw,
-                           ops[i].dx, ops[i].dy, ops[i].dw, ops[i].dh,
-                           ops[i].z, ops[i].visible);
+        batch[i].gw = ops[i].gw;
+        batch[i].expected_gen = ops[i].expected_gen;
+        batch[i].nw = ops[i].nw;
+        batch[i].dx = ops[i].dx;
+        batch[i].dy = ops[i].dy;
+        batch[i].dw = ops[i].dw;
+        batch[i].dh = ops[i].dh;
+        batch[i].z_order = ops[i].z;
+        batch[i].visible = ops[i].visible;
+    }
+
+    pthread_mutex_unlock(&g_lock);
+    wlgpu_batch_set_rect(batch, nops);
+    for (int i = 0; i < nops; i++) {
         if (ops[i].nw) ANativeWindow_release(ops[i].nw);
         wlgpu_win_unref(ops[i].gw);
     }

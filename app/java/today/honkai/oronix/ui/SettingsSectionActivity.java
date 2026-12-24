@@ -23,6 +23,7 @@ public final class SettingsSectionActivity extends OronixActivity {
     static final String EXTRA_INSTANCE_ID = "instance_id";
 
     public static final String SECTION_APP_LANG = "app_lang";
+    public static final String SECTION_DESKTOP_MODE = "desktop_mode";
     public static final String SECTION_STATUS_BAR = "status_bar";
     public static final String SECTION_CUTOUT = "cutout";
     public static final String SECTION_IME_MODE = "ime_mode";
@@ -131,6 +132,7 @@ public final class SettingsSectionActivity extends OronixActivity {
 
     private SectionController createController(String sec) {
         switch (sec) {
+            case SECTION_DESKTOP_MODE:
             case SECTION_STATUS_BAR:
             case SECTION_CUTOUT:
             case SECTION_FILE_DIALOG:

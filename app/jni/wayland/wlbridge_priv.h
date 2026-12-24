@@ -19,7 +19,7 @@ extern jclass g_cls;
 extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
 extern jmethodID g_mid_popup_open, g_mid_popup_close;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
-extern jmethodID g_mid_modal, g_mid_clip_file;
+extern jmethodID g_mid_modal, g_mid_clip_file, g_mid_wm_req;
 extern int g_running;
 extern int g_hud_enabled;
 extern int g_allow_data_control;

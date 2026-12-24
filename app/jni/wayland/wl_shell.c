@@ -91,12 +91,16 @@ float win_d2v_y(const struct wl_win *w, float d) {
 
 int win_root_disp_rect(struct wl_client *c, const struct wl_win *w, const struct wl_surf *s,
                        int32_t *dx, int32_t *dy, int32_t *dw, int32_t *dh) {
+    int32_t dox = (w && w->desk_active && !w->stream_active) ? w->desk_x : 0;
+    int32_t doy = (w && w->desk_active && !w->stream_active) ? w->desk_y : 0;
     if (s && w && root_phys_rect(s, win_eff_scale120(c, w), w->phys_w, w->phys_h, dx, dy, dw, dh)) {
         win_rect_v2d(w, dx, dy, dw, dh);
+        *dx += dox;
+        *dy += doy;
         return 1;
     }
-    *dx = 0;
-    *dy = 0;
+    *dx = dox;
+    *dy = doy;
     *dw = w ? (w->disp_w > 0 ? w->disp_w : w->phys_w) : 0;
     *dh = w ? (w->disp_h > 0 ? w->disp_h : w->phys_h) : 0;
     return 0;
@@ -147,7 +151,9 @@ int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) 
             h->raw_s120 = w->scale120 > 0 ? w->scale120 : g_disp_scale120;
             h->s120 = win_eff_scale120(c, w);
             h->win_id = w->win_id; h->ox = ox - cur->c_gx; h->oy = oy - cur->c_gy;
-            h->base_z = DMABUF_BASE_Z; h->mapped = w->mapped;
+            h->disp_ox = (w->desk_active && !w->stream_active) ? w->desk_x : 0;
+            h->disp_oy = (w->desk_active && !w->stream_active) ? w->desk_y : 0;
+            h->base_z = win_base_z(w); h->mapped = w->mapped && !w->desk_hidden;
             return 1;
         }
         if (cur->popup_idx >= 0) {
@@ -159,10 +165,10 @@ int find_surf_host(struct wl_client *c, struct wl_surf *s, struct surf_host *h) 
             h->raw_s120 = (w && w->scale120 > 0) ? w->scale120 : g_disp_scale120;
             h->s120 = win_eff_scale120(c, w);
             h->win_id = w ? w->win_id : 0; h->ox = ox - cur->c_gx; h->oy = oy - cur->c_gy;
-            h->disp_ox = p->phys_x;
-            h->disp_oy = p->phys_y;
+            h->disp_ox = p->phys_x + ((w && w->desk_active && !w->stream_active) ? w->desk_x : 0);
+            h->disp_oy = p->phys_y + ((w && w->desk_active && !w->stream_active) ? w->desk_y : 0);
             h->base_z = p->z_base > 0 ? p->z_base : POPUP_BASE_Z;
-            h->mapped = p->mapped && !p->done_sent;
+            h->mapped = p->mapped && !p->done_sent && !(w && w->desk_hidden);
             return 1;
         }
         if (!cur->sub || !cur->sub->parent_id) return 0;
@@ -292,7 +298,7 @@ void send_win_configure(struct wl_win *w) {
     }
 
     int32_t lw = 0, lh = 0;
-    if (!w->unmaximized) {
+    if (!w->unmaximized || (w->desk_active && w->desk_floating)) {
         int32_t s120 = win_eff_scale120(c, w);
         lw = phys_to_log(w->phys_w, s120);
         lh = phys_to_log(w->phys_h, s120);
@@ -300,7 +306,7 @@ void send_win_configure(struct wl_win *w) {
 
     uint32_t states[6];
     uint32_t ns = 0;
-    if (!w->unmaximized) {
+    if (!w->unmaximized && !(w->desk_active && w->desk_floating)) {
         states[ns++] = 1; /* XDG_TOPLEVEL_STATE_MAXIMIZED (drops GTK3/GTK4/Firefox CSD shadow margins) */
     }
     if (w->focused) states[ns++] = 4; /* XDG_TOPLEVEL_STATE_ACTIVATED */
@@ -364,6 +370,9 @@ void destroy_win(struct wl_win *w, int notify_java) {
     struct wl_client *c = &g_clients[w->client_idx];
     win_mailbox_discard(c, w, c->in_use && !c->dead);
     defer_destroy_gpu_win(&w->gpu);
+    defer_destroy_gpu_win(&w->deco_gpu);
+    cursor_pix_unref(w->deco_pix);
+    w->deco_pix = NULL;
     if (w->nw) {
         ANativeWindow_release(w->nw);
         w->nw = NULL;

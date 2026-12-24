@@ -145,6 +145,15 @@
         </activity>
 
         <activity
+            android:name=".display.WaylandDesktopActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Oronix.Wayland"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode" />
+
+        <activity
             android:name=".display.TouchpadControllerActivity"
             android:exported="false"
             android:launchMode="singleTask"

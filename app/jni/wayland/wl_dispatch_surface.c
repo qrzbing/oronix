@@ -175,7 +175,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
 
                 int deferred = 0;
                 if (pbuf) { s->c_bw = pbuf->w; s->c_bh = pbuf->h; }
-                if (pbuf && w->nw) {
+                if (pbuf && w->nw && !w->desk_hidden) {
                     if (pbuf->is_dmabuf) {
                         int has_frame_cb = (s->pending_frame_cb != 0 || s->committed_frame_cb != 0);
                         if (w->mb_buf) {
@@ -200,7 +200,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                 .c = c, .cidx = cidx, .layer = &w->gpu, .nw = w->nw,
                                 .buf = pbuf, .buf_id = pbuf_id,
                                 .dx = dx, .dy = dy, .dw = dw, .dh = dh,
-                                .z_order = DMABUF_BASE_Z, .hz = win_target_refresh_hz(w),
+                                .z_order = win_base_z(w), .hz = win_target_refresh_hz(w),
                                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
                                 .nonblock = 1, .max_busy = has_frame_cb ? 4 : 2,
                                 .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
@@ -255,7 +255,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                 wlgpu_win_set_stream_culled(gw, w->stream_active && w->stream_culled);
                             }
                         }
-                        int rc = present_shm_unlocked(c, &w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
+                        int rc = present_shm_unlocked(c, &w->gpu, w->nw, dx, dy, dw, dh, win_base_z(w), hz,
                                                       pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh);
                         w = &g_wins[snap_wi];
                         int win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
@@ -656,6 +656,48 @@ void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o,
             if (r->ok && w && w->in_use) {
                 snprintf(w->app_id, sizeof(w->app_id), "%s", a);
                 if (w->mapped) queue_cb(CB_APP_ID, w->win_id, w->app_id, NULL);
+            }
+        } else if (op == 5) { /* move(seat, serial) */
+            (void)rd_u32(r); (void)rd_u32(r);
+            if (r->ok && w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_MOVE, 0, 0, 0, 0);
+            }
+        } else if (op == 6) { /* resize(seat, serial, edges) */
+            (void)rd_u32(r); (void)rd_u32(r);
+            uint32_t edges = rd_u32(r);
+            if (r->ok && w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_RESIZE, (int32_t)edges, 0, 0, 0);
+            }
+        } else if (op == 7) { /* set_max_size(w, h) */
+            int32_t mw = rd_i32(r), mh = rd_i32(r);
+            if (r->ok && w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_MAX_SIZE, mw, mh, 0, 0);
+            }
+        } else if (op == 8) { /* set_min_size(w, h) */
+            int32_t mw = rd_i32(r), mh = rd_i32(r);
+            if (r->ok && w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_MIN_SIZE, mw, mh, 0, 0);
+            }
+        } else if (op == 9) { /* set_maximized */
+            if (w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_MAXIMIZE, 0, 0, 0, 0);
+            }
+        } else if (op == 10) { /* unset_maximized */
+            if (w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_UNMAXIMIZE, 0, 0, 0, 0);
+            }
+        } else if (op == 11) { /* set_fullscreen(output?) */
+            (void)rd_u32(r);
+            if (r->ok && w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_FULLSCREEN, 0, 0, 0, 0);
+            }
+        } else if (op == 12) { /* unset_fullscreen */
+            if (w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_UNFULLSCREEN, 0, 0, 0, 0);
+            }
+        } else if (op == 13) { /* set_minimized */
+            if (w && w->in_use && w->mapped) {
+                queue_cb_ints(CB_WM_REQ, w->win_id, WL_WM_REQ_MINIMIZE, 0, 0, 0, 0);
             }
         }
         break;

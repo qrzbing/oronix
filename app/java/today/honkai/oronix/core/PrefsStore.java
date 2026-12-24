@@ -18,6 +18,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.input.WaylandInputLogic;
 import today.honkai.oronix.platform.AudioFocusLogic;
 import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastProtocolLogic;
@@ -58,6 +59,8 @@ public final class PrefsStore {
     static final String MIRROR_TUNA = MirrorLogic.ID_TUNA;
 
     /* --- Display / Viewport / HUD / External Display --- */
+    static final String KEY_DESKTOP_MODE = "wayland_desktop_mode";
+    static final String KEY_DESKTOP_SCALE_120 = "wayland_desktop_scale_120";
     static final String KEY_STATUS_BAR_MODE = "wayland_status_bar";
     static final String KEY_CUTOUT_MAX_DP = "wayland_cutout_max_dp";
     static final String KEY_IME_MODE = "wayland_ime_mode";
@@ -427,6 +430,25 @@ public final class PrefsStore {
 
     /* ======================== DISPLAY / VIEWPORT / HUD / EXT ======================== */
 
+    public static boolean isDesktopModeEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_DESKTOP_MODE, false);
+    }
+
+    public static void setDesktopModeEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_DESKTOP_MODE, enabled).apply();
+    }
+
+    public static int getDesktopScale120(Context ctx) {
+        int raw = prefs(ctx).getInt(KEY_DESKTOP_SCALE_120, 0);
+        if (raw <= 0) return 0;
+        return Math.max(120, Math.min(360, raw));
+    }
+
+    public static void setDesktopScale120(Context ctx, int scale120) {
+        int v = scale120 <= 0 ? 0 : Math.max(120, Math.min(360, scale120));
+        prefs(ctx).edit().putInt(KEY_DESKTOP_SCALE_120, v).apply();
+    }
+
     public static String getStatusBarMode(Context ctx) {
         return ViewportLayoutLogic.normalizeStatusBarMode(
             prefs(ctx).getString(KEY_STATUS_BAR_MODE, ViewportLayoutLogic.STATUS_BAR_LANDSCAPE));
@@ -625,7 +647,6 @@ public final class PrefsStore {
     }
     public static boolean isThreeFingerMmbEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_THREE_FINGER_MMB, false); }
     public static void setThreeFingerMmbEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_THREE_FINGER_MMB, v).apply(); }
-
     public static String getKeyInterceptScope(Context ctx) {
         return ctx != null
             ? WaylandInputLogic.normalizeKeyInterceptScope(

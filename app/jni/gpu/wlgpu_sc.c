@@ -10,6 +10,22 @@ struct wlgpu_sc_api g_sc;
 void (*g_wake_cb)(void);
 static ANativeWindow *g_stream_sink_nw;
 
+/* Desktop ClientTarget flush state (dedicated leaf lock, never nested with g_lock or op_lock). */
+static pthread_mutex_t g_desk_flush_lock = PTHREAD_MUTEX_INITIALIZER;
+static ANativeWindow *g_desk_flush_nw;
+static int g_desk_flush_rem;
+static int g_desk_flush_vis;
+static ASurfaceControl *g_desk_flush_sc;
+static ANativeWindow *g_desk_flush_sc_nw;
+static AHardwareBuffer *g_desk_flush_ahbs[2];
+static int g_desk_flush_toggle;
+
+static inline void desk_flush_mark_dirty(ANativeWindow *nw) {
+    if (nw && __atomic_load_n(&g_desk_flush_nw, __ATOMIC_ACQUIRE) == nw) {
+        __atomic_store_n(&g_desk_flush_rem, 5, __ATOMIC_RELEASE);
+    }
+}
+
 void wlgpu_stream_set_sink_nw(ANativeWindow *nw) {
     __atomic_store_n(&g_stream_sink_nw, nw, __ATOMIC_RELEASE);
 }
@@ -30,6 +46,7 @@ static void load_sc_ext_syms(void) {
     void *lib = dlopen("libandroid.so", RTLD_NOW | RTLD_NOLOAD);
     if (!lib) lib = dlopen("libandroid.so", RTLD_NOW);
     if (!lib) lib = RTLD_DEFAULT;
+    *(void **)(&g_sc.scAcquire) = dlsym(lib, "ASurfaceControl_acquire");
     *(void **)(&g_sc.txSetCrop) = dlsym(lib, "ASurfaceTransaction_setCrop");
     *(void **)(&g_sc.txSetPosition) = dlsym(lib, "ASurfaceTransaction_setPosition");
     *(void **)(&g_sc.txSetScale) = dlsym(lib, "ASurfaceTransaction_setScale");
@@ -277,6 +294,8 @@ void release_picked_slot(struct wlgpu_win *gw, struct gpu_slot *s) {
 void detach_sc_op(struct wlgpu_win *gw) {
     pthread_mutex_lock(&gw->lock);
     ASurfaceControl *sc = gw->sc;
+    ANativeWindow *prev_nw = gw->parent_nw;
+    int was_vis = gw->visible;
     gw->sc = NULL;
     gw->parent_nw = NULL;
     gw->detached = 1;
@@ -301,6 +320,7 @@ void detach_sc_op(struct wlgpu_win *gw) {
         ASurfaceTransaction_apply(tx);
         ASurfaceTransaction_delete(tx);
         ASurfaceControl_release(sc);
+        if (was_vis) desk_flush_mark_dirty(prev_nw);
     }
 }
 
@@ -563,6 +583,9 @@ void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
     }
 
     int prev = gw->cur_slot;
+    int geom_changed = (!gw->visible || gw->last_dx != dx || gw->last_dy != dy ||
+                        gw->last_dw != dw || gw->last_dh != dh || gw->last_z != z_order);
+    ANativeWindow *pnw = gw->parent_nw;
     pthread_mutex_lock(&gw->lock);
     gw->cur_slot = slot_idx;
     gw->last_slot = slot_idx;
@@ -571,6 +594,7 @@ void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
     pthread_mutex_unlock(&gw->lock);
     gw->visible = 1;
     gw->last_dx = dx; gw->last_dy = dy; gw->last_dw = dw; gw->last_dh = dh; gw->last_z = z_order;
+    if (geom_changed) desk_flush_mark_dirty(pnw);
     int has_prev = (prev >= 0 && prev != slot_idx);
     int want_tx_cb = has_prev;
     if (!want_tx_cb) {
@@ -616,11 +640,13 @@ static void win_set_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANati
     }
     if (!visible || !nw || dw <= 0 || dh <= 0) {
         if (gw->sc && gw->visible) {
+            ANativeWindow *pnw = gw->parent_nw;
             ASurfaceTransaction *tx = ASurfaceTransaction_create();
             ASurfaceTransaction_setVisibility(tx, gw->sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
             ASurfaceTransaction_apply(tx);
             ASurfaceTransaction_delete(tx);
             gw->visible = 0;
+            desk_flush_mark_dirty(pnw);
         }
         wlgpu_win_unlock_op(gw);
         return;
@@ -676,6 +702,7 @@ static void win_set_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANati
     ASurfaceTransaction_delete(tx);
     gw->visible = 1;
     gw->last_dx = dx; gw->last_dy = dy; gw->last_dw = dw; gw->last_dh = dh; gw->last_z = z_order;
+    desk_flush_mark_dirty(gw->parent_nw);
     wlgpu_win_unlock_op(gw);
 }
 
@@ -689,6 +716,226 @@ void wlgpu_win_set_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWind
                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                         int32_t z_order, int visible) {
     win_set_rect_impl(gw, expected_gen, nw, dx, dy, dw, dh, z_order, visible, "oronix-wl-sub", 0);
+}
+
+void wlgpu_batch_set_rect(const struct wlgpu_rect_item *items, int count) {
+    if (!items || count <= 0) return;
+    wlgpu_sc_ext_init();
+    if (count == 1 || !g_sc.scAcquire) {
+        for (int i = 0; i < count; i++) {
+            wlgpu_win_set_rect(items[i].gw, items[i].expected_gen, items[i].nw,
+                               items[i].dx, items[i].dy, items[i].dw, items[i].dh,
+                               items[i].z_order, items[i].visible);
+        }
+        return;
+    }
+    ASurfaceTransaction *tx = NULL;
+    ASurfaceControl *held_scs[256];
+    int n_held = 0;
+    int tx_dirty = 0;
+
+    for (int i = 0; i < count; i++) {
+        const struct wlgpu_rect_item *it = &items[i];
+        struct wlgpu_win *gw = it->gw;
+        if (!gw) continue;
+
+        wlgpu_win_lock_op(gw);
+        if (win_aborted(gw, it->expected_gen) || wlgpu_stream_is_sink_nw(it->nw)) {
+            wlgpu_win_unlock_op(gw);
+            continue;
+        }
+        if (!it->visible || !it->nw || it->dw <= 0 || it->dh <= 0) {
+            if (gw->sc && gw->visible) {
+                if (!tx) tx = ASurfaceTransaction_create();
+                if (tx && n_held < 256) {
+                    g_sc.scAcquire(gw->sc);
+                    held_scs[n_held++] = gw->sc;
+                    ASurfaceTransaction_setVisibility(tx, gw->sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+                    gw->visible = 0;
+                    desk_flush_mark_dirty(gw->parent_nw);
+                    tx_dirty = 1;
+                }
+            }
+            wlgpu_win_unlock_op(gw);
+            continue;
+        }
+        if (gw->parent_nw != it->nw || !gw->sc) {
+            wlgpu_win_unlock_op(gw);
+            wlgpu_win_set_rect(gw, it->expected_gen, it->nw,
+                               it->dx, it->dy, it->dw, it->dh, it->z_order, it->visible);
+            continue;
+        }
+        if (gw->visible && gw->last_dx == it->dx && gw->last_dy == it->dy &&
+            gw->last_dw == it->dw && gw->last_dh == it->dh && gw->last_z == it->z_order) {
+            wlgpu_win_unlock_op(gw);
+            continue;
+        }
+        if (!tx) tx = ASurfaceTransaction_create();
+        if (tx && n_held < 256) {
+            g_sc.scAcquire(gw->sc);
+            held_scs[n_held++] = gw->sc;
+            apply_sc_geometry(tx, gw->sc, &gw->last_sr, it->dx, it->dy, it->dw, it->dh);
+            ASurfaceTransaction_setZOrder(tx, gw->sc, it->z_order);
+            ASurfaceTransaction_setVisibility(tx, gw->sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+            gw->visible = 1;
+            gw->last_dx = it->dx; gw->last_dy = it->dy;
+            gw->last_dw = it->dw; gw->last_dh = it->dh;
+            gw->last_z = it->z_order;
+            desk_flush_mark_dirty(gw->parent_nw);
+            tx_dirty = 1;
+        }
+        wlgpu_win_unlock_op(gw);
+    }
+
+    if (tx) {
+        if (tx_dirty) ASurfaceTransaction_apply(tx);
+        ASurfaceTransaction_delete(tx);
+    }
+    for (int i = 0; i < n_held; i++) {
+        ASurfaceControl_release(held_scs[i]);
+    }
+}
+
+#ifndef WLGPU_SC_HOST_TEST
+static int desk_flush_ensure_ahbs_locked(void) {
+    for (int i = 0; i < 2; i++) {
+        if (g_desk_flush_ahbs[i]) continue;
+        AHardwareBuffer_Desc desc = {
+            .width = 16,
+            .height = 16,
+            .layers = 1,
+            .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+            .usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                     AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY |
+                     AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN,
+        };
+        AHardwareBuffer *ahb = NULL;
+        if (AHardwareBuffer_allocate(&desc, &ahb) != 0 || !ahb) return 0;
+        AHardwareBuffer_Desc actual;
+        memset(&actual, 0, sizeof(actual));
+        AHardwareBuffer_describe(ahb, &actual);
+        void *ptr = NULL;
+        if (AHardwareBuffer_lock(ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &ptr) == 0 && ptr) {
+            uint32_t stride = actual.stride >= 16 ? actual.stride : 16;
+            memset(ptr, 0, (size_t)stride * 16U * 4U);
+            AHardwareBuffer_unlock(ahb, NULL);
+        }
+        g_desk_flush_ahbs[i] = ahb;
+    }
+    return 1;
+}
+#endif
+
+static void desk_flush_detach_sc_locked(void) {
+    if (g_desk_flush_sc) {
+        ASurfaceTransaction *tx = ASurfaceTransaction_create();
+        ASurfaceTransaction_reparent(tx, g_desk_flush_sc, NULL);
+        ASurfaceTransaction_apply(tx);
+        ASurfaceTransaction_delete(tx);
+        ASurfaceControl_release(g_desk_flush_sc);
+        g_desk_flush_sc = NULL;
+    }
+    g_desk_flush_sc_nw = NULL;
+    __atomic_store_n(&g_desk_flush_vis, 0, __ATOMIC_RELEASE);
+}
+
+int wlgpu_desk_flush_step(ANativeWindow *nw, int32_t w, int32_t h, int min_frames) {
+#ifdef WLGPU_SC_HOST_TEST
+    (void)nw; (void)w; (void)h; (void)min_frames;
+    return 0;
+#else
+    /* Fast lock-free path when steady-state idle (0 transactions, 0 overhead). */
+    if (nw && w > 0 && h > 0 && min_frames <= 0 &&
+        __atomic_load_n(&g_desk_flush_nw, __ATOMIC_ACQUIRE) == nw &&
+        __atomic_load_n(&g_desk_flush_rem, __ATOMIC_ACQUIRE) <= 0 &&
+        __atomic_load_n(&g_desk_flush_vis, __ATOMIC_ACQUIRE) == 0) {
+        return 0;
+    }
+
+    wlgpu_sc_ext_init();
+    pthread_mutex_lock(&g_desk_flush_lock);
+    if (!nw || w <= 0 || h <= 0) {
+        __atomic_store_n(&g_desk_flush_nw, NULL, __ATOMIC_RELEASE);
+        __atomic_store_n(&g_desk_flush_rem, 0, __ATOMIC_RELEASE);
+        desk_flush_detach_sc_locked();
+        pthread_mutex_unlock(&g_desk_flush_lock);
+        return 0;
+    }
+
+    __atomic_store_n(&g_desk_flush_nw, nw, __ATOMIC_RELEASE);
+    int rem = __atomic_load_n(&g_desk_flush_rem, __ATOMIC_ACQUIRE);
+    if (min_frames > rem) rem = min_frames;
+    if (rem <= 0) {
+        if (g_desk_flush_sc && __atomic_load_n(&g_desk_flush_vis, __ATOMIC_ACQUIRE)) {
+            ASurfaceTransaction *tx = ASurfaceTransaction_create();
+            ASurfaceTransaction_setVisibility(tx, g_desk_flush_sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+            ASurfaceTransaction_apply(tx);
+            ASurfaceTransaction_delete(tx);
+            __atomic_store_n(&g_desk_flush_vis, 0, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&g_desk_flush_lock);
+        return 0;
+    }
+
+    int next_rem = rem - 1;
+    __atomic_store_n(&g_desk_flush_rem, next_rem, __ATOMIC_RELEASE);
+
+    if (next_rem <= 0) {
+        if (g_desk_flush_sc && __atomic_load_n(&g_desk_flush_vis, __ATOMIC_ACQUIRE)) {
+            ASurfaceTransaction *tx = ASurfaceTransaction_create();
+            ASurfaceTransaction_setVisibility(tx, g_desk_flush_sc, ASURFACE_TRANSACTION_VISIBILITY_HIDE);
+            ASurfaceTransaction_apply(tx);
+            ASurfaceTransaction_delete(tx);
+            __atomic_store_n(&g_desk_flush_vis, 0, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&g_desk_flush_lock);
+        return 0;
+    }
+
+    if (!desk_flush_ensure_ahbs_locked()) {
+        __atomic_store_n(&g_desk_flush_rem, 0, __ATOMIC_RELEASE);
+        pthread_mutex_unlock(&g_desk_flush_lock);
+        return 0;
+    }
+    if (g_desk_flush_sc_nw != nw || !g_desk_flush_sc) {
+        desk_flush_detach_sc_locked();
+        g_desk_flush_sc = ASurfaceControl_createFromWindow(nw, "oronix-wl-flush");
+        if (!g_desk_flush_sc) {
+            __atomic_store_n(&g_desk_flush_rem, 0, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_desk_flush_lock);
+            return 0;
+        }
+        g_desk_flush_sc_nw = nw;
+    }
+
+    g_desk_flush_toggle ^= 1;
+    ARect sr = { 0, 0, 16, 16 };
+    ASurfaceTransaction *tx = ASurfaceTransaction_create();
+    ASurfaceTransaction_setBuffer(tx, g_desk_flush_sc, g_desk_flush_ahbs[g_desk_flush_toggle], -1);
+    ASurfaceTransaction_setBufferTransparency(tx, g_desk_flush_sc, ASURFACE_TRANSACTION_TRANSPARENCY_TRANSLUCENT);
+    apply_sc_geometry(tx, g_desk_flush_sc, &sr, 0, 0, w, h);
+    ASurfaceTransaction_setZOrder(tx, g_desk_flush_sc, 999999);
+    ASurfaceTransaction_setVisibility(tx, g_desk_flush_sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
+    ASurfaceTransaction_apply(tx);
+    ASurfaceTransaction_delete(tx);
+    __atomic_store_n(&g_desk_flush_vis, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_desk_flush_lock);
+    return 1;
+#endif
+}
+
+void wlgpu_desk_flush_shutdown(void) {
+    pthread_mutex_lock(&g_desk_flush_lock);
+    __atomic_store_n(&g_desk_flush_nw, NULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_desk_flush_rem, 0, __ATOMIC_RELEASE);
+    desk_flush_detach_sc_locked();
+    for (int i = 0; i < 2; i++) {
+        if (g_desk_flush_ahbs[i]) {
+            AHardwareBuffer_release(g_desk_flush_ahbs[i]);
+            g_desk_flush_ahbs[i] = NULL;
+        }
+    }
+    pthread_mutex_unlock(&g_desk_flush_lock);
 }
 
 void wlgpu_win_detach(struct wlgpu_win *gw) {

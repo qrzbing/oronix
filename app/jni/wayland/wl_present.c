@@ -294,7 +294,7 @@ static void drain_win_mailboxes(void) {
             win_mailbox_discard(c, w, 0);
             continue;
         }
-        if (!w->nw) {
+        if (!w->nw || w->desk_hidden) {
             win_mailbox_discard(c, w, 1);
             client_flush(c);
             continue;
@@ -326,7 +326,7 @@ static void drain_win_mailboxes(void) {
             .c = c, .cidx = cidx, .layer = &w->gpu, .nw = w->nw,
             .buf = mb, .buf_id = mb_id,
             .dx = dx, .dy = dy, .dw = dw, .dh = dh,
-            .z_order = DMABUF_BASE_Z, .hz = hz,
+            .z_order = win_base_z(w), .hz = hz,
             .sx = sx, .sy = sy, .sw = sw, .sh = sh,
             .nonblock = (age < 50U), .max_busy = max_busy,
             .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
@@ -370,6 +370,62 @@ static void drain_win_mailboxes(void) {
             w->needs_resync = 1;
         }
         buf_unref(mb);
+    }
+}
+
+static void drain_desktop_decos(void) {
+    for (int i = 0; i < MAX_WINS; i++) {
+        struct wl_win *w = &g_wins[i];
+        if (!w->in_use || w->deco_dirty == 0) continue;
+        int dirty = w->deco_dirty;
+        w->deco_dirty = 0;
+
+        if (dirty == 3 || !w->nw || !w->desk_active || w->desk_hidden ||
+            !w->deco_pix || w->deco_w <= 0 || w->deco_h <= 0) {
+            if (w->deco_gpu) {
+                struct wlgpu_win *gw = w->deco_gpu;
+                wlgpu_win_ref(gw);
+                wlgpu_win_cancel_wait(gw);
+                pthread_mutex_unlock(&g_lock);
+                wlgpu_win_detach(gw);
+                wlgpu_win_unref(gw);
+                pthread_mutex_lock(&g_lock);
+            }
+            continue;
+        }
+
+        int32_t dx = w->deco_x, dy = w->deco_y, dw = w->deco_w, dh = w->deco_h;
+        int32_t z = win_base_z(w) - 1;
+        ANativeWindow *nw = w->nw;
+        ANativeWindow_acquire(nw);
+
+        if (dirty == 2 && w->deco_gpu) {
+            struct wlgpu_win *gw = w->deco_gpu;
+            wlgpu_win_ref(gw);
+            uint32_t snap_gen = wlgpu_win_detach_gen(gw);
+            pthread_mutex_unlock(&g_lock);
+            wlgpu_win_set_rect(gw, snap_gen, nw, dx, dy, dw, dh, z, 1);
+            ANativeWindow_release(nw);
+            wlgpu_win_unref(gw);
+            pthread_mutex_lock(&g_lock);
+            continue;
+        }
+
+        struct wlgpu_win *gw = wlgpu_win_ensure(&w->deco_gpu);
+        if (!gw) {
+            ANativeWindow_release(nw);
+            continue;
+        }
+        wlgpu_win_ref(gw);
+        uint32_t snap_gen = wlgpu_win_detach_gen(gw);
+        struct cursor_pix *pix = w->deco_pix;
+        cursor_pix_ref(pix);
+        pthread_mutex_unlock(&g_lock);
+        wlgpu_present_rgba(gw, snap_gen, nw, dx, dy, dw, dh, z, pix->rgba, pix->w, pix->h);
+        cursor_pix_unref(pix);
+        ANativeWindow_release(nw);
+        wlgpu_win_unref(gw);
+        pthread_mutex_lock(&g_lock);
     }
 }
 
@@ -447,7 +503,10 @@ void drain_pending_surface_ops(void) {
     /* 3. Drain coalesced window dmabuf mailboxes. */
     drain_win_mailboxes();
 
-    /* 4. Sync/move hardware cursor ASurfaceControl layer off UI thread. */
+    /* 4. Sync/move desktop SSD decoration layers off UI thread. */
+    drain_desktop_decos();
+
+    /* 5. Sync/move hardware cursor ASurfaceControl layer off UI thread. */
     drain_soft_cursor();
 }
 
@@ -455,7 +514,8 @@ int has_immediate_work_locked(void) {
     if (g_ndead_detach_wins > 0 || g_ndead_gpu_wins > 0 || g_ndead_gpu_bufs > 0) return 1;
     if (g_cursor.needs_sync || g_cursor.needs_move) return 1;
     for (int i = 0; i < MAX_WINS; i++) {
-        if (g_wins[i].in_use && (g_wins[i].needs_attach_flush || g_wins[i].needs_resync)) return 1;
+        if (g_wins[i].in_use &&
+            (g_wins[i].needs_attach_flush || g_wins[i].needs_resync || g_wins[i].deco_dirty != 0)) return 1;
     }
     for (int i = 0; i < MAX_POPUPS; i++) {
         if (g_popups[i].in_use && !g_popups[i].done_sent &&

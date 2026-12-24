@@ -7,9 +7,15 @@
 
 extern struct wl_win g_wins[MAX_WINS];
 
+static inline int32_t win_base_z(const struct wl_win *w) {
+    if (w && w->in_use && w->desk_active && w->desk_z_base > 0) return w->desk_z_base;
+    return DMABUF_BASE_Z;
+}
+
 static inline ANativeWindow *popup_host_nw(const struct wl_popup *p) {
     if (!p || !p->in_use) return NULL;
     if (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use) {
+        if (g_wins[p->win_idx].desk_hidden) return NULL;
         return g_wins[p->win_idx].nw;
     }
     return NULL;
