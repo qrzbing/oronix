@@ -410,19 +410,44 @@ public final class DesktopEntryLogic {
                     flagDst.append(" --wayland-text-input-version=3");
                 }
             }
-            /* Route ANGLE straight to Vulkan (Turnip) when an ICD is configured, skipping Mesa GLES->Zink */
+            boolean wantRenderNode = !electronX11
+                && !containsFlag(execClean, "--render-node-override")
+                && !containsFlag(extraArgs, "--render-node-override")
+                && !containsFlag(paseoEnv, "--render-node-override")
+                && !containsFlag(execClean, "--disable-gpu")
+                && !containsFlag(extraArgs, "--disable-gpu")
+                && !containsFlag(paseoEnv, "--disable-gpu");
+            String vgbmGuard = "[ \"${ORONIX_DISABLE_VGBM:-0}\" != 1 ] && [ ! -r /dev/dri/renderD128 ]"
+                + " && [ -e /run/user/0/" + GuestConfigLogic.WL_DMABUF_MARKER + " ]"
+                + " && ( [ -e /dev/kgsl-3d0 ] || [ -e /dev/mali0 ] )"
+                + " && [ -r /dev/dma_heap/system ] && [ -r "
+                + GuestConfigLogic.ZINK_SHIM_GUEST + " ]";
+            /* Route ANGLE straight to Vulkan (Turnip) when an ICD is configured, skipping Mesa GLES->Zink,
+             * and point Chromium/Electron's statically linked libdrm at libzinkkopper.so's virtual render node. */
             if (paseo) {
                 String baseFlags = flagDst.toString().trim();
-                if (!baseFlags.isEmpty() || wantAngle) {
+                if (!baseFlags.isEmpty() || wantAngle || wantRenderNode) {
                     sb.append("ORONIX_PASEO_FLAGS=").append(GuestConfigLogic.shQuote(baseFlags)).append('\n');
                     if (wantAngle) {
                         sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_PASEO_FLAGS=\"${ORONIX_PASEO_FLAGS:+$ORONIX_PASEO_FLAGS }--use-gl=angle --use-angle=vulkan\"; fi\n");
                     }
+                    if (wantRenderNode) {
+                        sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ] && ")
+                            .append(vgbmGuard)
+                            .append("; then ORONIX_PASEO_FLAGS=\"${ORONIX_PASEO_FLAGS:+$ORONIX_PASEO_FLAGS }--render-node-override=/dev/dri/renderD191\"; fi\n");
+                    }
                     sb.append("if [ -n \"$ORONIX_PASEO_FLAGS\" ]; then export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$ORONIX_PASEO_FLAGS}\"; fi\n");
                 }
-            } else if (wantAngle) {
+            } else if (wantAngle || wantRenderNode) {
                 sb.append("ORONIX_GPU_ARGS=''\n");
-                sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
+                if (wantAngle) {
+                    sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
+                }
+                if (wantRenderNode) {
+                    sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ] && ")
+                        .append(vgbmGuard)
+                        .append("; then ORONIX_GPU_ARGS=\"${ORONIX_GPU_ARGS:+$ORONIX_GPU_ARGS }--render-node-override=/dev/dri/renderD191\"; fi\n");
+                }
                 recipeArgs.append(" $ORONIX_GPU_ARGS");
             }
             if (compatSandbox && !containsFlag(execClean, "--no-sandbox") && !containsFlag(extraArgs, "--no-sandbox")) {

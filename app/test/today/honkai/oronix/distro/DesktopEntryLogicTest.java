@@ -94,11 +94,19 @@ public final class DesktopEntryLogicTest {
         check(vsScript.contains("--ozone-platform=wayland"), "electron wayland");
         check(vsScript.contains("--wayland-text-input-version=3"), "electron text-input v3");
         check(vsScript.contains("--use-gl=angle --use-angle=vulkan"), "electron angle vulkan");
+        check(vsScript.contains("--render-node-override=/dev/dri/renderD191"), "electron virtual render node");
+        check(vsScript.contains("/run/user/0/" + GuestConfigLogic.WL_DMABUF_MARKER), "electron virtual render node checks wl-dmabuf marker");
+        check(vsScript.contains("/dev/mali0"), "electron virtual render node supports Mali PanVK devices");
+        check(vsScript.contains("ORONIX_DISABLE_VGBM"), "electron virtual render node respects disable env");
         check(vsScript.contains("${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}"), "electron checks both VK_DRIVER_FILES and VK_ICD_FILENAMES");
         check(!vsScript.contains("ORONIX_EGL_HIDE_SW_DEVICE"), "electron keeps EGLDevice for ANGLE");
         String vsSw = DesktopEntryLogic.buildLaunchScript(
             "/usr/bin/code", "code", "Code", "code.desktop", "", true, true, true, "--disable-gpu", "");
         check(!vsSw.contains("--use-angle=vulkan"), "electron respects --disable-gpu");
+        check(!vsSw.contains("--render-node-override"), "electron --disable-gpu skips virtual render node");
+        String vsOverride = DesktopEntryLogic.buildLaunchScript(
+            "/usr/bin/code", "code", "Code", "code.desktop", "", true, true, true, "--render-node-override=/dev/dri/renderD129", "");
+        check(!vsOverride.contains("/dev/dri/renderD191"), "electron respects explicit --render-node-override");
         check(vsScript.contains("--no-sandbox"), "electron no-sandbox");
         check(vsScript.contains("--user-data-dir=/root/.config/Code"), "vscode user-data-dir");
         check(vsScript.contains("cd '/root/proj'"), "workdir");
