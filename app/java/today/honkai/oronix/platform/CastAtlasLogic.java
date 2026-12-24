@@ -400,10 +400,28 @@ public final class CastAtlasLogic {
     public static AtlasLayout pack(int epoch, List<WindowSpec> windows,
                                    Map<Integer, ResizePref> resizePrefs,
                                    String codec, int fps, boolean allow4k) {
+        return pack(epoch, windows, resizePrefs, codec, fps, allow4k, 0, 0);
+    }
+
+    /**
+     * Stateless pack of up to 4 windows at an explicit epoch, optionally constrained to an
+     * encoder-verified canvas {@code (lockedCanvasW, lockedCanvasH)} so tiles never exceed encoder bounds.
+     */
+    public static AtlasLayout pack(int epoch, List<WindowSpec> windows,
+                                   Map<Integer, ResizePref> resizePrefs,
+                                   String codec, int fps, boolean allow4k,
+                                   int lockedCanvasW, int lockedCanvasH) {
         int n = windows == null ? 0 : Math.min(windows.size(), MAX_WINDOWS);
-        int[] canvas = canvasSizeForCount(n, allow4k);
-        int cw = canvas[0];
-        int ch = canvas[1];
+        int cw;
+        int ch;
+        if (lockedCanvasW > 0 && lockedCanvasH > 0) {
+            cw = lockedCanvasW;
+            ch = lockedCanvasH;
+        } else {
+            int[] canvas = canvasSizeForCount(n, allow4k);
+            cw = canvas[0];
+            ch = canvas[1];
+        }
         int effFps = fps > 0 ? fps : DEFAULT_FPS;
         if (n == 0) {
             return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, effFps, Collections.emptyList());
@@ -705,6 +723,11 @@ public final class CastAtlasLogic {
             current = null;
         }
 
+        /** Clears only the current layout snapshot while preserving viewport, encoder caps, and slots. */
+        public void resetLayoutOnly() {
+            current = null;
+        }
+
         /** Always computes a layout and increments epoch monotonically. */
         public AtlasLayout computeNext(List<WindowSpec> available, String codec, int fps, boolean allow4k) {
             List<WindowSpec> ordered = selectOrdered(available);
@@ -735,7 +758,7 @@ public final class CastAtlasLogic {
             AtlasLayout candidate = hasViewport()
                 ? packViewport(probeEpoch, ordered, resizePrefs, viewport, encoderCaps, codec, fps, allow4k,
                     lockedCanvasW, lockedCanvasH)
-                : pack(probeEpoch, ordered, resizePrefs, codec, fps, allow4k);
+                : pack(probeEpoch, ordered, resizePrefs, codec, fps, allow4k, lockedCanvasW, lockedCanvasH);
             if (current == null || !candidate.sameGeometry(current)) {
                 int nextEpoch = ++epoch;
                 AtlasLayout bumped = (nextEpoch == candidate.epoch)

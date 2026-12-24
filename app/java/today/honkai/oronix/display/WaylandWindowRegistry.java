@@ -451,6 +451,7 @@ public final class WaylandWindowRegistry {
                 if (e == null) continue;
                 if (ExternalDisplayLogic.shouldExcludeWindowFromCast(e.externalHost != null)) {
                     STREAMING_WIN_IDS.remove(winId);
+                    notifyWindowChanged(winId);
                     continue;
                 }
                 WaylandTaskController.cancelLaunchWatchdog(e);

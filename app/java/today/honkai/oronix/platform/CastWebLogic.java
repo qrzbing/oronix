@@ -2,6 +2,7 @@ package today.honkai.oronix.platform;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 import today.honkai.oronix.core.JsonStream;
@@ -21,9 +22,10 @@ public final class CastWebLogic {
         "https://raw.githubusercontent.com/qrzbing/aquicast/main/web/dist/index.html";
     public static final int MAX_MANIFEST_BYTES = 32 * 1024;
     public static final int MAX_BUNDLE_BYTES = 512 * 1024;
+    public static final int MAX_REDIRECT_HOPS = 5;
 
-    private static final String PREFIX_RAW_GH = "https://raw.githubusercontent.com/";
-    private static final String PREFIX_GH = "https://github.com/";
+    private static final String PREFIX_RAW_GH_REPO = "https://raw.githubusercontent.com/qrzbing/aquicast/";
+    private static final String PREFIX_GH_REPO = "https://github.com/qrzbing/aquicast/";
 
     private CastWebLogic() {}
 
@@ -124,8 +126,9 @@ public final class CastWebLogic {
     }
 
     /**
-     * Allows only HTTPS URLs hosted on {@code raw.githubusercontent.com} or {@code github.com}
-     * with a non-empty path and zero whitespace, control chars, userinfo, backslashes, or fragments.
+     * Allows only HTTPS URLs pinned to {@code qrzbing/aquicast/} on {@code raw.githubusercontent.com}
+     * or {@code github.com}, with a clean non-empty subpath and zero whitespace, control chars,
+     * userinfo ({@code @}), backslashes, fragments, or path-traversal ({@code ..}) segments.
      */
     public static boolean isAllowedBundleUrl(String url) {
         if (url == null || url.isEmpty() || url.length() > 2048) return false;
@@ -137,16 +140,187 @@ public final class CastWebLogic {
         }
         String lower = url.toLowerCase(Locale.ROOT);
         int pathStart;
-        if (lower.startsWith(PREFIX_RAW_GH)) {
-            pathStart = PREFIX_RAW_GH.length();
-        } else if (lower.startsWith(PREFIX_GH)) {
-            pathStart = PREFIX_GH.length();
+        if (lower.startsWith(PREFIX_RAW_GH_REPO)) {
+            pathStart = PREFIX_RAW_GH_REPO.length();
+        } else if (lower.startsWith(PREFIX_GH_REPO)) {
+            pathStart = PREFIX_GH_REPO.length();
         } else {
             return false;
         }
         if (pathStart >= url.length()) return false;
-        char first = url.charAt(pathStart);
-        return first != '/' && first != '?';
+        String rest = url.substring(pathStart);
+        int q = rest.indexOf('?');
+        String subPath = q >= 0 ? rest.substring(0, q) : rest;
+        if (subPath.isEmpty() || subPath.startsWith("/") || subPath.endsWith("/")) return false;
+        String lowerSub = subPath.toLowerCase(Locale.ROOT);
+        if (lowerSub.contains("%2e") || lowerSub.contains("%2f") || lowerSub.contains("%5c")) {
+            return false;
+        }
+        int segStart = 0;
+        for (int i = 0; i <= subPath.length(); i++) {
+            if (i == subPath.length() || subPath.charAt(i) == '/') {
+                int len = i - segStart;
+                if (len == 0) return false;
+                if (len == 1 && subPath.charAt(segStart) == '.') return false;
+                if (len == 2 && subPath.charAt(segStart) == '.' && subPath.charAt(segStart + 1) == '.') {
+                    return false;
+                }
+                segStart = i + 1;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Validates an HTTPS-only fetch/redirect hop URL for Aquicast web updates:
+     * strictly requires {@code https://} (zero HTTPS-to-HTTP downgrade), rejects control/whitespace/
+     * userinfo/backslash/fragment characters, rejects local/private/loopback/link-local literal hosts,
+     * and when {@code !allowMirrorHost} restricts the host to GitHub / {@code *.githubusercontent.com}.
+     */
+    public static boolean isAllowedRedirectUrl(String url, boolean allowMirrorHost) {
+        if (url == null || url.isEmpty() || url.length() > 2048) return false;
+        for (int i = 0; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c <= 0x20 || c >= 0x7f || c == '@' || c == '\\' || c == '#' || c == '"' || c == '\'') {
+                return false;
+            }
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        if (!lower.startsWith("https://")) return false;
+        int authStart = 8;
+        int authEnd = url.length();
+        for (int i = authStart; i < url.length(); i++) {
+            char c = url.charAt(i);
+            if (c == '/' || c == '?') {
+                authEnd = i;
+                break;
+            }
+        }
+        String authority = lower.substring(authStart, authEnd);
+        if (authority.isEmpty() || authority.indexOf('[') >= 0 || authority.indexOf(']') >= 0) {
+            return false;
+        }
+        String host = authority;
+        int colon = authority.indexOf(':');
+        if (colon >= 0) {
+            if (colon == 0 || colon == authority.length() - 1 || authority.indexOf(':', colon + 1) >= 0) {
+                return false;
+            }
+            if (!isValidDecimalPort(authority.substring(colon + 1))) return false;
+            host = authority.substring(0, colon);
+        }
+        if (host.isEmpty() || host.length() > 253) return false;
+        if (host.startsWith(".") || host.endsWith(".") || host.contains("..")) return false;
+        if (host.indexOf('.') <= 0) return false;
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '.';
+            if (!ok) return false;
+        }
+        if (host.endsWith(".localhost") || host.endsWith(".local")
+                || host.endsWith(".internal") || host.endsWith(".home.arpa")) {
+            return false;
+        }
+        int lastDot = host.lastIndexOf('.');
+        String tld = host.substring(lastDot + 1);
+        if (tld.isEmpty()) return false;
+        char tldFirst = tld.charAt(0);
+        if (tldFirst >= '0' && tldFirst <= '9') {
+            if (!allowMirrorHost) return false;
+            return isPublicIpv4Literal(host);
+        }
+        if (!allowMirrorHost) {
+            return isOfficialGithubAssetHost(host);
+        }
+        return true;
+    }
+
+    /** Rejects loopback, link-local, site-local, any-local, multicast, IPv6 ULA, and private IPv4-mapped addresses. */
+    public static boolean isSafeRedirectAddress(InetAddress addr) {
+        if (addr == null) return false;
+        if (addr.isAnyLocalAddress()
+                || addr.isLoopbackAddress()
+                || addr.isLinkLocalAddress()
+                || addr.isSiteLocalAddress()
+                || addr.isMulticastAddress()) {
+            return false;
+        }
+        byte[] raw = addr.getAddress();
+        if (raw == null) return false;
+        if (raw.length == 4) {
+            return isPublicIpv4Bytes(raw[0] & 0xff, raw[1] & 0xff);
+        }
+        if (raw.length == 16) {
+            int b0 = raw[0] & 0xff;
+            int b1 = raw[1] & 0xff;
+            if ((b0 & 0xfe) == 0xfc) return false; /* IPv6 ULA fc00::/7 */
+            if (b0 == 0xfe && (b1 & 0xc0) == 0x80) return false; /* IPv6 link-local fe80::/10 */
+            if (b0 == 0xff) return false; /* IPv6 multicast ff00::/8 */
+            boolean ipv4Mapped = true;
+            for (int i = 0; i < 10; i++) {
+                if (raw[i] != 0) { ipv4Mapped = false; break; }
+            }
+            if (ipv4Mapped && (raw[10] & 0xff) == 0xff && (raw[11] & 0xff) == 0xff) {
+                return isPublicIpv4Bytes(raw[12] & 0xff, raw[13] & 0xff);
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private static boolean isOfficialGithubAssetHost(String host) {
+        if ("github.com".equals(host)
+                || "raw.githubusercontent.com".equals(host)
+                || "objects.githubusercontent.com".equals(host)
+                || "release-assets.githubusercontent.com".equals(host)
+                || "codeload.github.com".equals(host)) {
+            return true;
+        }
+        return host.endsWith(".githubusercontent.com")
+            && host.length() > ".githubusercontent.com".length();
+    }
+
+    private static boolean isValidDecimalPort(String portStr) {
+        if (portStr.isEmpty() || portStr.length() > 5 || portStr.charAt(0) == '0') return false;
+        int port = 0;
+        for (int i = 0; i < portStr.length(); i++) {
+            char c = portStr.charAt(i);
+            if (c < '0' || c > '9') return false;
+            port = port * 10 + (c - '0');
+        }
+        return port >= 1 && port <= 65535;
+    }
+
+    private static boolean isPublicIpv4Literal(String host) {
+        int[] oct = new int[4];
+        int part = 0, val = 0, digits = 0;
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            if (c == '.') {
+                if (digits == 0 || part >= 3) return false;
+                oct[part++] = val;
+                val = 0;
+                digits = 0;
+            } else if (c >= '0' && c <= '9') {
+                if (digits > 0 && val == 0) return false;
+                val = val * 10 + (c - '0');
+                if (val > 255) return false;
+                digits++;
+            } else {
+                return false;
+            }
+        }
+        if (part != 3 || digits == 0) return false;
+        oct[3] = val;
+        return isPublicIpv4Bytes(oct[0], oct[1]);
+    }
+
+    private static boolean isPublicIpv4Bytes(int b0, int b1) {
+        if (b0 == 0 || b0 == 127 || b0 == 10 || b0 >= 224) return false;
+        if (b0 == 169 && b1 == 254) return false;
+        if (b0 == 172 && b1 >= 16 && b1 <= 31) return false;
+        if (b0 == 192 && b1 == 168) return false;
+        return true;
     }
 
     public static boolean isUpdateAvailable(InstalledWebMeta installed, WebManifest remote) {

@@ -57,6 +57,7 @@ public final class CastProtocolLogic {
         Arrays.asList("ime", "clipboard", "resize", "multi-window"));
 
     public static final long LAUNCH_MIN_INTERVAL_MS = 1000L;
+    public static final long APP_LIST_MIN_INTERVAL_MS = 500L;
     public static final int MAX_LAUNCHER_APPS = 200;
     public static final int MAX_VISIBLE_IDS = 16;
 
@@ -537,6 +538,10 @@ public final class CastProtocolLogic {
         return lastLaunchMs <= 0L || nowMs < lastLaunchMs || (nowMs - lastLaunchMs) >= LAUNCH_MIN_INTERVAL_MS;
     }
 
+    public static boolean canFetchAppListNow(long lastReqMs, long nowMs) {
+        return lastReqMs <= 0L || nowMs < lastReqMs || (nowMs - lastReqMs) >= APP_LIST_MIN_INTERVAL_MS;
+    }
+
     /* ======================== 4. JSON CONTROL ENCODERS ======================== */
 
     public static final class Stats {
@@ -592,11 +597,9 @@ public final class CastProtocolLogic {
 
     public static String buildAppListJson(boolean enabled, String reason, List<AppLauncherItem> apps) {
         StringBuilder sb = new StringBuilder(256);
-        sb.append("{\"t\":\"app_list\",\"enabled\":").append(enabled);
-        if (reason != null && !reason.isEmpty()) {
-            sb.append(",\"reason\":");
-            appendJsonString(sb, reason);
-        }
+        sb.append("{\"t\":\"app_list\",\"enabled\":").append(enabled)
+          .append(",\"reason\":");
+        appendJsonString(sb, reason != null ? reason : "");
         sb.append(",\"apps\":[");
         if (apps != null && !apps.isEmpty()) {
             int emitted = 0;

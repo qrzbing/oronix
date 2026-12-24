@@ -7,7 +7,6 @@ import android.media.MediaCodecList;
 import android.media.MediaFormat;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
 import android.util.Range;
@@ -38,13 +37,10 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
-import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.concurrent.atomic.AtomicReference;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.S;
@@ -193,7 +189,9 @@ public final class CastServer {
         final String peerIp;
         final CastProtocolLogic.OutboundQueue queue = new CastProtocolLogic.OutboundQueue();
         volatile boolean alive = true;
+        volatile boolean activated;
         volatile boolean launcherAllowed;
+        volatile long lastAppListReqMs;
         volatile long writeStartNs;
         volatile long lastRxMs = SystemClock.uptimeMillis();
         volatile long lastPingTxMs = SystemClock.uptimeMillis();
@@ -380,7 +378,12 @@ public final class CastServer {
         CastServer cur = active;
         if (cur != null && cur.running) {
             ClientSession s = cur.activeClient;
-            if (s != null) cur.isLauncherAllowed(s);
+            if (s != null && s.alive) {
+                cur.isLauncherAllowed(s);
+                try {
+                    cur.ctrlExec.execute(() -> cur.sendAppListOnCtrl(s));
+                } catch (Throwable ignored) {}
+            }
             cur.refreshCachedLanIpAsync();
             WaylandServer.MAIN.post(cur::dispatchWindowReconcileFromMain);
         }
@@ -621,12 +624,22 @@ public final class CastServer {
 
             session.startWriter();
             session.queue.offerText(CastProtocolLogic.buildServerHelloJson(
-                profile, CastProtocolLogic.buildFeatures(session.launcherAllowed)));
+                profile, CastProtocolLogic.buildFeatures(true)));
 
-            List<CastAtlasLogic.WindowSpec> initialWins = snapshotWindowsBlocking();
-            activateSessionEncoder(session, hello, initialWins);
+            final ClientSession authSession = session;
+            final CastProtocolLogic.ControlMessage authHello = hello;
+            WaylandServer.MAIN.post(() -> {
+                if (!running || activeClient != authSession || !authSession.alive) return;
+                List<CastAtlasLogic.WindowSpec> initialWins = snapshotWindowsOnMain();
+                try {
+                    ctrlExec.execute(() -> {
+                        activateSessionEncoder(authSession, authHello, initialWins);
+                        notifyStatusListeners();
+                    });
+                } catch (Throwable ignored) {}
+            });
             logInfo("Client authenticated (peer=" + (peerIp.isEmpty() ? "unknown" : peerIp)
-                + ", profile=" + profile + ", wins=" + initialWins.size()
+                + ", profile=" + profile
                 + (hello.vw > 0 && hello.vh > 0 ? (", vp=" + hello.vw + "x" + hello.vh + "@" + hello.dpr) : "")
                 + ")");
             refreshCachedLanIpAsync();
@@ -986,7 +999,7 @@ public final class CastServer {
     private void applyViewportUpdate(ClientSession session, CastProtocolLogic.ControlMessage msg,
                                      List<CastAtlasLogic.WindowSpec> specs) {
         synchronized (encoderLock) {
-            if (!running || activeClient != session || !session.alive) return;
+            if (!running || activeClient != session || !session.alive || !session.activated) return;
             CastAtlasLogic.ViewportSpec prev = atlasPlanner.getViewport();
             int reqW = msg.w > 0 ? msg.w : msg.vw;
             int reqH = msg.h > 0 ? msg.h : msg.vh;
@@ -1054,7 +1067,7 @@ public final class CastServer {
                     viewportReopenPending = false;
                     pendingViewportReopenRunnable = null;
                     ClientSession cur = activeClient;
-                    if (cur == null || !cur.alive) return;
+                    if (cur == null || !cur.alive || !cur.activated) return;
                     reconcileWindowsLocked(cur, specs, false);
                 }
             });
@@ -1063,47 +1076,54 @@ public final class CastServer {
 
     private void handleAppListReq(ClientSession session) {
         if (session == null || !session.alive) return;
+        long nowMs = SystemClock.uptimeMillis();
+        if (!CastProtocolLogic.canFetchAppListNow(session.lastAppListReqMs, nowMs)) {
+            return;
+        }
+        session.lastAppListReqMs = nowMs;
         if (!isLauncherAllowed(session)) {
             session.queue.offerText(CastProtocolLogic.buildAppListJson(
                 false, "lan_disabled", Collections.emptyList()));
             return;
         }
         try {
-            ctrlExec.execute(() -> {
-                if (!running || !session.alive || activeClient != session) return;
-                if (!isLauncherAllowed(session)) {
-                    session.queue.offerText(CastProtocolLogic.buildAppListJson(
-                        false, "lan_disabled", Collections.emptyList()));
-                    return;
-                }
-                List<Instance> all = InstanceStore.list(appCtx);
-                List<CastProtocolLogic.AppLauncherItem> items = new ArrayList<>();
-                for (Instance inst : all) {
-                    if (inst == null || inst.id == null || inst.id.isEmpty()) continue;
-                    if (!SessionManager.isRunning(inst.id)) continue;
-                    List<AppCatalog.LinuxApp> apps = AppCatalog.scan(inst, false);
-                    String instName = (inst.name != null && !inst.name.isEmpty()) ? inst.name : inst.id;
-                    for (AppCatalog.LinuxApp app : apps) {
-                        if (app == null || app.terminal) continue;
-                        if (!AppCatalog.isVisible(inst, app)) continue;
-                        if (!CastProtocolLogic.isValidLauncherId(app.key)) continue;
-                        String name = (app.name != null && !app.name.isEmpty()) ? app.name : app.key;
-                        items.add(new CastProtocolLogic.AppLauncherItem(inst.id, instName, app.key, name));
-                    }
-                }
-                items.sort((a, b) -> {
-                    int c = a.instName.compareToIgnoreCase(b.instName);
-                    if (c != 0) return c;
-                    c = a.name.compareToIgnoreCase(b.name);
-                    if (c != 0) return c;
-                    return a.appKey.compareToIgnoreCase(b.appKey);
-                });
-                if (items.size() > CastProtocolLogic.MAX_LAUNCHER_APPS) {
-                    items = items.subList(0, CastProtocolLogic.MAX_LAUNCHER_APPS);
-                }
-                session.queue.offerText(CastProtocolLogic.buildAppListJson(true, "", items));
-            });
+            ctrlExec.execute(() -> sendAppListOnCtrl(session));
         } catch (Throwable ignored) {}
+    }
+
+    private void sendAppListOnCtrl(ClientSession session) {
+        if (!running || session == null || !session.alive || activeClient != session) return;
+        if (!isLauncherAllowed(session)) {
+            session.queue.offerText(CastProtocolLogic.buildAppListJson(
+                false, "lan_disabled", Collections.emptyList()));
+            return;
+        }
+        List<Instance> all = InstanceStore.list(appCtx);
+        List<CastProtocolLogic.AppLauncherItem> items = new ArrayList<>();
+        for (Instance inst : all) {
+            if (inst == null || inst.id == null || inst.id.isEmpty()) continue;
+            if (!SessionManager.isRunning(inst.id)) continue;
+            List<AppCatalog.LinuxApp> apps = AppCatalog.scan(inst, false);
+            String instName = (inst.name != null && !inst.name.isEmpty()) ? inst.name : inst.id;
+            for (AppCatalog.LinuxApp app : apps) {
+                if (app == null || app.terminal) continue;
+                if (!AppCatalog.isVisible(inst, app)) continue;
+                if (!CastProtocolLogic.isValidLauncherId(app.key)) continue;
+                String name = (app.name != null && !app.name.isEmpty()) ? app.name : app.key;
+                items.add(new CastProtocolLogic.AppLauncherItem(inst.id, instName, app.key, name));
+            }
+        }
+        items.sort((a, b) -> {
+            int c = a.instName.compareToIgnoreCase(b.instName);
+            if (c != 0) return c;
+            c = a.name.compareToIgnoreCase(b.name);
+            if (c != 0) return c;
+            return a.appKey.compareToIgnoreCase(b.appKey);
+        });
+        if (items.size() > CastProtocolLogic.MAX_LAUNCHER_APPS) {
+            items = items.subList(0, CastProtocolLogic.MAX_LAUNCHER_APPS);
+        }
+        session.queue.offerText(CastProtocolLogic.buildAppListJson(true, "", items));
     }
 
     private void handleAppLaunch(ClientSession session, CastProtocolLogic.ControlMessage msg) {
@@ -1135,15 +1155,20 @@ public final class CastServer {
                     return;
                 }
                 Instance inst = InstanceStore.find(appCtx, instId);
-                if (inst == null || !SessionManager.isRunning(inst.id)) {
+                if (inst == null || SessionManager.getRunningSession(inst.id) == null) {
                     session.queue.offerText(CastProtocolLogic.buildAppLaunchAckJson(
                         instId, appKey, false, "not_running"));
                     return;
                 }
-                AppCatalog.LinuxApp app = AppCatalog.findApp(inst, appKey);
+                AppCatalog.LinuxApp app = AppCatalog.findAppNoRescan(inst, appKey);
                 if (app == null || app.terminal || !AppCatalog.isVisible(inst, app)) {
                     session.queue.offerText(CastProtocolLogic.buildAppLaunchAckJson(
                         instId, appKey, false, "not_found"));
+                    return;
+                }
+                if (!LinuxService.launchAppIfRunning(appCtx, inst.id, app.key)) {
+                    session.queue.offerText(CastProtocolLogic.buildAppLaunchAckJson(
+                        instId, appKey, false, "not_running"));
                     return;
                 }
                 String appName = (app.name != null && !app.name.isEmpty()) ? app.name : app.key;
@@ -1152,8 +1177,6 @@ public final class CastServer {
                     "Remote launch: " + appName + " (peer=" + peer + ")");
                 WaylandServer.MAIN.post(() -> Toast.makeText(
                     appCtx, I18n.t(S.cast_toast_remote_launch, appName), Toast.LENGTH_SHORT).show());
-                int token = LinuxService.nextLaunchToken();
-                LinuxService.launchApp(appCtx, inst.id, app.key, token);
                 session.queue.offerText(CastProtocolLogic.buildAppLaunchAckJson(instId, appKey, true, ""));
             });
         } catch (Throwable ignored) {}
@@ -1180,20 +1203,16 @@ public final class CastServer {
         return out;
     }
 
-    private List<CastAtlasLogic.WindowSpec> snapshotWindowsBlocking() {
-        if (Looper.myLooper() == Looper.getMainLooper()) return snapshotWindowsOnMain();
-        AtomicReference<List<CastAtlasLogic.WindowSpec>> box = new AtomicReference<>();
-        CountDownLatch latch = new CountDownLatch(1);
-        WaylandServer.MAIN.post(() -> {
-            try {
-                box.set(snapshotWindowsOnMain());
-            } finally {
-                latch.countDown();
+    private static int countUniqueWindows(List<CastAtlasLogic.WindowSpec> specs, int cap) {
+        if (specs == null || specs.isEmpty()) return 0;
+        Set<Integer> seen = new HashSet<>();
+        for (CastAtlasLogic.WindowSpec w : specs) {
+            if (w != null && w.winId > 0) {
+                seen.add(w.winId);
+                if (seen.size() >= cap) return cap;
             }
-        });
-        try { latch.await(500L, TimeUnit.MILLISECONDS); } catch (InterruptedException ignored) {}
-        List<CastAtlasLogic.WindowSpec> out = box.get();
-        return out != null ? out : Collections.emptyList();
+        }
+        return seen.size();
     }
 
     private void dispatchWindowReconcileFromMain() {
@@ -1230,14 +1249,21 @@ public final class CastServer {
             ClientSession session, List<CastAtlasLogic.WindowSpec> specs, boolean lockToCurrentCanvas) {
         boolean allow4k = PrefsStore.isCastAllow4k(appCtx);
         String codecStr = CastProtocolLogic.codecStringForProfile(session.profile);
+        CodecProbe probe = probeForProfile(session.profile);
         if (!atlasPlanner.hasViewport()) {
+            int count = countUniqueWindows(specs, CastAtlasLogic.MAX_WINDOWS);
+            int[] rawCanvas = CastAtlasLogic.canvasSizeForCount(count, allow4k);
+            int[] safe = verifyEncoderSize(probe, rawCanvas[0], rawCanvas[1]);
+            if (safe[0] != rawCanvas[0] || safe[1] != rawCanvas[1]) {
+                return atlasPlanner.reconcile(
+                    specs, codecStr, CastAtlasLogic.DEFAULT_FPS, allow4k, safe[0], safe[1]);
+            }
             return atlasPlanner.reconcile(specs, codecStr, CastAtlasLogic.DEFAULT_FPS, allow4k);
         }
         if (lockToCurrentCanvas && codec != null && curCanvasW > 0 && curCanvasH > 0) {
             return atlasPlanner.reconcile(
                 specs, codecStr, CastAtlasLogic.DEFAULT_FPS, allow4k, curCanvasW, curCanvasH);
         }
-        CodecProbe probe = probeForProfile(session.profile);
         CastAtlasLogic.ViewportSpec vp = atlasPlanner.getViewport();
         CastAtlasLogic.CanvasChoice rawTarget = CastAtlasLogic.computeAdaptiveCanvas(
             vp.vw, vp.vh, vp.dpr, allow4k, probe.caps);
@@ -1264,7 +1290,8 @@ public final class CastServer {
     private void activateSessionEncoder(ClientSession session, CastProtocolLogic.ControlMessage hello,
                                         List<CastAtlasLogic.WindowSpec> specs) {
         synchronized (encoderLock) {
-            if (!running || activeClient != session) return;
+            if (!running || activeClient != session || !session.alive) return;
+            session.activated = true;
             cancelViewportReopenTimerLocked();
             atlasPlanner.reset();
             atlasPlanner.setEncoderCaps(probeForProfile(session.profile).caps);
@@ -1276,13 +1303,13 @@ public final class CastServer {
             viewportActive = atlasPlanner.hasViewport();
 
             CastAtlasLogic.AtlasLayout next = reconcileWithVerifiedCanvasLocked(session, specs, false);
-            curLayout = next;
 
             if (next.tiles.isEmpty() || !next.hasVisibleTiles()) {
                 /* Defer MediaCodec & EGL sink startup until the first window opens (zero idle power). */
+                curLayout = next;
                 if (codec != null) closeEncoderLocked();
-                applyStreamLayoutLocked(next);
                 session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
+                applyStreamLayoutLocked(next);
                 return;
             }
 
@@ -1291,15 +1318,25 @@ public final class CastServer {
                 || next.canvasW != curCanvasW
                 || next.canvasH != curCanvasH
                 || next.fps != curFps;
+            String layoutJson = CastProtocolLogic.buildLayoutJson(next);
             if (needOpen) {
-                openEncoderLocked(session.profile, next.canvasW, next.canvasH, next.fps);
-            }
-            applyStreamLayoutLocked(next);
-            session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
-            byte[] cfg = cachedConfig;
-            if (!needOpen && cfg != null && cfg.length > 0) {
-                session.queue.offerVideo(CastProtocolLogic.TYPE_CONFIG, 0,
-                    CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg, 0, cfg.length);
+                if (!openEncoderLocked(session.profile, next.canvasW, next.canvasH, next.fps, session, layoutJson)) {
+                    curLayout = null;
+                    atlasPlanner.resetLayoutOnly();
+                    clearActiveStreamWindowsLocked();
+                    return;
+                }
+                curLayout = next;
+                applyStreamLayoutLocked(next);
+            } else {
+                curLayout = next;
+                session.queue.offerText(layoutJson);
+                byte[] cfg = cachedConfig;
+                if (cfg != null && cfg.length > 0) {
+                    session.queue.offerVideo(CastProtocolLogic.TYPE_CONFIG, 0,
+                        CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg, 0, cfg.length);
+                }
+                applyStreamLayoutLocked(next);
             }
             if (codec != null) {
                 requestSyncFrameLocked();
@@ -1311,7 +1348,7 @@ public final class CastServer {
     private void reconcileWindows(List<CastAtlasLogic.WindowSpec> specs) {
         synchronized (encoderLock) {
             ClientSession session = activeClient;
-            if (!running || session == null || !session.alive) return;
+            if (!running || session == null || !session.alive || !session.activated) return;
             reconcileWindowsLocked(session, specs, false);
         }
     }
@@ -1321,14 +1358,14 @@ public final class CastServer {
         CastAtlasLogic.AtlasLayout prev = atlasPlanner.currentLayout();
         int prevEpoch = prev != null ? prev.epoch : 0;
         CastAtlasLogic.AtlasLayout next = reconcileWithVerifiedCanvasLocked(session, specs, lockToCurrentCanvas);
-        curLayout = next;
 
         if (next.epoch != prevEpoch) {
             if (next.tiles.isEmpty() || !next.hasVisibleTiles()) {
+                curLayout = next;
                 cancelViewportReopenTimerLocked();
                 if (codec != null) closeEncoderLocked();
-                applyStreamLayoutLocked(next);
                 session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
+                applyStreamLayoutLocked(next);
                 notifyStatusListeners();
                 return;
             }
@@ -1337,17 +1374,29 @@ public final class CastServer {
                 || next.canvasW != curCanvasW
                 || next.canvasH != curCanvasH
                 || next.fps != curFps;
+            String layoutJson = CastProtocolLogic.buildLayoutJson(next);
             if (needReopen) {
-                openEncoderLocked(session.profile, next.canvasW, next.canvasH, next.fps);
+                if (!openEncoderLocked(session.profile, next.canvasW, next.canvasH, next.fps, session, layoutJson)) {
+                    curLayout = null;
+                    atlasPlanner.resetLayoutOnly();
+                    clearActiveStreamWindowsLocked();
+                    notifyStatusListeners();
+                    return;
+                }
+                curLayout = next;
+                applyStreamLayoutLocked(next);
+            } else {
+                curLayout = next;
+                session.queue.offerText(layoutJson);
+                applyStreamLayoutLocked(next);
             }
-            applyStreamLayoutLocked(next);
-            session.queue.offerText(CastProtocolLogic.buildLayoutJson(next));
             if (codec != null) {
                 requestSyncFrameLocked();
                 WaylandServer.streamResubmitLast();
             }
             notifyStatusListeners();
         } else if (prev != null) {
+            curLayout = next;
             /* Emit lightweight win_meta without bumping layout.epoch. */
             for (CastAtlasLogic.Tile t : next.tiles) {
                 CastAtlasLogic.Tile old = prev.findTile(t.winId);
@@ -1402,7 +1451,16 @@ public final class CastServer {
         }
     }
 
-    private void openEncoderLocked(String profile, int w, int h, int fps) {
+    private void clearActiveStreamWindowsLocked() {
+        if (streamingWinIds.isEmpty()) return;
+        List<Integer> removed = new ArrayList<>(streamingWinIds);
+        streamingWinIds.clear();
+        WaylandWindowRegistry.setStreamingWindows(streamingWinIds);
+        WaylandWindowRegistry.reattachLocalWindows(removed);
+    }
+
+    private boolean openEncoderLocked(String profile, int w, int h, int fps,
+                                      ClientSession session, String preLayoutJson) {
         boolean hevc = CastProtocolLogic.isHevcProfile(profile);
         String mime = hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
         CodecProbe probe = probeForProfile(profile);
@@ -1463,12 +1521,18 @@ public final class CastServer {
             oldMc = null;
             oldSurf = null;
 
+            /* Enqueue layout JSON strictly AFTER old drain exits and BEFORE new drainThread starts. */
+            if (preLayoutJson != null && session != null && session.alive) {
+                session.queue.offerText(preLayoutJson);
+            }
+
             final MediaCodec activeMc = codec;
             Thread dt = new Thread(() -> drainLoop(activeMc, gen), "Cast-EncDrain");
             dt.setDaemon(true);
             drainThread = dt;
             dt.start();
             logInfo("Encoder opened: " + profile + " " + encW + "x" + encH + "@" + fps + " br=" + bitrate);
+            return true;
         } catch (Throwable t) {
             Log.e(TAG, "Failed to open encoder " + profile + " " + encW + "x" + encH, t);
             AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast",
@@ -1484,6 +1548,7 @@ public final class CastServer {
             WaylandServer.closeStreamSink();
             releaseEncoderResources(oldDt, oldMc, oldSurf);
             releaseEncoderResources(null, newMc, newSurf);
+            return false;
         }
     }
 
@@ -1536,6 +1601,12 @@ public final class CastServer {
             ctrlExec.execute(() -> {
                 synchronized (encoderLock) {
                     if (!running || codec == null) return;
+                    byte[] cfg = cachedConfig;
+                    ClientSession s = activeClient;
+                    if (cfg != null && cfg.length > 0 && s != null && s.alive) {
+                        s.queue.offerVideo(CastProtocolLogic.TYPE_CONFIG, 0,
+                            CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg, 0, cfg.length);
+                    }
                     requestSyncFrameLocked();
                     WaylandServer.streamResubmitLast();
                 }
@@ -1775,6 +1846,17 @@ public final class CastServer {
         int maxH = alignDown(c.maxH, stepH);
         if (maxH < minH) maxH = minH;
 
+        /* Prefer proportional downscaling first so portrait/ultrawide aspect ratios are preserved. */
+        double[] scales = {0.9, 0.8, 0.75, 0.65, 0.5};
+        for (double k : scales) {
+            int sw = clampInt(alignDown((int) Math.floor(w * k), stepW), minW, maxW);
+            int sh = clampInt(alignDown((int) Math.floor(h * k), stepH), minH, maxH);
+            if (isSizeSupportedSafe(vc, sw, sh)) {
+                logWarn("Scaled unsupported encoder size " + w + "x" + h + " -> " + sw + "x" + sh);
+                return new int[]{sw, sh};
+            }
+        }
+
         int cw = clampInt(alignDown(w, stepW), minW, maxW);
         try {
             Range<Integer> hForW = vc.getSupportedHeightsFor(cw);
@@ -1790,16 +1872,6 @@ public final class CastServer {
                 }
             }
         } catch (Throwable ignored) {}
-
-        double[] scales = {0.9, 0.8, 0.75, 0.65, 0.5};
-        for (double k : scales) {
-            int sw = clampInt(alignDown((int) Math.floor(w * k), stepW), minW, maxW);
-            int sh = clampInt(alignDown((int) Math.floor(h * k), stepH), minH, maxH);
-            if (isSizeSupportedSafe(vc, sw, sh)) {
-                logWarn("Scaled unsupported encoder size " + w + "x" + h + " -> " + sw + "x" + sh);
-                return new int[]{sw, sh};
-            }
-        }
 
         int[][] standard = {{1920, 1080}, {1280, 720}, {640, 480}};
         for (int[] std : standard) {

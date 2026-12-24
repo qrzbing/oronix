@@ -470,6 +470,37 @@ public final class CastAtlasLogicTest {
         CastAtlasLogic.Tile resized = lCap.findTile(1);
         check(resized.streamId == 1 && resized.scale120 == 180 && resized.lw == 600 && resized.lh == 500,
             "Mode 3 visible tile respects ResizePref");
+
+        /* resetLayoutOnly preserves viewport & encoderCaps while clearing currentLayout so retry bumps epoch */
+        int epochBeforeFail = lCap.epoch;
+        planner.resetLayoutOnly();
+        check(planner.hasViewport() && planner.currentLayout() == null,
+            "resetLayoutOnly clears currentLayout but preserves viewport");
+        CastAtlasLogic.AtlasLayout lRetry = planner.reconcile(seventy, CastProtocolLogic.CODEC_H264, 60, true);
+        check(lRetry.epoch > epochBeforeFail, "retry reconcile after resetLayoutOnly bumps epoch");
+        check(lRetry.canvasW <= 2048 && lRetry.canvasH <= 1536 && lRetry.canvasW % 32 == 0 && lRetry.canvasH % 32 == 0,
+            "resetLayoutOnly preserves encoderCaps");
+
+        /* Legacy v1.0 locked canvas shrink: tiles NEVER exceed encoder-verified canvas bounds */
+        planner.clearViewport();
+        planner.resetLayoutOnly();
+        List<CastAtlasLogic.WindowSpec> four = Arrays.asList(
+            win(1, "a"), win(2, "b"), win(3, "c"), win(4, "d"));
+        CastAtlasLogic.AtlasLayout lShrunk = planner.reconcile(
+            four, CastProtocolLogic.CODEC_H264, 60, true, 1280, 720);
+        checkEq(1280, lShrunk.canvasW, "legacy locked shrink canvasW == encW");
+        checkEq(720, lShrunk.canvasH, "legacy locked shrink canvasH == encH");
+        checkEq(4, lShrunk.tiles.size(), "legacy locked shrink keeps all 4 tiles");
+        for (CastAtlasLogic.Tile t : lShrunk.tiles) {
+            check(t.x >= 0 && t.y >= 0 && t.w > 0 && t.h > 0
+                && t.x + t.w <= 1280 && t.y + t.h <= 720,
+                "legacy locked shrink tile within 1280x720 bounds");
+        }
+        check(lShrunk.tiles.get(1).x - (lShrunk.tiles.get(0).x + lShrunk.tiles.get(0).w) >= 64,
+            "legacy locked shrink preserves 64px h-gutter");
+        check(lShrunk.tiles.get(2).y - (lShrunk.tiles.get(0).y + lShrunk.tiles.get(0).h) >= 64,
+            "legacy locked shrink preserves 64px v-gutter");
+
         planner.reset();
         check(!planner.hasViewport() && planner.currentLayout() == null, "reset clears viewport and layout");
     }

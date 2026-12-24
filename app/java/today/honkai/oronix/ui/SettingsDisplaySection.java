@@ -42,6 +42,9 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
     private TextView cutoutDetectTv;
     private String cutoutDraft = "";
+    private CastWebLogic.InstalledWebMeta cachedCastWebMeta;
+    private boolean castWebMetaLoaded;
+    private boolean castWebMetaLoading;
 
     private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = this::onExternalDisplayChanged;
     private final Runnable castStatusListener = this::onExternalDisplayChanged;
@@ -75,6 +78,7 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         } else if (SettingsSectionActivity.SECTION_AQUICAST.equals(section)) {
             CastServer.addStatusListener(castStatusListener);
             host.render();
+            refreshCastWebMetaAsync();
         } else if (SettingsSectionActivity.SECTION_CUTOUT.equals(section)) {
             host.page().root.post(this::refreshCutoutHint);
         }
@@ -505,7 +509,10 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             });
         }
 
-        CastWebLogic.InstalledWebMeta webMeta = CastWebStore.readInstalledMeta(act);
+        if (!castWebMetaLoaded && !castWebMetaLoading) {
+            refreshCastWebMetaAsync();
+        }
+        CastWebLogic.InstalledWebMeta webMeta = cachedCastWebMeta;
         boolean webInstalled = webMeta != null;
         form.header(I18n.t(S.setsec_cast_sec_web))
             .surfaceCard(0, card -> {
@@ -601,6 +608,26 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         form.footer(I18n.t(S.setsec_cast_footer));
     }
 
+    private void refreshCastWebMetaAsync() {
+        if (castWebMetaLoading || !host.isAlive()) return;
+        Activity act = host.activity();
+        Context app = act.getApplicationContext();
+        castWebMetaLoading = true;
+        AsyncActionRunner.runAsync(act,
+            () -> CastWebStore.readInstalledMeta(app),
+            meta -> {
+                castWebMetaLoading = false;
+                cachedCastWebMeta = meta;
+                castWebMetaLoaded = true;
+                if (host.isAlive()) host.render();
+            },
+            err -> {
+                castWebMetaLoading = false;
+                castWebMetaLoaded = true;
+                if (host.isAlive()) host.render();
+            });
+    }
+
     private void downloadCastWebClient() {
         Activity act = host.activity();
         UiKit.Palette p = host.palette();
@@ -609,6 +636,8 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             I18n.t(S.setsec_cast_web_stage_manifest), true, I18n.t(S.setsec_op_failed),
             (cancel, progress) -> CastWebStore.downloadOrUpdate(app, cancel, progress),
             meta -> {
+                cachedCastWebMeta = meta;
+                castWebMetaLoaded = true;
                 String ver = meta != null && !meta.version.isEmpty()
                     ? (meta.version.startsWith("v") ? meta.version : ("v" + meta.version)) : "v1";
                 Toast.makeText(act, I18n.t(S.setsec_cast_web_dl_ok, ver), Toast.LENGTH_SHORT).show();
@@ -619,6 +648,8 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 String msg = (err != null && err.getMessage() != null && !err.getMessage().isEmpty())
                     ? err.getMessage() : I18n.t(S.setsec_op_failed);
                 Toast.makeText(act, I18n.t(S.setsec_cast_web_dl_fail, msg), Toast.LENGTH_LONG).show();
+                castWebMetaLoaded = false;
+                refreshCastWebMetaAsync();
                 host.render();
             });
     }
@@ -632,10 +663,16 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 return Boolean.TRUE;
             },
             ok -> {
+                cachedCastWebMeta = null;
+                castWebMetaLoaded = true;
                 Toast.makeText(act, I18n.t(S.setsec_cast_web_removed), Toast.LENGTH_SHORT).show();
                 host.render();
             },
-            err -> host.render());
+            err -> {
+                castWebMetaLoaded = false;
+                refreshCastWebMetaAsync();
+                host.render();
+            });
     }
 
     private static void copyText(Activity act, String label, String text, String toastMsg) {

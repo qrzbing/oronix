@@ -1,5 +1,6 @@
 package today.honkai.oronix.platform;
 
+import java.net.InetAddress;
 import java.nio.charset.StandardCharsets;
 
 public final class CastWebLogicTest {
@@ -121,6 +122,115 @@ public final class CastWebLogicTest {
         check(!CastWebLogic.isAllowedBundleUrl("https://github.com/a\r\nX: 1"), "CRLF rejected");
         check(!CastWebLogic.isAllowedBundleUrl("https://github.com/a\\b"), "backslash rejected");
         check(!CastWebLogic.isAllowedBundleUrl("https://github.com/a#frag"), "fragment rejected");
+
+        /* Strict repo pinning (qrzbing/aquicast/) & path traversal rejections */
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/other/aquicast/main/index.html"),
+            "other GitHub owner rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://github.com/qrzbing/other-repo/releases/download/v1/index.html"),
+            "other repo rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://github.com/qrzbing/aquicast-evil/releases/download/v1/index.html"),
+            "repo prefix spoof rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/"),
+            "repo root with empty subpath rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/?x=1"),
+            "repo root query-only rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/main/../other/index.html"),
+            "dotdot traversal segment rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/.."),
+            "trailing dotdot rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/./index.html"),
+            "dot segment rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/main/%2e%2e/other/index.html"),
+            "percent-encoded dotdot rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/main//index.html"),
+            "empty double-slash segment rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/main/index.html "),
+            "trailing space rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://raw.githubusercontent.com/qrzbing/aquicast/main/index.html?a=1@b"),
+            "query userinfo @ rejected");
+    }
+
+    private static void testHttpsRedirectAndIpSsrfGuards() throws Exception {
+        /* Direct GitHub redirect allowlist (allowMirrorHost=false) */
+        check(CastWebLogic.isAllowedRedirectUrl(CastWebLogic.MANIFEST_URL, false), "direct manifest URL allowed");
+        check(CastWebLogic.isAllowedRedirectUrl("https://objects.githubusercontent.com/github-production-release-asset/1?X-Amz-Signature=abc", false),
+            "GitHub objects CDN allowed");
+        check(CastWebLogic.isAllowedRedirectUrl("https://release-assets.githubusercontent.com/a/b", false),
+            "GitHub release-assets CDN allowed");
+        check(CastWebLogic.isAllowedRedirectUrl("https://github.com:443/qrzbing/aquicast/releases/download/v1/index.html", false),
+            "explicit HTTPS port 443 allowed");
+        check(!CastWebLogic.isAllowedRedirectUrl("https://evil.com/index.html", false),
+            "arbitrary HTTPS host blocked when allowMirrorHost=false");
+        check(!CastWebLogic.isAllowedRedirectUrl("https://githubusercontent.com.evil.com/a", false),
+            "suffix spoof blocked");
+        check(!CastWebLogic.isAllowedRedirectUrl("https://1.1.1.1/index.html", false),
+            "public IP literal blocked when allowMirrorHost=false");
+
+        /* Mirror redirect allowlist (allowMirrorHost=true): still strictly HTTPS-only & non-local */
+        check(CastWebLogic.isAllowedRedirectUrl("https://gh-proxy.com/https://raw.githubusercontent.com/qrzbing/aquicast/main/web/dist/index.html", true),
+            "HTTPS mirror allowed when allowMirrorHost=true");
+        check(CastWebLogic.isAllowedRedirectUrl("https://cdn.example.org/index.html", true),
+            "public HTTPS CDN allowed when allowMirrorHost=true");
+
+        /* Scheme downgrade & SSRF rejections (rejected in BOTH direct and mirror modes) */
+        String[] alwaysBlocked = {
+            null, "",
+            "http://raw.githubusercontent.com/qrzbing/aquicast/main/index.html",
+            "http://objects.githubusercontent.com/asset",
+            "http://gh-proxy.com/index.html",
+            "file:///etc/passwd",
+            "https://localhost/index.html",
+            "https://foo.localhost/index.html",
+            "https://printer.local/index.html",
+            "https://metadata.internal/index.html",
+            "https://127.0.0.1/index.html",
+            "https://127.0.0.1:8443/index.html",
+            "https://10.0.0.1/index.html",
+            "https://172.16.0.1/index.html",
+            "https://172.31.255.254/index.html",
+            "https://192.168.1.1/index.html",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://0.0.0.0/index.html",
+            "https://224.0.0.1/index.html",
+            "https://[::1]/index.html",
+            "https://[fe80::1]/index.html",
+            "https://[fc00::1]/index.html",
+            "https://2130706433/index.html",
+            "https://0x7f000001/index.html",
+            "https://0177.0.0.1/index.html",
+            "https://127.1/index.html",
+            "https://user@raw.githubusercontent.com/a",
+            "https://gh-proxy.com:0/a",
+            "https://gh-proxy.com:70000/a",
+            "https://gh-proxy.com/a\r\nX: 1",
+            "https://gh-proxy.com/a#frag"
+        };
+        for (String bad : alwaysBlocked) {
+            check(!CastWebLogic.isAllowedRedirectUrl(bad, false), "direct blocks: " + bad);
+            check(!CastWebLogic.isAllowedRedirectUrl(bad, true), "mirror blocks: " + bad);
+        }
+
+        /* Resolved InetAddress SSRF checks (IPv4, IPv6, ULA, IPv4-mapped IPv6) */
+        check(!CastWebLogic.isSafeRedirectAddress(null), "null InetAddress rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{127, 0, 0, 1})), "127.0.0.1 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{0, 0, 0, 0})), "0.0.0.0 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{10, 0, 0, 1})), "10.0.0.1 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 172, 16, 0, 1})), "172.16.0.1 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 192, (byte) 168, 1, 1})), "192.168.1.1 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 169, (byte) 254, (byte) 169, (byte) 254})), "169.254.169.254 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 224, 0, 0, 1})), "224.0.0.1 multicast rejected");
+        check(CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 140, 82, 121, 4})), "public GitHub IPv4 accepted");
+        check(CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{1, 1, 1, 1})), "1.1.1.1 accepted");
+
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1})), "::1 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{0,0,0,0, 0,0,0,0, 0,0,0,0, 0,0,0,0})), ":: rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 0xfe, (byte) 0x80, 0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1})), "fe80::1 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 0xfc, 0, 0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1})), "fc00::1 ULA rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 0xfd, 0x12, 0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1})), "fd12::1 ULA rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{(byte) 0xff, 2, 0,0, 0,0,0,0, 0,0,0,0, 0,0,0,1})), "ff02::1 multicast rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{0,0,0,0, 0,0,0,0, 0,0,(byte)0xff,(byte)0xff, 127,0,0,1})), "::ffff:127.0.0.1 rejected");
+        check(!CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{0,0,0,0, 0,0,0,0, 0,0,(byte)0xff,(byte)0xff, (byte)192,(byte)168,1,5})), "::ffff:192.168.1.5 rejected");
+        check(CastWebLogic.isSafeRedirectAddress(InetAddress.getByAddress(new byte[]{0x26, 0x06, 0x47, 0, 0,0,0,0, 0,0,0,0, 0,0,0,1})), "public IPv6 2606:4700::1 accepted");
     }
 
     private static void testInstalledMetaAndUpdateLogic() {
@@ -198,9 +308,10 @@ public final class CastWebLogicTest {
         check(!zhStr.contains("http://") && !zhStr.contains("https://"), "ZH fallback zero external URLs");
     }
 
-    public static void main(String[] args) {
+    public static void main(String[] args) throws Exception {
         testManifestParsingAndProtocolGating();
         testSsrfAndUrlAllowlist();
+        testHttpsRedirectAndIpSsrfGuards();
         testInstalledMetaAndUpdateLogic();
         testHtmlBundleValidationAndFallback();
         System.out.println("CastWebLogicTest: all " + passed + " checks passed");

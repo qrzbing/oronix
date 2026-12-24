@@ -232,7 +232,7 @@ public final class PrefsStore {
         prefs(ctx).edit().putString(KEY_USER_AGENT, MirrorLogic.sanitizeHeaderValue(v)).apply();
     }
     public static String defaultUserAgent() { return MirrorLogic.DEFAULT_USER_AGENT; }
-    static String effectiveUserAgent(Context ctx) {
+    public static String effectiveUserAgent(Context ctx) {
         String custom = ctx != null ? getCustomUserAgent(ctx) : "";
         return !custom.isEmpty() ? custom : defaultUserAgent();
     }

@@ -13,10 +13,14 @@ import android.os.Looper;
 import android.util.Log;
 import java.io.File;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.AppProcessRunner;
@@ -188,6 +192,68 @@ public final class LinuxService extends Service {
             .putExtra(EXTRA_APP_KEY, appKey)
             .putExtra(EXTRA_LAUNCH_TOKEN, token);
         ctx.startForegroundService(i);
+    }
+
+    /**
+     * Launches a visible GUI app on {@code OronixSvcWorker} ONLY if {@code instId} is already
+     * running (never cold-starts the instance or forces an uncached catalog rescan).
+     */
+    public static boolean launchAppIfRunning(Context ctx, String instId, String appKey) {
+        if (ctx == null || instId == null || instId.isEmpty() || appKey == null || appKey.isEmpty()) {
+            return false;
+        }
+        LinuxService svc = instance;
+        if (svc == null || svc.destroyed || SessionManager.getRunningSession(instId) == null) {
+            return false;
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return svc.enqueueWorkerTask(() -> {
+                SessionManager.InstanceSession sess = SessionManager.getRunningSession(instId);
+                if (sess == null) return;
+                Instance inst = InstanceStore.find(svc, instId);
+                AppCatalog.LinuxApp app = AppCatalog.findAppNoRescan(inst, appKey);
+                if (inst == null || app == null || app.terminal || !AppCatalog.isVisible(inst, app)) return;
+                AppProcessRunner.launchApp(svc, sess, inst, app, AppProcessRunner.nextLaunchToken());
+            }, null);
+        }
+        CountDownLatch latch = new CountDownLatch(1);
+        AtomicBoolean done = new AtomicBoolean(false);
+        AtomicBoolean ok = new AtomicBoolean(false);
+        MAIN.post(() -> {
+            LinuxService cur = instance;
+            if (cur == null || cur.destroyed) {
+                latch.countDown();
+                return;
+            }
+            boolean queued = cur.enqueueWorkerTask(() -> {
+                SessionManager.InstanceSession sess = SessionManager.getRunningSession(instId);
+                if (sess == null) {
+                    latch.countDown();
+                    return;
+                }
+                Instance inst = InstanceStore.find(cur, instId);
+                AppCatalog.LinuxApp app = AppCatalog.findAppNoRescan(inst, appKey);
+                if (inst == null || app == null || app.terminal || !AppCatalog.isVisible(inst, app)) {
+                    latch.countDown();
+                    return;
+                }
+                if (!done.compareAndSet(false, true)) {
+                    latch.countDown();
+                    return;
+                }
+                ok.set(true);
+                latch.countDown();
+                AppProcessRunner.launchApp(cur, sess, inst, app, AppProcessRunner.nextLaunchToken());
+            }, latch::countDown);
+            if (!queued) latch.countDown();
+        });
+        try {
+            latch.await(2500L, TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        done.compareAndSet(false, true);
+        return ok.get();
     }
 
     public static void ensureTerminal(Context ctx, String instanceId, Consumer<String> onUrl) {

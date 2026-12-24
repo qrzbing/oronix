@@ -257,6 +257,8 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         win->needs_attach_flush = 0;
         win->needs_resync = 0;
         uint32_t my_seq = ++win->attach_seq;
+        win->attach_pending++;
+        if (nw && (flags & WIN_FLAG_EXTERNAL_VSYNC)) win->external_vsync = 1;
         pthread_mutex_unlock(&g_lock);
 
         gw_list_detach_and_free(&det);
@@ -264,6 +266,7 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
 
         pthread_mutex_lock(&g_lock);
         win = find_win(winId);
+        if (win && win->attach_pending > 0) win->attach_pending--;
         if (!win || win->attach_seq != my_seq) {
             pthread_mutex_unlock(&g_lock);
             if (nw) ANativeWindow_release(nw);
@@ -661,9 +664,8 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
     }
     for (jsize k = 0; k < n; k++) {
         struct wl_win *win = find_win((int)win_ids[k]);
-        if (!win || !win->in_use || win->stream_active || !win->nw) continue;
-        /* Never preempt active WaylandPresentation external display surface. */
-        if (win->external_vsync) continue;
+        if (!win || !win->in_use || win->stream_active || !win->nw ||
+            win->external_vsync || win->attach_pending > 0) continue;
         int wi = (int)(win - g_wins);
         struct wl_client *oc = &g_clients[win->client_idx];
         win_mailbox_discard(oc, win, oc->in_use && !oc->dead);
@@ -711,7 +713,9 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
 
         struct wl_win *win = find_win((int)win_ids[k]);
         if (!win || !win->in_use) continue;
-        if (!win->stream_active && win->nw != NULL) continue; /* concurrent local attach or active external display won */
+        if (!win->stream_active && (win->nw != NULL || win->external_vsync || win->attach_pending > 0)) {
+            continue; /* concurrent attach or active external display won */
+        }
 
         int32_t tx = (int32_t)tile_rects[4 * k + 0];
         int32_t ty = (int32_t)tile_rects[4 * k + 1];

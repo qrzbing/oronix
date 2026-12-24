@@ -172,7 +172,7 @@ public final class AppProcessRunner {
         launchApp(ctx, sess, inst, app, token);
     }
 
-    static void launchApp(Context ctx, SessionManager.InstanceSession sess,
+    public static void launchApp(Context ctx, SessionManager.InstanceSession sess,
                           Instance inst, AppCatalog.LinuxApp app, int token) {
         sess.ensureXwaylandReady(1500);
         GuestFsSync.syncGuestTimezone(ctx, new File(sess.rootfs));

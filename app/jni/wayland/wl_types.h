@@ -386,6 +386,7 @@ struct wl_win {
     struct wlgpu_win *gpu;
     uint32_t geom_gen;
     uint32_t attach_seq;
+    int attach_pending;
     int needs_attach_flush;
     int needs_resync;
     struct shm_buf *mb_buf;

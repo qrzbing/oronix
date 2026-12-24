@@ -125,6 +125,14 @@ public final class SessionManager {
         synchronized (SESSIONS) { return SESSIONS.get(instanceId); }
     }
 
+    public static InstanceSession getRunningSession(String instanceId) {
+        if (instanceId == null || instanceId.isEmpty()) return null;
+        synchronized (SESSIONS) {
+            InstanceSession s = SESSIONS.get(instanceId);
+            return (s != null && !s.closed) ? s : null;
+        }
+    }
+
     public static List<String> snapshotRunningLabels() {
         synchronized (SESSIONS) {
             List<String> labels = new ArrayList<>(SESSIONS.size());

@@ -5,12 +5,16 @@ import android.system.ErrnoException;
 import android.system.Os;
 import java.io.BufferedInputStream;
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
+import java.net.InetAddress;
 import java.net.Proxy;
+import java.net.URL;
+import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.List;
@@ -20,6 +24,7 @@ import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.GithubMirrorPolicy;
 import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.JsonStream;
+import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.InstanceProvisioner;
@@ -193,8 +198,8 @@ public final class CastWebStore {
                 if (cancel != null) cancel.check();
                 int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
                 try {
-                    HttpClient.FetchTextResult res = HttpClient.fetchSmallTextConditional(
-                        app, cand.url, proxy, "application/json, */*;q=0.8",
+                    HttpClient.FetchTextResult res = fetchSmallTextHttpsConditional(
+                        app, cand.url, cand.isMirrored(), proxy, "application/json, */*;q=0.8",
                         savedEtag.isEmpty() ? null : savedEtag,
                         CastWebLogic.MAX_MANIFEST_BYTES, timeout, cancel);
                     if (res.notModified && hasVerifiedInstalled) {
@@ -263,7 +268,7 @@ public final class CastWebStore {
                     tmp.delete();
                     int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
                     try {
-                        downloadBoundedFileSynced(app, cand.url, tmp, proxy, timeout,
+                        downloadBoundedFileSynced(app, cand.url, cand.isMirrored(), tmp, proxy, timeout,
                             manifest.size, cancel, progress);
                         if (tmp.length() <= 0L || tmp.length() > CastWebLogic.MAX_BUNDLE_BYTES
                                 || tmp.length() != manifest.size) {
@@ -331,12 +336,155 @@ public final class CastWebStore {
         AppLogStore.append("", AppLogStore.CAT_EVENT, "aquicast", "Removed cached Aquicast Web Client");
     }
 
-    private static void downloadBoundedFileSynced(Context app, String url, File dst, Proxy proxy,
+    private static HttpURLConnection openHttpsFollowingRedirects(
+            Context app, String urlStr, boolean allowMirrorHost, Proxy proxy,
+            String accept, String ifNoneMatch, int connectTimeoutMs,
+            HttpClient.CancelToken cancel) throws IOException {
+        if (cancel != null) cancel.check();
+        String cur = MirrorLogic.normalizeUrl(urlStr);
+        if (cur.isEmpty() || !CastWebLogic.isAllowedRedirectUrl(cur, allowMirrorHost)) {
+            throw new IOException(I18n.t(S.distro_err_unsupported_url));
+        }
+        String ua = PrefsStore.effectiveUserAgent(app);
+        String cleanEtag = MirrorLogic.sanitizeHeaderValue(ifNoneMatch);
+        boolean allow304 = !cleanEtag.isEmpty();
+        int connTimeout = connectTimeoutMs > 0 ? connectTimeoutMs : 15000;
+        for (int hops = 0; hops <= CastWebLogic.MAX_REDIRECT_HOPS; hops++) {
+            if (cancel != null) cancel.check();
+            if (!CastWebLogic.isAllowedRedirectUrl(cur, allowMirrorHost)) {
+                throw new IOException("Blocked unsafe redirect URL");
+            }
+            URL u = new URL(cur);
+            if (!"https".equalsIgnoreCase(u.getProtocol())) {
+                throw new IOException("HTTPS required");
+            }
+            validateHostAddresses(u.getHost(), proxy);
+            HttpURLConnection conn = (HttpURLConnection) (proxy != null ? u.openConnection(proxy) : u.openConnection());
+            conn.setConnectTimeout(connTimeout);
+            conn.setReadTimeout(30000);
+            conn.setInstanceFollowRedirects(false);
+            conn.setUseCaches(false);
+            conn.setRequestProperty("User-Agent", ua);
+            conn.setRequestProperty("Accept", accept);
+            if (!cleanEtag.isEmpty() && hops == 0) conn.setRequestProperty("If-None-Match", cleanEtag);
+            if (cancel != null) {
+                cancel.conn.set(conn);
+                if (cancel.isCancelled()) {
+                    cancel.conn.compareAndSet(conn, null);
+                    conn.disconnect();
+                    throw new HttpClient.CancelledException();
+                }
+            }
+            int code;
+            try {
+                code = conn.getResponseCode();
+            } catch (UnknownHostException e) {
+                conn.disconnect();
+                if (cancel != null) cancel.conn.compareAndSet(conn, null);
+                String hostMsg = (e.getMessage() != null && !e.getMessage().isEmpty()) ? e.getMessage() : u.getHost();
+                throw new IOException(I18n.t(S.distro_err_dns, hostMsg), e);
+            } catch (IOException e) {
+                conn.disconnect();
+                if (cancel != null) {
+                    cancel.conn.compareAndSet(conn, null);
+                    if (cancel.isCancelled()) throw new HttpClient.CancelledException();
+                }
+                throw e;
+            }
+            if (code == 301 || code == 302 || code == 303 || code == 307 || code == 308) {
+                String loc = conn.getHeaderField("Location");
+                conn.disconnect();
+                if (cancel != null) cancel.conn.compareAndSet(conn, null);
+                if (hops >= CastWebLogic.MAX_REDIRECT_HOPS) {
+                    throw new IOException("Too many redirects");
+                }
+                if (loc == null || loc.trim().isEmpty()) {
+                    throw new IOException("Redirect without Location");
+                }
+                String next = new URL(u, loc.trim()).toString();
+                if (!CastWebLogic.isAllowedRedirectUrl(next, allowMirrorHost)) {
+                    throw new IOException("Blocked unsafe redirect target");
+                }
+                cur = next;
+                continue;
+            }
+            if (code == 304 && allow304) {
+                return conn;
+            }
+            if (code != 200) {
+                conn.disconnect();
+                if (cancel != null) cancel.conn.compareAndSet(conn, null);
+                if (code == 403) {
+                    throw new IOException(I18n.t(S.distro_err_mirror_403, cur));
+                }
+                throw new IOException("HTTP " + code + " for " + cur);
+            }
+            return conn;
+        }
+        throw new IOException("Too many redirects");
+    }
+
+    private static void validateHostAddresses(String host, Proxy proxy) throws IOException {
+        if (host == null || host.isEmpty()) throw new IOException("Empty host");
+        InetAddress[] addrs;
+        try {
+            addrs = InetAddress.getAllByName(host);
+        } catch (UnknownHostException e) {
+            if (proxy != null) return; /* Explicit HTTP proxy handles external DNS */
+            String hostMsg = (e.getMessage() != null && !e.getMessage().isEmpty()) ? e.getMessage() : host;
+            throw new IOException(I18n.t(S.distro_err_dns, hostMsg), e);
+        }
+        if (addrs == null || addrs.length == 0) {
+            throw new IOException(I18n.t(S.distro_err_dns, host));
+        }
+        for (InetAddress addr : addrs) {
+            if (!CastWebLogic.isSafeRedirectAddress(addr)) {
+                throw new IOException("Blocked local/private redirect address for " + host);
+            }
+        }
+    }
+
+    private static HttpClient.FetchTextResult fetchSmallTextHttpsConditional(
+            Context app, String urlStr, boolean allowMirrorHost, Proxy proxy, String accept,
+            String ifNoneMatch, int maxBytes, int connectTimeoutMs,
+            HttpClient.CancelToken cancel) throws IOException {
+        HttpURLConnection conn = openHttpsFollowingRedirects(
+            app, urlStr, allowMirrorHost, proxy, accept, ifNoneMatch, connectTimeoutMs, cancel);
+        try {
+            if (conn.getResponseCode() == 304) {
+                return new HttpClient.FetchTextResult(true, "", MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag")));
+            }
+            String etag = MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag"));
+            try (InputStream in = conn.getInputStream()) {
+                ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 1024));
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (cancel != null) cancel.check();
+                    if (bos.size() + n > maxBytes) {
+                        throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
+                    }
+                    bos.write(buf, 0, n);
+                }
+                if (cancel != null) cancel.check();
+                return new HttpClient.FetchTextResult(false, bos.toString(StandardCharsets.UTF_8.name()), etag);
+            }
+        } catch (IOException e) {
+            if (cancel != null && cancel.isCancelled()) throw new HttpClient.CancelledException();
+            throw e;
+        } finally {
+            if (cancel != null) cancel.conn.compareAndSet(conn, null);
+            conn.disconnect();
+        }
+    }
+
+    private static void downloadBoundedFileSynced(Context app, String url, boolean allowMirrorHost,
+                                                  File dst, Proxy proxy,
                                                   int connectTimeoutMs, long expectedSize,
                                                   HttpClient.CancelToken cancel,
                                                   InstanceProvisioner.InstallListener progress) throws IOException {
-        HttpURLConnection conn = HttpClient.openFollowingRedirects(
-            app, url, proxy, "text/html, */*;q=0.8", null, null, connectTimeoutMs, cancel);
+        HttpURLConnection conn = openHttpsFollowingRedirects(
+            app, url, allowMirrorHost, proxy, "text/html, */*;q=0.8", null, connectTimeoutMs, cancel);
         long contentLen = conn.getContentLengthLong();
         if (contentLen > CastWebLogic.MAX_BUNDLE_BYTES) {
             if (cancel != null) cancel.conn.compareAndSet(conn, null);

@@ -80,6 +80,33 @@ static int hook_sink_close_race(struct wlgpu_win *gw, uint32_t expected_gen, int
     return WLGPU_PRESENT_ABORTED;
 }
 
+struct mid_attach_race_ctx {
+    struct wl_win *target_win;
+    int wid_other;
+    int wid_target;
+    int expect_ext_vsync;
+    int fired;
+};
+static struct mid_attach_race_ctx g_attach_race;
+
+static void hook_mid_attach_set_layout(struct wlgpu_win *gw) {
+    (void)gw;
+    wl_test_assert_glock_unlocked("hook_mid_attach_set_layout");
+    struct wl_win *tw = g_attach_race.target_win;
+    assert(tw != NULL);
+    assert(tw->nw == NULL);
+    assert(tw->attach_pending == 1);
+    assert(tw->external_vsync == g_attach_race.expect_ext_vsync);
+    jint w[2] = { g_attach_race.wid_other, g_attach_race.wid_target };
+    jint t[8] = { 0, 0, 1248, 688, 1312, 0, 1248, 688 };
+    jint l[4] = { 1248, 688, 1248, 688 };
+    jint s[2] = { 120, 120 };
+    assert(call_set_layout(17, 2, w, t, l, s) == JNI_TRUE);
+    /* Mid-attach window MUST NOT have been stolen into Aquicast! */
+    assert(tw->stream_active == 0 && tw->nw == NULL && tw->attach_pending == 1);
+    g_attach_race.fired++;
+}
+
 int main(void) {
     const int64_t MS = 1000000LL;
     wl_test_gpu_enable_mock(1);
@@ -474,6 +501,59 @@ int main(void) {
     assert(Java_today_honkai_oronix_WaylandServer_nativeDetachSurfaceIfMatch(
         &g_wl_jni_env, g_cls, wid_ext, (jobject)&ext_nw) == JNI_TRUE);
     assert(win_ext->nw == NULL && win_ext->external_vsync == 0);
+
+    /* Mid-attach race guard: attach_pending > 0 & preserved external_vsync block nativeStreamSetLayout
+     * during Phase 1 unlock gap (both local->external handoff AND local->local re-attach)! */
+    ANativeWindow ext_nw2 = { .dummy = 100 };
+    ANativeWindow local_ext_prev = { .dummy = 101 };
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid_ext, (jobject)&local_ext_prev,
+        1080, 2400, 1080, 2400, 360, 0) == JNI_TRUE);
+    wl_test_run_pending();
+    wl_test_attach_commit(cidx, 70, 200, 0, 0, 1);
+    assert(win_ext->nw == &local_ext_prev && win_ext->gpu != NULL && win_ext->attach_pending == 0);
+
+    /* Case A: local -> external handoff while nativeStreamSetLayout races inside Phase 1 unlock gap */
+    memset(&g_attach_race, 0, sizeof(g_attach_race));
+    g_attach_race.target_win = win_ext;
+    g_attach_race.wid_other = wid1;
+    g_attach_race.wid_target = wid_ext;
+    g_attach_race.expect_ext_vsync = 1;
+    g_wl_gpu.ops.on_pre_detach = hook_mid_attach_set_layout;
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid_ext, (jobject)&ext_nw2,
+        1920, 1080, 1920, 1080, 120, WIN_FLAG_EXTERNAL_VSYNC) == JNI_TRUE);
+    g_wl_gpu.ops.on_pre_detach = NULL;
+    assert(g_attach_race.fired == 1);
+    assert(win_ext->attach_pending == 0 && win_ext->stream_active == 0 &&
+           win_ext->nw == &ext_nw2 && win_ext->external_vsync == 1 &&
+           win_ext->disp_w == 1920 && win_ext->disp_h == 1080);
+
+    /* Case B: local -> local re-attach (external_vsync==0) still blocked solely by attach_pending > 0 */
+    ANativeWindow local_ext_reattach = { .dummy = 102 };
+    assert(Java_today_honkai_oronix_WaylandServer_nativeDetachSurfaceIfMatch(
+        &g_wl_jni_env, g_cls, wid_ext, (jobject)&ext_nw2) == JNI_TRUE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid_ext, (jobject)&local_ext_prev,
+        1080, 2400, 1080, 2400, 360, 0) == JNI_TRUE);
+    wl_test_run_pending();
+    wl_test_attach_commit(cidx, 70, 200, 0, 0, 1);
+    memset(&g_attach_race, 0, sizeof(g_attach_race));
+    g_attach_race.target_win = win_ext;
+    g_attach_race.wid_other = wid1;
+    g_attach_race.wid_target = wid_ext;
+    g_attach_race.expect_ext_vsync = 0;
+    g_wl_gpu.ops.on_pre_detach = hook_mid_attach_set_layout;
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid_ext, (jobject)&local_ext_reattach,
+        1080, 2400, 1080, 2400, 360, 0) == JNI_TRUE);
+    g_wl_gpu.ops.on_pre_detach = NULL;
+    assert(g_attach_race.fired == 1);
+    assert(win_ext->attach_pending == 0 && win_ext->stream_active == 0 &&
+           win_ext->nw == &local_ext_reattach && win_ext->external_vsync == 0);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeDetachSurfaceIfMatch(
+        &g_wl_jni_env, g_cls, wid_ext, (jobject)&local_ext_reattach) == JNI_TRUE);
+    assert(win_ext->nw == NULL && win_ext->attach_pending == 0);
 
     /* --- Suite 8: >4 windows validation + Mode 3 stream_culled occlusion residency --- */
     ANativeWindow local_nw3 = { .dummy = 3 };

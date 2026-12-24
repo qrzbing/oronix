@@ -371,6 +371,13 @@ public final class CastProtocolLogicTest {
         check(CastProtocolLogic.canLaunchNow(1000L, 5000L), "4000ms elapsed allowed");
         check(CastProtocolLogic.canLaunchNow(5000L, 1000L), "clock rollback allowed");
 
+        /* app_list_req 500ms throttle */
+        check(CastProtocolLogic.canFetchAppListNow(0L, 100L), "first app_list_req allowed");
+        check(!CastProtocolLogic.canFetchAppListNow(1000L, 1000L), "0ms elapsed app_list_req blocked");
+        check(!CastProtocolLogic.canFetchAppListNow(1000L, 1499L), "499ms elapsed app_list_req blocked");
+        check(CastProtocolLogic.canFetchAppListNow(1000L, 1500L), "500ms elapsed app_list_req allowed");
+        check(CastProtocolLogic.canFetchAppListNow(5000L, 1000L), "clock rollback app_list_req allowed");
+
         /* client_hello optional viewport hints */
         CastProtocolLogic.ControlMessage hDef = CastProtocolLogic.parseMessage(
             "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"tok\",\"profiles\":[\"atlas-h264\"]}");
@@ -410,12 +417,12 @@ public final class CastProtocolLogicTest {
         check(launch != null && "app_launch".equals(launch.t)
             && "dev-1".equals(launch.instId) && "foot.desktop".equals(launch.appKey), "parse app_launch");
 
-        /* buildAppListJson (enabled, reason omission/inclusion, escaping, 200 cap) */
+        /* buildAppListJson (enabled, always emits reason key, escaping, 200 cap) */
         List<CastProtocolLogic.AppLauncherItem> items = new ArrayList<>();
         items.add(new CastProtocolLogic.AppLauncherItem("i1", "Dev \"Main\"", "foot.desktop", "Foot 终端"));
         String appListOk = CastProtocolLogic.buildAppListJson(true, null, items);
         check(appListOk.contains("\"t\":\"app_list\"") && appListOk.contains("\"enabled\":true"), "app_list header");
-        check(!appListOk.contains("\"reason\""), "app_list omits null reason");
+        check(appListOk.contains("\"reason\":\"\""), "app_list always emits empty reason for null");
         check(appListOk.contains("\"instName\":\"Dev \\\"Main\\\"\"") && appListOk.contains("\"name\":\"Foot 终端\""),
             "app_list escapes item fields");
         check(CastProtocolLogic.parseMessage(appListOk) != null, "app_list parses cleanly as valid JSON");
@@ -429,7 +436,7 @@ public final class CastProtocolLogicTest {
             many.add(new CastProtocolLogic.AppLauncherItem("i", "Inst", "app-" + i, "App " + i));
         }
         String appListCapped = CastProtocolLogic.buildAppListJson(true, "", many);
-        check(!appListCapped.contains("\"reason\""), "app_list omits empty reason");
+        check(appListCapped.contains("\"reason\":\"\""), "app_list always emits empty reason for empty string");
         check(appListCapped.contains("\"app-199\"") && !appListCapped.contains("\"app-200\""),
             "app_list capped at MAX_LAUNCHER_APPS=200");
 
