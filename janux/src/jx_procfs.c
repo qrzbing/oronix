@@ -467,14 +467,17 @@ static int proc_parse_self_fd(const char *path, int *fd_out, int allow_tid) {
 
 /* Android SELinux untrusted_app denies open("/proc/self/fd/<memfd>", O_RDONLY) on appdomain_tmpfs
  * with -EACCES. For Firefox >= 155 IPC memfds ("mozilla-ipc" / "mozilla-ipc-test") when host
- * F_SEAL_FUTURE_WRITE is supported, dup-first-then-validate satisfies DupReadOnly() without TOCTOU. */
+ * F_SEAL_FUTURE_WRITE is supported, dup-first-then-validate satisfies DupReadOnly() without TOCTOU.
+ * Do NOT combine with MOZ_SHM_NO_SEALS=1: on Linux >= 6.3 MFD_NOEXEC_SEAL leaves F_SEAL_SEAL clear
+ * while skipping F_SEAL_FUTURE_WRITE. */
 static long __attribute__((noinline)) memfd_dup_readonly_fallback(const char *hpath, long flags) {
     if ((flags & O_ACCMODE) != O_RDONLY) return -EACCES;
-    long bad_flags = (long)(O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CREAT | O_TRUNC);
-#ifdef O_TMPFILE
-    bad_flags |= (long)O_TMPFILE;
+    /* Strict allowlist: O_NONBLOCK is a benign no-op on shmem and never mutates pfd's shared file. */
+    long allowed = (long)(O_ACCMODE | O_CLOEXEC | O_NONBLOCK);
+#ifdef O_LARGEFILE
+    allowed |= (long)O_LARGEFILE;
 #endif
-    if (flags & bad_flags) return -EACCES;
+    if (flags & ~allowed) return -EACCES;
 
     int pfd = -1;
     if (!proc_parse_self_fd(hpath, &pfd, 1)) return -EACCES;
@@ -487,7 +490,12 @@ static long __attribute__((noinline)) memfd_dup_readonly_fallback(const char *hp
     char target[64];
     fmt_proc_fd(linkpath, (int)dfd);
     long n = sc4(__NR_readlinkat, AT_FDCWD, (long)linkpath, (long)target, (long)(sizeof(target) - 1));
-    if (n < 19 || c_strncmp(target, "/memfd:mozilla-ipc", 18) != 0 ||
+    if (n < 19 || n >= (long)sizeof(target)) {
+        (void)sc1(__NR_close, dfd);
+        return -EACCES;
+    }
+    target[n] = '\0';
+    if (c_strncmp(target, "/memfd:mozilla-ipc", 18) != 0 ||
         (target[18] != ' ' && target[18] != '-')) {
         (void)sc1(__NR_close, dfd);
         return -EACCES;

@@ -1733,9 +1733,34 @@ static int run_memfd_dup_ro(void) {
         TEST_ASSERT(munmap((void *)ro, sz) == 0);
         TEST_ASSERT(munmap(rw, sz) == 0);
         close(frozen_fd);
+
+        /* 1b. Already-F_SEAL_WRITE|F_SEAL_SEAL "mozilla-ipc" succeeds via DupReadOnly and stays read-only */
+        int swfd = (int)syscall(SYS_memfd_create, "mozilla-ipc", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(swfd >= 0);
+        TEST_ASSERT(ftruncate(swfd, (off_t)sz) == 0);
+        TEST_ASSERT(pwrite(swfd, "sealed-write-ok", 16, 0) == 16);
+        TEST_ASSERT(fcntl(swfd, F_ADD_SEALS,
+                          F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL) == 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", swfd);
+        int sw_ro = open(p, O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(sw_ro >= 0 && sw_ro != swfd);
+        TEST_ASSERT((fcntl(sw_ro, F_GETFD) & FD_CLOEXEC) != 0);
+        int sw_seals = fcntl(sw_ro, F_GET_SEALS);
+        TEST_ASSERT(sw_seals >= 0 &&
+                    (sw_seals & (F_SEAL_WRITE | F_SEAL_SEAL)) == (F_SEAL_WRITE | F_SEAL_SEAL));
+        errno = 0;
+        TEST_ASSERT(mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, sw_ro, 0) == MAP_FAILED &&
+                    errno == EPERM);
+        const char *sw_map = mmap(NULL, sz, PROT_READ, MAP_SHARED, sw_ro, 0);
+        TEST_ASSERT(sw_map != MAP_FAILED && memcmp(sw_map, "sealed-write-ok", 16) == 0);
+        TEST_ASSERT_ERRNO(mprotect((void *)sw_map, sz, PROT_READ | PROT_WRITE), EACCES);
+        TEST_ASSERT_ERRNO(write(sw_ro, &byte, 1), EPERM);
+        TEST_ASSERT(munmap((void *)sw_map, sz) == 0);
+        close(sw_ro);
+        close(swfd);
     }
 
-    /* 2. O_RDONLY without O_CLOEXEC (FD_CLOEXEC must NOT be set) + benign O_NONBLOCK */
+    /* 2. O_RDONLY without O_CLOEXEC (FD_CLOEXEC must NOT be set) + benign O_NONBLOCK + rootfs symlink */
     {
         int mfd = (int)syscall(SYS_memfd_create, "mozilla-ipc", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         TEST_ASSERT(mfd >= 0);
@@ -1749,6 +1774,19 @@ static int run_memfd_dup_ro(void) {
         TEST_ASSERT(ro_nb >= 0 && ro_nb != mfd);
         TEST_ASSERT((fcntl(ro_nb, F_GETFD) & FD_CLOEXEC) != 0);
         close(ro_nb);
+
+        /* 2b. Rootfs symlink pointing to /proc/self/fd/<mfd> (Pass-1 O_NOFOLLOW -> Pass-2 follow) */
+        TEST_ASSERT(ftruncate(mfd, 16) == 0);
+        TEST_ASSERT(pwrite(mfd, "symlink-ok", 10, 0) == 10);
+        (void)unlink("/tmp/jx_memfd_link");
+        TEST_ASSERT(symlink(p, "/tmp/jx_memfd_link") == 0);
+        int sym_ro = open("/tmp/jx_memfd_link", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(sym_ro >= 0 && sym_ro != mfd);
+        TEST_ASSERT((fcntl(sym_ro, F_GETFD) & FD_CLOEXEC) != 0);
+        char sbuf[16] = {0};
+        TEST_ASSERT(pread(sym_ro, sbuf, 10, 0) == 10 && memcmp(sbuf, "symlink-ok", 10) == 0);
+        close(sym_ro);
+        TEST_ASSERT(unlink("/tmp/jx_memfd_link") == 0);
 
         /* 3. /proc/<getpid()>/fd/<fd>, /proc/thread-self/fd/<fd>, and /proc/<gettid()>/fd/<fd> */
         snprintf(p, sizeof(p), "/proc/%d/fd/%d", (int)getpid(), mfd);
@@ -1811,6 +1849,10 @@ static int run_memfd_dup_ro(void) {
         TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_PATH | O_CLOEXEC), EACCES);
         TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_CREAT | O_CLOEXEC, 0600), EACCES);
         TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_TRUNC | O_CLOEXEC), EACCES);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_APPEND | O_CLOEXEC), EACCES);
+#ifdef O_DIRECT
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_DIRECT | O_CLOEXEC), EACCES);
+#endif
         close(vfd);
 
         /* 4f. Another process's /proc/<child_pid>/fd/<N> must fail -EACCES, never dup parent's fd N */
@@ -1902,7 +1944,43 @@ static int run_memfd_dup_ro(void) {
         TEST_ASSERT(unlink("/dev/shm/jx_leaf_pass_test") == 0);
     }
 
+    /* 6. g_memfd_fw_support preserved across guest fork() + execve() */
+    {
+        pid_t ep = fork();
+        if (ep == 0) {
+            char *ea[] = { "/bin/test_android_sim", "--memfd-dup-ro-post-exec", NULL };
+            execv("/bin/test_android_sim", ea);
+            _exit(127);
+        }
+        int st = 0;
+        TEST_ASSERT(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
     printf("MEMFD_DUP_RO_OK\n");
+    return 0;
+}
+
+static int run_memfd_dup_ro_post_exec(void) {
+    int mfd = (int)syscall(SYS_memfd_create, "mozilla-ipc", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    TEST_ASSERT(mfd >= 0);
+    char p[64];
+    snprintf(p, sizeof(p), "/proc/self/fd/%d", mfd);
+    int ro = open(p, O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(ro >= 0 && ro != mfd);
+    TEST_ASSERT((fcntl(ro, F_GETFD) & FD_CLOEXEC) != 0);
+    close(ro);
+    close(mfd);
+    return 0;
+}
+
+static int run_memfd_nosys_post_exec(void) {
+    TEST_ASSERT_ERRNO(syscall(SYS_memfd_create, "mozilla-ipc-test",
+                              MFD_CLOEXEC | MFD_ALLOW_SEALING), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SYS_memfd_create, "mozilla-ipc",
+                              MFD_CLOEXEC | MFD_ALLOW_SEALING), ENOSYS);
+    int wl_fd = (int)syscall(SYS_memfd_create, "wl-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    TEST_ASSERT(wl_fd >= 0);
+    close(wl_fd);
     return 0;
 }
 
@@ -1924,6 +2002,16 @@ static int run_memfd_nosys_fallback(void) {
 
     TEST_ASSERT_ERRNO(syscall(SYS_memfd_create, (const char *)NULL, MFD_CLOEXEC), EFAULT);
 
+    /* g_memfd_need_nosys preserved across guest fork() + execve() */
+    pid_t ep = fork();
+    if (ep == 0) {
+        char *ea[] = { "/bin/test_android_sim", "--memfd-nosys-post-exec", NULL };
+        execv("/bin/test_android_sim", ea);
+        _exit(127);
+    }
+    int st = 0;
+    TEST_ASSERT(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
     printf("MEMFD_NOSYS_FALLBACK_OK\n");
     return 0;
 }
@@ -1940,6 +2028,8 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--proc-net-post-exec") == 0) return run_proc_net_post_exec();
     if (argc >= 3 && strcmp(argv[1], "--proc-net-lsof") == 0) return run_proc_net_lsof(argv[2]);
     if (argc >= 2 && strcmp(argv[1], "--memfd-dup-ro") == 0) return run_memfd_dup_ro();
+    if (argc >= 2 && strcmp(argv[1], "--memfd-dup-ro-post-exec") == 0) return run_memfd_dup_ro_post_exec();
     if (argc >= 2 && strcmp(argv[1], "--memfd-nosys-fallback") == 0) return run_memfd_nosys_fallback();
+    if (argc >= 2 && strcmp(argv[1], "--memfd-nosys-post-exec") == 0) return run_memfd_nosys_post_exec();
     return run_baseline();
 }
