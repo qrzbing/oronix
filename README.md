@@ -18,7 +18,7 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 
 - **Fast in-process runtime (`janux`)**: Selective `seccomp-bpf` + `SIGSYS` runs hot syscalls natively without `proot` or a VM, with `bwrap` and OverlayFS.
 - **Native Wayland & rootless X11**: Each app is an Android window, with external display, Graphics Tablet Mode, and experimental Aquicast VR/browser streaming.
-- **Optional Adreno GPU acceleration**: Dual-side Turnip Vulkan 1.4 and Zink OpenGL 4.6 over zero-copy `dmabuf` on Qualcomm Adreno, with automatic CPU fallback.
+- **Optional GPU acceleration (Adreno & experimental Mali)**: Dual-side Turnip (Qualcomm Adreno) and experimental `PanVK-kbase` / System Vulkan Mode 2A (Mali v6–v14, e.g. MediaTek Dimensity & Xiaomi XRing O1) for Vulkan 1.4 & Zink OpenGL 4.6 over zero-copy `dmabuf`, with automatic CPU fallback elsewhere.
 - **Multi-instance Nix & zero-compile Store**: Shared `/nix`, isolated glibc roots, `--max-jobs 0`, mirrors, and 1-click presets (Dev, Creative, Vulkan AI, Box64+Wine).
 - **Full desktop integration**: Low-latency PulseAudio to AAudio, rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
 - **Tiny ~1.3 MB Gradle-free APK**: Pure Java 11 and C, zero AndroidX, and zero bundled third-party GPU drivers.
@@ -31,7 +31,7 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 | :--- | :--- | :--- | :--- | :--- |
 | **Mechanism** | `seccomp-bpf` + `SIGSYS` (`janux`) | Termux + `proot` (`ptrace`) | Native Bionic + `proot` | Debian VM on pKVM |
 | **Syscall / I/O** | Native hot path; 6–30× vs `proot` | `ptrace` path/exec overhead | Zero overhead native; `proot` slow | Native guest; VM RAM/boot |
-| **GUI & GPU** | Built-in Wayland/X11; Adreno Turnip | External `Termux:X11` / VNC | Separate `Termux:X11` | Early display / `virgl` |
+| **GUI & GPU** | Built-in Wayland/X11; Adreno Turnip + exp. Mali PanVK | External `Termux:X11` / VNC | Separate `Termux:X11` | Early display / `virgl` |
 | **Nix & Instances** | Shared `/nix` instances, Store, presets | Declarative `nix-on-droid` | `pkg`/`apt`; `proot` distros | Manual Nix in Debian |
 | **Kernel / Sandbox** | App sandbox; no `systemd`/FUSE; `--no-sandbox` | App sandbox; no `systemd`/FUSE | App sandbox; no `systemd`/FUSE | Real kernel (`systemd`/Docker/FUSE) |
 | **Device & APK** | Android 10+ (`arm64-v8a`); ~1.3 MB | Android 7+ (`arm64-v8a`) | Android 7+; multi-app | Pixel / select Android 15+ |
@@ -51,7 +51,7 @@ Requires **Android 10+** (`arm64-v8a`).
 
 1. Install the APK from [GitHub Releases](https://github.com/qrzbing/oronix/releases).
 2. Create an instance from the first-run **Quick Start** cards or a one-click preset (`--max-jobs 0` binary caches by default).
-3. *(Optional, Adreno)* Install Host & Guest Turnip under **Settings → Graphics & Drivers** — see [GPU Acceleration](docs/gpu-acceleration.md).
+3. *(Optional, Adreno & experimental Mali v6–v14)* Configure Host & Guest Vulkan drivers under **Settings → Graphics & Drivers** — see [GPU Acceleration](docs/gpu-acceleration.md).
 4. *(Recommended, Android 12+)* Lift child-process limits under **Settings → Android 12+ Phantom Process Limit** or via ADB:
 
 ```bash
@@ -86,7 +86,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 | :--- | :--- |
 | [Getting Started](docs/getting-started.md) | Install, presets, Nix store & mirrors, storage/GC, `~/.ssh`, Android 12+ reliability |
 | [Comparison](docs/comparison.md) | Oronix vs `nix-on-droid`, Termux + `proot-distro`, AVF |
-| [GPU Acceleration](docs/gpu-acceleration.md) | Adreno Turnip + Zink, smoke test, experimental Box64+Wine+DXVK |
+| [GPU Acceleration](docs/gpu-acceleration.md) | Adreno Turnip & experimental Mali PanVK + Zink, `oronix-gpu-smoke`, Box64+Wine+DXVK |
 | [Desktop & Casting](docs/desktop-and-casting.md) | Wayland/X11, input/IME/DnD, audio/gamepad/portals, external display, Tablet Mode, Aquicast |
 | [Benchmarks](docs/benchmarks.md) | Full 10-row CPU table, Adreno 830 GPU results, verified apps |
 | [Security & Limitations](docs/security-and-limitations.md) | Security model, `--no-sandbox` toggles, Aquicast caveats, Known Limitations |
@@ -104,7 +104,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 > [!WARNING]
 > **Browser & Electron `--no-sandbox` risk**: `janux` shares the process `seccomp` filter with guests, so browser/Electron sandboxes are off by default. Everything stays in Android's `untrusted_app` sandbox (no root or other apps' data), **but a compromised page or extension can read Oronix app data** (instances, SSH/Git keys, clipboard). Avoid All Files Access and use a native Android browser for untrusted sites.
 
-- **Adreno-only GPU**: Hardware acceleration supports Qualcomm Adreno; other GPUs fall back to CPU rendering.
+- **GPU coverage**: Hardware acceleration supports Qualcomm Adreno (Turnip) and experimental Mali v6–v14 (`PanVK-kbase` / System Vulkan Mode 2A); Mali-G2 v15 (XRing O3), PowerVR, Maleoon, and Xclipse fall back to CPU rendering.
 - **No kernel containers**: No kernel `systemd`, Docker, or FUSE (`/dev/fuse`); `bwrap`/OverlayFS lack kernel net/PID isolation.
 - **Background & Aquicast**: OEM battery killers can stop sessions; opt-in LAN streaming uses plain HTTP without audio.
 

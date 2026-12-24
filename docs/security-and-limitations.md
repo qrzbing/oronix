@@ -65,7 +65,7 @@ Aquicast (experimental multi-window & VR browser streaming; see [Desktop, Extern
 
 ### GPU Coverage
 
-- Hardware acceleration only supports **Qualcomm Adreno** (`/dev/kgsl-3d0`). Mali and other GPUs fall back to `wl_shm` CPU rendering. See [GPU Acceleration](./gpu-acceleration.md).
+- Hardware acceleration supports **Qualcomm Adreno** (`/dev/kgsl-3d0`, stable Turnip) and **experimental ARM Mali v6–v14** (`/dev/mali0`, MediaTek Dimensity / Xiaomi XRing O1 via `PanVK-kbase` + Android System Vulkan Mode 2A). Mali-G2 v15 (XRing O3), PowerVR, Huawei Maleoon, and Samsung Xclipse fall back to `wl_shm` CPU rendering. See [GPU Acceleration](./gpu-acceleration.md).
 
 ### Background Survival
 

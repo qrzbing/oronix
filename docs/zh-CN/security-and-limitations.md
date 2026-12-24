@@ -65,7 +65,7 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 
 ### GPU 覆盖范围
 
-- 硬件加速目前仅支持 **高通 Adreno**（`/dev/kgsl-3d0`）。Mali 及其他 GPU 将自动回退至 `wl_shm` CPU 软渲染。详见 [GPU 硬件加速](./gpu-acceleration.md)。
+- 硬件加速支持 **高通 Adreno**（`/dev/kgsl-3d0`，稳定版 Turnip）与 **实验性 ARM Mali v6–v14**（`/dev/mali0`，天玑 / 玄戒 O1，`PanVK-kbase` + Android 系统 Vulkan Mode 2A）。玄戒 O3（Mali-G2 v15）、PowerVR、华为 Maleoon 与三星 Xclipse 自动回退至 `wl_shm` CPU 软渲染。详见 [GPU 硬件加速](./gpu-acceleration.md)。
 
 ### 后台保活
 

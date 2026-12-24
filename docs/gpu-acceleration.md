@@ -1,42 +1,44 @@
 [← README](../README.md) | English | [简体中文](zh-CN/gpu-acceleration.md)
 
-# GPU Acceleration (Qualcomm Adreno)
+# GPU Acceleration (Qualcomm Adreno & Experimental Mali)
 
-Oronix provides optional hardware-accelerated **Vulkan 1.4** and **OpenGL 4.6 / GLES 3.2** rendering for Qualcomm Adreno devices using dual-side Mesa Turnip and Zink — without bundling any third-party GPU driver binaries inside the ~1.3 MB APK.
+Oronix provides optional hardware-accelerated **Vulkan** and **OpenGL 4.6 / GLES 3.2 (Zink)** rendering without bundling any third-party GPU driver binaries inside the ~1.3 MB APK:
+
+- **Qualcomm Adreno 6xx / 7xx / 8xx (Stable)**: Dual-side Mesa **Turnip** (`/dev/kgsl-3d0`) with UBWC compression and async `sync_fd` fences.
+- **ARM Mali v6–v14 (Experimental, e.g. MediaTek Dimensity 8300–9500, Xiaomi XRing O1, Tensor G1–G4)**: Guest **`PanVK-kbase`** (`/dev/mali0` + `/dev/dma_heap/system`) paired with either Host **PanVK-kbase** or Android's **System Vulkan Mode 2A** (`libvulkan.so` with `VK_EXT_image_drm_format_modifier`, `DRM_FORMAT_MOD_LINEAR`).
+- **Unsupported GPUs (Automatic `wl_shm` CPU Fallback)**: Mali-G2 v15 (Xiaomi XRing O3), legacy Midgard/Utgard Mali, PowerVR (Pixel 10), Huawei Maleoon, and Samsung Xclipse automatically stay on `wl_shm` software rendering (Oronix explicitly blocks incompatible PanVK recommendations to avoid crashes).
 
 ---
 
-## How Dual-Side Turnip + Zink Works
+## How Dual-Side Vulkan + Zink Works
 
-On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, but on Qualcomm Adreno devices they **can** access `/dev/kgsl-3d0`. However, stock Android vendor Adreno Vulkan drivers typically omit `VK_EXT_external_memory_dma_buf`, which is required to pass GPU buffers between a Linux guest and the Android display compositor without expensive CPU readbacks.
-
-Oronix solves this with **dual-side Mesa Turnip**:
+On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so Oronix coordinates an Android host Vulkan presenter with an isolated Linux glibc Vulkan ICD:
 
 | Layer | Driver | Role |
 | :--- | :--- | :--- |
-| **Android Host** | **Host Turnip (Android Bionic)** | Imports guest `dmabuf` buffers and presents them directly to Android `ASurfaceControl` (with UBWC compression and async `sync_fd` fences). |
-| **Linux Guest (per instance)** | **Guest Turnip (Linux glibc)** | Provides hardware **Vulkan 1.4** inside Nix instances and drives **OpenGL 4.6 / GLES 3.2** through **Zink** (OpenGL over Vulkan). |
-| **Fallback (Non-Adreno / No Driver)** | **`wl_shm` CPU rendering** | Devices with Mali, Xclipse, PowerVR, or other non-Adreno GPUs — or Adreno devices without Turnip configured — run silently in `wl_shm` software mode with no setup required. |
+| **Android Host** | **Host Turnip / PanVK (Android Bionic)** or **System Vulkan (Mode 2A)** | Imports guest `dmabuf` buffers and presents them directly to Android `ASurfaceControl` (Turnip uses UBWC + async `sync_fd`; PanVK & System Vulkan Mode 2A use `DRM_FORMAT_MOD_LINEAR` with a 1×1 AHB self-test and dynamic `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF alignment pre-checks). |
+| **Linux Guest (per instance)** | **Guest Turnip** (`libvulkan_freedreno.so`) or **Guest PanVK-kbase** (`libvulkan_panfrost.so`) | Provides hardware Vulkan inside Nix instances and drives **OpenGL / GLES** through **Zink**. On PanVK, `PANVK_KBASE_DRI3=1` is toggled dynamically via `/run/user/0/wl-dmabuf` whenever the host compositor exposes `dmabuf`. |
+| **Fallback** | **`wl_shm` CPU rendering** | Unsupported GPUs or instances without drivers configured run silently in `wl_shm` software mode with no setup required. |
 
 ---
 
 ## Step-by-Step Setup
 
-1. **Install Host Turnip (Android Bionic)**
-   - Open **Settings → Host Turnip Driver (Android)** under **Graphics & Drivers** (or tap the GPU banner on the Home screen or Instance Detail page).
-   - Select a build from the SHA-256-verified [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` catalog. Oronix automatically recommends variants tailored to your GPU, SoC, and ROM (including OneUI-specific variants), and respects your configured HTTP proxy and `auto` / `direct` / `custom` GitHub mirror modes.
-   - Alternatively, import a local Android Bionic `.so` or AdrenoTools `.zip` file (Oronix verifies the ARM64 Bionic ELF automatically).
+1. **Configure Host GPU Driver (Android)**
+   - Open **Settings → Host GPU Driver (Android)** under **Graphics & Drivers** (or tap the GPU banner on the Home screen or Instance Detail page).
+   - **Host GPU Mode**: `Auto` (default — Adreno uses installed Host Turnip; supported Mali devices prefer an installed Host PanVK ICD and otherwise try Android System Vulkan Mode 2A), `System Vulkan`, `Custom ICD`, or `Off (wl_shm)`.
+   - Select a build from the SHA-256-verified [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` catalog (supports both `Turnip` and `PanVK` families with GPU/SoC/OneUI recommendations and incompatible-GPU guards), or import a local Android Bionic `.so` / AdrenoTools `.zip` file (Oronix verifies ARM64 Bionic ELF headers and dynamic host page alignment).
 
-2. **Install or Switch Guest Turnip (Linux glibc)**
-   - Open **Settings → Guest Turnip Driver (Shared)** (or **Guest Turnip Driver (This Instance)** inside an individual instance) and install a variant directly from `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>`.
-   - Each instance's driver is atomically pinned to `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`, so switching variants or upgrading never rebuilds your full runtime base.
+2. **Install or Switch Guest GPU Driver (Linux glibc)**
+   - Open **Settings → Guest GPU Driver (Shared)** (or **Guest GPU Driver (This Instance)** inside an individual instance) and install a variant directly from `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` or `#opengl-driver-panvk-<slug>`.
+   - Each instance's driver is atomically pinned to `/nix/var/nix/gcroots/oronix/<id>/opengl-driver` using `--max-jobs 0` (zero on-device C/C++ compilation).
    - You can revert any instance to upstream `nixpkgs` Mesa in one tap using **Reset to Stock Mesa**.
 
 3. **Verify with the Performance HUD (Optional)**
-   - Enable **Settings → Performance HUD** (off by default, zero runtime overhead when disabled) to show a touch-passthrough capsule displaying live `Turnip · dmabuf` presentation and frame rate inside Linux windows.
+   - Enable **Settings → Performance HUD** (off by default, zero runtime overhead when disabled) to show a touch-passthrough capsule displaying live `Turnip` / `PanVK` / `Vulkan` (`dmabuf`) presentation and frame rate inside Linux windows.
 
-4. **Automatic Crash Circuit Breaker**
-   - If an incompatible host Turnip driver fails to load or crashes natively, a persistent **circuit breaker** automatically disables it on the next launch and falls back to `wl_shm` software rendering so Oronix never gets stuck in a crash loop. You can switch variants or tap **Reset Circuit Breaker** in Host Turnip settings.
+4. **Independent Crash Circuit Breakers**
+   - Custom Host ICDs (`host_turnip_*`) and Android System Vulkan (`host_sysvk_*`) maintain **separate** persistent circuit breakers. If either fails to load or crashes natively, only that backend is automatically disabled on the next launch and Oronix falls back safely without a crash loop. You can switch variants or tap **Reset Circuit Breaker** in Host GPU settings.
 
 ---
 
@@ -45,22 +47,28 @@ Oronix solves this with **dual-side Mesa Turnip**:
 - **Zink enabled by default**: Whenever a Vulkan ICD is present, Zink accelerates OpenGL and OpenGL ES applications over Vulkan automatically. You can toggle Zink globally (**Settings → Enable Zink (OpenGL / GLES)**) or per instance if a specific app has rendering glitches and needs software OpenGL.
 - **Consistent Vulkan ICD environment**: Oronix keeps `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` aligned across login shells, GUI app launches, `/etc/vulkan/icd.d/`, and SSH sessions so CLI tools, desktop apps, and remote shells all see the same driver. To point an instance at a custom local ICD JSON, use **Settings → Vulkan ICD JSON**.
 - **Quick checks when GPU acceleration isn't active**:
-  - **HUD shows `wl_shm`**: Verify both **Host Turnip** and **Guest Turnip** are installed and that the host circuit breaker is not tripped.
-  - **App fails to render under Zink**: Temporarily disable Zink on that instance or try a different Turnip variant from the catalog.
-  - **Non-Adreno GPU**: Hardware Turnip acceleration is Qualcomm Adreno only; `wl_shm` software presentation is expected on Mali and other GPUs.
+  - **HUD shows `wl_shm`**: Verify the Host backend (Turnip / PanVK / System Vulkan) and Guest driver are active, and confirm neither circuit breaker is tripped. On Mali devices, `/dev/mali0` and `/dev/dma_heap/system` must be accessible by the app sandbox.
+  - **App fails to render under Zink**: Temporarily disable Zink on that instance or try a different driver variant from the catalog.
+  - **Unsupported GPU**: Mali-G2 v15 (XRing O3), PowerVR, Maleoon, and Xclipse stay on `wl_shm` software rendering by default.
 
 ---
 
-## Quick GPU Smoke Test
+## Quick GPU Smoke Test & One-Click Diagnostics
 
-Run this inside any Nix instance terminal to inspect the active Wayland EGL/Vulkan driver and benchmark 1080p OpenGL presentation:
+Inside an instance with `gpu-tools` (or the **GPU Benchmark Demo** preset), run the 7-step timeout-guarded smoke test:
+
+```bash
+oronix-gpu-smoke --report
+```
+
+Or run a manual Wayland EGL/OpenGL check in any Nix instance terminal:
 
 ```bash
 nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
   sh -c 'eglinfo -p wayland -B && glmark2-wayland --size 1920x1080'
 ```
 
-You can also spin up the one-click **GPU Benchmark Demo** preset (see [Getting Started](./getting-started.md#official-one-click-presets)) for ready-made `vkcube`, `vkmark`, and `glmark2` launchers. For measured Adreno 830 (`SM8750P`) results across `vkcube` and `glmark2`, see [Benchmarks](./benchmarks.md).
+To share hardware/probe telemetry (including read-only `/dev/*` node checks and System Vulkan capabilities) when testing new Mali/SoC devices, open **Logs & Diagnostics → Upload** (one-click redacted upload to `https://oronix-docker.honkai.today/diag`, returning a short `OX-XXXXXX` code) or **Export** a local `.txt` report. For measured Adreno 830 (`SM8750P`) results across `vkcube` and `glmark2`, see [Benchmarks](./benchmarks.md).
 
 ---
 

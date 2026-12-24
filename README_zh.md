@@ -18,7 +18,7 @@
 
 - **进程内运行时（`janux`）**：`seccomp-bpf` + `SIGSYS` 热路径直通内核，免 `proot` 与虚拟机，支持 `bwrap` 与 OverlayFS。
 - **原生 Wayland 与无根 X11**：每个 Linux 应用对应独立 Android 窗口，支持外接投屏、数位板模式与实验性 Aquicast VR/浏览器串流。
-- **可选高通 Adreno GPU 加速**：双侧 Turnip Vulkan 1.4 与 Zink OpenGL 4.6 零拷贝 `dmabuf` 加速，不可用时自动回退 CPU。
+- **可选 GPU 硬件加速（Adreno 与实验性 Mali）**：高通 Adreno 支持双侧 Turnip，联发科天玑 / 小米玄戒 O1（Mali v6–v14）提供实验性 `PanVK-kbase` / 系统 Vulkan Mode 2A 加速，均经零拷贝 `dmabuf` 提供 Vulkan 与 Zink OpenGL 加速，不支持的 GPU 自动回退 CPU。
 - **多实例 Nix 与零编译商店**：共享 `/nix`、独立 glibc 实例、`--max-jobs 0`、国内镜像，含开发/创作/AI/Box64+Wine 预设。
 - **完整桌面集成**：低延迟 PulseAudio 转 AAudio、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
 - **约 1.3 MB 免 Gradle APK**：纯 Java 11 与 C 构建，零 AndroidX，无内置第三方 GPU 驱动。
@@ -31,7 +31,7 @@
 | :--- | :--- | :--- | :--- | :--- |
 | **实现机制** | `seccomp-bpf` + `SIGSYS`（`janux`） | Termux + `proot`（`ptrace`） | 原生 Bionic + `proot` | pKVM 真实 Debian 虚拟机 |
 | **系统调用 / I/O** | 热路径直通；I/O 快 6–30× | `ptrace` 路径/执行慢 | 原生快；`proot` 慢 | 客体原生；有 VM 开销 |
-| **GUI 与 GPU** | 内置 Wayland/X11；Turnip | 外接 `Termux:X11`/VNC | 另装 `Termux:X11` | 早期显示与 `virgl` |
+| **GUI 与 GPU** | 内置 Wayland/X11；Turnip + 实验性 Mali PanVK | 外接 `Termux:X11`/VNC | 另装 `Termux:X11` | 早期显示与 `virgl` |
 | **Nix 与多实例** | 共享 `/nix` 多实例与预设 | 声明式 `nix-on-droid` | `pkg`/`apt`；多发行版 | Debian 手动装 Nix |
 | **内核与沙盒** | 应用沙盒；无 `systemd`/FUSE；`--no-sandbox` | 应用沙盒；无 `systemd`/FUSE | 应用沙盒；无 `systemd`/FUSE | 真实内核（`systemd`/Docker/FUSE） |
 | **设备与包体** | Android 10+ (`arm64`)；约 1.3 MB | Android 7+ (`arm64`) | Android 7+；需配套应用 | Pixel / 部分 Android 15+ |
@@ -51,7 +51,7 @@
 
 1. 从 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 安装最新版 APK。
 2. 通过首次启动「快速开始」或一键预设创建实例（默认 `--max-jobs 0` 仅拉取二进制缓存）。
-3. *（可选，Adreno）*在 **设置 → 图形与驱动** 安装宿主/客体 Turnip 驱动，见 [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md)。
+3. *（可选，Adreno 与实验性天玑/玄戒 O1）*在 **设置 → 图形与驱动** 配置宿主/客体 Vulkan 驱动，见 [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md)。
 4. *（推荐，Android 12+）*在 **设置 → Android 12+ 子进程限制** 解除限制，或执行 ADB：
 
 ```bash
@@ -86,7 +86,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 | :--- | :--- |
 | [快速入门](docs/zh-CN/getting-started.md) | 安装、预设、Nix 商店与镜像、存储/GC、`~/.ssh`、Android 12+ 防杀 |
 | [同类方案对比](docs/zh-CN/comparison.md) | Oronix 与 `nix-on-droid`、Termux + `proot-distro`、AVF |
-| [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md) | Adreno Turnip + Zink 配置、验证与实验性 Box64+Wine+DXVK |
+| [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md) | Adreno Turnip 与实验性 Mali PanVK + Zink、`oronix-gpu-smoke`、Box64+Wine+DXVK |
 | [桌面、输入与串流](docs/zh-CN/desktop-and-casting.md) | Wayland/X11、输入/IME/拖放、音频/手柄/Portal、投屏、数位板、Aquicast |
 | [性能基准](docs/zh-CN/benchmarks.md) | 完整 10 项 CPU 对比、Adreno 830 GPU 实测与已验证应用 |
 | [安全与已知限制](docs/zh-CN/security-and-limitations.md) | 安全模型、`--no-sandbox` 开关、Aquicast 注意事项与已知限制 |
@@ -104,7 +104,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 > [!WARNING]
 > **浏览器与 Electron `--no-sandbox` 风险**：`janux` 与客体共享进程 `seccomp` 过滤器，浏览器/Electron 沙盒默认关闭。进程仍在 Android `untrusted_app` 沙盒内（无 Root 或跨应用权限），但**恶意网页或扩展攻破渲染进程后可读取 Oronix 应用数据**（各实例、SSH/Git 凭据与剪贴板）。请勿授予「全部文件访问权限」，不可信网页请使用 Android 原生浏览器。
 
-- **仅 Adreno 支持 GPU 加速**：硬件加速仅限高通 Adreno；其他 GPU 自动回退 CPU 软渲染。
+- **GPU 覆盖范围**：硬件加速支持高通 Adreno（Turnip）及实验性 Mali v6–v14（天玑 / 玄戒 O1，`PanVK-kbase` / 系统 Vulkan Mode 2A）；玄戒 O3（Mali-G2 v15）、PowerVR、Maleoon、Xclipse 自动回退 CPU 软渲染。
 - **无内核容器能力**：不支持内核 `systemd`、Docker 与 FUSE（`/dev/fuse`）；`bwrap`/OverlayFS 无内核网络或 PID 隔离。
 - **后台与串流限制**：OEM 省电策略仍可能杀后台；可选局域网串流走明文 HTTP 且不含音频。
 

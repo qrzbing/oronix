@@ -134,7 +134,7 @@ public final class PrefsStore {
     public static final String KEY_HOST_SYSVK_BLOCKED_FP = "host_sysvk_blocked_fp";
     public static final String KEY_HOST_SYSVK_BLOCKED_ERR = "host_sysvk_blocked_err";
     static final String KEY_DIAG_UPLOAD_URL = "diag_upload_url";
-    public static final String DEFAULT_DIAG_UPLOAD_URL = "";
+    public static final String DEFAULT_DIAG_UPLOAD_URL = "https://oronix-docker.honkai.today/diag";
 
     private PrefsStore() {}
 
