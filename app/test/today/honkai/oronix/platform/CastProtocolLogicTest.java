@@ -331,9 +331,9 @@ public final class CastProtocolLogicTest {
         /* DEFAULT_FEATURES preserved untouched; buildFeatures appends v1.1 capabilities */
         checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window"),
             CastProtocolLogic.DEFAULT_FEATURES, "DEFAULT_FEATURES unchanged");
-        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set"),
+        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "pointer-lock"),
             CastProtocolLogic.buildFeatures(false), "buildFeatures(false)");
-        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "launcher"),
+        checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set", "pointer-lock", "launcher"),
             CastProtocolLogic.buildFeatures(true), "buildFeatures(true)");
 
         /* Launcher LAN gating */
@@ -472,6 +472,117 @@ public final class CastProtocolLogicTest {
             Collections.singletonList(mixed.get(1)));
         String allCulledJson = CastProtocolLogic.buildLayoutJson(allCulledLay);
         check(allCulledJson.contains("\"streams\":[]"), "all-culled layout emits empty streams");
+    }
+
+    private static void testPointerLockWireProtocol() {
+        /* 1. server_hello includes pointer-lock feature via buildFeatures */
+        String shBase = CastProtocolLogic.buildServerHelloJson("atlas-h264", CastProtocolLogic.buildFeatures(false));
+        CastProtocolLogic.ControlMessage shBaseParsed = CastProtocolLogic.parseMessage(shBase);
+        check(shBaseParsed != null && shBaseParsed.features.contains("pointer-lock")
+            && !shBaseParsed.features.contains("launcher"), "server_hello base features contain pointer-lock");
+
+        String shLaunch = CastProtocolLogic.buildServerHelloJson("atlas-hevc", CastProtocolLogic.buildFeatures(true));
+        CastProtocolLogic.ControlMessage shLaunchParsed = CastProtocolLogic.parseMessage(shLaunch);
+        check(shLaunchParsed != null && shLaunchParsed.features.contains("pointer-lock")
+            && shLaunchParsed.features.contains("launcher"), "server_hello launcher features contain pointer-lock");
+
+        /* 2. buildLayoutJson emits ptrLocked right after imeActive for visible & culled tiles */
+        List<CastAtlasLogic.Tile> ptrTiles = Arrays.asList(
+            new CastAtlasLogic.Tile(1, 1, 0, 0, 1248, 1440, 1248, 1440, 120, "fps", "game", 0, true, false, true),
+            new CastAtlasLogic.Tile(2, 0, 0, 0, 0, 0, 1248, 1440, 120, "term", "foot", 0, false, true, false)
+        );
+        CastAtlasLogic.AtlasLayout ptrLay = new CastAtlasLogic.AtlasLayout(
+            2, 64, 1, CastProtocolLogic.CODEC_H264, 2560, 1440, 60, ptrTiles);
+        String ptrLayJson = CastProtocolLogic.buildLayoutJson(ptrLay);
+        check(ptrLayJson.contains("\"imeActive\":false,\"ptrLocked\":true}"), "layout emits ptrLocked:true after imeActive");
+        check(ptrLayJson.contains("\"imeActive\":true,\"ptrLocked\":false}"), "layout emits ptrLocked:false after imeActive");
+        check(CastProtocolLogic.parseMessage(ptrLayJson) != null, "layout with ptrLocked parses cleanly");
+
+        /* 3. buildWinMetaJson 3-arg and 4-arg overloads */
+        String wm3 = CastProtocolLogic.buildWinMetaJson(5, "vim", Boolean.FALSE);
+        check(!wm3.contains("ptrLocked"), "3-arg buildWinMetaJson omits ptrLocked");
+
+        String wmPtrTrue = CastProtocolLogic.buildWinMetaJson(5, null, null, Boolean.TRUE);
+        checkEq("{\"t\":\"win_meta\",\"winId\":5,\"ptrLocked\":true}", wmPtrTrue, "4-arg win_meta ptrLocked=true only");
+        CastProtocolLogic.ControlMessage wmPtrTrueParsed = CastProtocolLogic.parseMessage(wmPtrTrue);
+        check(wmPtrTrueParsed != null && "win_meta".equals(wmPtrTrueParsed.t) && wmPtrTrueParsed.winId == 5
+            && wmPtrTrueParsed.title == null && wmPtrTrueParsed.imeActive == null
+            && Boolean.TRUE.equals(wmPtrTrueParsed.ptrLocked), "roundtrip win_meta ptrLocked=true");
+
+        String wmPtrFalse = CastProtocolLogic.buildWinMetaJson(5, null, null, Boolean.FALSE);
+        checkEq("{\"t\":\"win_meta\",\"winId\":5,\"ptrLocked\":false}", wmPtrFalse, "4-arg win_meta ptrLocked=false only");
+        CastProtocolLogic.ControlMessage wmPtrFalseParsed = CastProtocolLogic.parseMessage(wmPtrFalse);
+        check(wmPtrFalseParsed != null && Boolean.FALSE.equals(wmPtrFalseParsed.ptrLocked),
+            "roundtrip win_meta ptrLocked=false");
+
+        String wmAll = CastProtocolLogic.buildWinMetaJson(6, "fps", Boolean.TRUE, Boolean.TRUE);
+        CastProtocolLogic.ControlMessage wmAllParsed = CastProtocolLogic.parseMessage(wmAll);
+        check(wmAllParsed != null && wmAllParsed.winId == 6 && "fps".equals(wmAllParsed.title)
+            && Boolean.TRUE.equals(wmAllParsed.imeActive) && Boolean.TRUE.equals(wmAllParsed.ptrLocked),
+            "roundtrip win_meta title + imeActive + ptrLocked");
+
+        String wmPtrNull = CastProtocolLogic.buildWinMetaJson(6, "fps", null, null);
+        check(!wmPtrNull.contains("ptrLocked") && !wmPtrNull.contains("imeActive"),
+            "4-arg win_meta omits null imeActive and ptrLocked");
+
+        /* 4. parseMessage: win_ctrl ptr_lock true/false/null/omitted */
+        CastProtocolLogic.ControlMessage plOn = CastProtocolLogic.parseMessage(
+            "{\"t\":\"win_ctrl\",\"winId\":1,\"op\":\"ptr_lock\",\"ptrLocked\":true}");
+        check(plOn != null && "win_ctrl".equals(plOn.t) && plOn.winId == 1
+            && "ptr_lock".equals(plOn.op) && Boolean.TRUE.equals(plOn.ptrLocked),
+            "parse win_ctrl ptr_lock true");
+
+        CastProtocolLogic.ControlMessage plOff = CastProtocolLogic.parseMessage(
+            "{\"t\":\"win_ctrl\",\"winId\":1,\"op\":\"ptr_lock\",\"ptrLocked\":false}");
+        check(plOff != null && "win_ctrl".equals(plOff.t) && plOff.winId == 1
+            && "ptr_lock".equals(plOff.op) && Boolean.FALSE.equals(plOff.ptrLocked),
+            "parse win_ctrl ptr_lock false");
+
+        CastProtocolLogic.ControlMessage plNull = CastProtocolLogic.parseMessage(
+            "{\"t\":\"win_ctrl\",\"winId\":1,\"op\":\"ptr_lock\",\"ptrLocked\":null}");
+        check(plNull != null && "ptr_lock".equals(plNull.op) && plNull.ptrLocked == null,
+            "parse win_ctrl ptr_lock null -> ptrLocked null");
+
+        CastProtocolLogic.ControlMessage plOmit = CastProtocolLogic.parseMessage(
+            "{\"t\":\"win_ctrl\",\"winId\":1,\"op\":\"ptr_lock\"}");
+        check(plOmit != null && "ptr_lock".equals(plOmit.op) && plOmit.ptrLocked == null,
+            "parse win_ctrl ptr_lock omitted -> ptrLocked null");
+
+        /* 5. parseMessage: pointer down/up without x,y (hasPos == false) vs with x,y, and rel */
+        CastProtocolLogic.ControlMessage pdNoPos = CastProtocolLogic.parseMessage(
+            "{\"t\":\"pointer\",\"winId\":1,\"op\":\"down\",\"btn\":272,\"src\":\"mouse\",\"ts\":123}");
+        check(pdNoPos != null && "pointer".equals(pdNoPos.t) && pdNoPos.winId == 1 && "down".equals(pdNoPos.op)
+            && pdNoPos.btn == 272 && "mouse".equals(pdNoPos.src) && pdNoPos.ts == 123L && !pdNoPos.hasPos,
+            "parse pointer down without x,y -> hasPos=false");
+
+        CastProtocolLogic.ControlMessage puNoPos = CastProtocolLogic.parseMessage(
+            "{\"t\":\"pointer\",\"winId\":1,\"op\":\"up\",\"btn\":272,\"src\":\"mouse\",\"ts\":124}");
+        check(puNoPos != null && "pointer".equals(puNoPos.t) && puNoPos.winId == 1 && "up".equals(puNoPos.op)
+            && puNoPos.btn == 272 && "mouse".equals(puNoPos.src) && puNoPos.ts == 124L && !puNoPos.hasPos,
+            "parse pointer up without x,y -> hasPos=false");
+
+        CastProtocolLogic.ControlMessage pdWithPos = CastProtocolLogic.parseMessage(
+            "{\"t\":\"pointer\",\"winId\":1,\"op\":\"down\",\"x\":50.5,\"y\":80.25,\"btn\":272,\"src\":\"mouse\",\"ts\":123}");
+        check(pdWithPos != null && pdWithPos.hasPos && Math.abs(pdWithPos.x - 50.5) < 1e-6
+            && Math.abs(pdWithPos.y - 80.25) < 1e-6, "parse pointer down with x,y -> hasPos=true");
+
+        CastProtocolLogic.ControlMessage pRel = CastProtocolLogic.parseMessage(
+            "{\"t\":\"pointer\",\"winId\":1,\"op\":\"rel\",\"dx\":12.5,\"dy\":-3.5,\"src\":\"mouse\",\"ts\":125}");
+        check(pRel != null && "pointer".equals(pRel.t) && pRel.winId == 1 && "rel".equals(pRel.op)
+            && !pRel.hasPos && Math.abs(pRel.dx - 12.5) < 1e-9 && Math.abs(pRel.dy - (-3.5)) < 1e-9
+            && "mouse".equals(pRel.src) && pRel.ts == 125L,
+            "parse pointer rel dx/dy");
+
+        /* 6. key.locked integer bitmask does NOT collide with ptrLocked boolean */
+        CastProtocolLogic.ControlMessage keyMsg = CastProtocolLogic.parseMessage(
+            "{\"t\":\"key\",\"winId\":1,\"code\":30,\"down\":true,\"mods\":4,\"locked\":2,\"ts\":12345}");
+        check(keyMsg != null && "key".equals(keyMsg.t) && keyMsg.locked == 2 && keyMsg.ptrLocked == null,
+            "key.locked int bitmask unaffected and ptrLocked remains null");
+
+        CastProtocolLogic.ControlMessage bothMsg = CastProtocolLogic.parseMessage(
+            "{\"t\":\"key\",\"winId\":1,\"code\":30,\"down\":true,\"locked\":6,\"ptrLocked\":true}");
+        check(bothMsg != null && bothMsg.locked == 6 && Boolean.TRUE.equals(bothMsg.ptrLocked),
+            "locked int and ptrLocked boolean coexist independently");
     }
 
     private static void testOutboundQueueDropToNextIdr() {
@@ -626,6 +737,7 @@ public final class CastProtocolLogicTest {
         testAuthWsAndProfileNegotiation();
         testControlMessages();
         testV11ExtensionsAndLauncherPolicy();
+        testPointerLockWireProtocol();
         testOutboundQueueDropToNextIdr();
         testExternalVectorsFileIfPresent();
         System.out.println("CastProtocolLogicTest: all " + passed + " checks passed");

@@ -222,15 +222,22 @@ public final class CastAtlasLogic {
         public final int parentWinId;
         public final boolean focused;
         public final boolean imeActive;
+        public final boolean ptrLocked;
 
         public WindowSpec(int winId, String title, String appId, int parentWinId,
                           boolean focused, boolean imeActive) {
+            this(winId, title, appId, parentWinId, focused, imeActive, false);
+        }
+
+        public WindowSpec(int winId, String title, String appId, int parentWinId,
+                          boolean focused, boolean imeActive, boolean ptrLocked) {
             this.winId = winId;
             this.title = title != null ? title : "";
             this.appId = appId != null ? appId : "";
             this.parentWinId = Math.max(0, parentWinId);
             this.focused = focused;
             this.imeActive = imeActive;
+            this.ptrLocked = ptrLocked;
         }
     }
 
@@ -261,11 +268,20 @@ public final class CastAtlasLogic {
         public final int parentWinId;
         public final boolean focused;
         public final boolean imeActive;
+        public final boolean ptrLocked;
 
         public Tile(int winId, int streamId, int x, int y, int w, int h,
                     int lw, int lh, int scale120,
                     String title, String appId, int parentWinId,
                     boolean focused, boolean imeActive) {
+            this(winId, streamId, x, y, w, h, lw, lh, scale120,
+                title, appId, parentWinId, focused, imeActive, false);
+        }
+
+        public Tile(int winId, int streamId, int x, int y, int w, int h,
+                    int lw, int lh, int scale120,
+                    String title, String appId, int parentWinId,
+                    boolean focused, boolean imeActive, boolean ptrLocked) {
             this.winId = winId;
             this.streamId = streamId;
             this.x = x;
@@ -280,6 +296,7 @@ public final class CastAtlasLogic {
             this.parentWinId = parentWinId;
             this.focused = focused;
             this.imeActive = imeActive;
+            this.ptrLocked = ptrLocked;
         }
 
         public double scale() {
@@ -460,7 +477,7 @@ public final class CastAtlasLogic {
                 lh = Math.max(1, (int) Math.round(cellH * 120.0 / scale120));
             }
             tiles.add(new Tile(w.winId, STREAM_ID_ATLAS, cx, cy, tileW, tileH,
-                lw, lh, scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive));
+                lw, lh, scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked));
         }
         return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, effFps, tiles);
     }
@@ -566,10 +583,10 @@ public final class CastAtlasLogic {
                     lh = Math.max(1, (int) Math.round(cellH * 120.0 / scale120));
                 }
                 tiles.add(new Tile(w.winId, STREAM_ID_ATLAS, cx, cy, tileW, tileH,
-                    lw, lh, scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive));
+                    lw, lh, scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked));
             } else {
                 tiles.add(new Tile(w.winId, 0, 0, 0, 0, 0,
-                    colLw, colLh, target.scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive));
+                    colLw, colLh, target.scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked));
             }
         }
         return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, effFps, tiles);

@@ -82,10 +82,11 @@ public final class WaylandWindowRegistry {
         int clientW, clientH, parentWinId;
         int modalMode = WaylandServer.MODAL_LEGACY_UNKNOWN;
         boolean legacyLiftDismissed, vsyncPending, pendingBal, userInteracted, closeRequested;
-        boolean isX11, instLookupStarted, imeSuppressAuto, pointerLocked;
+        boolean isX11, instLookupStarted, imeSuppressAuto;
         long lastLegacyLiftMs, lastActiveSeq, surfaceGen;
         int clientPid, clientPgid, clientSid, imeHint, imePurpose;
         volatile int imeState;
+        volatile boolean pointerLocked;
         WaylandActivity activity;
         WaylandWindowHost externalHost, surfaceOwner;
         Runnable launchWatchdog;
@@ -128,6 +129,7 @@ public final class WaylandWindowRegistry {
     static void applyWindowDisplay(WindowEntry e) { WindowDisplayOverrides.applyWindowDisplay(e); }
     public static boolean isWindowImeOverlay(Context ctx, int winId) { return WindowDisplayOverrides.isWindowImeOverlay(ctx, getWindowEntry(winId)); }
     public static boolean isWindowImeActive(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.imeState > 0; }
+    public static boolean isWindowPointerLocked(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.pointerLocked; }
     public static boolean isWindowAutoImeDisabled(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.display.disableAutoIme; }
     public static String windowBackMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowBackMode(ctx, getWindowEntry(winId)); }
     public static void markInteracted(int winId) { WindowEntry e = WINDOWS.get(winId); if (e != null) e.userInteracted = true; }
@@ -680,9 +682,14 @@ public final class WaylandWindowRegistry {
         WaylandServer.MAIN.post(() -> {
             WindowEntry e = WINDOWS.get(winId);
             if (e == null) return;
+            boolean changed = e.pointerLocked != locked;
             e.pointerLocked = locked;
-            WaylandWindowHost host = resolveHost(e);
-            if (host != null) host.onHostPointerLockChanged(winId, locked);
+            boolean streaming = isStreamingWindow(winId);
+            if (!streaming) {
+                WaylandWindowHost host = resolveHost(e);
+                if (host != null) host.onHostPointerLockChanged(winId, locked);
+            }
+            if (changed && streaming) notifyWindowChanged(winId);
         });
     }
 
