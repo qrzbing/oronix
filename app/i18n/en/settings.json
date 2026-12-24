@@ -98,6 +98,7 @@
   "setsec.cast_sec_security": "Origin & Security",
   "setsec.cast_sec_web": "Web Client",
   "setsec.cast_state_connected": "Connected",
+  "setsec.cast_state_connected_multi": "Connected (%d)",
   "setsec.cast_state_listening": "Port %d",
   "setsec.cast_status_title": "Aquicast Emitter",
   "setsec.cast_sub": "Experimental. Stream Linux Wayland windows to a browser (WebCodecs or plain-HTTP MSE) with Niri scrolling columns, dynamic viewport sizing, allowlisted app launcher, and per-window input/IME/clipboard",

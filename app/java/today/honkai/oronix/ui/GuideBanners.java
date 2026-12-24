@@ -186,7 +186,8 @@ public final class GuideBanners {
     public static boolean maybeAddAquicastBanner(Activity act, UiKit.Palette p, LinearLayout parent) {
         boolean running = CastServer.isRunning();
         boolean lan = CastServer.isLanHttpActive();
-        boolean connected = CastServer.isClientConnected();
+        int clientCount = CastServer.connectedClientCount();
+        boolean connected = clientCount > 0;
         String peer = CastServer.connectedPeerAddress();
         int state = CastProtocolLogic.classifyBannerState(running, lan, connected, peer);
         if (state == CastProtocolLogic.BANNER_HIDDEN) return false;
@@ -210,13 +211,21 @@ public final class GuideBanners {
         switch (state) {
             case CastProtocolLogic.BANNER_REMOTE_CONNECTED:
                 iconTint = p.danger;
-                badge = I18n.t(S.main_cast_badge_remote_warn);
+                badge = clientCount > 1
+                    ? I18n.t(S.main_cast_badge_remote_warn_multi, clientCount)
+                    : I18n.t(S.main_cast_badge_remote_warn);
                 badgeBg = p.dangerSoft;
                 badgeFg = p.danger;
                 borderStroke = p.danger;
-                msg = lan
-                    ? I18n.t(S.main_cast_banner_remote_connected, peerLabel, wins)
-                    : I18n.t(S.main_cast_banner_remote_peer_connected, peerLabel, port, wins);
+                if (clientCount > 1) {
+                    msg = lan
+                        ? I18n.t(S.main_cast_banner_remote_connected_multi, clientCount, peerLabel, wins)
+                        : I18n.t(S.main_cast_banner_remote_peer_connected_multi, clientCount, port, peerLabel, wins);
+                } else {
+                    msg = lan
+                        ? I18n.t(S.main_cast_banner_remote_connected, peerLabel, wins)
+                        : I18n.t(S.main_cast_banner_remote_peer_connected, peerLabel, port, wins);
+                }
                 break;
             case CastProtocolLogic.BANNER_LAN_LISTENING:
                 iconTint = amberFg;
@@ -228,10 +237,14 @@ public final class GuideBanners {
                 break;
             case CastProtocolLogic.BANNER_LOOPBACK_CONNECTED:
                 iconTint = p.greenPillText;
-                badge = I18n.t(S.main_cast_badge_connected);
+                badge = clientCount > 1
+                    ? I18n.t(S.main_cast_badge_connected_multi, clientCount)
+                    : I18n.t(S.main_cast_badge_connected);
                 badgeBg = p.greenPill;
                 badgeFg = p.greenPillText;
-                msg = I18n.t(S.main_cast_banner_local_connected, port, wins);
+                msg = clientCount > 1
+                    ? I18n.t(S.main_cast_banner_local_connected_multi, clientCount, port, wins)
+                    : I18n.t(S.main_cast_banner_local_connected, port, wins);
                 break;
             default:
                 iconTint = p.accentText;

@@ -458,7 +458,8 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
         if (running) {
             int port = CastServer.activePort();
-            boolean connected = CastServer.isClientConnected();
+            int clientCount = CastServer.connectedClientCount();
+            boolean connected = clientCount > 0;
             String url = CastServer.launchUrl();
             String lanUrl = CastServer.lanLaunchUrl();
             String adbCmd = "adb forward tcp:" + port + " tcp:" + port;
@@ -469,9 +470,11 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 head.setGravity(Gravity.CENTER_VERTICAL);
                 head.addView(UiKit.text(act, I18n.t(S.setsec_cast_status_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
                     new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                String pillLabel = connected
-                    ? I18n.t(S.setsec_cast_state_connected)
-                    : I18n.t(S.setsec_cast_state_listening, port);
+                String pillLabel = clientCount > 1
+                    ? I18n.t(S.setsec_cast_state_connected_multi, clientCount)
+                    : (connected
+                        ? I18n.t(S.setsec_cast_state_connected)
+                        : I18n.t(S.setsec_cast_state_listening, port));
                 head.addView(UiKit.pill(act, pillLabel,
                     connected ? p.greenPill : p.accentSoft,
                     connected ? p.greenPillText : p.accentText,
@@ -586,6 +589,7 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         );
         form.radioSection(I18n.t(S.setsec_cast_sec_codec), codecOpts, PrefsStore.getCastCodec(act), key -> {
             PrefsStore.setCastCodec(act, key);
+            CastServer.onSettingsChanged();
             host.render();
         });
 

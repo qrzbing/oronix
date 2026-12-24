@@ -98,6 +98,7 @@
   "setsec.cast_sec_security": "来源与安全",
   "setsec.cast_sec_web": "Web 客户端",
   "setsec.cast_state_connected": "已连接",
+  "setsec.cast_state_connected_multi": "已连接（%d 个窗口）",
   "setsec.cast_state_listening": "端口 %d",
   "setsec.cast_status_title": "Aquicast 发射端",
   "setsec.cast_sub": "实验性功能。将 Linux Wayland 窗口串流到浏览器（WebCodecs 或明文 HTTP MSE），支持 Niri 横向滚动列、动态视口分辨率、白名单应用启动器与逐窗键鼠/输入法/剪贴板",

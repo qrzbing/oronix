@@ -568,7 +568,9 @@ public final class MainActivity extends OronixActivity {
 
     private String aquicastSummary() {
         if (!CastServer.isRunning()) return I18n.t(S.common_disabled);
-        return CastServer.isClientConnected()
+        int count = CastServer.connectedClientCount();
+        if (count > 1) return I18n.t(S.setsec_cast_state_connected_multi, count);
+        return count > 0
             ? I18n.t(S.setsec_cast_state_connected)
             : I18n.t(S.setsec_cast_state_listening, CastServer.activePort());
     }

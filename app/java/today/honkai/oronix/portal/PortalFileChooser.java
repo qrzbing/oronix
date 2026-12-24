@@ -47,6 +47,7 @@ import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.PosixFs;
+import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.platform.ReliabilityMonitor;
 
 /**
@@ -423,6 +424,8 @@ final class PortalFileChooser {
             launchAndroidSaf(req);
             return;
         }
+
+        CastServer.recordPendingChooserParent(dbus.instanceId);
 
         boolean anyBackendInstalled = false;
         int lastErrorCode = PortalFileChooserLogic.EXIT_NOT_FOUND;
