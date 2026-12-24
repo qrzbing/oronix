@@ -942,6 +942,25 @@ static z_drmDevice g_vdrm_device = {
     .businfo = { .platform = &g_vdrm_bus },
     .deviceinfo = { .platform = &g_vdrm_devinfo },
 };
+static char g_vdrm_compat_pan_str[] = "arm,mali";
+static char *g_vdrm_compat_pan[2] = { g_vdrm_compat_pan_str, NULL };
+static z_drmPlatformBusInfo g_vdrm_bus_pan = { "/soc/mali0" };
+static z_drmPlatformDeviceInfo g_vdrm_devinfo_pan = { g_vdrm_compat_pan };
+static z_drmDevice g_vdrm_device_pan = {
+    .nodes = g_vdrm_nodes,
+    .available_nodes = (1 << Z_DRM_NODE_RENDER),
+    .bustype = Z_DRM_BUS_PLATFORM,
+    .businfo = { .platform = &g_vdrm_bus_pan },
+    .deviceinfo = { .platform = &g_vdrm_devinfo_pan },
+};
+
+static z_drmDevice *vdrm_active_device(void) {
+    return vgbm_is_mali() ? &g_vdrm_device_pan : &g_vdrm_device;
+}
+
+static int is_vdrm_device_ptr(const z_drmDevice *d) {
+    return d == &g_vdrm_device || d == &g_vdrm_device_pan;
+}
 
 static char g_vdrm_name_msm[] = "msm";
 static char g_vdrm_name_pan[] = "panfrost";
@@ -993,7 +1012,7 @@ int drmGetDevices2(uint32_t flags, z_drmDevice **devices, int max_devices) {
     if (r > 0) return r;
     if (vgbm_enabled() && !is_mesa_caller(__builtin_return_address(0))) {
         if (!devices || max_devices <= 0) return 1;
-        devices[0] = &g_vdrm_device;
+        devices[0] = vdrm_active_device();
         return 1;
     }
     return r;
@@ -1008,7 +1027,7 @@ int drmGetDevices(z_drmDevice **devices, int max_devices) {
     if (r > 0) return r;
     if (vgbm_enabled() && !is_mesa_caller(__builtin_return_address(0))) {
         if (!devices || max_devices <= 0) return 1;
-        devices[0] = &g_vdrm_device;
+        devices[0] = vdrm_active_device();
         return 1;
     }
     return r;
@@ -1017,7 +1036,7 @@ int drmGetDevices(z_drmDevice **devices, int max_devices) {
 __attribute__((visibility("default")))
 int drmGetDevice2(int fd, uint32_t flags, z_drmDevice **device) {
     if (is_vdrm_fd(fd)) {
-        if (device) *device = &g_vdrm_device;
+        if (device) *device = vdrm_active_device();
         return 0;
     }
     void *(*ds)(void *, const char *) = get_real_dlsym();
@@ -1034,7 +1053,7 @@ int drmGetDevice(int fd, z_drmDevice **device) {
 __attribute__((visibility("default")))
 void drmFreeDevice(z_drmDevice **device) {
     if (!device || !*device) return;
-    if (*device == &g_vdrm_device) {
+    if (is_vdrm_device_ptr(*device)) {
         *device = NULL;
         return;
     }
@@ -1048,7 +1067,7 @@ __attribute__((visibility("default")))
 void drmFreeDevices(z_drmDevice **devices, int count) {
     if (!devices || count <= 0) return;
     for (int i = 0; i < count; i++) {
-        if (devices[i] == &g_vdrm_device) {
+        if (is_vdrm_device_ptr(devices[i])) {
             devices[i] = NULL;
         } else if (devices[i]) {
             drmFreeDevice(&devices[i]);
