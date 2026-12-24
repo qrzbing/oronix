@@ -605,6 +605,9 @@ void dispatch_input_ext(struct wl_client *c, uint32_t oid, struct wl_obj *o, uin
             uint8_t ot = (op == 1) ? OBJ_LOCKED_PTR : OBJ_CONFINED_PTR;
             if (!obj_set(c, cid, ot, 1, pc, sid)) { free(pc); return; }
             ptr_constraint_maybe_activate(c, pc);
+            if (pc->kind == PTR_CONSTR_LOCK) {
+                sync_client_ptr_locks(c);
+            }
         }
         break;
 
@@ -614,10 +617,12 @@ void dispatch_input_ext(struct wl_client *c, uint32_t oid, struct wl_obj *o, uin
         int is_lock = (o->type == OBJ_LOCKED_PTR);
         if (op == 0) { /* destroy */
             if (pc) {
+                pc->defunct = 1;
                 if (pc->active) ptr_constraint_deactivate(c, pc, 0, 1);
                 free(pc);
             }
             obj_del(c, oid, 1);
+            if (is_lock) sync_client_ptr_locks(c);
         } else if (is_lock && op == 1 && pc) { /* set_cursor_position_hint(fixed sx, fixed sy) */
             int32_t sx = rd_i32(r), sy = rd_i32(r);
             if (r->ok) {

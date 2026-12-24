@@ -338,6 +338,7 @@ void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release
 void on_win_eff_scale_changed(struct wl_client *c, struct wl_win *w, struct wl_surf *root) {
     if (!c || !c->in_use || c->dead || !w || !w->in_use || !w->configured) return;
     w->geom_gen++;
+    invalidate_client_ptr_view_locked(c, w->win_id);
     send_win_configure(w);
     sync_win_popups_scale(c, w, 0);
     if (root) restack_and_sync_tree(c, root, 0);
@@ -355,6 +356,10 @@ void destroy_win(struct wl_win *w, int notify_java) {
     int was_mapped = w->mapped;
     int was_stream = w->stream_active;
     int was_culled = w->stream_culled;
+    w->stream_active = 0;
+    w->stream_culled = 0;
+    w->stream_fit_active = 0;
+    w->stream_ptr_locked = 0;
     cursor_on_win_destroy(wid);
     struct wl_client *c = &g_clients[w->client_idx];
     win_mailbox_discard(c, w, c->in_use && !c->dead);
@@ -371,6 +376,8 @@ void destroy_win(struct wl_win *w, int notify_java) {
             c->focused_kb_surf = 0;
         }
         ptr_constraints_deactivate_root(c, w->surf_id, !c->dead);
+        sync_client_ptr_locks(c);
+        invalidate_client_ptr_view_locked(c, wid);
         if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, w->surf_id)) {
             release_client_ptr_buttons(c, now_ms());
             c->focused_ptr_surf = 0;

@@ -504,9 +504,14 @@ static void collect_stream_layers_locked(struct wlgpu_stream_layer *layers, int 
         int win_first_layer = *nlayers;
         int32_t rdx = 0, rdy = 0, rdw = 0, rdh = 0;
         win_root_disp_rect(c, w, root, &rdx, &rdy, &rdw, &rdh);
+        int prev_fit = w->stream_fit_active;
+        int32_t prev_fx = w->stream_fit_x, prev_fy = w->stream_fit_y;
+        int32_t prev_fw = w->stream_fit_w, prev_fh = w->stream_fit_h;
+        int32_t prev_sw = w->stream_fit_src_w, prev_sh = w->stream_fit_src_h;
         if ((rdw > w->stream_tile_w || rdh > w->stream_tile_h) && rdw > 0 && rdh > 0 &&
             root->c_stack.n == 0) {
             /* Stubborn fixed-size app (e.g. glmark2/games ignoring configure): aspect-fit inside tile. */
+            int32_t orig_w = rdw, orig_h = rdh;
             if ((int64_t)rdw * w->stream_tile_h >= (int64_t)rdh * w->stream_tile_w) {
                 rdh = (int32_t)(((int64_t)rdh * w->stream_tile_w) / rdw);
                 rdw = w->stream_tile_w;
@@ -518,6 +523,22 @@ static void collect_stream_layers_locked(struct wlgpu_stream_layer *layers, int 
             if (rdh < 1) rdh = 1;
             rdx = (w->stream_tile_w - rdw) / 2;
             rdy = (w->stream_tile_h - rdh) / 2;
+            w->stream_fit_active = 1;
+            w->stream_fit_x = rdx;
+            w->stream_fit_y = rdy;
+            w->stream_fit_w = rdw;
+            w->stream_fit_h = rdh;
+            w->stream_fit_src_w = orig_w;
+            w->stream_fit_src_h = orig_h;
+        } else {
+            w->stream_fit_active = 0;
+        }
+        if (w->stream_fit_active != prev_fit ||
+            (w->stream_fit_active &&
+             (w->stream_fit_x != prev_fx || w->stream_fit_y != prev_fy ||
+              w->stream_fit_w != prev_fw || w->stream_fit_h != prev_fh ||
+              w->stream_fit_src_w != prev_sw || w->stream_fit_src_h != prev_sh))) {
+            invalidate_client_ptr_view_locked(c, w->win_id);
         }
         collect_stream_surf_tree_locked(c, root, w, w->gpu, 0, 0, rdx, rdy, rdw, rdh,
                                         0, win_first_layer, layers, nlayers, cap);

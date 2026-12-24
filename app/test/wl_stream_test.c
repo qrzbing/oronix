@@ -782,6 +782,137 @@ int main(void) {
 
     Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_wl_jni_env, g_cls);
 
+    /* --- Suite 9: Stubborn fixed-size app stream aspect-fit reverse-mapping + ptr_view invalidation --- */
+    /* Bind wl_seat + pointer + relative_pointer + touch on a fresh client to test letterboxed input */
+    int peer2 = -1;
+    int cidx2 = wl_test_setup_client(1, &peer2);
+    wl_test_send_u32_1(cidx2, 1, 1, 2); /* get_registry(2) */
+    wl_test_send_bind(cidx2, 2, G_COMPOSITOR, "wl_compositor", 6, 3);
+    wl_test_send_bind(cidx2, 2, G_SHM,        "wl_shm", 1, 4);
+    wl_test_send_bind(cidx2, 2, G_XDG_BASE,   "xdg_wm_base", 3, 5);
+    wl_test_send_bind(cidx2, 2, G_DMABUF,     "zwp_linux_dmabuf_v1", 3, 7);
+    wl_test_send_bind(cidx2, 2, G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1, 8);
+    wl_test_send_bind(cidx2, 2, G_SEAT,       "wl_seat", 5, 9);
+    wl_test_send_bind(cidx2, 2, G_REL_PTR,    "zwp_relative_pointer_manager_v1", 1, 14);
+    wl_test_send_u32_1(cidx2, 9, 0, 15);      /* wl_seat.get_pointer(15) */
+    wl_test_send_u32_2(cidx2, 14, 1, 16, 15); /* get_relative_pointer(16, 15) */
+    wl_test_send_u32_1(cidx2, 9, 2, 17);      /* wl_seat.get_touch(17) */
+
+    struct wl_win *wstub = NULL;
+    int wid_stub = create_mapped_win(cidx2, 10, 11, 12, 13, &wstub);
+    wl_test_create_dmabuf(cidx2, 7, 100, 200, 1920, 1080, 0x34325258U, 1, 1); /* stubborn 1920x1080 */
+    wl_test_create_dmabuf(cidx2, 7, 101, 201, 960,  1080, 0x34325258U, 1, 1); /* resized 960x1080 */
+
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_wl_jni_env, g_cls, (jobject)&enc_nw1, 960, 1080, 60) == JNI_TRUE);
+    {
+        /* Portrait tile 960x1080 @ 1.0x while stubborn app commits 1920x1080 -> fitted to (0, 270, 960, 540) */
+        jint w[1] = { wid_stub }, t[4] = { 0, 0, 960, 1080 }, l[2] = { 960, 1080 }, s[1] = { 120 };
+        assert(call_set_layout(30, 1, w, t, l, s) == JNI_TRUE);
+    }
+    Java_today_honkai_oronix_WaylandServer_nativeSetFocus(&g_wl_jni_env, g_cls, wid_stub, JNI_TRUE);
+    wl_test_attach_commit(cidx2, 10, 200, 0, 0, 1); /* commits 1920x1080 ignoring 960x1080 configure */
+    /* Establish ptr_view_valid before composite changes stream_fit_active 0 -> 1 */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 100, 100.0f, 100.0f, 0);
+    assert(g_clients[cidx2].ptr_view_valid == 1);
+
+    t_now = 3000 * MS;
+    assert(wl_stream_maybe_composite_at(t_now) == 1);
+    assert(wstub->stream_fit_active == 1);
+    assert(wstub->stream_fit_x == 0 && wstub->stream_fit_y == 270 &&
+           wstub->stream_fit_w == 960 && wstub->stream_fit_h == 540);
+    assert(wstub->stream_fit_src_w == 1920 && wstub->stream_fit_src_h == 1080);
+    assert(g_clients[cidx2].ptr_view_valid == 0); /* fit transition invalidated ptr_view_valid! */
+
+    /* Pointer move at tile center (480, 540) -> surface center (960, 540), zero phantom relative jump */
+    wl_test_drain_client_out(cidx2, peer2);
+    wl_test_clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 110, 480.0f, 540.0f, 0);
+    wl_test_drain_client_out(cidx2, peer2);
+    {
+        int mi = wl_test_find_ev(15, 2, 0);
+        assert(mi >= 0);
+        assert((int32_t)g_wl_evs[mi].args[1] == 960 * 256 && (int32_t)g_wl_evs[mi].args[2] == 540 * 256);
+        assert(wl_test_find_ev(16, 0, 0) < 0); /* ptr_view_valid was cleared, so zero jump */
+    }
+
+    /* Second move (+10, +5) in tile px -> (+20, +10) in surface px -> both absolute and relative match! */
+    wl_test_clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 120, 490.0f, 545.0f, 0);
+    wl_test_drain_client_out(cidx2, peer2);
+    {
+        int mi = wl_test_find_ev(15, 2, 0);
+        int ri = wl_test_find_ev(16, 0, 0);
+        assert(mi >= 0 && ri >= 0);
+        assert((int32_t)g_wl_evs[mi].args[1] == 980 * 256 && (int32_t)g_wl_evs[mi].args[2] == 550 * 256);
+        assert((int32_t)g_wl_evs[ri].args[2] == 20 * 256 && (int32_t)g_wl_evs[ri].args[3] == 10 * 256);
+    }
+
+    /* Click in top/bottom black letterbox bars clamps cleanly to [0..1920] x [0..1080] */
+    wl_test_clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 130, 240.0f, 50.0f, 0);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 140, 720.0f, 1000.0f, 0);
+    wl_test_drain_client_out(cidx2, peer2);
+    {
+        int m1 = wl_test_find_ev(15, 2, 0);
+        int m2 = wl_test_find_ev(15, 2, m1 + 1);
+        assert(m1 >= 0 && m2 > m1);
+        assert((int32_t)g_wl_evs[m1].args[1] == 480 * 256 && (int32_t)g_wl_evs[m1].args[2] == 0);
+        assert((int32_t)g_wl_evs[m2].args[1] == 1440 * 256 && (int32_t)g_wl_evs[m2].args[2] == 1080 * 256);
+    }
+
+    /* nativeTouch (down + motion) inside letterboxed tile also reverse-maps accurately */
+    wl_test_clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeTouch(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 150, 1, 240.0f, 405.0f);
+    Java_today_honkai_oronix_WaylandServer_nativeTouch(&g_wl_jni_env, g_cls, wid_stub, 0, 1, 160, 1, 720.0f, 675.0f);
+    Java_today_honkai_oronix_WaylandServer_nativeTouch(&g_wl_jni_env, g_cls, wid_stub, 0, 2, 170, 1, 0.0f, 0.0f);
+    wl_test_drain_client_out(cidx2, peer2);
+    {
+        int td = wl_test_find_ev(17, 0, 0); /* wl_touch.down */
+        int tm = wl_test_find_ev(17, 2, 0); /* wl_touch.motion */
+        assert(td >= 0 && tm > td);
+        /* (240, 405): x=480, y=(405-270)*1080/540 = 270; (720, 675): x=1440, y=(675-270)*1080/540 = 810 */
+        assert((int32_t)g_wl_evs[td].args[4] == 480 * 256 && (int32_t)g_wl_evs[td].args[5] == 270 * 256);
+        assert((int32_t)g_wl_evs[tm].args[2] == 1440 * 256 && (int32_t)g_wl_evs[tm].args[3] == 810 * 256);
+    }
+
+    /* Layout geometry/scale change clears ptr_view_valid (zero phantom jump on next move) */
+    assert(g_clients[cidx2].ptr_view_valid == 1);
+    {
+        jint w[1] = { wid_stub }, t[4] = { 0, 0, 960, 1080 }, l[2] = { 480, 540 }, s[1] = { 240 };
+        assert(call_set_layout(31, 1, w, t, l, s) == JNI_TRUE);
+    }
+    assert(g_clients[cidx2].ptr_view_valid == 0);
+
+    /* App finally resizes to fit tile (960x1080 buffer @ 2.0x -> 480x540 logical? Use 1.0x 960x1080!) */
+    {
+        jint w[1] = { wid_stub }, t[4] = { 0, 0, 960, 1080 }, l[2] = { 960, 1080 }, s[1] = { 120 };
+        assert(call_set_layout(32, 1, w, t, l, s) == JNI_TRUE);
+    }
+    wl_test_attach_commit(cidx2, 10, 201, 0, 0, 1); /* 960x1080 fits 960x1080 tile! */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 180, 480.0f, 540.0f, 0);
+    assert(g_clients[cidx2].ptr_view_valid == 1);
+    t_now = 3100 * MS;
+    assert(wl_stream_maybe_composite_at(t_now) == 1);
+    assert(wstub->stream_fit_active == 0);
+    assert(g_clients[cidx2].ptr_view_valid == 0); /* fit 1 -> 0 invalidated ptr_view_valid! */
+
+    /* Re-enable fit, then verify culling clears stream_fit_active = 0 & ptr_view_valid = 0 */
+    wl_test_attach_commit(cidx2, 10, 200, 0, 0, 1);
+    t_now = 3200 * MS;
+    assert(wl_stream_maybe_composite_at(t_now) == 1);
+    assert(wstub->stream_fit_active == 1);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 190, 480.0f, 540.0f, 0);
+    assert(g_clients[cidx2].ptr_view_valid == 1);
+    {
+        jint w[1] = { wid_stub }, t[4] = { 0, 0, 0, 0 }, l[2] = { 960, 1080 }, s[1] = { 120 };
+        assert(call_set_layout(33, 1, w, t, l, s) == JNI_TRUE);
+    }
+    assert(wstub->stream_fit_active == 0 && g_clients[cidx2].ptr_view_valid == 0);
+
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_wl_jni_env, g_cls);
+    wl_test_teardown_client(cidx2, peer2);
+
     /* Teardown & zero-leak check */
     wl_test_teardown_client(cidx, peer);
     assert(g_wl_gpu.live_gws == 0);

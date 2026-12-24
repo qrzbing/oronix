@@ -257,6 +257,19 @@ struct wl_ptr_constraint *ptr_active_lock_for_win(struct wl_client *c, int win_i
     return NULL;
 }
 
+struct wl_ptr_constraint *ptr_wanted_lock_for_win(struct wl_client *c, int win_idx) {
+    if (!c || !c->in_use || win_idx < 0 || win_idx >= MAX_WINS) return NULL;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type != OBJ_LOCKED_PTR || !c->objs[i].ptr) continue;
+        struct wl_ptr_constraint *pc = (struct wl_ptr_constraint *)c->objs[i].ptr;
+        if (!pc->defunct && pc->surf_id && pc->ptr_id &&
+            find_win_idx_for_surf(c, pc->surf_id) == win_idx) {
+            return pc;
+        }
+    }
+    return NULL;
+}
+
 struct wl_ptr_constraint *ptr_active_confine_for_win(struct wl_client *c, int win_idx) {
     if (!c || !c->in_use || win_idx < 0 || win_idx >= MAX_WINS) return NULL;
     for (uint32_t i = 1; i < c->objs_hi; i++) {
@@ -276,13 +289,21 @@ void sync_client_ptr_locks(struct wl_client *c) {
     for (int wi = 0; wi < MAX_WINS; wi++) {
         struct wl_win *w = &g_wins[wi];
         if (!w->in_use || w->client_idx != cidx) continue;
-        int want_lock = (ptr_active_lock_for_win(c, wi) != NULL) ? 1 : 0;
-        int want_conf = (ptr_active_confine_for_win(c, wi) != NULL) ? 1 : 0;
-        w->ptr_constrained = (want_lock || want_conf) ? 1 : 0;
-        if (want_lock != w->ptr_locked) {
-            w->ptr_locked = want_lock;
-            if (w->mapped) queue_cb_ints(CB_PTR_LOCK, w->win_id, want_lock, 0, 0, 0, 0);
+        int active_lock = (ptr_active_lock_for_win(c, wi) != NULL) ? 1 : 0;
+        int active_conf = (ptr_active_confine_for_win(c, wi) != NULL) ? 1 : 0;
+        int wanted_lock = (ptr_wanted_lock_for_win(c, wi) != NULL) ? 1 : 0;
+        w->ptr_constrained = (active_lock || active_conf) ? 1 : 0;
+        if (w->stream_active && !wanted_lock) {
+            w->stream_ptr_locked = 0;
+        }
+        if (active_lock != w->ptr_locked) {
+            w->ptr_locked = active_lock;
             cursor_on_lock_change(w, c);
+        }
+        int report_lock = w->stream_active ? wanted_lock : active_lock;
+        if (report_lock != w->ptr_lock_reported) {
+            w->ptr_lock_reported = report_lock;
+            if (w->mapped) queue_cb_ints(CB_PTR_LOCK, w->win_id, report_lock, 0, 0, 0, 0);
         }
     }
 }
@@ -291,9 +312,18 @@ void ptr_constraint_maybe_activate(struct wl_client *c, struct wl_ptr_constraint
     if (!c || !c->in_use || c->dead || !pc || pc->active || pc->defunct) return;
     if (!pc->surf_id || !pc->ptr_id || c->focused_ptr_surf != pc->surf_id) return;
     struct wl_obj *po = obj_get(c, pc->ptr_id);
-    if (!po || po->type != OBJ_POINTER) { pc->ptr_id = 0; pc->defunct = 1; return; }
+    if (!po || po->type != OBJ_POINTER) {
+        pc->ptr_id = 0;
+        pc->defunct = 1;
+        sync_client_ptr_locks(c);
+        return;
+    }
     int wi = find_win_idx_for_surf(c, pc->surf_id);
     if (wi < 0 || !g_wins[wi].in_use || !g_wins[wi].focused || g_wins[wi].ptr_constr_inhibited) return;
+    if (pc->kind == PTR_CONSTR_LOCK && g_wins[wi].stream_active && !g_wins[wi].stream_ptr_locked) {
+        sync_client_ptr_locks(c);
+        return;
+    }
 
     int32_t x0 = 0, y0 = 0, x1 = 0, y1 = 0;
     int br = ptr_constraint_bounds(c, pc, &x0, &y0, &x1, &y1);
@@ -372,9 +402,23 @@ void ptr_constraints_deactivate_root(struct wl_client *c, uint32_t root_id, int 
     }
 }
 
+void ptr_locks_deactivate_win(struct wl_client *c, int win_idx, int send_event, int keep_focus) {
+    if (!c || !c->in_use || win_idx < 0 || win_idx >= MAX_WINS) return;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type != OBJ_LOCKED_PTR || !c->objs[i].ptr) continue;
+        struct wl_ptr_constraint *pc = (struct wl_ptr_constraint *)c->objs[i].ptr;
+        if (pc->active && pc->surf_id && find_win_idx_for_surf(c, pc->surf_id) == win_idx) {
+            ptr_constraint_deactivate(c, pc, send_event, keep_focus);
+        }
+    }
+}
+
 void ptr_constraints_unlock_win(struct wl_client *c, int win_idx, int send_event, int keep_focus) {
     if (!c || !c->in_use || win_idx < 0 || win_idx >= MAX_WINS) return;
-    if (g_wins[win_idx].in_use) g_wins[win_idx].ptr_constr_inhibited = 1;
+    if (g_wins[win_idx].in_use) {
+        g_wins[win_idx].ptr_constr_inhibited = 1;
+        g_wins[win_idx].stream_ptr_locked = 0;
+    }
     for (uint32_t i = 1; i < c->objs_hi; i++) {
         if (!is_ptr_constraint_obj(&c->objs[i])) continue;
         struct wl_ptr_constraint *pc = (struct wl_ptr_constraint *)c->objs[i].ptr;
@@ -572,14 +616,17 @@ void ptr_constraints_on_surface_destroy(struct wl_client *c, uint32_t surf_id) {
     if (c->focused_ptr_surf == surf_id) {
         release_client_ptr_buttons(c, tms);
     }
+    int touched = 0;
     for (uint32_t i = 1; i < c->objs_hi; i++) {
         if (!is_ptr_constraint_obj(&c->objs[i])) continue;
         struct wl_ptr_constraint *pc = (struct wl_ptr_constraint *)c->objs[i].ptr;
         if (pc->surf_id != surf_id) continue;
+        pc->defunct = 1;
         if (pc->active) ptr_constraint_deactivate(c, pc, !c->dead, 0);
         pc->surf_id = 0;
-        pc->defunct = 1;
+        touched = 1;
     }
+    if (touched) sync_client_ptr_locks(c);
 }
 
 void ptr_on_pointer_release(struct wl_client *c, uint32_t ptr_id) {
@@ -616,6 +663,7 @@ void ptr_on_pointer_release(struct wl_client *c, uint32_t ptr_id) {
         }
     }
     int other_ptr_live = 0;
+    int constr_touched = 0;
     for (uint32_t i = 1; i < c->objs_hi; i++) {
         uint8_t t = c->objs[i].type;
         if (t == OBJ_POINTER && i != ptr_id) {
@@ -627,12 +675,14 @@ void ptr_on_pointer_release(struct wl_client *c, uint32_t ptr_id) {
         } else if (is_ptr_constraint_obj(&c->objs[i])) {
             struct wl_ptr_constraint *pc = (struct wl_ptr_constraint *)c->objs[i].ptr;
             if (pc->ptr_id == ptr_id) {
+                pc->defunct = 1;
                 if (pc->active) ptr_constraint_deactivate(c, pc, !c->dead, 0);
                 pc->ptr_id = 0;
-                pc->defunct = 1;
+                constr_touched = 1;
             }
         }
     }
+    if (constr_touched) sync_client_ptr_locks(c);
     if (!other_ptr_live) {
         c->cursor_surf_id = 0;
         c->cursor_hx = 0;

@@ -375,6 +375,8 @@ struct wl_win {
     int configured;  /* first xdg_surface.configure sent */
     int focused;
     int ptr_locked;           /* active zwp_locked_pointer_v1 targeting this window */
+    int ptr_lock_reported;    /* last state emitted via CB_PTR_LOCK */
+    int stream_ptr_locked;    /* host (Aquicast browser) confirmed DOM Pointer Lock active */
     int ptr_constrained;      /* active locked or confined pointer constraint targeting this window */
     int ptr_constr_inhibited; /* host forced escape (Ctrl+Alt+G); blocks auto re-lock until click or refocus */
     uint32_t saved_ptr_surf;
@@ -407,6 +409,9 @@ struct wl_win {
     int stream_culled;
     int stream_slot;
     int32_t stream_tile_x, stream_tile_y, stream_tile_w, stream_tile_h;
+    int stream_fit_active;
+    int32_t stream_fit_x, stream_fit_y, stream_fit_w, stream_fit_h;
+    int32_t stream_fit_src_w, stream_fit_src_h;
     int stream_saved_valid;
     int32_t stream_saved_disp_w, stream_saved_disp_h;
     int32_t stream_saved_phys_w, stream_saved_phys_h;
