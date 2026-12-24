@@ -52,7 +52,7 @@ Key mechanisms:
   - Foreign-arch ELF `binfmt` routing (`ORONIX_BINFMT_*` / Box64) and default `APPIMAGE_EXTRACT_AND_RUN=1` FUSE-less AppImage support.
   - Virtual input bridging (`/dev/input/event*`, `/dev/hidraw*`, `NETLINK_KOBJECT_UEVENT`).
   - Kernel process name (`PR_SET_NAME` + `/proc/self/task/<pid>/comm`) and in-place `/proc/<pid>/cmdline` updates across `execve` so `fastfetch`, `ps`, `htop`, and `pgrep` display real guest names and command lines.
-  - Android SELinux/Zygote workarounds: `mprotect(PROT_EXEC)` atomic `mremap` fallback, passive `set_robust_list`/`get_robust_list` fallback, cross-process synthetic `/proc/net/tcp[6]` on SELinux `-EACCES` (`src/jx_net_tcp.c`, enabling unmodified `lsof` and Steam IPC auth), and a default `PTRACE_ATTACH`/`PTRACE_SEIZE` `-EPERM` guard against Breakpad deadlocks.
+  - Android SELinux/Zygote workarounds: `mprotect(PROT_EXEC)` atomic `mremap` fallback, passive `set_robust_list`/`get_robust_list` fallback, cross-process synthetic `/proc/net/tcp[6]` on SELinux `-EACCES` (`src/jx_net_tcp.c`, enabling unmodified `lsof` and Steam IPC auth), scoped Gecko (`mozilla-ipc*`) `/proc/self/fd/<memfd>` `O_RDONLY` reopen fallback (`src/jx_procfs.c`, keeping Firefox ≥ 155 on RAM-backed sealed `memfd` with kernel `F_SEAL_FUTURE_WRITE`/`VM_MAYWRITE` enforcement on Linux ≥ 5.1, plus automatic `-ENOSYS` fallback on unpatched `< 5.1` kernels), and a default `PTRACE_ATTACH`/`PTRACE_SEIZE` `-EPERM` guard against Breakpad deadlocks.
 
 For module-level C internals, memory layouts, and compile-time feature flags (`JANUX_ENABLE_*`), see [`janux/README.md`](../janux/README.md).
 

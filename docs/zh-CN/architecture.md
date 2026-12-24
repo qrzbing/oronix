@@ -52,7 +52,7 @@ LinuxService（foregroundServiceType="specialUse"）
   - 异构 ELF 用户态 `binfmt` 路由（`ORONIX_BINFMT_*` / Box64）以及默认导出 `APPIMAGE_EXTRACT_AND_RUN=1` 的免 FUSE AppImage 支持。
   - 虚拟输入设备桥接（`/dev/input/event*`、`/dev/hidraw*`、`NETLINK_KOBJECT_UEVENT`）。
   - 跨 `execve` 更新内核进程名（`PR_SET_NAME` + `/proc/self/task/<pid>/comm`）与原地更新 `/proc/<pid>/cmdline`，使 `fastfetch`、`ps`、`htop`、`pgrep` 显示真实的客体进程名与命令行。
-  - Android SELinux / Zygote 兼容回退：`mprotect(PROT_EXEC)` 原子 `mremap` 回退、被动 `set_robust_list` / `get_robust_list` 回退、SELinux `-EACCES` 下的跨进程合成 `/proc/net/tcp[6]`（`src/jx_net_tcp.c`，原生支持未修改的 `lsof` 与 Steam IPC 鉴权），以及默认拒绝 `PTRACE_ATTACH` / `PTRACE_SEIZE`（返回 `-EPERM`）的防 Breakpad 死锁保护。
+  - Android SELinux / Zygote 兼容回退：`mprotect(PROT_EXEC)` 原子 `mremap` 回退、被动 `set_robust_list` / `get_robust_list` 回退、SELinux `-EACCES` 下的跨进程合成 `/proc/net/tcp[6]`（`src/jx_net_tcp.c`，原生支持未修改的 `lsof` 与 Steam IPC 鉴权）、面向 Gecko（`mozilla-ipc*`）的 `/proc/self/fd/<memfd>` 只读重开定向回退（`src/jx_procfs.c`，在 Linux ≥ 5.1 上使 Firefox ≥ 155 全进程保持纯 RAM `memfd` 与内核 `F_SEAL_FUTURE_WRITE`/`VM_MAYWRITE` 保护，并在缺该特性的老 `< 5.1` 内核上自动回退 `-ENOSYS`），以及默认拒绝 `PTRACE_ATTACH` / `PTRACE_SEIZE`（返回 `-EPERM`）的防 Breakpad 死锁保护。
 
 模块级 C 内部实现、内存布局与编译期特性开关（`JANUX_ENABLE_*`）详见 [`janux/README.md`](../../janux/README.md)。
 

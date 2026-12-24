@@ -87,6 +87,7 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
   - 为防止 Breakpad 触发 `SIGSYS`+`SIGSTOP` 死锁，`PTRACE_ATTACH` / `PTRACE_SEIZE` 默认返回 `-EPERM`（直接启动 `gdb <cmd>` 与 `strace <cmd>` 可用；对已有进程附加 `-p` 需显式设置 `ORONIX_ALLOW_PTRACE_ATTACH=1`）。
   - 被动 `robust_list` 回退机制每进程最多支持 **4,095** 个活跃线程；线程异常终止时不会触发内核 `FUTEX_OWNER_DIED` / `EOWNERDEAD` 恢复，且拒绝跨进程 `get_robust_list`。
   - 合成 `/proc/net/tcp[6]` 回退仅在 SELinux 返回 `-EACCES` 时触发，最多追踪 **512** 个在 `janux` 下创建的 TCP 套接字。`/proc/net/udp`、`/proc/net/unix` 及其他受限 `/proc`/`/sys` 节点仍受 SELinux 拒绝；免 Root 无法读取整机 CPU / 负载 / I/O / 传感器；`hidepid` 会隐藏其他 UID 的进程。
+  - Android SELinux（Android 10–17）禁止对 `appdomain_tmpfs:file` / `memfd_file` 执行 `open("/proc/self/fd/<memfd>", O_RDONLY)`，会导致 Firefox ≥ 155 共享内存 seal 校验崩溃（Mozilla Bug 2045119）。在支持 `F_SEAL_FUTURE_WRITE` 的内核（Linux ≥ 5.1 及 AOSP 回移植的 4.14/4.19）上，`janux` 通过严格限定范围且无 TOCTOU 的先复制后校验回退（仅限本进程 `"/memfd:mozilla-ipc"`（`' '`/`'-'`）与显式只读 flag 白名单）处理，由 Firefox 施加的内核级 `F_SEAL_FUTURE_WRITE`（在 `shmem_mmap()` 中清除 `VM_MAYWRITE`）保障冻结句柄只读，同时完全不影响 Chromium、Wayland 及其他 `memfd` 调用方（保持返回 `-EACCES`）；极少数未打补丁的 `< 5.1` 内核会自动回退为对 `"mozilla-ipc*"` 的 `memfd_create` 返回 `-ENOSYS`。**请勿**在 Linux ≥ 6.3 上手动导出 `MOZ_SHM_NO_SEALS=1`，否则会跳过 `F_SEAL_FUTURE_WRITE` 而 `MFD_NOEXEC_SEAL` 仍使回退生效。
   - 嵌套客体 `seccomp` 过滤器为进程级共享（非按线程独立），用户态 SysV `shm*`/`sem*` 具有固定表容量上限。
 
 ### Wayland 与 X11 图形界面
