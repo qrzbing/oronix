@@ -231,6 +231,8 @@
   "inst.reset_msg": "这将清空该实例的 rootfs、profile 与 GC root 并重新初始化，共享 /nix 中的缓存可复用。",
   "inst.reset_title": "重置 %s？",
   "inst.resetting": "正在重置实例",
+  "inst.runtime_missing_sub": "缺少 D-Bus、字体与 glibc 基础运行时，浏览器拉起与部分应用将异常；点此一键补装。",
+  "inst.runtime_missing_title": "图形底座未安装",
   "inst.runtime_updated": "图形底座已更新（若实例正在运行，重启后生效）",
   "inst.runtime_updating": "正在更新图形底座",
   "inst.scale_follow_inst": "跟随实例（当前 %s）",

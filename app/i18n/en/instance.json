@@ -231,6 +231,8 @@
   "inst.reset_msg": "This wipes the instance's rootfs, profile, and GC root and reinitializes it. Cached paths in shared /nix will be reused.",
   "inst.reset_title": "Reset %s?",
   "inst.resetting": "Resetting Instance",
+  "inst.runtime_missing_sub": "Missing D-Bus, fonts, and glibc base runtime (browser links and some apps may fail); tap to install.",
+  "inst.runtime_missing_title": "Graphical Base Missing",
   "inst.runtime_updated": "Graphical base updated (restart instance if running)",
   "inst.runtime_updating": "Updating Graphical Base",
   "inst.scale_follow_inst": "Follow Instance (currently %s)",

@@ -306,6 +306,24 @@ public final class InstanceDetailActivity extends OronixActivity {
 
         GuideBanners.maybeAddStorageGuide(this, p, heroHost, inst, this::openStoragePermissionSettings, this::refreshHero);
 
+        if (FlakeAssetSync.isRuntimeBaseMissing(this, inst)) {
+            LinearLayout banner = new LinearLayout(this);
+            banner.setOrientation(LinearLayout.VERTICAL);
+            banner.setBackground(UiKit.rippleRound(this, p.dangerSoft, p.surfacePressed, 16f));
+            banner.setPadding(dp(16), dp(12), dp(16), dp(12));
+            banner.setClickable(true);
+            banner.setFocusable(true);
+            banner.addView(UiKit.text(this, I18n.t(S.inst_runtime_missing_title),
+                14f, p.danger, UiKit.SANS_BOLD));
+            TextView sub = UiKit.text(this, I18n.t(S.inst_runtime_missing_sub),
+                12.5f, p.textSecondary, UiKit.SANS);
+            sub.setPadding(0, dp(2), 0, 0);
+            banner.addView(sub);
+            banner.setOnClickListener(v -> installRuntimeBase(inst));
+            heroHost.addView(banner, UiKit.lpMatchWrap(this, 10, 0));
+            return;
+        }
+
         int flakeSt = FlakeAssetSync.checkFlakeTemplateStatus(this, inst);
         if (flakeSt != MirrorLogic.FLAKE_OK) {
             boolean custom = flakeSt == MirrorLogic.FLAKE_CUSTOM_AVAILABLE;

@@ -86,6 +86,13 @@ public final class FlakeAssetSync {
         return assetSha;
     }
 
+    /** Returns true if a Nix instance is missing its pinned {@code runtime} GC root (e.g. interrupted creation). */
+    public static boolean isRuntimeBaseMissing(Context ctx, Instance inst) {
+        if (inst == null) return false;
+        if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) return false;
+        return !SharedNixStore.hasRuntimeGcRoot(ctx, inst.id);
+    }
+
     public static int checkFlakeTemplateStatus(Context ctx, Instance inst) {
         if (inst == null) return MirrorLogic.FLAKE_OK;
         File rootfs = inst.rootfsDir();
