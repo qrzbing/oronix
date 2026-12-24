@@ -151,8 +151,17 @@ public final class CastServer {
     private final AtomicLong encodedFrames = new AtomicLong(0L);
     private final AtomicLong streamSeq = new AtomicLong(0L);
     private volatile long lastEncLatUs;
-    private volatile long lastSyncReqMs;
-    private volatile long lastKeyframeReqMs;
+
+    /* Leaf lock for coalesced sync/IDR cooldown (never nests encoderLock/clientLock/inputLock). */
+    private final Object syncLock = new Object();
+    private long lastSyncReqMs;
+    private boolean pendingDelayedSync;
+    private final Runnable delayedSyncTask = () -> {
+        synchronized (syncLock) {
+            pendingDelayedSync = false;
+        }
+        if (running) requestSyncAndResubmitAsync(null);
+    };
 
     private final Object launchLock = new Object();
     private long lastLaunchMs;
@@ -175,6 +184,7 @@ public final class CastServer {
     private int pendingChooserParentWinId;
     private String pendingChooserInstId = "";
     private long pendingChooserAtMs;
+    private Set<Integer> pendingChooserExistingWinIds = Collections.emptySet();
 
     private final Object resizeLock = new Object();
     private final Map<Integer, PendingResize> pendingResizes = new HashMap<>();
@@ -248,6 +258,15 @@ public final class CastServer {
             this.w = w;
             this.h = h;
             this.scale = scale;
+        }
+    }
+
+    private static final class PreemptedLock {
+        final ClientSession session;
+        final int winId;
+        PreemptedLock(ClientSession session, int winId) {
+            this.session = session;
+            this.winId = winId;
         }
     }
 
@@ -356,6 +375,8 @@ public final class CastServer {
         volatile boolean activated;
         volatile boolean launcherAllowed;
         volatile long lastAppListReqMs;
+        volatile long lastKeyframeReqMs;
+        volatile boolean needsConfigResync;
         volatile long writeStartNs;
         volatile long lastRxMs = SystemClock.uptimeMillis();
         volatile long lastPingTxMs = SystemClock.uptimeMillis();
@@ -633,11 +654,25 @@ public final class CastServer {
         }
         if (focus <= 0) return;
         String inst = instanceId != null ? instanceId.trim() : "";
+        String focusInst = cur.resolveInstanceIdForCastWindow(focus);
+        if (!inst.isEmpty() && !focusInst.isEmpty() && !inst.equals(focusInst)) {
+            return;
+        }
+        Set<Integer> existingIds = Collections.emptySet();
+        CastAtlasLogic.AtlasLayout lay = cur.curLayout;
+        if (lay != null && !lay.tiles.isEmpty()) {
+            Set<Integer> ids = new HashSet<>(lay.tiles.size() * 2);
+            for (CastAtlasLogic.Tile t : lay.tiles) {
+                if (t.winId > 0) ids.add(t.winId);
+            }
+            existingIds = Collections.unmodifiableSet(ids);
+        }
         long nowMs = SystemClock.uptimeMillis();
         synchronized (cur.chooserParentLock) {
             cur.pendingChooserParentWinId = focus;
             cur.pendingChooserInstId = inst;
             cur.pendingChooserAtMs = nowMs;
+            cur.pendingChooserExistingWinIds = existingIds;
         }
     }
 
@@ -763,6 +798,7 @@ public final class CastServer {
         WaylandClipboardBridge.setCastImageClipboardListener(null);
         WaylandServer.MAIN.removeCallbacks(applyResizesOnMain);
         WaylandServer.MAIN.removeCallbacks(dropExpiryTickOnMain);
+        cancelDelayedSyncTask();
         try { server.close(); } catch (IOException ignored) {}
         for (Socket s : activeHttpSockets) {
             try { s.close(); } catch (IOException ignored) {}
@@ -1258,8 +1294,10 @@ public final class CastServer {
                 break;
             case "keyframe_req": {
                 long nowMs = SystemClock.uptimeMillis();
-                if (nowMs - lastKeyframeReqMs >= CastProtocolLogic.KEYFRAME_REQ_MIN_INTERVAL_MS) {
-                    lastKeyframeReqMs = nowMs;
+                long prev = session.lastKeyframeReqMs;
+                if (prev <= 0L || nowMs < prev
+                        || (nowMs - prev) >= CastProtocolLogic.KEYFRAME_REQ_MIN_INTERVAL_MS) {
+                    session.lastKeyframeReqMs = nowMs;
                     requestSyncAndResubmitAsync(session);
                 }
                 break;
@@ -1312,13 +1350,14 @@ public final class CastServer {
                 WaylandServer.MAIN.postDelayed(applyResizesOnMain, CastAtlasLogic.RESIZE_DEBOUNCE_MS);
                 break;
             }
-            case "focus":
-                if (msg.focused) {
-                    session.touchInteract();
-                }
+            case "focus": {
+                PreemptedLock[] preempted = new PreemptedLock[1];
+                boolean accepted = false;
                 synchronized (inputLock) {
+                    if (!isSessionActive(session)) return;
                     if (msg.focused) {
-                        focusWindowForSessionLocked(session, winId);
+                        focusWindowForSessionLocked(session, winId, preempted);
+                        accepted = true;
                     } else {
                         if (lockedSession == session && lockedPtrWinId == winId) {
                             int prevLocked = lockedPtrWinId;
@@ -1335,34 +1374,41 @@ public final class CastServer {
                         }
                     }
                 }
-                if (msg.focused) {
-                    CastAtlasLogic.AtlasLayout lay = curLayout;
-                    CastAtlasLogic.Tile tile = lay != null ? lay.findTile(winId) : null;
-                    if (tile != null && tile.streamId <= 0) {
-                        WaylandServer.MAIN.post(this::dispatchWindowReconcileFromMain);
-                    }
+                notifyPreemptedLock(preempted[0]);
+                if (accepted) {
+                    session.touchInteract();
+                    maybeRefreshWantPtrLockForSession(session, winId);
+                    maybePromoteCulledWindow(winId);
                 }
                 break;
+            }
             case "ptr_lock": {
                 boolean lock = Boolean.TRUE.equals(msg.ptrLocked);
-                if (lock) session.touchInteract();
+                PreemptedLock[] preempted = new PreemptedLock[1];
+                boolean accepted = false;
                 synchronized (inputLock) {
+                    if (!isSessionActive(session)) return;
                     lastWheelWinId = 0;
                     lastWheelPx = Float.NaN;
                     lastWheelPy = Float.NaN;
                     if (lock) {
                         if (lockedPtrWinId > 0 && (lockedSession != session || lockedPtrWinId != winId)) {
+                            ClientSession prevLockSess = lockedSession;
                             int prevLocked = lockedPtrWinId;
                             lockedSession = null;
                             lockedPtrWinId = 0;
                             WaylandServer.setStreamPointerLock(prevLocked, false);
+                            if (prevLockSess != null && prevLockSess != session) {
+                                preempted[0] = new PreemptedLock(prevLockSess, prevLocked);
+                            }
                         }
                         if (focusedSession != session || focusedWinId != winId) {
-                            focusWindowForSessionLocked(session, winId);
+                            focusWindowForSessionLocked(session, winId, preempted[0] == null ? preempted : null);
                         }
                         lockedSession = session;
                         lockedPtrWinId = winId;
                         WaylandServer.setStreamPointerLock(winId, true);
+                        accepted = true;
                     } else {
                         if (lockedSession == session && lockedPtrWinId == winId) {
                             lockedSession = null;
@@ -1371,10 +1417,13 @@ public final class CastServer {
                         }
                     }
                 }
+                if (accepted) session.touchInteract();
+                notifyPreemptedLock(preempted[0]);
                 break;
             }
             case "close":
                 synchronized (inputLock) {
+                    if (!isSessionActive(session)) return;
                     if (lockedPtrWinId == winId) {
                         lockedSession = null;
                         lockedPtrWinId = 0;
@@ -1417,42 +1466,54 @@ public final class CastServer {
         switch (msg.op) {
             case "move":
                 synchronized (inputLock) {
+                    if (!isSessionActive(session)) return;
                     if (lockedSession != null && lockedSession != session && lockedPtrWinId == winId) {
                         return;
                     }
                 }
                 WaylandServer.pointer(winId, 0, 0, ts, px, py, 0);
                 break;
-            case "down":
+            case "down": {
+                PreemptedLock[] preempted = new PreemptedLock[1];
                 synchronized (inputLock) {
-                    if (!msg.hasPos && lockedSession != null && lockedSession != session) {
-                        return;
-                    }
-                    if (focusedWinId <= 0 || focusedSession != session) {
-                        focusWindowForSessionLocked(session, winId);
+                    if (!isSessionActive(session)) return;
+                    if (!msg.hasPos) {
+                        if (lockedSession != session || lockedPtrWinId != winId) {
+                            return;
+                        }
+                    } else if (focusedWinId <= 0 || focusedSession != session) {
+                        focusWindowForSessionLocked(session, winId, preempted);
                     }
                 }
+                notifyPreemptedLock(preempted[0]);
                 session.touchInteract();
+                if (msg.hasPos) {
+                    maybeRefreshWantPtrLockForSession(session, winId);
+                }
+                maybePromoteCulledWindow(winId);
                 if (!msg.hasPos) {
                     WaylandServer.pointer(winId, 0, 5, ts, 0f, 0f, msg.btn);
                 } else {
                     WaylandServer.pointer(winId, 0, 1, ts, px, py, msg.btn);
                 }
                 break;
+            }
             case "up":
                 if (!msg.hasPos) {
                     synchronized (inputLock) {
-                        if (lockedSession != null && lockedSession != session) {
+                        if (!isSessionActive(session) || lockedSession != session || lockedPtrWinId != winId) {
                             return;
                         }
                     }
                     WaylandServer.pointer(winId, 0, 6, ts, 0f, 0f, msg.btn);
                 } else {
+                    if (!isSessionActive(session)) return;
                     WaylandServer.pointer(winId, 0, 2, ts, px, py, msg.btn);
                 }
                 break;
             case "leave":
                 synchronized (inputLock) {
+                    if (!isSessionActive(session)) return;
                     if (lockedSession != null && lockedSession != session && lockedPtrWinId == winId) {
                         return;
                     }
@@ -1461,23 +1522,28 @@ public final class CastServer {
                 break;
             case "rel":
                 synchronized (inputLock) {
-                    if (lockedSession != null && lockedSession != session) {
+                    if (!isSessionActive(session) || lockedSession != session || lockedPtrWinId != winId) {
                         return;
                     }
                 }
                 WaylandServer.pointerRelative(winId, (float) msg.dx, (float) msg.dy,
                     msg.ts > 0L ? msg.ts * 1000L : System.nanoTime() / 1000L);
                 break;
-            case "touch_down":
-                session.touchInteract();
+            case "touch_down": {
+                PreemptedLock[] preempted = new PreemptedLock[1];
                 synchronized (inputLock) {
+                    if (!isSessionActive(session)) return;
                     if (focusedWinId <= 0 || focusedSession != session) {
-                        focusWindowForSessionLocked(session, winId);
+                        focusWindowForSessionLocked(session, winId, preempted);
                     }
                 }
+                notifyPreemptedLock(preempted[0]);
+                session.touchInteract();
+                maybePromoteCulledWindow(winId);
                 WaylandServer.touch(winId, 0, 0, ts, msg.id, px, py);
                 WaylandServer.touch(winId, 0, 3, ts, 0, 0f, 0f);
                 break;
+            }
             case "touch_move":
                 WaylandServer.touch(winId, 0, 1, ts, msg.id, px, py);
                 WaylandServer.touch(winId, 0, 3, ts, 0, 0f, 0f);
@@ -1500,6 +1566,7 @@ public final class CastServer {
             float px = (float) (msg.x * sc);
             float py = (float) (msg.y * sc);
             synchronized (inputLock) {
+                if (!isSessionActive(session)) return;
                 if (lockedSession != null && lockedSession != session && lockedPtrWinId == winId) {
                     return;
                 }
@@ -1513,6 +1580,7 @@ public final class CastServer {
             }
         } else {
             synchronized (inputLock) {
+                if (!isSessionActive(session)) return;
                 if (lockedSession != null && lockedSession != session && lockedPtrWinId == winId) {
                     return;
                 }
@@ -1524,6 +1592,7 @@ public final class CastServer {
 
     private void dispatchKeyLocked(ClientSession session, int winId, int ts, int code,
                                    boolean down, int mods, int locked, boolean queued) {
+        PreemptedLock[] preempted = new PreemptedLock[1];
         synchronized (inputLock) {
             if (!isSessionActive(session)) return;
             if (queued) {
@@ -1534,7 +1603,7 @@ public final class CastServer {
                     if (s == null || code <= 0 || !s.contains(code)) return;
                 }
             } else if (down && (focusedSession != session || focusedWinId != winId)) {
-                focusWindowForSessionLocked(session, winId);
+                focusWindowForSessionLocked(session, winId, preempted);
             }
             if (mods >= 0) lastKeyMods = mods;
             if (locked >= 0) lastKeyLocked = locked;
@@ -1561,12 +1630,16 @@ public final class CastServer {
             }
             WaylandServer.key(winId, ts, code, down ? 1 : 0, mods, locked);
         }
+        notifyPreemptedLock(preempted[0]);
     }
 
     private void handleKey(ClientSession session, CastProtocolLogic.ControlMessage msg) {
         int winId = msg.winId;
         if (winId <= 0) return;
-        if (msg.down) session.touchInteract();
+        if (msg.down) {
+            session.touchInteract();
+            maybePromoteCulledWindow(winId);
+        }
         int ts = eventTimeMs(msg.ts);
         if (X11ImeBridge.isBusy() && X11ImeBridge.isX11Window(winId)) {
             final int code = msg.code;
@@ -1602,19 +1675,23 @@ public final class CastServer {
     }
 
     private boolean isSessionFocusedOn(ClientSession session, int winId) {
-        if (!isSessionActive(session) || winId <= 0) return false;
+        if (winId <= 0) return false;
         synchronized (inputLock) {
-            return focusedSession == session && focusedWinId == winId;
+            return isSessionActive(session) && focusedSession == session && focusedWinId == winId;
         }
     }
 
     /** Ensures {@code (session, winId)} holds Wayland/X11 focus before IME delivery; returns true if focus changed. */
     private boolean ensureImeFocus(ClientSession session, int winId) {
+        PreemptedLock[] preempted = new PreemptedLock[1];
+        boolean changed;
         synchronized (inputLock) {
             if (!isSessionActive(session) || winId <= 0) return false;
             if (focusedSession == session && focusedWinId == winId) return false;
-            return focusWindowForSessionLocked(session, winId);
+            changed = focusWindowForSessionLocked(session, winId, preempted);
         }
+        notifyPreemptedLock(preempted[0]);
+        return changed;
     }
 
     private boolean sendSyntheticKey(ClientSession session, int winId, int evdev, boolean shift) {
@@ -1675,13 +1752,17 @@ public final class CastServer {
         if (plan.route == CastProtocolLogic.IME_ROUTE_NONE) return;
         boolean hasTextActivity = plan.hasCommit || !msg.preedit.isEmpty()
             || msg.delBefore > 0 || msg.delAfter > 0;
-        if (hasTextActivity) session.touchInteract();
+        if (hasTextActivity) {
+            session.touchInteract();
+            maybePromoteCulledWindow(winId);
+        }
 
         if (plan.route == CastProtocolLogic.IME_ROUTE_WAYLAND) {
             if (hasTextActivity) {
                 ensureImeFocus(session, winId);
             }
             if (!isSessionFocusedOn(session, winId)) return;
+            if (!hasTextActivity) maybePromoteCulledWindow(winId);
             byte[] commit = plan.hasCommit ? plan.commitText.getBytes(StandardCharsets.UTF_8) : null;
             byte[] preedit = !msg.preedit.isEmpty() ? msg.preedit.getBytes(StandardCharsets.UTF_8) : null;
             WaylandServer.imeUpdate(winId, Math.max(0, msg.delBefore), Math.max(0, msg.delAfter),
@@ -2542,14 +2623,20 @@ public final class CastServer {
         }
     }
 
-    private boolean focusWindowForSessionLocked(ClientSession session, int winId) {
-        if (session == null || winId <= 0) return false;
+    private boolean focusWindowForSessionLocked(ClientSession session, int winId, PreemptedLock[] preemptedOut) {
+        if (!isSessionActive(session) || winId <= 0) return false;
         boolean changed = (focusedSession != session || focusedWinId != winId);
         if (lockedSession != null && (lockedSession != session || lockedPtrWinId != winId)) {
+            ClientSession prevLockSess = lockedSession;
             int prevLocked = lockedPtrWinId;
             lockedSession = null;
             lockedPtrWinId = 0;
-            if (prevLocked > 0) WaylandServer.setStreamPointerLock(prevLocked, false);
+            if (prevLocked > 0) {
+                WaylandServer.setStreamPointerLock(prevLocked, false);
+                if (preemptedOut != null && prevLockSess != session) {
+                    preemptedOut[0] = new PreemptedLock(prevLockSess, prevLocked);
+                }
+            }
         }
         if (focusedSession != null && focusedSession != session) {
             releaseSessionPressedKeysLocked(focusedSession);
@@ -2565,6 +2652,37 @@ public final class CastServer {
         focusedWinId = winId;
         WaylandServer.setFocus(winId, true);
         return changed;
+    }
+
+    private void notifyPreemptedLock(PreemptedLock preempted) {
+        if (preempted != null && preempted.winId > 0 && isSessionActive(preempted.session)) {
+            preempted.session.queue.offerText(CastProtocolLogic.buildWinMetaJson(
+                preempted.winId, null, null, Boolean.FALSE));
+        }
+    }
+
+    private void maybeRefreshWantPtrLockForSession(ClientSession session, int winId) {
+        if (winId <= 0 || !isSessionActive(session)) return;
+        CastAtlasLogic.AtlasLayout lay = curLayout;
+        CastAtlasLogic.Tile t = lay != null ? lay.findTile(winId) : null;
+        if (t == null || !t.ptrLocked) return;
+        boolean alreadyLockedBySelf;
+        synchronized (inputLock) {
+            alreadyLockedBySelf = (lockedSession == session && lockedPtrWinId == winId);
+        }
+        if (!alreadyLockedBySelf && isSessionActive(session)) {
+            session.queue.offerText(CastProtocolLogic.buildWinMetaJson(
+                winId, null, null, Boolean.TRUE));
+        }
+    }
+
+    private void maybePromoteCulledWindow(int winId) {
+        if (winId <= 0 || !running) return;
+        CastAtlasLogic.AtlasLayout lay = curLayout;
+        CastAtlasLogic.Tile t = (lay != null) ? lay.findTile(winId) : null;
+        if (t != null && t.streamId <= 0) {
+            WaylandServer.MAIN.post(this::dispatchWindowReconcileFromMain);
+        }
     }
 
     private void onSessionDisconnectedInputCleanup(ClientSession session) {
@@ -2640,20 +2758,26 @@ public final class CastServer {
     }
 
     private void syncLockedPointerWithLayout(CastAtlasLogic.AtlasLayout layout, boolean reapplyIfVisible) {
+        PreemptedLock cleared = null;
         synchronized (inputLock) {
             if (lockedPtrWinId <= 0) return;
             CastAtlasLogic.Tile t = layout != null ? layout.findTile(lockedPtrWinId) : null;
             if (t == null || t.streamId <= 0
                     || (lockedSession != null && !isSessionActive(lockedSession))) {
+                ClientSession prevLockSess = lockedSession;
                 int prevLocked = lockedPtrWinId;
                 lockedSession = null;
                 lockedPtrWinId = 0;
                 WaylandServer.setStreamPointerLock(prevLocked, false);
+                if (prevLockSess != null && isSessionActive(prevLockSess)) {
+                    cleared = new PreemptedLock(prevLockSess, prevLocked);
+                }
             } else if (reapplyIfVisible) {
                 /* Re-apply idempotently after setStreamLayout to heal ptr_lock racing with encoder reopen/uncull. */
                 WaylandServer.setStreamPointerLock(lockedPtrWinId, true);
             }
         }
+        notifyPreemptedLock(cleared);
     }
 
     private boolean isLauncherAllowed(ClientSession session) {
@@ -2892,12 +3016,17 @@ public final class CastServer {
 
     /* ======================== LAYOUT, ENCODER & DRAIN ======================== */
 
+    private void clearPendingChooserLocked() {
+        pendingChooserParentWinId = 0;
+        pendingChooserInstId = "";
+        pendingChooserAtMs = 0L;
+        pendingChooserExistingWinIds = Collections.emptySet();
+    }
+
     private void clearChooserParentState() {
         synchronized (chooserParentLock) {
             logicalParentByWinId.clear();
-            pendingChooserParentWinId = 0;
-            pendingChooserInstId = "";
-            pendingChooserAtMs = 0L;
+            clearPendingChooserLocked();
         }
     }
 
@@ -2907,9 +3036,7 @@ public final class CastServer {
             logicalParentByWinId.remove(closedWinId);
             logicalParentByWinId.values().removeIf(parentId -> parentId != null && parentId == closedWinId);
             if (pendingChooserParentWinId == closedWinId) {
-                pendingChooserParentWinId = 0;
-                pendingChooserInstId = "";
-                pendingChooserAtMs = 0L;
+                clearPendingChooserLocked();
             }
         }
     }
@@ -2946,9 +3073,7 @@ public final class CastServer {
             if (pendingChooserParentWinId > 0
                     && (!openIds.contains(pendingChooserParentWinId)
                         || (nowMs - pendingChooserAtMs) > CHOOSER_PARENT_TTL_MS)) {
-                pendingChooserParentWinId = 0;
-                pendingChooserInstId = "";
-                pendingChooserAtMs = 0L;
+                clearPendingChooserLocked();
             }
         }
         if (eligible.isEmpty()) return Collections.emptyList();
@@ -2966,6 +3091,7 @@ public final class CastServer {
                         effectiveParentWinId = latched;
                     } else if (pendingChooserParentWinId > 0
                             && pendingChooserParentWinId != w.winId
+                            && !pendingChooserExistingWinIds.contains(w.winId)
                             && openIds.contains(pendingChooserParentWinId)
                             && (nowMs - pendingChooserAtMs) <= CHOOSER_PARENT_TTL_MS
                             && (pendingChooserInstId.isEmpty() || w.instanceId.isEmpty()
@@ -2973,9 +3099,7 @@ public final class CastServer {
                             && isNativeChooserAppId(w.appId)) {
                         effectiveParentWinId = pendingChooserParentWinId;
                         logicalParentByWinId.put(w.winId, effectiveParentWinId);
-                        pendingChooserParentWinId = 0;
-                        pendingChooserInstId = "";
-                        pendingChooserAtMs = 0L;
+                        clearPendingChooserLocked();
                     }
                 }
             }
@@ -3379,6 +3503,7 @@ public final class CastServer {
             WaylandWindowRegistry.clearStreamingWindows();
         }
         clearChooserParentState();
+        cancelDelayedSyncTask();
         WaylandWindowRegistry.reattachLocalWindows(toRestore);
         cleanupPendingDropBatches(false);
     }
@@ -3558,33 +3683,65 @@ public final class CastServer {
         } catch (Throwable ignored) {}
     }
 
+    private void cancelDelayedSyncTask() {
+        synchronized (syncLock) {
+            pendingDelayedSync = false;
+            lastSyncReqMs = 0L;
+        }
+        WaylandServer.MAIN.removeCallbacks(delayedSyncTask);
+    }
+
     private void requestSyncAndResubmitAsync() {
         requestSyncAndResubmitAsync(null);
     }
 
     private void requestSyncAndResubmitAsync(ClientSession explicitRequester) {
+        if (!running) return;
+        if (explicitRequester != null) {
+            explicitRequester.needsConfigResync = true;
+        }
         long nowMs = SystemClock.uptimeMillis();
-        if (nowMs - lastSyncReqMs < SYNC_COOLDOWN_MS) return;
-        lastSyncReqMs = nowMs;
-        try {
-            ctrlExec.execute(() -> {
-                synchronized (encoderLock) {
-                    if (!running || codec == null) return;
-                    byte[] cfg = cachedConfig;
-                    if (cfg != null && cfg.length > 0) {
+        boolean dispatchNow = false;
+        long scheduleDelayMs = -1L;
+        synchronized (syncLock) {
+            long elapsed = (lastSyncReqMs > 0L && nowMs >= lastSyncReqMs)
+                ? (nowMs - lastSyncReqMs)
+                : SYNC_COOLDOWN_MS;
+            if (elapsed >= SYNC_COOLDOWN_MS) {
+                lastSyncReqMs = nowMs;
+                pendingDelayedSync = false;
+                dispatchNow = true;
+            } else if (!pendingDelayedSync) {
+                pendingDelayedSync = true;
+                scheduleDelayMs = Math.max(1L, SYNC_COOLDOWN_MS - elapsed);
+            }
+        }
+        if (dispatchNow) {
+            WaylandServer.MAIN.removeCallbacks(delayedSyncTask);
+            try {
+                ctrlExec.execute(() -> {
+                    synchronized (encoderLock) {
+                        if (!running || codec == null) return;
+                        byte[] cfg = cachedConfig;
                         for (ClientSession s : sessionSnapshot) {
-                            if (s.alive && s.registered && s.activated
-                                    && (s == explicitRequester || s.queue.isWaitingForKey())) {
-                                s.queue.offerSharedVideo(CastProtocolLogic.TYPE_CONFIG, 0,
-                                    CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg);
+                            if (!s.alive || !s.registered || !s.activated) continue;
+                            boolean wantsResync = s.needsConfigResync;
+                            if (wantsResync || s.queue.isWaitingForKey()) {
+                                if (wantsResync) s.needsConfigResync = false;
+                                if (cfg != null && cfg.length > 0) {
+                                    s.queue.offerSharedVideo(CastProtocolLogic.TYPE_CONFIG, 0,
+                                        CastAtlasLogic.STREAM_ID_ATLAS, 0L, 0L, 0L, 0L, cfg);
+                                }
                             }
                         }
+                        requestSyncFrameLocked();
+                        WaylandServer.streamResubmitLast();
                     }
-                    requestSyncFrameLocked();
-                    WaylandServer.streamResubmitLast();
-                }
-            });
-        } catch (Throwable ignored) {}
+                });
+            } catch (Throwable ignored) {}
+        } else if (scheduleDelayMs > 0L) {
+            WaylandServer.MAIN.postDelayed(delayedSyncTask, scheduleDelayMs);
+        }
     }
 
     private void drainLoop(MediaCodec mc, long gen) {
@@ -3624,10 +3781,11 @@ public final class CastServer {
                 if (size > 0 && gen == encoderGen) {
                     boolean isConfig = (flags & MediaCodec.BUFFER_FLAG_CODEC_CONFIG) != 0;
                     boolean isKey = (flags & MediaCodec.BUFFER_FLAG_KEY_FRAME) != 0;
-                    ClientSession[] snap = sessionSnapshot;
                     if (isConfig) {
                         byte[] cfg = Arrays.copyOf(tmp, size);
                         if (cfg.length <= 4096) cachedConfig = cfg;
+                        /* Load sessionSnapshot strictly AFTER volatile cachedConfig write (Dekker barrier). */
+                        ClientSession[] snap = sessionSnapshot;
                         for (ClientSession s : snap) {
                             if (s.alive && s.registered && s.activated) {
                                 s.queue.offerSharedVideo(CastProtocolLogic.TYPE_CONFIG, 0,
@@ -3647,6 +3805,7 @@ public final class CastServer {
                         long latUs = encDoneUs - submitUs;
                         if (latUs < 0L || latUs >= 5_000_000L) latUs = 0L;
                         lastEncLatUs = latUs;
+                        ClientSession[] snap = sessionSnapshot;
                         if (snap.length > 0) {
                             byte[] payload = Arrays.copyOf(tmp, size);
                             int type = isKey ? CastProtocolLogic.TYPE_KEY : CastProtocolLogic.TYPE_DELTA;
