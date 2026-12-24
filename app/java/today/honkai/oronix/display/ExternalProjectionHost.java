@@ -258,6 +258,16 @@ final class ExternalProjectionHost {
         }
     }
 
+    void reattachProjectedSurface(Context appCtx, Activity controllerAct, int winId) {
+        if (presentation == null || winId <= 0) return;
+        Surface s = presentation.getCurrentSurface();
+        int w = presentation.getSurfaceWidth();
+        int h = presentation.getSurfaceHeight();
+        if (s != null && s.isValid() && w > 0 && h > 0) {
+            attachProjectedWindowToSurface(appCtx, controllerAct, winId, s, w, h);
+        }
+    }
+
     void attachProjectedWindowToSurface(Context appCtx, Activity controllerAct,
                                         int winId, Surface surface, int width, int height) {
         if (winId <= 0 || surface == null || !surface.isValid() || width <= 0 || height <= 0) return;

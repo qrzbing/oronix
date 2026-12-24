@@ -70,6 +70,10 @@ public final class ExternalDisplayLogic {
     static final int MODAL_EXPLICIT_FALSE = 1;
     static final int MODAL_EXPLICIT_TRUE  = 2;
 
+    public static final int RECOVERY_NONE     = 0;
+    public static final int RECOVERY_EXTERNAL = 1;
+    public static final int RECOVERY_LOCAL    = 2;
+
     public static final class DisplaySpec {
         final int displayId;
         final String name;
@@ -284,6 +288,35 @@ public final class ExternalDisplayLogic {
 
     public static boolean shouldHidePortalFileChooser(boolean projecting, String mode) {
         return projecting && FILE_DIALOG_LINUX_NATIVE.equals(normalizeFileDialogMode(mode));
+    }
+
+    /**
+     * External Presentation projection owns its bound window exclusively; Aquicast must not
+     * steal an externally hosted window's ANativeWindow surface.
+     */
+    public static boolean shouldExcludeWindowFromCast(boolean externallyHosted) {
+        return externallyHosted;
+    }
+
+    /**
+     * When external projection stops, avoid spawning a local Display-0 WaylandActivity if an
+     * Aquicast client is connected and has atlas capacity to absorb the unprojected window(s).
+     */
+    public static boolean shouldHandbackToLocalPhone(boolean castConnected, boolean castCanAccept) {
+        return !(castConnected && castCanAccept);
+    }
+
+    /**
+     * Chooses which host should reattach a window's surface after Aquicast releases it:
+     * still streaming -> none; alive external host -> external; else alive local activity -> local.
+     */
+    public static int postStreamRecoveryTarget(boolean streaming,
+                                               boolean externalHostAlive,
+                                               boolean localActivityAlive) {
+        if (streaming) return RECOVERY_NONE;
+        if (externalHostAlive) return RECOVERY_EXTERNAL;
+        if (localActivityAlive) return RECOVERY_LOCAL;
+        return RECOVERY_NONE;
     }
 
     static boolean isVerticalDock(String pos) {
