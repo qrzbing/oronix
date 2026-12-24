@@ -4,6 +4,42 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### 新增功能
+- **Aquicast v1.1 动态视口、Niri Mode 3 64 窗驻留与白名单 Web 启动器**：
+  - **动态浏览器视口与 Mode 3 恒定画布裁剪（`stream_culled`）**：零二进制头改动扩展 `client_hello`（`vw`/`vh`/`dpr`）与 `viewport`（`w`/`h`/`dpr`/`cols`/`visible`）；`CastServer` 探测硬件 `MediaCodecInfo.VideoCapabilities`（优先等比缩放保竖屏纵横比），在 `<= 3.69 Mpx`（可选 4K `8.29 Mpx`）像素预算下结合 600 ms 拖拽迟滞与连续码率插值动态适配任意浏览器分辨率；`libwlbridge.so` 将 `nativeStreamSetLayout` 扩展至 64 窗并新增 `stream_culled` 离屏驻留（跳过离屏 `configure` 风暴、暂停 `frame_cb` 且不唤醒编码器、滚回可见立即唤醒并重提、编码器重开静默解绑 `notify_restore=0`），实现 Niri 1 列 / 2 列（64 px CTU 对齐）恒定画布零闪烁切换
+  - **方案 B 外置按需 Web 客户端（`CastWebLogic` + `CastWebStore`）**：移除 APK 内置 `app/assets/cast/index.html`，改为在 **设置 → Aquicast** 按协议大版本（`v1`）从 [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) 拉取 `web/dist/web-v1.json` 与单文件 Niri 工作台（锚定仓库路径、全跳 HTTPS 禁止降级与内网 SSRF 重定向、强制 SHA-256 校验及原子落盘缓存，未安装时返回自包含双语引导页）
+  - **闭合白名单 Web 应用启动器与 0 窗空态**：支持 `app_list_req`/`app_list`/`app_launch`/`app_launch_ack`，严格限定已运行实例（`LinuxService.launchAppIfRunning` 消除冷启 TOCTOU）、可见且非终端 GUI 应用（`!app.terminal`）、缓存扫描、1 次/秒限流与审计日志；`127.0.0.1`/HTTPS 默认开放，明文 LAN HTTP 默认禁用需显式开启「允许局域网远程启动应用」（开启后实时向已连接浏览器推送热解锁）
+  - **首页 Aquicast 运行与局域网安全警戒横幅**：`MainActivity` + `GuideBanners` 实时展示回环监听/连接及局域网明文 HTTP 警示与对端 IP（正文绝不暴露 `#token=`），提供一键「停止 / 复制链接 / 设置」
+
+#### 优化改进
+- **0 窗延迟开编与运行中任务徽标**：Aquicast 无窗口时不再空开 `MediaCodec`/EGL，关至 0 窗立即释放；`RunningTasksDialog` 展示 `Aquicast` 串流徽标；纯 JVM 逻辑单测增至 **32 套**（36 个纯 JVM 类，新增 `CastWebLogicTest`）
+
+#### Bug 修复
+- **Aquicast 与外接投影（`ExternalDisplayController`）抢占/不恢复 Surface 冲突**：在 `libwlbridge.so` 为 `nativeStreamSetLayout` 补齐 `external_vsync` + `attach_pending` 双守卫，`CastServer` 过滤外接投影窗口并串行化首连激活，`WaylandWindowRegistry.reattachLocalWindows()` 通过 `WaylandWindowHost.onHostReattachSurface()` 在断流后自动重绑 `WaylandPresentation` Surface，停止外接投影时若 Aquicast 在线则平滑交接而不弹出本地黑屏壳
+- **Aquicast 连接期间手机开新应用弹黑屏与误杀远程窗**：入流时对旧本地 `WaylandActivity` 静默剥壳（不发 `requestClose`），手机端新开 GUI 应用改停留当前页并弹 Toast 提示
+- **通知栏 LAN 态谎报 `127.0.0.1`、Wi-Fi Direct `p2p0` 网卡误选及重开帧序黑屏**：修正 `LinuxService.syncCastNotification()` 如实展示 LAN IP/对端 IP；`CastProtocolLogic.selectBestLanInterfaceIpv4()` 优先选 `wlan*`/`eth*` 并排除 `p2p*`/`rmnet*`/`dummy*`；`CastServer` 严格先推送 `layout` JSON 再启动 `drainThread`/`setStreamLayout` 并在 `keyframe_req` 重放 `cachedConfig`，根治 0→1 窗与 600 ms 重开下的 MSE/WebCodecs 黑屏
+
+### English
+
+#### Added
+- **Aquicast v1.1 dynamic viewport, Niri Mode 3 64-window residency & allowlisted Web launcher**:
+  - **Dynamic browser viewport & Mode 3 constant-canvas culling (`stream_culled`)**: backward-compatible v1.1 extensions on `client_hello` (`vw`/`vh`/`dpr`) and `viewport` (`w`/`h`/`dpr`/`cols`/`visible`) with zero binary header changes; `CastServer` probes hardware `MediaCodecInfo.VideoCapabilities` (preserving portrait aspect ratios via proportional downscale first), adapting canvas resolution up to `3.69 Mpx` (`8.29 Mpx` opt-in 4K) with 600 ms resize hysteresis and continuous bitrate interpolation; `libwlbridge.so` expands `nativeStreamSetLayout` to 64 windows with `stream_culled` offscreen residency (zero offscreen `configure` storms, paused `frame_cb`, zero idle encoder wakes, instant resubmit on scroll-back, and quiet detach `notify_restore=0` on encoder reopen) for flicker-free constant-canvas Niri 1-col / 2-col (64 px CTU-aligned) switching
+  - **Scheme B on-demand external Web client (`CastWebLogic` + `CastWebStore`)**: removed bundled `app/assets/cast/index.html` from the APK; **Settings → Aquicast** downloads the protocol-major-versioned (`v1`) single-file Niri Web client on demand from [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) (`web/dist/web-v1.json`) with repo-pinned URL validation, HTTPS-only non-private redirect guards, mandatory SHA-256 verification, and atomic offline caching (serving a self-contained bilingual setup page until downloaded)
+  - **Closed-allowlist Web app launcher & 0-window empty state**: added `app_list_req`/`app_list`/`app_launch`/`app_launch_ack` restricted strictly to visible non-terminal GUI apps (`!app.terminal`) in already-running instances (`LinuxService.launchAppIfRunning` eliminating cold-start TOCTOU), cached scans, 1/s rate limiting, and audit logs; enabled by default for loopback/HTTPS and opt-in for plain-HTTP LAN with live unlock push on settings toggle
+  - **Home Aquicast status & LAN security banner**: `MainActivity` and `GuideBanners` display loopback/LAN plain-HTTP warnings and connected peer IPs (never exposing `#token=`) with one-tap Stop / Copy URL / Settings actions
+
+#### Improved
+- **0-window deferred encoder startup & Running Tasks badges**: `CastServer` defers opening `MediaCodec`/EGL until a window is visible and tears it down at 0 windows; `RunningTasksDialog` shows `Aquicast` streaming badges; expanded pure-JVM suite to **32 test classes** (36 pure-JVM classes, adding `CastWebLogicTest`)
+
+#### Fixed
+- **Aquicast vs. `ExternalDisplayController` surface preemption & non-recovery**: guarded `nativeStreamSetLayout` with `external_vsync` + `attach_pending` in `libwlbridge.so`, excluded externally hosted windows and serialized initial activation in `CastServer`, routed post-stream recovery through `WaylandWindowHost.onHostReattachSurface()` to rebind `WaylandPresentation`, and handed windows smoothly to Aquicast when external projection stops
+- **Local black-screen hijack & accidental remote close**: silently detaches existing `WaylandActivity` shells when windows enter Aquicast without sending `requestClose`, and keeps phone launches on the current screen with a Toast while Aquicast is connected
+- **Notification LAN `127.0.0.1` misreporting, Wi-Fi Direct `p2p0` IP mis-selection, and reopen frame-ordering blackout**: reported real LAN/peer addresses in `LinuxService.syncCastNotification()`, excluded `p2p*`/`rmnet*`/`dummy*` in `CastProtocolLogic.selectBestLanInterfaceIpv4()`, enforced `layout` JSON delivery before `drainThread` / `setStreamLayout`, and replayed `cachedConfig` on `keyframe_req`
+
 ## v0.5.0 (2026-12-24)
 
 ### 中文

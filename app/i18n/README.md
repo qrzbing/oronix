@@ -18,7 +18,7 @@ app/i18n/
 │   ├── settings.json      # setsec.*, settings.*
 │   ├── templates.json     # tpl.*, tapply.*, tplstore.*
 │   ├── turnip.json        # turnip.*, gpu.*
-│   └── wayland.json       # wl.*, wayland.*, ext.*, tasks.*, dnd.*
+│   └── wayland.json       # wl.*, wayland.*, ext.*, tasks.*, dnd.*, cast.*
 └── zh-CN/
     └── ...
 ```
