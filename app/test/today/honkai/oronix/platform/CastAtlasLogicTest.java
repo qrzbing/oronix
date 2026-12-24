@@ -5,6 +5,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -235,11 +236,252 @@ public final class CastAtlasLogicTest {
         checkEq(3, checked, "vectors.json uvInset count");
     }
 
+    private static CastAtlasLogic.WindowSpec winFocused(int id, String title, boolean focused) {
+        return new CastAtlasLogic.WindowSpec(id, title, title, 0, focused, false);
+    }
+
+    private static void testRecommendedBitrateAnchorsAndInterpolation() {
+        /* Exact anchors */
+        checkEq(4_000_000, CastAtlasLogic.recommendedBitrate(640, 480, true), "480p HEVC 4M");
+        checkEq(6_000_000, CastAtlasLogic.recommendedBitrate(640, 480, false), "480p H264 6M");
+        checkEq(4_000_000, CastAtlasLogic.recommendedBitrate(320, 240, true), "<480p clamps HEVC 4M");
+        checkEq(6_000_000, CastAtlasLogic.recommendedBitrate(0, 0, false), "0px clamps H264 6M");
+        checkEq(8_000_000, CastAtlasLogic.recommendedBitrate(1920, 1080, true), "1080p HEVC 8M exact");
+        checkEq(12_000_000, CastAtlasLogic.recommendedBitrate(1920, 1080, false), "1080p H264 12M exact");
+        checkEq(12_000_000, CastAtlasLogic.recommendedBitrate(2560, 1440, true), "1440p HEVC 12M exact");
+        checkEq(18_000_000, CastAtlasLogic.recommendedBitrate(2560, 1440, false), "1440p H264 18M exact");
+        checkEq(20_000_000, CastAtlasLogic.recommendedBitrate(3840, 2160, true), "4K HEVC 20M exact");
+        checkEq(28_000_000, CastAtlasLogic.recommendedBitrate(3840, 2160, false), "4K H264 28M exact");
+        checkEq(20_000_000, CastAtlasLogic.recommendedBitrate(4096, 2160, true), ">4K caps HEVC 20M");
+
+        /* Smooth monotonic interpolation */
+        int b720Hevc = CastAtlasLogic.recommendedBitrate(1280, 720, true);
+        int b720Avc = CastAtlasLogic.recommendedBitrate(1280, 720, false);
+        check(b720Hevc > 4_000_000 && b720Hevc < 8_000_000, "720p HEVC smoothly between 4M and 8M");
+        check(b720Avc > 6_000_000 && b720Avc < 12_000_000, "720p H264 smoothly between 6M and 12M");
+
+        int bMidHevc = CastAtlasLogic.recommendedBitrate(2240, 1260, true);
+        check(bMidHevc > 8_000_000 && bMidHevc < 12_000_000, "1080p..1440p HEVC smoothly interpolated");
+        int bHiAvc = CastAtlasLogic.recommendedBitrate(3200, 1800, false);
+        check(bHiAvc > 18_000_000 && bHiAvc < 28_000_000, "1440p..4K H264 smoothly interpolated");
+    }
+
+    private static void testAdaptiveCanvasDeviceProfilesAndHysteresis() {
+        CastAtlasLogic.EncoderCaps def = CastAtlasLogic.EncoderCaps.DEFAULT_CAPS;
+        check(def.minW == 320 && def.maxW == 4096 && def.minH == 240 && def.maxH == 2160
+            && def.alignW == 16 && def.alignH == 16, "DEFAULT_CAPS values");
+
+        /* Sanitization of bad EncoderCaps */
+        CastAtlasLogic.EncoderCaps san = new CastAtlasLogic.EncoderCaps(10, 50, 20, 30, 4, 8);
+        check(san.minW == 64 && san.maxW == 64 && san.minH == 64 && san.maxH == 64
+            && san.alignW == 16 && san.alignH == 16, "EncoderCaps sanitizes bounds and align");
+
+        /* Invalid viewport falls back to 1080p 1x */
+        CastAtlasLogic.CanvasChoice inv = CastAtlasLogic.computeAdaptiveCanvas(0, 900, 2.0, false, def);
+        check(inv.canvasW == 1920 && inv.canvasH == 1080 && inv.scale120 == 120, "invalid vw -> 1080p");
+
+        /* 1. 16:10 laptop (1440x900 @ dpr=2.0) */
+        CastAtlasLogic.CanvasChoice lapAuto = CastAtlasLogic.computeAdaptiveCanvas(1440, 900, 2.0, false, def);
+        check(lapAuto.canvasW % 16 == 0 && lapAuto.canvasH % 16 == 0, "laptop 16:10 aligned to 16");
+        check((long) lapAuto.canvasW * lapAuto.canvasH <= CastAtlasLogic.MAX_PX_AUTO, "laptop auto within pixel budget");
+        check(Math.abs(((double) lapAuto.canvasW / lapAuto.canvasH) / (1440.0 / 900.0) - 1.0) < 0.02,
+            "laptop 16:10 preserves aspect ratio");
+        check(lapAuto.scale120 > 180 && lapAuto.scale120 <= 240, "laptop 16:10 HiDPI scale120");
+        CastAtlasLogic.CanvasChoice lap4k = CastAtlasLogic.computeAdaptiveCanvas(1440, 900, 2.0, true, def);
+        checkEq(2880, lap4k.canvasW, "laptop 16:10 4K Retina width (16px aligned)");
+        checkEq(1792, lap4k.canvasH, "laptop 16:10 4K Retina height aligned down to 16 (1800 -> 1792)");
+        checkEq(239, lap4k.scale120, "laptop 16:10 4K scale120 (min(2880/1440, 1792/900)*120)");
+
+        /* 2. 21:9 ultrawide (2560x1080 @ 1.0 and 3440x1440 @ 1.0) */
+        CastAtlasLogic.CanvasChoice uw1080 = CastAtlasLogic.computeAdaptiveCanvas(2560, 1080, 1.0, false, def);
+        checkEq(2560, uw1080.canvasW, "21:9 2560x1080 width");
+        checkEq(1072, uw1080.canvasH, "21:9 2560x1080 height aligned down to 16");
+        checkEq(120, uw1080.scale120, "21:9 1x scale120");
+        CastAtlasLogic.CanvasChoice uw1440Auto = CastAtlasLogic.computeAdaptiveCanvas(3440, 1440, 1.0, false, def);
+        check((long) uw1440Auto.canvasW * uw1440Auto.canvasH <= CastAtlasLogic.MAX_PX_AUTO, "3440x1440 auto within budget");
+        check(Math.abs(((double) uw1440Auto.canvasW / uw1440Auto.canvasH) / (3440.0 / 1440.0) - 1.0) < 0.02,
+            "3440x1440 auto preserves 21:9 aspect");
+        CastAtlasLogic.CanvasChoice uw14404k = CastAtlasLogic.computeAdaptiveCanvas(3440, 1440, 1.0, true, def);
+        checkEq(3440, uw14404k.canvasW, "3440x1440 4K full width");
+        checkEq(1440, uw14404k.canvasH, "3440x1440 4K full height");
+
+        /* 3. 9:10 half-screen vertical split (960x1080 @ 1.0) */
+        CastAtlasLogic.CanvasChoice half = CastAtlasLogic.computeAdaptiveCanvas(960, 1080, 1.0, false, def);
+        checkEq(960, half.canvasW, "9:10 half-screen width");
+        checkEq(1072, half.canvasH, "9:10 half-screen height");
+
+        /* 4. iPad Air landscape (1180x820 @ 2.0) & portrait (820x1180 @ 2.0 hitting maxH=2160) */
+        CastAtlasLogic.CanvasChoice ipadLand = CastAtlasLogic.computeAdaptiveCanvas(1180, 820, 2.0, false, def);
+        check((long) ipadLand.canvasW * ipadLand.canvasH <= CastAtlasLogic.MAX_PX_AUTO, "iPad Air landscape budget");
+        check(ipadLand.canvasW > ipadLand.canvasH && ipadLand.canvasW % 16 == 0 && ipadLand.canvasH % 16 == 0,
+            "iPad Air landscape aligned");
+        CastAtlasLogic.CanvasChoice ipadPort = CastAtlasLogic.computeAdaptiveCanvas(820, 1180, 2.0, false, def);
+        check(ipadPort.canvasH <= def.maxH && ipadPort.canvasW <= def.maxW, "iPad Air portrait within maxH");
+        check(Math.abs(((double) ipadPort.canvasW / ipadPort.canvasH) / (820.0 / 1180.0) - 1.0) < 0.02,
+            "iPad Air portrait preserves aspect under maxH cap");
+
+        /* 5. VR 4:3 (1600x1200 @ 1.5) */
+        CastAtlasLogic.CanvasChoice vr = CastAtlasLogic.computeAdaptiveCanvas(1600, 1200, 1.5, false, def);
+        check((long) vr.canvasW * vr.canvasH <= CastAtlasLogic.MAX_PX_AUTO, "VR 4:3 within auto budget");
+        check(Math.abs(((double) vr.canvasW / vr.canvasH) / (4.0 / 3.0) - 1.0) < 0.02, "VR 4:3 aspect preserved");
+
+        /* 6. Custom 64px aligned caps */
+        CastAtlasLogic.EncoderCaps c64 = new CastAtlasLogic.EncoderCaps(320, 2000, 240, 1500, 64, 64);
+        CastAtlasLogic.CanvasChoice ch64 = CastAtlasLogic.computeAdaptiveCanvas(1920, 1080, 2.0, true, c64);
+        check(ch64.canvasW % 64 == 0 && ch64.canvasH % 64 == 0, "custom 64px alignment");
+        check(ch64.canvasW <= 2000 && ch64.canvasH <= 1500, "never exceeds custom caps.maxW/maxH");
+
+        /* 7. shouldReopenCanvas hysteresis */
+        check(CastAtlasLogic.shouldReopenCanvas(0, 0, 1920, 1080), "zero cur -> reopen");
+        check(CastAtlasLogic.shouldReopenCanvas(1920, 1080, 0, 1080), "zero target -> reopen");
+        check(CastAtlasLogic.shouldReopenCanvas(1920, 1080, 1936, 1080), "grow width -> reopen");
+        check(CastAtlasLogic.shouldReopenCanvas(1920, 1080, 1920, 1096), "grow height -> reopen");
+        check(!CastAtlasLogic.shouldReopenCanvas(2416, 1504, 2416, 1504), "exact match -> no reopen");
+        check(!CastAtlasLogic.shouldReopenCanvas(2416, 1504, 1936, 1200), "mild shrink (u=0.64, same aspect) -> no reopen");
+        check(CastAtlasLogic.shouldReopenCanvas(2416, 1504, 1600, 992), "heavy shrink (u<0.50) -> reopen");
+        check(CastAtlasLogic.shouldReopenCanvas(2416, 1504, 1600, 1504), "aspect shift >8% -> reopen");
+    }
+
+    private static void testMode3ConstantCanvasAndCulling() {
+        CastAtlasLogic.Planner planner = new CastAtlasLogic.Planner();
+        check(!planner.hasViewport() && planner.getViewport() == null, "planner starts without viewport");
+
+        /* 6 open windows on 16:10 laptop (1440x900 @ dpr=2.0) */
+        List<CastAtlasLogic.WindowSpec> six = new ArrayList<>();
+        for (int i = 1; i <= 6; i++) {
+            six.add(winFocused(i, "win-" + i, i == 3));
+        }
+
+        /* 1-col mode with explicit visible=[1]: canvas stays constant 2416x1504, 5 offscreen windows culled */
+        planner.setViewport(new CastAtlasLogic.ViewportSpec(1440, 900, 2.0, 1, Collections.singletonList(1)));
+        check(planner.hasViewport(), "planner hasViewport");
+        CastAtlasLogic.AtlasLayout l1 = planner.reconcile(six, CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, l1.epoch, "mode3 initial epoch=1");
+        checkEq(6, l1.tiles.size(), "all 6 windows preserved in tiles");
+        check(l1.hasVisibleTiles(), "hasVisibleTiles true");
+        checkEq(1, l1.visibleCount(), "1 visible tile in 1-col");
+        CastAtlasLogic.Tile t1 = l1.tiles.get(0);
+        check(t1.winId == 1 && t1.streamId == CastAtlasLogic.STREAM_ID_ATLAS
+            && t1.x == 0 && t1.y == 0 && t1.w == l1.canvasW && t1.h == l1.canvasH,
+            "win1 fills 1-col canvas");
+        for (int i = 1; i < 6; i++) {
+            CastAtlasLogic.Tile culled = l1.tiles.get(i);
+            check(culled.winId == i + 1 && culled.streamId == 0
+                && culled.x == 0 && culled.y == 0 && culled.w == 0 && culled.h == 0,
+                "win " + (i + 1) + " culled in order");
+            checkEq(t1.lw, culled.lw, "culled 1-col logical width matches column");
+            checkEq(t1.lh, culled.lh, "culled 1-col logical height matches column");
+            checkEq(t1.scale120, culled.scale120, "culled scale120 matches viewport");
+        }
+
+        /* Constant-canvas 1 <-> 2 col switch: SAME canvasW/canvasH, epoch bumps, 64px CTU-aligned cells */
+        planner.setViewport(new CastAtlasLogic.ViewportSpec(1440, 900, 2.0, 2, Arrays.asList(1, 2)));
+        CastAtlasLogic.AtlasLayout l2 = planner.reconcile(six, CastProtocolLogic.CODEC_H264, 60, false);
+        check(l2.sameCanvas(l1), "1->2 col switch keeps EXACT same canvas (zero encoder reopen)");
+        checkEq(2, l2.epoch, "1->2 col switch bumps epoch=2");
+        checkEq(6, l2.tiles.size(), "still all 6 windows");
+        checkEq(2, l2.visibleCount(), "2 visible tiles");
+        CastAtlasLogic.Tile v1 = l2.tiles.get(0);
+        CastAtlasLogic.Tile v2 = l2.tiles.get(1);
+        check(v1.streamId == 1 && v2.streamId == 1, "win1 & win2 visible");
+        check(v1.w % 64 == 0 && v2.x % 64 == 0, "CTU 64px aligned horizontal 2x1 cells");
+        checkEq(64, v2.x - (v1.x + v1.w), "64px gutter between columns");
+        check(v2.x + v2.w <= l2.canvasW && v1.h == l2.canvasH && v2.h == l2.canvasH, "2x1 fits canvas");
+        CastAtlasLogic.Tile c3 = l2.tiles.get(2);
+        check(c3.streamId == 0 && c3.lw == v1.lw && c3.lh == v1.lh, "culled window logical size matches 2-col width");
+
+        /* Scroll active set from [1, 2] -> [2, 3]: same canvas, epoch bumps, slotOrder stays [1..6] */
+        planner.setViewport(new CastAtlasLogic.ViewportSpec(1440, 900, 2.0, 2, Arrays.asList(2, 3)));
+        CastAtlasLogic.AtlasLayout l3 = planner.reconcile(six, CastProtocolLogic.CODEC_H264, 60, false);
+        check(l3.sameCanvas(l2), "scroll keeps constant canvas");
+        checkEq(3, l3.epoch, "visible<->culled transition bumps epoch=3");
+        check(Arrays.equals(new int[]{1, 2, 3, 4, 5, 6}, l3.winIdsArray()), "slotOrder preserved [1..6]");
+        check(l3.findTile(1).streamId == 0 && l3.findTile(2).streamId == 1 && l3.findTile(3).streamId == 1,
+            "win1 culled, win2 left, win3 right");
+        check(l3.findTile(2).x == 0 && l3.findTile(3).x == l3.findTile(2).w + 64, "win2 left slot, win3 right slot");
+
+        /* Closing visible windows [2, 3] falls back to cols=2 anchored on focused/rightmost */
+        List<CastAtlasLogic.WindowSpec> remaining = Arrays.asList(
+            winFocused(1, "w1", false), winFocused(4, "w4", false),
+            winFocused(5, "w5", false), winFocused(6, "w6", false));
+        CastAtlasLogic.AtlasLayout l4 = planner.reconcile(remaining, CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(4, l4.epoch, "closing visible windows bumps epoch");
+        checkEq(2, l4.visibleCount(), "fallback picks cols=2 visible");
+        check(l4.findTile(5).streamId == 1 && l4.findTile(6).streamId == 1,
+            "unfocused fallback selects rightmost 2 windows [5, 6]");
+
+        /* Empty visibleWinIds with focused middle window anchors on focused window */
+        planner.setViewport(new CastAtlasLogic.ViewportSpec(1440, 900, 2.0, 2, Collections.emptyList()));
+        List<CastAtlasLogic.WindowSpec> focusedMid = Arrays.asList(
+            winFocused(1, "w1", false), winFocused(4, "w4", true),
+            winFocused(5, "w5", false), winFocused(6, "w6", false));
+        CastAtlasLogic.AtlasLayout l5 = planner.reconcile(focusedMid, CastProtocolLogic.CODEC_H264, 60, false);
+        check(l5.findTile(4).streamId == 1 && l5.findTile(5).streamId == 1,
+            "empty visible anchors on focused win4 + neighbor win5");
+
+        /* Locked constant canvas during fast-shrink: canvas stays lockedW x lockedH, tiles pack inside target */
+        int lockedW = l5.canvasW;
+        int lockedH = l5.canvasH;
+        planner.setViewport(new CastAtlasLogic.ViewportSpec(1100, 700, 2.0, 1, Collections.singletonList(4)));
+        CastAtlasLogic.AtlasLayout lShrink = planner.reconcile(
+            focusedMid, CastProtocolLogic.CODEC_H264, 60, false, lockedW, lockedH);
+        checkEq(lockedW, lShrink.canvasW, "locked canvasW preserved on fast-shrink");
+        checkEq(lockedH, lShrink.canvasH, "locked canvasH preserved on fast-shrink");
+        CastAtlasLogic.CanvasChoice shrinkTarget = CastAtlasLogic.computeAdaptiveCanvas(
+            1100, 700, 2.0, false, CastAtlasLogic.EncoderCaps.DEFAULT_CAPS);
+        checkEq(Math.min(shrinkTarget.canvasW, lockedW), lShrink.findTile(4).w, "tile packs to target availW");
+        checkEq(Math.min(shrinkTarget.canvasH, lockedH), lShrink.findTile(4).h, "tile packs to target availH");
+
+        /* Portrait / 9:10 half-screen 2-window split uses vertical 1x2 */
+        CastAtlasLogic.ViewportSpec tallVp = new CastAtlasLogic.ViewportSpec(960, 1080, 1.0, 2, Arrays.asList(1, 4));
+        CastAtlasLogic.AtlasLayout lTall = CastAtlasLogic.packViewport(
+            1, focusedMid, null, tallVp, CastAtlasLogic.EncoderCaps.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        CastAtlasLogic.Tile top = lTall.findTile(1);
+        CastAtlasLogic.Tile bot = lTall.findTile(4);
+        check(top.x == 0 && top.y == 0 && bot.x == 0 && bot.y == top.h + 64, "9:10 portrait splits vertically 1x2");
+        check(top.w == lTall.canvasW && bot.w == lTall.canvasW && bot.y + bot.h <= lTall.canvasH, "1x2 spans width");
+
+        /* 4 visible windows use 2x2 with 64px gutters */
+        CastAtlasLogic.ViewportSpec quadVp = new CastAtlasLogic.ViewportSpec(1440, 900, 2.0, 2, Arrays.asList(1, 4, 5, 6));
+        CastAtlasLogic.AtlasLayout lQuad = CastAtlasLogic.packViewport(
+            1, focusedMid, null, quadVp, CastAtlasLogic.EncoderCaps.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(4, lQuad.visibleCount(), "4 visible windows");
+        checkEq(64, lQuad.findTile(4).x - (lQuad.findTile(1).x + lQuad.findTile(1).w), "2x2 h-gutter 64");
+        checkEq(64, lQuad.findTile(5).y - (lQuad.findTile(1).y + lQuad.findTile(1).h), "2x2 v-gutter 64");
+
+        /* clearViewport returns to legacy v1.0 behavior (capped at 4 windows) */
+        planner.clearViewport();
+        check(!planner.hasViewport(), "clearViewport clears viewport");
+        CastAtlasLogic.AtlasLayout legacy = planner.reconcile(six, CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(4, legacy.tiles.size(), "legacy mode caps at 4 windows");
+        checkEq(2560, legacy.canvasW, "legacy 4-win canvas 1440p");
+
+        /* MAX_STREAM_WINDOWS (64) cap + ResizePref inside Mode 3 + setEncoderCaps + reset */
+        planner.setEncoderCaps(new CastAtlasLogic.EncoderCaps(320, 2048, 240, 1536, 32, 32));
+        planner.setViewport(new CastAtlasLogic.ViewportSpec(1440, 900, 2.0, 2, Arrays.asList(1, 2)));
+        planner.setResizeRequest(1, 600, 500, 1.5);
+        List<CastAtlasLogic.WindowSpec> seventy = new ArrayList<>(70);
+        for (int i = 1; i <= 70; i++) seventy.add(winFocused(i, "w" + i, i == 1));
+        CastAtlasLogic.AtlasLayout lCap = planner.reconcile(seventy, CastProtocolLogic.CODEC_H264, 60, true);
+        checkEq(CastAtlasLogic.MAX_STREAM_WINDOWS, lCap.tiles.size(), "Mode 3 caps tracked windows at 64");
+        checkEq(2, lCap.visibleCount(), "Mode 3 still renders only 2 visible");
+        check(lCap.canvasW <= 2048 && lCap.canvasH <= 1536 && lCap.canvasW % 32 == 0 && lCap.canvasH % 32 == 0,
+            "Planner respects setEncoderCaps");
+        CastAtlasLogic.Tile resized = lCap.findTile(1);
+        check(resized.streamId == 1 && resized.scale120 == 180 && resized.lw == 600 && resized.lh == 500,
+            "Mode 3 visible tile respects ResizePref");
+        planner.reset();
+        check(!planner.hasViewport() && planner.currentLayout() == null, "reset clears viewport and layout");
+    }
+
     public static void main(String[] args) throws Exception {
         testZeroToFourWindowsPacking();
         test4kOptIn();
         testResizeClampingAndEpochMonotonicity();
         testUvInsetVectors();
+        testRecommendedBitrateAnchorsAndInterpolation();
+        testAdaptiveCanvasDeviceProfilesAndHysteresis();
+        testMode3ConstantCanvasAndCulling();
         System.out.println("CastAtlasLogicTest: all " + passed + " checks passed");
     }
 }
