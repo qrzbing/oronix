@@ -370,34 +370,42 @@ public final class WaylandServer {
         if (!gpuReady && (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(hostMode)
                 || (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostMode)
                     && TurnipStore.isAutoSysVkEligibleForStart(appCtx)))) {
-            TurnipStore.HostSysVkAttempt probeGuard = TurnipStore.beginHostSysVkProbe(appCtx);
-            if (probeGuard.justTripped) {
-                AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-                    "System Vulkan crashed on last load; circuit breaker tripped and fell back");
-            }
-            if (probeGuard.allowed) {
-                String probeSummary = probeSystemVulkan();
-                String fp = TurnipStore.sysVkFingerprint(probeSummary);
-                TurnipStore.HostSysVkAttempt loadAttempt = TurnipStore.beginHostSysVkLoad(appCtx, fp);
-                if (loadAttempt.justTripped) {
+            synchronized (TurnipStore.HOST_SYSVK_LOCK) {
+                TurnipStore.HostSysVkAttempt probeGuard = TurnipStore.beginHostSysVkProbe(appCtx);
+                if (probeGuard.justTripped) {
                     AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
                         "System Vulkan crashed on last load; circuit breaker tripped and fell back");
                 }
-                if (loadAttempt.allowed) {
-                    boolean loaded = false;
-                    String err = "";
+                if (probeGuard.allowed) {
+                    String probeSummary;
                     try {
-                        loaded = nativeInitGpu(null, WLGPU_TARGET_SYSVK);
-                        err = loaded ? "" : nativeGpuError();
-                    } finally {
-                        TurnipStore.finishHostSysVkLoad(appCtx, loadAttempt.fingerprint, loaded, err);
+                        probeSummary = probeSystemVulkan();
+                    } catch (Throwable t) {
+                        TurnipStore.finishHostSysVkProbe(appCtx);
+                        throw t;
                     }
-                    if (loaded) {
-                        gpuReady = true;
-                    } else {
+                    String fp = TurnipStore.sysVkFingerprint(probeSummary);
+                    TurnipStore.HostSysVkAttempt loadAttempt = TurnipStore.beginHostSysVkLoad(appCtx, fp);
+                    if (loadAttempt.justTripped) {
                         AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
-                            "System Vulkan failed to initialize; circuit breaker tripped: "
-                            + (err != null && !err.isEmpty() ? err : "unknown"));
+                            "System Vulkan crashed on last load; circuit breaker tripped and fell back");
+                    }
+                    if (loadAttempt.allowed) {
+                        boolean loaded = false;
+                        String err = "";
+                        try {
+                            loaded = nativeInitGpu(null, WLGPU_TARGET_SYSVK);
+                            err = loaded ? "" : nativeGpuError();
+                        } finally {
+                            TurnipStore.finishHostSysVkLoad(appCtx, loadAttempt.fingerprint, loaded, err);
+                        }
+                        if (loaded) {
+                            gpuReady = true;
+                        } else {
+                            AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
+                                "System Vulkan failed to initialize; circuit breaker tripped: "
+                                + (err != null && !err.isEmpty() ? err : "unknown"));
+                        }
                     }
                 }
             }

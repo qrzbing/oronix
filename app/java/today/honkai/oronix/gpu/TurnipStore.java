@@ -46,6 +46,9 @@ public final class TurnipStore {
     private static final String HOST_META_KEY = PrefsStore.KEY_TURNIP_META_PREFIX + "host";
     /* Lock invariant: HOST_TURNIP_LOCK lives on TurnipStore and is NEVER nested inside SharedNixStore.NIX_LOCK. */
     private static final Object HOST_TURNIP_LOCK = new Object();
+    /* Serializes in-process SysVk probe/load breaker transitions (WaylandServer.class -> HOST_SYSVK_LOCK). */
+    public static final Object HOST_SYSVK_LOCK = new Object();
+    private static volatile boolean sysVkOpInFlight;
 
     static final class TurnipMeta {
         final String family;
@@ -538,11 +541,14 @@ public final class TurnipStore {
     }
 
     public static void resetHostSysVkBreaker(Context ctx) {
-        PrefsStore.prefs(ctx).edit()
-            .remove(PrefsStore.KEY_HOST_SYSVK_PENDING)
-            .remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP)
-            .remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR)
-            .commit();
+        synchronized (HOST_SYSVK_LOCK) {
+            sysVkOpInFlight = false;
+            PrefsStore.prefs(ctx).edit()
+                .remove(PrefsStore.KEY_HOST_SYSVK_PENDING)
+                .remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP)
+                .remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR)
+                .commit();
+        }
     }
 
     public static String hostSysVkBlockedError(Context ctx) {
@@ -556,66 +562,106 @@ public final class TurnipStore {
             if ("__LOAD__".equals(raw)) return I18n.t(S.distro_turnip_load_failed);
             return raw.isEmpty() ? I18n.t(S.distro_turnip_blocked_default) : raw;
         }
-        String pending = sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, "");
-        if (!pending.isEmpty() && pending.startsWith(prefix)) {
-            return I18n.t(S.distro_turnip_blocked_crash);
+        if (!sysVkOpInFlight) {
+            String pending = sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, "");
+            if (!pending.isEmpty() && pending.startsWith(prefix)) {
+                return I18n.t(S.distro_turnip_blocked_crash);
+            }
         }
         return "";
     }
 
     /** Guards System Vulkan probing so a SIGSEGV in vendor libvulkan.so trips the independent SysVk breaker. */
     public static HostSysVkAttempt beginHostSysVkProbe(Context ctx) {
-        SharedPreferences sp = PrefsStore.prefs(ctx);
-        String prefix = sysVkBuildPrefix();
-        String probeFp = prefix + "probe";
-        String pending = sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, "");
-        if (!pending.isEmpty() && pending.startsWith(prefix)) {
-            sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING)
-                .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, pending)
-                .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR, "__CRASH__")
-                .commit();
-            return new HostSysVkAttempt(false, pending, true);
+        synchronized (HOST_SYSVK_LOCK) {
+            SharedPreferences sp = PrefsStore.prefs(ctx);
+            String prefix = sysVkBuildPrefix();
+            String probeFp = prefix + "probe";
+            String pending = sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, "");
+            if (!pending.isEmpty() && pending.startsWith(prefix)) {
+                sysVkOpInFlight = false;
+                sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING)
+                    .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, pending)
+                    .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR, "__CRASH__")
+                    .commit();
+                return new HostSysVkAttempt(false, pending, true);
+            }
+            String blockedFp = sp.getString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, "");
+            if (probeFp.equals(blockedFp)) {
+                return new HostSysVkAttempt(false, probeFp, false);
+            }
+            sysVkOpInFlight = true;
+            sp.edit().putString(PrefsStore.KEY_HOST_SYSVK_PENDING, probeFp).commit();
+            return new HostSysVkAttempt(true, probeFp, false);
         }
-        String blockedFp = sp.getString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, "");
-        if (probeFp.equals(blockedFp)) {
-            return new HostSysVkAttempt(false, probeFp, false);
-        }
-        sp.edit().putString(PrefsStore.KEY_HOST_SYSVK_PENDING, probeFp).commit();
-        return new HostSysVkAttempt(true, probeFp, false);
     }
 
     /** Clears pending marker after a crash-free read-only diagnostic probe (without affecting blocked state). */
     public static void finishHostSysVkProbe(Context ctx) {
-        SharedPreferences sp = PrefsStore.prefs(ctx);
-        String probeFp = sysVkBuildPrefix() + "probe";
-        if (probeFp.equals(sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, ""))) {
-            sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING).commit();
+        synchronized (HOST_SYSVK_LOCK) {
+            SharedPreferences sp = PrefsStore.prefs(ctx);
+            String probeFp = sysVkBuildPrefix() + "probe";
+            if (probeFp.equals(sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, ""))) {
+                sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING).commit();
+            }
+            sysVkOpInFlight = false;
+        }
+    }
+
+    /**
+     * Serializes read-only System Vulkan probing against WaylandServer startup and concurrent
+     * diagnostic exports so an in-flight probe never falsely trips KEY_HOST_SYSVK_PENDING.
+     */
+    public static String probeSystemVulkanGuarded(Context ctx) {
+        if (ctx == null) return "";
+        synchronized (HOST_SYSVK_LOCK) {
+            if (!hostSysVkBlockedError(ctx).isEmpty()) {
+                return "skipped (sysvk breaker tripped)";
+            }
+            HostSysVkAttempt probeAtt = beginHostSysVkProbe(ctx);
+            if (!probeAtt.allowed) {
+                return "skipped (sysvk breaker tripped)";
+            }
+            try {
+                return WaylandServer.probeSystemVulkan();
+            } catch (Throwable ignored) {
+                return "";
+            } finally {
+                finishHostSysVkProbe(ctx);
+            }
         }
     }
 
     public static HostSysVkAttempt beginHostSysVkLoad(Context ctx, String fp) {
-        String normFp = (fp != null && !fp.isEmpty()) ? fp : (sysVkBuildPrefix() + "unknown");
-        SharedPreferences sp = PrefsStore.prefs(ctx);
-        String blockedFp = sp.getString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, "");
-        if (normFp.equals(blockedFp)) {
-            sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING).commit();
-            return new HostSysVkAttempt(false, normFp, false);
+        synchronized (HOST_SYSVK_LOCK) {
+            String normFp = (fp != null && !fp.isEmpty()) ? fp : (sysVkBuildPrefix() + "unknown");
+            SharedPreferences sp = PrefsStore.prefs(ctx);
+            String blockedFp = sp.getString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, "");
+            if (normFp.equals(blockedFp)) {
+                sysVkOpInFlight = false;
+                sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING).commit();
+                return new HostSysVkAttempt(false, normFp, false);
+            }
+            sysVkOpInFlight = true;
+            sp.edit().putString(PrefsStore.KEY_HOST_SYSVK_PENDING, normFp).commit();
+            return new HostSysVkAttempt(true, normFp, false);
         }
-        sp.edit().putString(PrefsStore.KEY_HOST_SYSVK_PENDING, normFp).commit();
-        return new HostSysVkAttempt(true, normFp, false);
     }
 
     public static void finishHostSysVkLoad(Context ctx, String fp, boolean loaded, String err) {
-        SharedPreferences.Editor ed = PrefsStore.prefs(ctx).edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING);
-        if (loaded) {
-            ed.remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP).remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR);
-        } else {
-            String normFp = (fp != null && !fp.isEmpty()) ? fp : (sysVkBuildPrefix() + "unknown");
-            String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "__LOAD__";
-            ed.putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, normFp)
-                .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR, msg);
+        synchronized (HOST_SYSVK_LOCK) {
+            SharedPreferences.Editor ed = PrefsStore.prefs(ctx).edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING);
+            if (loaded) {
+                ed.remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP).remove(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR);
+            } else {
+                String normFp = (fp != null && !fp.isEmpty()) ? fp : (sysVkBuildPrefix() + "unknown");
+                String msg = (err != null && !err.trim().isEmpty()) ? err.trim() : "__LOAD__";
+                ed.putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_FP, normFp)
+                    .putString(PrefsStore.KEY_HOST_SYSVK_BLOCKED_ERR, msg);
+            }
+            ed.commit();
+            sysVkOpInFlight = false;
         }
-        ed.commit();
     }
 
     /** Cold-start safe check (no libwlbridge.so load) for Android system Vulkan availability. */

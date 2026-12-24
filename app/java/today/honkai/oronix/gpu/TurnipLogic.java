@@ -381,7 +381,7 @@ public final class TurnipLogic {
                 return I18n.t(S.turnip_elf_page_align, pAlign / 1024L, reqAlign / 1024L);
             }
             if (Long.remainderUnsigned(pVaddr, reqAlign) != Long.remainderUnsigned(pOffset, reqAlign)) {
-                return I18n.t(S.turnip_elf_page_align, pAlign / 1024L, reqAlign / 1024L);
+                return I18n.t(S.turnip_elf_invalid);
             }
         }
         return loadCount > 0 ? null : I18n.t(S.turnip_elf_invalid);
