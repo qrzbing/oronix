@@ -469,6 +469,7 @@ public final class WaylandActivity extends Activity
     }
     @Override public void setImeButtonExclusionRect(Rect rect) { viewport.setKbdGestureExclusionRect(rect); }
     @Override public String getHwKbdMode() { return PrefsStore.getLocalHwKbdMode(this); }
+    @Override public int getActiveVirtualModMask() { return input.getActiveVirtualModMask(); }
 
     private void syncExternalDisplayBanner() {
         boolean connected = ExternalDisplayController.getInstance().hasAvailableDisplay();

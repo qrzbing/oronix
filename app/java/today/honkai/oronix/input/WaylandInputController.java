@@ -119,6 +119,10 @@ public final class WaylandInputController {
         return pointer.isTrackpadMode();
     }
 
+    public int getActiveVirtualModMask() {
+        return railLogic != null ? railLogic.getActiveVirtualModMask() : 0;
+    }
+
     public boolean isFingerTouchEvent(MotionEvent ev) {
         return pointer.isFingerTouchEvent(ev);
     }

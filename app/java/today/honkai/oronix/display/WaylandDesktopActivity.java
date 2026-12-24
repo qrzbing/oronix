@@ -1965,6 +1965,7 @@ public final class WaylandDesktopActivity extends Activity
         kbdBtn.setTextColor(active ? 0xFFFFFFFF : 0xFFCBD5E1);
     }
     @Override public String getHwKbdMode() { return PrefsStore.getLocalHwKbdMode(this); }
+    @Override public int getActiveVirtualModMask() { return railLogic != null ? railLogic.getActiveVirtualModMask() : 0; }
 
     @Override public int getKeyWinId() { return focusedWinId; }
     @Override public boolean isImeTextEditor() { return ime != null && ime.isTextEditor(); }

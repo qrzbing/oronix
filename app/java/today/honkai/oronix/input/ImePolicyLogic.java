@@ -42,6 +42,35 @@ public final class ImePolicyLogic {
         return ch < 128 ? ASCII_EVDEV[ch] : 0;
     }
 
+    /**
+     * Returns true when a non-Shift virtual modifier (Ctrl / Alt / Super) from the floating
+     * modifier rail is active, meaning IME text commits should be treated as keyboard shortcuts.
+     */
+    static boolean hasNonShiftVirtualMod(int virtMods) {
+        return (virtMods & (ModifierRailLogic.MOD_CTRL | ModifierRailLogic.MOD_ALT | ModifierRailLogic.MOD_SUPER)) != 0;
+    }
+
+    /**
+     * When virtual modifiers from the floating modifier rail (Ctrl/Alt/Super/Shift) are active,
+     * returns {@code evdev | (shift ? 0x100 : 0)} to route a single-char ASCII IME commit/preedit
+     * through synthetic wl_keyboard.key instead of zwp_text_input_v3.commit_string (which ignores
+     * wl_keyboard.modifiers). Strips Android IME auto-capitalization on A-Z when Ctrl/Alt/Super
+     * is active without virtual Shift so Ctrl+A/C/V/Z work reliably at the start of text boxes.
+     * Returns 0 to proceed with normal IME text handling.
+     */
+    static int virtualModShortcutEvdev(int virtMods, boolean hadComposing, String text) {
+        if ((virtMods & ModifierRailLogic.MOD_MASK) == 0 || hadComposing || text == null || text.length() != 1) {
+            return 0;
+        }
+        char ch = text.charAt(0);
+        int code = asciiToEvdev(ch);
+        if (code == 0) return 0;
+        if (ch >= 'A' && ch <= 'Z' && hasNonShiftVirtualMod(virtMods)) {
+            code &= 0xFF;
+        }
+        return code;
+    }
+
     public static boolean containsNonAscii(CharSequence s) {
         if (s == null) return false;
         for (int i = 0; i < s.length(); i++) {

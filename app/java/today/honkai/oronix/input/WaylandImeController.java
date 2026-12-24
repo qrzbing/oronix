@@ -63,8 +63,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         return a != null && !a.isFinishing() && !a.isDestroyed();
     }
     @Override public boolean isWaylandImeEnabled() { return imeEnabled; }
+    @Override public int getActiveVirtualModMask() { return host.getActiveVirtualModMask(); }
     @Override public void sendSyntheticKey(int evdev, boolean shift) { host.sendSyntheticKey(evdev, shift); }
     @Override public void sendManualText(String s) { textRouter.sendManualText(this, s); }
+    @Override public void restartInputAfterShortcut() { restartInput(targetView()); }
     @Override public void onConnectionClosed(WaylandInputConnection conn) { if (activeIc == conn) activeIc = null; }
 
     private int winId() { return host.getImeWinId(); }
