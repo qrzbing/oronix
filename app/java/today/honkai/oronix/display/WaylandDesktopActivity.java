@@ -551,7 +551,7 @@ public final class WaylandDesktopActivity extends Activity
             lastWorkSurfW = surfW;
             lastWorkSurfH = surfH;
             int bottomReserve = (hasFullscreen ? 0 : taskbarHeightPx) + imeBottomPx;
-            wm.updateWorkArea(0, 0, surfW, Math.max(180, surfH - bottomReserve), surfW, surfH);
+            wm.updateWorkArea(0, 0, surfW, Math.max(180, surfH - bottomReserve), surfW, surfH, imeBottomPx > 0);
             syncAllWindows(true);
         }
     }
@@ -1484,7 +1484,7 @@ public final class WaylandDesktopActivity extends Activity
         surface = holder.getSurface();
         surfW = width;
         surfH = height;
-        updateTaskbarAndWorkArea(0);
+        updateTaskbarAndWorkArea(Math.max(0, lastImeBottomPx));
     }
 
     @Override
@@ -1749,11 +1749,11 @@ public final class WaylandDesktopActivity extends Activity
                 break;
             case WaylandServer.WM_REQ_FULLSCREEN:
                 wm.setFullscreen(winId, true);
-                updateTaskbarAndWorkArea(0);
+                updateTaskbarAndWorkArea(Math.max(0, lastImeBottomPx));
                 break;
             case WaylandServer.WM_REQ_UNFULLSCREEN:
                 wm.setFullscreen(winId, false);
-                updateTaskbarAndWorkArea(0);
+                updateTaskbarAndWorkArea(Math.max(0, lastImeBottomPx));
                 break;
             case WaylandServer.WM_REQ_MIN_SIZE:
                 wm.setWindowSizeConstraints(winId, arg0, arg1, -1, -1);

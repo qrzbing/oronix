@@ -78,6 +78,8 @@ public final class DesktopWindowManagerLogic {
         public int x, y, w, h;
         public int restoreX, restoreY, restoreW, restoreH;
         public boolean hasRestore;
+        public int preImeX, preImeY, preImeW, preImeH;
+        public boolean hasPreIme;
         public int minW, minH, maxW, maxH;
         public boolean maximized;
         public boolean minimized;
@@ -137,6 +139,7 @@ public final class DesktopWindowManagerLogic {
     private int workX, workY, workW, workH;
     private int screenW, screenH;
     private int cascadeIndex = 0;
+    private boolean imeInsetActive = false;
 
     private int dragMode = DRAG_NONE;
     private int dragWinId = 0;
@@ -204,12 +207,51 @@ public final class DesktopWindowManagerLogic {
     }
 
     public void updateWorkArea(int wx, int wy, int ww, int wh, int sw, int sh) {
+        updateWorkArea(wx, wy, ww, wh, sw, sh, imeInsetActive);
+    }
+
+    /**
+     * Updates the desktop work area. When {@code imeOpen} transitions from false to true, floating
+     * windows snapshot their pre-IME bounds; when {@code imeOpen} returns to false, untouched
+     * floating windows restore their pre-IME position and size (clamped to the current work area).
+     */
+    public void updateWorkArea(int wx, int wy, int ww, int wh, int sw, int sh, boolean imeOpen) {
+        if (!imeInsetActive && imeOpen) {
+            imeInsetActive = true;
+            for (int i = 0; i < zStack.size(); i++) {
+                WinState s = zStack.get(i);
+                if (s.isFloating()) {
+                    s.preImeX = s.x;
+                    s.preImeY = s.y;
+                    s.preImeW = s.w;
+                    s.preImeH = s.h;
+                    s.hasPreIme = true;
+                } else {
+                    s.hasPreIme = false;
+                }
+            }
+        }
         this.screenW = Math.max(320, sw);
         this.screenH = Math.max(240, sh);
         this.workX = Math.max(0, wx);
         this.workY = Math.max(0, wy);
         this.workW = Math.max(240, Math.min(ww, this.screenW - this.workX));
         this.workH = Math.max(180, Math.min(wh, this.screenH - this.workY));
+        if (imeInsetActive && !imeOpen) {
+            imeInsetActive = false;
+            for (int i = 0; i < zStack.size(); i++) {
+                WinState s = zStack.get(i);
+                if (s.hasPreIme) {
+                    if (s.isFloating()) {
+                        s.x = s.preImeX;
+                        s.y = s.preImeY;
+                        s.w = s.preImeW;
+                        s.h = s.preImeH;
+                    }
+                    s.hasPreIme = false;
+                }
+            }
+        }
         for (int i = 0; i < zStack.size(); i++) {
             refitWindow(zStack.get(i));
         }
@@ -370,12 +412,14 @@ public final class DesktopWindowManagerLogic {
         if (s.maximized == maximized && s.snapMode == SNAP_NONE) return false;
         if (maximized) {
             if (s.isFloating()) saveRestore(s);
+            s.hasPreIme = false;
             s.minimized = false;
             s.fullscreen = false;
             s.snapMode = SNAP_NONE;
             s.maximized = true;
             applyMaximizedBounds(s);
         } else {
+            s.hasPreIme = false;
             s.maximized = false;
             s.snapMode = SNAP_NONE;
             applyRestoreBounds(s);
@@ -394,6 +438,7 @@ public final class DesktopWindowManagerLogic {
         if (s == null || s.fullscreen == fullscreen) return false;
         if (fullscreen) {
             if (s.isFloating()) saveRestore(s);
+            s.hasPreIme = false;
             s.minimized = false;
             s.fullscreen = true;
             s.x = 0;
@@ -401,6 +446,7 @@ public final class DesktopWindowManagerLogic {
             s.w = screenW;
             s.h = screenH;
         } else {
+            s.hasPreIme = false;
             s.fullscreen = false;
             if (s.maximized) {
                 applyMaximizedBounds(s);
@@ -418,11 +464,13 @@ public final class DesktopWindowManagerLogic {
         if (s == null) return false;
         if (snapMode != SNAP_LEFT && snapMode != SNAP_RIGHT) {
             if (s.snapMode == SNAP_NONE) return false;
+            s.hasPreIme = false;
             s.snapMode = SNAP_NONE;
             applyRestoreBounds(s);
             return true;
         }
         if (s.isFloating()) saveRestore(s);
+        s.hasPreIme = false;
         s.minimized = false;
         s.fullscreen = false;
         s.maximized = false;
@@ -572,6 +620,7 @@ public final class DesktopWindowManagerLogic {
             boolean changed = (nx != s.x || ny != s.y);
             s.x = nx;
             s.y = ny;
+            if (changed) s.hasPreIme = false;
             saveRestore(s);
 
             if (curX <= workX + metrics.snapEdgePx) {
@@ -633,6 +682,7 @@ public final class DesktopWindowManagerLogic {
             s.y = ny;
             s.w = nw;
             s.h = nh;
+            if (changed) s.hasPreIme = false;
             saveRestore(s);
             return changed;
         }
@@ -791,10 +841,17 @@ public final class DesktopWindowManagerLogic {
     }
 
     private void saveRestore(WinState s) {
-        s.restoreX = s.x;
-        s.restoreY = s.y;
-        s.restoreW = s.w;
-        s.restoreH = s.h;
+        if (s.hasPreIme) {
+            s.restoreX = s.preImeX;
+            s.restoreY = s.preImeY;
+            s.restoreW = s.preImeW;
+            s.restoreH = s.preImeH;
+        } else {
+            s.restoreX = s.x;
+            s.restoreY = s.y;
+            s.restoreW = s.w;
+            s.restoreH = s.h;
+        }
         s.hasRestore = true;
     }
 

@@ -21,6 +21,7 @@ public final class DesktopWindowManagerLogicTest {
         testResizeConstraintsAndTopClamp();
         testMaximizeMinimizeFullscreenCycle();
         testStableTaskbarOrder();
+        testImeWorkAreaRestore();
         System.out.println("DesktopWindowManagerLogicTest: " + passed + " checks passed");
     }
 
@@ -206,5 +207,42 @@ public final class DesktopWindowManagerLogicTest {
         tb = wm.taskbarWindows();
         check(tb.size() == 2 && tb.get(0).winId == 101 && tb.get(1).winId == 103,
             "removing middle window preserves remaining taskbar order");
+    }
+
+    private static void testImeWorkAreaRestore() {
+        DesktopWindowManagerLogic wm = makeWm(); /* work: 1280x720 */
+        DesktopWindowManagerLogic.WinState w1 = wm.addWindow(201, 0, 0, 600, 480);
+        w1.x = 180;
+        w1.y = 200;
+        DesktopWindowManagerLogic.WinState w2 = wm.addWindow(202, 0, 0, 500, 420);
+        w2.x = 520;
+        w2.y = 260;
+
+        /* Multi-step IME open shrinks work area (e.g. keyboard rising animation) */
+        wm.updateWorkArea(0, 0, 1280, 520, 1280, 800, true);
+        wm.updateWorkArea(0, 0, 1280, 360, 1280, 800, true);
+        check(w1.y + w1.h <= 360 && w1.h < 480, "w1 pushed/shrunk above virtual keyboard");
+        check(w2.y + w2.h <= 360 && w2.h < 420, "w2 pushed/shrunk above virtual keyboard");
+
+        /* User explicitly drags w2 while IME is open -> must keep user's new position */
+        check(wm.beginMove(202, w2.x + 40, w2.y - 10), "beginMove w2 under IME");
+        wm.updateDrag(w2.x - 100, w2.y - 10);
+        wm.endDrag();
+        int draggedX = w2.x;
+        int draggedY = w2.y;
+        int draggedH = w2.h;
+
+        /* New window created while IME is open should not jump on IME close */
+        DesktopWindowManagerLogic.WinState w3 = wm.addWindow(203, 0, 0, 360, 220);
+        int w3x = w3.x;
+        int w3y = w3.y;
+
+        /* IME closes -> untouched w1 restores exact original bounds; w2 & w3 keep theirs */
+        wm.updateWorkArea(0, 0, 1280, 720, 1280, 800, false);
+        check(w1.x == 180 && w1.y == 200 && w1.w == 600 && w1.h == 480,
+            "w1 restored exact pre-IME bounds after keyboard hid");
+        check(w2.x == draggedX && w2.y == draggedY && w2.h == draggedH,
+            "user-dragged w2 stayed where user placed it");
+        check(w3.x == w3x && w3.y == w3y, "window opened during IME stayed put");
     }
 }
