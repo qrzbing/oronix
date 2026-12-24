@@ -479,9 +479,18 @@ public final class WaylandServer {
     }
 
     public static void requestClose(int winId) {
-        boolean notify = WaylandWindowRegistry.markCloseRequested(winId);
         if (started) nativeRequestClose(winId);
-        if (notify) WaylandWindowRegistry.notifyWindowChanged(winId);
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            if (WaylandWindowRegistry.markCloseRequested(winId)) {
+                WaylandWindowRegistry.notifyWindowChanged(winId);
+            }
+        } else {
+            MAIN.post(() -> {
+                if (WaylandWindowRegistry.markCloseRequested(winId)) {
+                    WaylandWindowRegistry.notifyWindowChanged(winId);
+                }
+            });
+        }
     }
 
     public static void onVsync(int winId, int timeMs) {

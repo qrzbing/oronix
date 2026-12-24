@@ -123,7 +123,15 @@ public final class WaylandWindowRegistry {
 
     public static void addWindowListener(WaylandServer.WindowListener l) { if (l != null) WIN_LISTENERS.addIfAbsent(l); }
     public static void removeWindowListener(WaylandServer.WindowListener l) { if (l != null) WIN_LISTENERS.remove(l); }
-    public static void notifyWindowChanged(int winId) { for (WaylandServer.WindowListener l : WIN_LISTENERS) { try { l.onWindowChanged(winId); } catch (Throwable ignored) {} } }
+    public static void notifyWindowChanged(int winId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) {
+            WaylandServer.MAIN.post(() -> notifyWindowChanged(winId));
+            return;
+        }
+        for (WaylandServer.WindowListener l : WIN_LISTENERS) {
+            try { l.onWindowChanged(winId); } catch (Throwable ignored) {}
+        }
+    }
     static void notifyWindowOpened(int winId, String label, String appId, String logInst) { for (WaylandServer.WindowListener l : WIN_LISTENERS) { try { l.onWindowOpened(winId, label, appId, logInst); } catch (Throwable ignored) {} } }
     static void notifyWindowClosed(int winId) { for (WaylandServer.WindowListener l : WIN_LISTENERS) { try { l.onWindowClosed(winId); } catch (Throwable ignored) {} } }
     static void notifyWindowActivated(int winId, String appKey, String appId, String instanceId) { for (WaylandServer.WindowListener l : WIN_LISTENERS) { try { l.onWindowActivated(winId, appKey, appId, instanceId); } catch (Throwable ignored) {} } }
@@ -198,6 +206,7 @@ public final class WaylandWindowRegistry {
     }
 
     public static boolean markCloseRequested(int winId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return false;
         WindowEntry e = WINDOWS.get(winId);
         boolean notify = e != null && !e.closeRequested;
         if (e != null) e.closeRequested = true;

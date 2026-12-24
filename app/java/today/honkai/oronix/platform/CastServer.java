@@ -1421,10 +1421,14 @@ public final class CastServer {
                 notifyPreemptedLock(preempted[0]);
                 break;
             }
-            case "close":
+            case "close": {
+                PreemptedLock preempted = null;
                 synchronized (inputLock) {
                     if (!isSessionActive(session)) return;
                     if (lockedPtrWinId == winId) {
+                        if (lockedSession != null && lockedSession != session) {
+                            preempted = new PreemptedLock(lockedSession, winId);
+                        }
                         lockedSession = null;
                         lockedPtrWinId = 0;
                         WaylandServer.setStreamPointerLock(winId, false);
@@ -1436,8 +1440,10 @@ public final class CastServer {
                         lastKeyMods = 0;
                     }
                 }
+                notifyPreemptedLock(preempted);
                 WaylandServer.requestClose(winId);
                 break;
+            }
             default:
                 break;
         }
