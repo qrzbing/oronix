@@ -22,7 +22,7 @@ If you do not agree with these terms, please do not submit pull requests to this
 
 ### Before Opening a PR
 
-- Run `make test` to verify C (`janux`, `wlbridge`, `wlgpu_sc`, `pabridge`, `ptybridge`, `gpbridge`), the static architecture gate (`tools/check-arch.sh`), and all 29 pure-JVM Java test suites pass.
+- Run `make test` to verify C (`janux`, `wlbridge`, `wlgpu_sc`, `pabridge`, `ptybridge`, `gpbridge`), the static architecture gate (`tools/check-arch.sh`), and all 31 pure-JVM Java test suites pass.
 - See [AGENTS.md](AGENTS.md) for the repository architecture map, package boundaries, and engineering invariants.
 - For translation updates, run `make i18n` and verify `I18nTest` passes (see [app/i18n/README.md](app/i18n/README.md)).
 
@@ -46,6 +46,6 @@ Oronix 采用 **`GPL-3.0-only` 与商业双授权**。
 
 ### 提交 PR 前请自检
 
-- 运行 `make test`，确认 C（`janux`、`wlbridge`、`wlgpu_sc`、`pabridge`、`ptybridge`、`gpbridge`）、静态架构边界门禁（`tools/check-arch.sh`）及全部 29 套纯 JVM Java 单测通过；
+- 运行 `make test`，确认 C（`janux`、`wlbridge`、`wlgpu_sc`、`pabridge`、`ptybridge`、`gpbridge`）、静态架构边界门禁（`tools/check-arch.sh`）及全部 31 套纯 JVM Java 单测通过；
 - 跨层架构地图、子包边界与工程不变量见 [AGENTS.md](AGENTS.md)；
 - 如修改或新增多语言翻译，请运行 `make i18n` 并确认 `I18nTest` 通过（详见 [app/i18n/README.md](app/i18n/README.md)）。
