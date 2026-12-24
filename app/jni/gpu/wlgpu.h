@@ -46,6 +46,7 @@ int wlgpu_has_afbc(void); /* M1 always returns 0 */
 #define WLGPU_SYNC_POLL_FALLBK  4
 int wlgpu_has_sync_fd(void);
 const char *wlgpu_last_error(void);
+void wlgpu_copy_last_error(char *out, size_t cap);
 /* Read-only system Vulkan capability probe (zero g_vk mutation, never acquires g_lock). */
 int wlgpu_probe_system_vulkan(char *out_buf, size_t out_cap);
 

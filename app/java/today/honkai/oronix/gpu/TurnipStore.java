@@ -584,6 +584,15 @@ public final class TurnipStore {
         return new HostSysVkAttempt(true, probeFp, false);
     }
 
+    /** Clears pending marker after a crash-free read-only diagnostic probe (without affecting blocked state). */
+    public static void finishHostSysVkProbe(Context ctx) {
+        SharedPreferences sp = PrefsStore.prefs(ctx);
+        String probeFp = sysVkBuildPrefix() + "probe";
+        if (probeFp.equals(sp.getString(PrefsStore.KEY_HOST_SYSVK_PENDING, ""))) {
+            sp.edit().remove(PrefsStore.KEY_HOST_SYSVK_PENDING).commit();
+        }
+    }
+
     public static HostSysVkAttempt beginHostSysVkLoad(Context ctx, String fp) {
         String normFp = (fp != null && !fp.isEmpty()) ? fp : (sysVkBuildPrefix() + "unknown");
         SharedPreferences sp = PrefsStore.prefs(ctx);
@@ -623,26 +632,21 @@ public final class TurnipStore {
         return new File("/system/lib64/libvulkan.so").isFile();
     }
 
-    /** UI-safe check: non-Adreno devices silently use System Vulkan in "auto" mode; Adreno keeps v0.5.3 behavior. */
+    /** UI-safe check: only supported non-Turnip families (e.g. Mali/PanVK) silently use System Vulkan in "auto". */
     public static boolean isAutoSysVkEligible(Context ctx) {
         if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) return false;
         String cachedGpu = GpuDeviceProbe.cachedGpuRenderer();
-        if (cachedGpu.toLowerCase(Locale.US).contains("adreno")) return false;
         TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, cachedGpu);
-        if (rec.isSupported()) return !TurnipLogic.FAMILY_TURNIP.equals(rec.family);
-        if (rec.isUnsupportedKnown()) return true;
-        return !cachedGpu.isEmpty();
+        return TurnipLogic.isAutoSysVkEligible(cachedGpu, rec);
     }
 
-    /** Background-thread check used in WaylandServer.startInternal(): probes GL_RENDERER first for accuracy. */
+    /** Background-thread check used in WaylandServer.startInternal(): probes GL_RENDERER first, fail-closed on Adreno/unknown. */
     public static boolean isAutoSysVkEligibleForStart(Context ctx) {
         if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) return false;
         String gpu = "";
         try { gpu = GpuDeviceProbe.probeGpuRenderer(); } catch (Throwable ignored) {}
-        if (gpu.toLowerCase(Locale.US).contains("adreno")) return false;
         TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, gpu);
-        if (rec.isSupported() && TurnipLogic.FAMILY_TURNIP.equals(rec.family)) return false;
-        return hasSystemVulkanFeature(ctx);
+        return TurnipLogic.isAutoSysVkEligible(gpu, rec) && hasSystemVulkanFeature(ctx);
     }
 
     /* ======================== 2. GROUND-TRUTH GUEST DRIVER & GPU PROBING ======================== */

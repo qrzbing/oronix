@@ -374,6 +374,13 @@ public final class TurnipLogicTest {
         check(TurnipLogic.validateHostTurnipElf(hostHmi16k, hostHmi16k.length, 4096L) == null,
             "16KB-aligned .so also passes on 4KB page host");
 
+        /* P2-1: vaddr % pageSize != offset % pageSize must fail closed */
+        byte[] hostMisMod = makeSyntheticHostElf(16384L, "libc.so", "HMI");
+        hostMisMod[64 + 8 + 1] = 0x10;  /* p_offset = 0x1000 */
+        hostMisMod[64 + 16 + 1] = 0x20; /* p_vaddr = 0x2000 */
+        check(TurnipLogic.validateHostTurnipElf(hostMisMod, hostMisMod.length, 16384L) != null,
+            "P2-1: ELF with p_vaddr % pageSize != p_offset % pageSize fails closed");
+
         byte[] hostNoPhdr = new byte[192];
         hostNoPhdr[0] = 0x7f; hostNoPhdr[1] = 'E'; hostNoPhdr[2] = 'L'; hostNoPhdr[3] = 'F';
         hostNoPhdr[4] = 2; hostNoPhdr[5] = 1; hostNoPhdr[16] = 3; hostNoPhdr[18] = (byte) 183;
@@ -677,6 +684,45 @@ public final class TurnipLogicTest {
             "offline: Xclipse blocked");
         check(TurnipLogic.recommendDevice(null, true, "Adreno (TM) 540", "", "", "", false, false).isUnsupportedKnown(),
             "offline: Adreno 540 blocked");
+
+        /* P0-2 & P1-3: auto System Vulkan fail-closed eligibility (only supported non-Turnip families) */
+        TurnipLogic.DeviceRecommendation adrenoRec = TurnipLogic.recommendDevice(
+            null, true, "Adreno (TM) 750", "SM8650", "", "", false, false);
+        TurnipLogic.DeviceRecommendation unknownRec = TurnipLogic.recommendDevice(
+            null, true, "", "SM6375", "", "", false, false);
+        TurnipLogic.DeviceRecommendation unknownNonAdreno = TurnipLogic.recommendDevice(
+            null, true, "UnknownVendor GPU", "", "", "", false, false);
+        TurnipLogic.DeviceRecommendation panvkRec = TurnipLogic.recommendDevice(
+            null, true, "Mali-G1-Ultra MC12", "MT6993", "", "", false, false);
+        TurnipLogic.DeviceRecommendation powerVrRec = TurnipLogic.recommendDevice(
+            null, true, "PowerVR D-Series DXT-48-1536", "Tensor G5", "", "", false, false);
+        TurnipLogic.DeviceRecommendation xclipseRec = TurnipLogic.recommendDevice(
+            null, true, "Samsung Xclipse 940", "S5E9945", "", "", false, false);
+        TurnipLogic.DeviceRecommendation maliV15Rec = TurnipLogic.recommendDevice(
+            null, true, "Mali-G2-Ultra MC16", "XRING O3", "", "", false, false);
+        TurnipLogic.DeviceRecommendation adrenoLegacyRec = TurnipLogic.recommendDevice(
+            null, true, "Adreno (TM) 540", "", "", "", false, false);
+
+        check(!TurnipLogic.isAutoSysVkEligible("Adreno (TM) 750", adrenoRec),
+            "D3: Adreno 750 never auto-uses SysVk");
+        check(!TurnipLogic.isAutoSysVkEligible("", unknownRec),
+            "P0-2: empty EGL probe + unlisted Snapdragon SoC fails closed (no SysVk)");
+        check(!TurnipLogic.isAutoSysVkEligible("UnknownVendor GPU", unknownNonAdreno),
+            "P0-2: UNKNOWN device fails closed in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("PowerVR D-Series", powerVrRec),
+            "P1-3: PowerVR UNSUPPORTED_KNOWN stays wl_shm in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("Samsung Xclipse 940", xclipseRec),
+            "P1-3: Xclipse UNSUPPORTED_KNOWN stays wl_shm in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("Mali-G2-Ultra", maliV15Rec),
+            "P1-3: Mali-G2-Ultra v15 UNSUPPORTED_KNOWN stays wl_shm in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("Adreno (TM) 540", adrenoLegacyRec),
+            "P1-3: Adreno 540 UNSUPPORTED_KNOWN stays wl_shm in auto mode");
+        check(!TurnipLogic.isAutoSysVkEligible("Adreno (TM) 750", panvkRec),
+            "P0-2: Adreno renderer string always blocks auto SysVk");
+        check(TurnipLogic.isAutoSysVkEligible("Mali-G1-Ultra MC12", panvkRec),
+            "D3: supported PanVK Mali device eligible for auto SysVk");
+        check(TurnipLogic.isAutoSysVkEligible("", panvkRec),
+            "D3: SoC-matched PanVK device with empty EGL probe remains eligible");
     }
 
     private static void testFlakeCommandsAndGcRootParsing() throws Exception {

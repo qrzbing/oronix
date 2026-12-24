@@ -53,25 +53,20 @@ static void sync_win_stream_culled_locked(struct wl_win *win, int culled) {
 JNIEXPORT jint JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
-    pthread_mutex_lock(&g_lock);
-    jint flags = (wlgpu_available() ? 1 : 0)
-               | (wlgpu_has_ubwc() ? 2 : 0)
-               | (wlgpu_has_sync_fd() ? 4 : 0)
-               | 8
-               | ((wlgpu_driver_mode() & 7) << 4)
-               | (wlgpu_has_drm_mod() ? (1 << 7) : 0)
-               | (wlgpu_has_afbc() ? (1 << 8) : 0);
-    pthread_mutex_unlock(&g_lock);
-    return flags;
+    return (wlgpu_available() ? 1 : 0)
+         | (wlgpu_has_ubwc() ? 2 : 0)
+         | (wlgpu_has_sync_fd() ? 4 : 0)
+         | 8
+         | ((wlgpu_driver_mode() & 7) << 4)
+         | (wlgpu_has_drm_mod() ? (1 << 7) : 0)
+         | (wlgpu_has_afbc() ? (1 << 8) : 0);
 }
 
 JNIEXPORT jstring JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeGpuError(JNIEnv *env, jclass cls) {
     (void)cls;
     char buf[256];
-    pthread_mutex_lock(&g_lock);
-    snprintf(buf, sizeof(buf), "%s", wlgpu_last_error());
-    pthread_mutex_unlock(&g_lock);
+    wlgpu_copy_last_error(buf, sizeof(buf));
     return (*env)->NewStringUTF(env, buf);
 }
 

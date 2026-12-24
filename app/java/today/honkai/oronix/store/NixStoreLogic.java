@@ -60,6 +60,7 @@ public final class NixStoreLogic {
             "oronix-wine-dxvk",
             "oronix-gpu-tools",
             "oronix-gpu-info",
+            "oronix-gpu-smoke",
             "oronix-ai-tools",
             "oronix-ai-devices",
             "oronix-llama-webui",

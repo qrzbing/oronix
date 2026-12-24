@@ -22,6 +22,17 @@ const char *g_wlgpu_test_sysvk_path = NULL;
 #endif
 
 static char g_vk_err[256];
+/* Leaf mutex protecting g_vk_err (never nested with g_lock or g_vk_lock). */
+static pthread_mutex_t g_vk_err_lock = PTHREAD_MUTEX_INITIALIZER;
+
+/* Atomic packed capability snapshot for lock-free reads from any thread (incl. under g_lock). */
+#define WLGPU_CAP_READY       (1U << 0)
+#define WLGPU_CAP_UBWC        (1U << 1)
+#define WLGPU_CAP_DRM_MOD     (1U << 2)
+#define WLGPU_CAP_SYNC_FD     (1U << 3)
+#define WLGPU_CAP_MODE_SHIFT  4
+static uint32_t g_vk_caps;
+
 struct wlgpu_vk_state g_vk;
 static uint64_t g_next_ahb_uid;
 
@@ -79,6 +90,7 @@ static int format_mod_has_features(PFN_vkGetPhysicalDeviceFormatProperties2 gfp2
 }
 
 static void vk_shutdown_only(void) {
+    __atomic_store_n(&g_vk_caps, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_vk.ready, 0, __ATOMIC_RELEASE);
     if (g_vk.dev) {
         if (g_vk.queue && g_vk.queueWaitIdle) g_vk.queueWaitIdle(g_vk.queue);
@@ -92,11 +104,25 @@ static void vk_shutdown_only(void) {
     memset(&g_vk, 0, sizeof(g_vk));
 }
 
+static void vk_shutdown_locked(void) {
+    wlgpu_vk_lock();
+    vk_shutdown_only();
+    wlgpu_vk_unlock();
+}
+
 static void set_vk_err(const char *fmt, ...) {
     va_list ap;
+    pthread_mutex_lock(&g_vk_err_lock);
     va_start(ap, fmt);
     vsnprintf(g_vk_err, sizeof(g_vk_err), fmt, ap);
     va_end(ap);
+    pthread_mutex_unlock(&g_vk_err_lock);
+}
+
+static void clear_vk_err(void) {
+    pthread_mutex_lock(&g_vk_err_lock);
+    g_vk_err[0] = '\0';
+    pthread_mutex_unlock(&g_vk_err_lock);
 }
 
 static int str_icontains(const char *hay, const char *needle) {
@@ -163,7 +189,7 @@ int wlgpu_check_elf_page_align(const char *path, size_t page_size) {
         set_vk_err("invalid host page size (%zu)", page_size);
         return 0;
     }
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
     if (fd < 0) {
         set_vk_err("open driver failed: %s", strerror(errno));
         return 0;
@@ -391,14 +417,14 @@ static int vk_init_driver(const char *path, int target_mode) {
             const char *err = dlerror();
             LOGW("System libvulkan.so not loaded (%s)", err ? err : "unknown");
             set_vk_err("dlopen libvulkan.so: %s", err ? err : "unknown");
-            vk_shutdown_only();
+            vk_shutdown_locked();
             return 0;
         }
         gipa = (PFN_vkGetInstanceProcAddr)dlsym(g_vk.vk_lib, "vkGetInstanceProcAddr");
         if (!gipa) {
             LOGW("System libvulkan.so missing vkGetInstanceProcAddr");
             set_vk_err("system Vulkan missing vkGetInstanceProcAddr");
-            vk_shutdown_only();
+            vk_shutdown_locked();
             return 0;
         }
         PFN_vkEnumerateInstanceVersion eiv =
@@ -407,15 +433,17 @@ static int vk_init_driver(const char *path, int target_mode) {
         if (!eiv || eiv(&inst_api) != VK_SUCCESS || inst_api < VK_API_VERSION_1_1) {
             LOGW("System Vulkan API version < 1.1 (0x%x)", inst_api);
             set_vk_err("system Vulkan API < 1.1");
-            vk_shutdown_only();
+            vk_shutdown_locked();
             return 0;
         }
         ci = (PFN_vkCreateInstance)gipa(NULL, "vkCreateInstance");
     } else {
         long pgsz = sysconf(_SC_PAGESIZE);
         if (!wlgpu_check_elf_page_align(path, pgsz > 0 ? (size_t)pgsz : 0)) {
+            char err_copy[256];
+            wlgpu_copy_last_error(err_copy, sizeof(err_copy));
             LOGW("Custom host ICD rejected by ELF alignment check (%s): %s",
-                 path ? path : "(null)", g_vk_err);
+                 path ? path : "(null)", err_copy);
             return 0;
         }
         /* Preload bundled libhardware.so stub so custom host ICD resolves hw_get_module in app namespace. */
@@ -425,7 +453,7 @@ static int vk_init_driver(const char *path, int target_mode) {
             const char *err = dlerror();
             LOGW("Host Vulkan ICD %s not loaded (%s)", path, err ? err : "unknown");
             set_vk_err("dlopen: %s", err ? err : "unknown");
-            vk_shutdown_only();
+            vk_shutdown_locked();
             return 0;
         }
 
@@ -437,7 +465,7 @@ static int vk_init_driver(const char *path, int target_mode) {
                 hmi->methods->open(hmi, "vk0", (struct hw_device_t **)&g_vk.hdev) != 0 || !g_vk.hdev) {
                 LOGW("Failed to open Vulkan HAL HMI (%s)", path);
                 set_vk_err("failed to open Vulkan HAL HMI");
-                vk_shutdown_only();
+                vk_shutdown_locked();
                 return 0;
             }
             gipa = g_vk.hdev->GetInstanceProcAddr;
@@ -451,7 +479,7 @@ static int vk_init_driver(const char *path, int target_mode) {
     if (ir != VK_SUCCESS) {
         LOGW("Host Vulkan vkCreateInstance failed: %d (%s)", ir, is_sysvk ? "libvulkan.so" : path);
         set_vk_err("vkCreateInstance failed (%d)", ir);
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     }
 
@@ -473,7 +501,7 @@ static int vk_init_driver(const char *path, int target_mode) {
     if (!epd || !gpdp || !gpdmp || !cd || !gdpa || epd(g_vk.inst, &nd, NULL) != VK_SUCCESS || nd == 0) {
         LOGW("Host Vulkan found no physical devices (%s)", is_sysvk ? "libvulkan.so" : path);
         set_vk_err("no compatible physical GPU device");
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     }
     VkPhysicalDevice pds[8];
@@ -481,7 +509,7 @@ static int vk_init_driver(const char *path, int target_mode) {
     VkResult er = epd(g_vk.inst, &fetch_nd, pds);
     if ((er != VK_SUCCESS && er != VK_INCOMPLETE) || fetch_nd == 0) {
         set_vk_err("vkEnumeratePhysicalDevices failed (%d)", (int)er);
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     }
 
@@ -490,12 +518,12 @@ static int vk_init_driver(const char *path, int target_mode) {
     g_vk.pd = select_physical_device(gpdp, pds, fetch_nd, &props);
     if (is_sysvk && props.apiVersion < VK_API_VERSION_1_1) {
         set_vk_err("system Vulkan device API < 1.1");
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     }
     if (!find_graphics_queue_family(gqfp, g_vk.pd, &g_vk.queue_family)) {
         set_vk_err("no Vulkan graphics queue family");
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     }
     gpdmp(g_vk.pd, &g_vk.mp);
@@ -505,7 +533,7 @@ static int vk_init_driver(const char *path, int target_mode) {
     g_vk.driver_mode = driver_mode;
 
     int has_mem_fd = 0, has_dmabuf = 0, has_drm_mod = 0, has_ahb = 0;
-    int has_fence_fd = 0, has_sem_fd = 0, has_img_fmt_list = 0;
+    int has_fence_fd = 0, has_sem_fd = 0, has_img_fmt_list = 0, has_queue_foreign = 0;
     if (edep) {
         uint32_t ecnt = 0;
         if (edep(g_vk.pd, NULL, &ecnt, NULL) == VK_SUCCESS && ecnt > 0) {
@@ -525,6 +553,7 @@ static int vk_init_driver(const char *path, int target_mode) {
                         else if (strcmp(n, "VK_KHR_external_fence_fd") == 0) has_fence_fd = 1;
                         else if (strcmp(n, "VK_KHR_external_semaphore_fd") == 0) has_sem_fd = 1;
                         else if (strcmp(n, "VK_KHR_image_format_list") == 0) has_img_fmt_list = 1;
+                        else if (strcmp(n, "VK_EXT_queue_family_foreign") == 0) has_queue_foreign = 1;
                     }
                 }
                 free(dexts);
@@ -535,12 +564,12 @@ static int vk_init_driver(const char *path, int target_mode) {
                  mode_label(driver_mode), has_mem_fd, has_dmabuf, has_drm_mod, has_ahb);
             set_vk_err("missing Vulkan ext (mem_fd=%d dmabuf=%d drm_mod=%d ahb=%d)",
                        has_mem_fd, has_dmabuf, has_drm_mod, has_ahb);
-            vk_shutdown_only();
+            vk_shutdown_locked();
             return 0;
         }
     } else if (is_sysvk) {
         set_vk_err("system Vulkan missing vkEnumerateDeviceExtensionProperties");
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     } else {
         /* Custom ICD without edep: rely on vkCreateDevice validating extensions */
@@ -554,7 +583,7 @@ static int vk_init_driver(const char *path, int target_mode) {
     if (is_sysvk && !lin_mod_ok) {
         LOGW("System Vulkan lacks DRM_FORMAT_MOD_LINEAR blit/transfer support");
         set_vk_err("DRM_FORMAT_MOD_LINEAR unsupported");
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     }
     g_vk.has_drm_mod = 1;
@@ -590,13 +619,14 @@ static int vk_init_driver(const char *path, int target_mode) {
                     ((esp.externalSemaphoreFeatures & VK_EXTERNAL_SEMAPHORE_FEATURE_IMPORTABLE_BIT) != 0);
     }
 
-    const char *exts[7];
+    const char *exts[8];
     uint32_t base_cnt = 0;
     exts[base_cnt++] = "VK_KHR_external_memory_fd";
     exts[base_cnt++] = "VK_EXT_external_memory_dma_buf";
     exts[base_cnt++] = "VK_EXT_image_drm_format_modifier";
     exts[base_cnt++] = "VK_ANDROID_external_memory_android_hardware_buffer";
     if (has_img_fmt_list) exts[base_cnt++] = "VK_KHR_image_format_list";
+    if (has_queue_foreign) exts[base_cnt++] = "VK_EXT_queue_family_foreign";
     uint32_t total_cnt = base_cnt;
     if (want_sync) {
         exts[total_cnt++] = "VK_KHR_external_fence_fd";
@@ -623,13 +653,13 @@ static int vk_init_driver(const char *path, int target_mode) {
     if (r != VK_SUCCESS) {
         LOGW("Host Vulkan %s vkCreateDevice failed: %d", mode_label(driver_mode), r);
         set_vk_err("vkCreateDevice failed (%d)", r);
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     }
 
 #define GD(field, name) do { \
     g_vk.field = (PFN_##name)gdpa(g_vk.dev, #name); \
-    if (!g_vk.field) { LOGW("Missing %s", #name); set_vk_err("missing symbol %s", #name); vk_shutdown_only(); return 0; } \
+    if (!g_vk.field) { LOGW("Missing %s", #name); set_vk_err("missing symbol %s", #name); vk_shutdown_locked(); return 0; } \
 } while (0)
     GD(destroyDevice, vkDestroyDevice);
     GD(getDeviceQueue, vkGetDeviceQueue);
@@ -674,13 +704,15 @@ static int vk_init_driver(const char *path, int target_mode) {
     };
     if (g_vk.createCommandPool(g_vk.dev, &cpci, NULL, &g_vk.pool) != VK_SUCCESS) {
         set_vk_err("vkCreateCommandPool failed");
-        vk_shutdown_only();
+        vk_shutdown_locked();
         return 0;
     }
 
     if (!vk_self_test_ahb_import()) {
-        LOGW("Host Vulkan %s failed 1x1 AHB self-test: %s", mode_label(driver_mode), g_vk_err);
-        vk_shutdown_only();
+        char err_copy[256];
+        wlgpu_copy_last_error(err_copy, sizeof(err_copy));
+        LOGW("Host Vulkan %s failed 1x1 AHB self-test: %s", mode_label(driver_mode), err_copy);
+        vk_shutdown_locked();
         return 0;
     }
 
@@ -691,14 +723,20 @@ static int vk_init_driver(const char *path, int target_mode) {
          VK_API_VERSION_PATCH(props.apiVersion),
          g_vk.queue_family, g_vk.has_ubwc, g_vk.has_drm_mod, g_vk.has_sync_fd,
          g_vk.linear_blit_lin, g_vk.linear_blit_ubwc);
-    g_vk_err[0] = '\0';
+    uint32_t caps = WLGPU_CAP_READY
+                  | (g_vk.has_ubwc ? WLGPU_CAP_UBWC : 0U)
+                  | (g_vk.has_drm_mod ? WLGPU_CAP_DRM_MOD : 0U)
+                  | (g_vk.has_sync_fd ? WLGPU_CAP_SYNC_FD : 0U)
+                  | (((uint32_t)driver_mode & 7U) << WLGPU_CAP_MODE_SHIFT);
+    clear_vk_err();
     __atomic_store_n(&g_vk.ready, 1, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_vk_caps, caps, __ATOMIC_RELEASE);
     return 1;
 }
 
 int wlgpu_init_target(const char *driver_path, int target_mode) {
     wlgpu_sc_ext_init();
-    if (__atomic_load_n(&g_vk.ready, __ATOMIC_ACQUIRE)) {
+    if (wlgpu_available()) {
         wlgpu_shutdown();
     }
     wlgpu_present_reset_sync_cache();
@@ -707,11 +745,11 @@ int wlgpu_init_target(const char *driver_path, int target_mode) {
             LOGI("No custom host Vulkan ICD configured; dmabuf disabled");
             return 0;
         }
-        g_vk_err[0] = '\0';
+        clear_vk_err();
         return vk_init_driver(driver_path, WLGPU_TARGET_CUSTOM_ICD);
     }
     if (target_mode == WLGPU_TARGET_SYSVK) {
-        g_vk_err[0] = '\0';
+        clear_vk_err();
         return vk_init_driver(NULL, WLGPU_TARGET_SYSVK);
     }
     set_vk_err("invalid GPU target mode (%d)", target_mode);
@@ -720,28 +758,40 @@ int wlgpu_init_target(const char *driver_path, int target_mode) {
 
 int wlgpu_init(const char *driver_path) {
     wlgpu_sc_ext_init();
-    if (__atomic_load_n(&g_vk.ready, __ATOMIC_ACQUIRE)) return 1;
+    if (wlgpu_available()) return 1;
     return wlgpu_init_target(driver_path, WLGPU_TARGET_CUSTOM_ICD);
 }
 
-int wlgpu_available(void) { return __atomic_load_n(&g_vk.ready, __ATOMIC_ACQUIRE) != 0; }
+int wlgpu_available(void) {
+    return (__atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE) & WLGPU_CAP_READY) != 0U;
+}
 int wlgpu_driver_mode(void) {
-    return __atomic_load_n(&g_vk.ready, __ATOMIC_ACQUIRE) ? g_vk.driver_mode : WLGPU_MODE_NONE;
+    uint32_t c = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
+    return (c & WLGPU_CAP_READY) ? (int)((c >> WLGPU_CAP_MODE_SHIFT) & 7U) : WLGPU_MODE_NONE;
 }
 int wlgpu_has_ubwc(void) {
-    return __atomic_load_n(&g_vk.ready, __ATOMIC_ACQUIRE) && g_vk.has_ubwc;
+    uint32_t c = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
+    return (c & (WLGPU_CAP_READY | WLGPU_CAP_UBWC)) == (WLGPU_CAP_READY | WLGPU_CAP_UBWC);
 }
 int wlgpu_has_drm_mod(void) {
-    return __atomic_load_n(&g_vk.ready, __ATOMIC_ACQUIRE) && g_vk.has_drm_mod;
+    uint32_t c = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
+    return (c & (WLGPU_CAP_READY | WLGPU_CAP_DRM_MOD)) == (WLGPU_CAP_READY | WLGPU_CAP_DRM_MOD);
 }
 int wlgpu_has_afbc(void) { return 0; }
 int wlgpu_has_sync_fd(void) {
-    if (!__atomic_load_n(&g_vk.ready, __ATOMIC_ACQUIRE) || !g_vk.has_sync_fd) return 0;
+    uint32_t c = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
+    if ((c & (WLGPU_CAP_READY | WLGPU_CAP_SYNC_FD)) != (WLGPU_CAP_READY | WLGPU_CAP_SYNC_FD)) return 0;
     int st = wlgpu_present_sync_state();
     return WLGPU_SYNC_FD_CAP
          | (st > 0 ? WLGPU_SYNC_EXPORT_OK : (st < 0 ? WLGPU_SYNC_POLL_FALLBK : 0));
 }
 const char *wlgpu_last_error(void) { return g_vk_err; }
+void wlgpu_copy_last_error(char *out, size_t cap) {
+    if (!out || cap == 0) return;
+    pthread_mutex_lock(&g_vk_err_lock);
+    snprintf(out, cap, "%s", g_vk_err);
+    pthread_mutex_unlock(&g_vk_err_lock);
+}
 
 void wlgpu_wait_idle(void) {
     wlgpu_vk_lock();
@@ -752,16 +802,17 @@ void wlgpu_wait_idle(void) {
 void wlgpu_shutdown(void) {
     wlgpu_vk_lock();
     vk_shutdown_only();
-    g_vk_err[0] = '\0';
     wlgpu_vk_unlock();
+    clear_vk_err();
 }
 
 struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
                                       uint32_t offset, uint32_t stride,
                                       uint32_t drm_format, uint64_t modifier) {
+    uint32_t caps = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
     int mod_ok = (modifier == WLGPU_MOD_LINEAR) ||
-                 (g_vk.has_ubwc && modifier == WLGPU_MOD_QCOM_COMPRESSED);
-    if (!g_vk.ready || fd < 0 || w == 0 || h == 0 || stride < w * 4 || !mod_ok) {
+                 ((caps & WLGPU_CAP_UBWC) && modifier == WLGPU_MOD_QCOM_COMPRESSED);
+    if (!(caps & WLGPU_CAP_READY) || fd < 0 || w == 0 || h == 0 || stride < w * 4 || !mod_ok) {
         if (fd >= 0) close(fd);
         return NULL;
     }
@@ -958,7 +1009,8 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
         if (!s->vk) return 0;
     }
     struct gpu_slot_vk *vk = s->vk;
-    if (!vk->cmd || !vk->fence || (g_vk.has_sync_fd && (!vk->wait_src || !vk->wait_sf))) {
+    int want_sync_sem = (__atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE) & WLGPU_CAP_SYNC_FD) != 0U;
+    if (!vk->cmd || !vk->fence || (want_sync_sem && (!vk->wait_src || !vk->wait_sf))) {
         wlgpu_vk_lock();
         if (!g_vk.ready) { wlgpu_vk_unlock(); return 0; }
         if (!vk->cmd) {

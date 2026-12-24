@@ -133,6 +133,9 @@ int wlgpu_has_drm_mod(void) { return g_wl_gpu.available && g_wl_gpu.has_drm_mod;
 int wlgpu_has_afbc(void) { return g_wl_gpu.available && g_wl_gpu.has_afbc; }
 int wlgpu_has_sync_fd(void) { return g_wl_gpu.available ? g_wl_gpu.sync_fd_flags : 0; }
 const char *wlgpu_last_error(void) { return ""; }
+void wlgpu_copy_last_error(char *out, size_t cap) {
+    if (out && cap > 0) out[0] = '\0';
+}
 int wlgpu_probe_system_vulkan(char *out_buf, size_t out_cap) {
     maybe_assert_glock_unlocked("wlgpu_probe_system_vulkan");
     __atomic_fetch_add(&g_wl_gpu.cnt_probe_sysvk, 1, __ATOMIC_RELAXED);

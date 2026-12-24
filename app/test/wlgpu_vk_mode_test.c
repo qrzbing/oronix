@@ -37,6 +37,7 @@ struct mock_vk_cfg {
     int has_ahb;
     int has_fence_fd;
     int has_sem_fd;
+    int has_queue_foreign;
     int has_ubwc_mod;
     int has_linear_mod;
     int sync_exportable;
@@ -49,6 +50,7 @@ struct mock_vk_cfg {
     int used_loader_gipa;
     int used_icd_gipa;
     int selected_qfam;
+    int enabled_queue_foreign;
     int live_inst;
     int live_dev;
     int live_pool;
@@ -135,8 +137,9 @@ static VkResult m_enum_dev_exts(VkPhysicalDevice pd, const char *layer, uint32_t
     if (g_mock_vk_cfg.has_dmabuf)   names[n++] = "VK_EXT_external_memory_dma_buf";
     if (g_mock_vk_cfg.has_drm_mod)  names[n++] = "VK_EXT_image_drm_format_modifier";
     if (g_mock_vk_cfg.has_ahb)      names[n++] = "VK_ANDROID_external_memory_android_hardware_buffer";
-    if (g_mock_vk_cfg.has_fence_fd) names[n++] = "VK_KHR_external_fence_fd";
-    if (g_mock_vk_cfg.has_sem_fd)   names[n++] = "VK_KHR_external_semaphore_fd";
+    if (g_mock_vk_cfg.has_fence_fd)      names[n++] = "VK_KHR_external_fence_fd";
+    if (g_mock_vk_cfg.has_sem_fd)        names[n++] = "VK_KHR_external_semaphore_fd";
+    if (g_mock_vk_cfg.has_queue_foreign) names[n++] = "VK_EXT_queue_family_foreign";
     if (!out) { *cnt = n; return VK_SUCCESS; }
     uint32_t c = *cnt < n ? *cnt : n;
     for (uint32_t i = 0; i < c; i++) {
@@ -204,6 +207,15 @@ static VkResult m_create_dev(VkPhysicalDevice pd, const VkDeviceCreateInfo *dci,
     (void)pd; (void)ac;
     if (dci && dci->queueCreateInfoCount > 0 && dci->pQueueCreateInfos) {
         g_mock_vk_cfg.selected_qfam = (int)dci->pQueueCreateInfos[0].queueFamilyIndex;
+    }
+    g_mock_vk_cfg.enabled_queue_foreign = 0;
+    if (dci && dci->ppEnabledExtensionNames) {
+        for (uint32_t i = 0; i < dci->enabledExtensionCount; i++) {
+            if (dci->ppEnabledExtensionNames[i] &&
+                strcmp(dci->ppEnabledExtensionNames[i], "VK_EXT_queue_family_foreign") == 0) {
+                g_mock_vk_cfg.enabled_queue_foreign = 1;
+            }
+        }
     }
     g_mock_vk_cfg.live_dev++;
     *out = (VkDevice)&g_dummy_dev_obj;
@@ -396,6 +408,7 @@ static void reset_cfg(const char *name, uint32_t vendor_id) {
     g_mock_vk_cfg.has_ahb = 1;
     g_mock_vk_cfg.has_fence_fd = 1;
     g_mock_vk_cfg.has_sem_fd = 1;
+    g_mock_vk_cfg.has_queue_foreign = 1;
     g_mock_vk_cfg.has_linear_mod = 1;
     g_mock_vk_cfg.sync_exportable = 1;
     g_mock_vk_cfg.sync_importable = 1;
@@ -505,11 +518,21 @@ int main(void) {
     assert(wlgpu_check_elf_page_align(elf_noload, 4096) == 0);
     assert(wlgpu_check_elf_page_align(non_elf, 4096) == 0);
     assert(wlgpu_check_elf_page_align("/nonexistent/oronix-driver.so", 4096) == 0);
+    /* P2-2: O_NOFOLLOW rejects symlinks even when pointing to a valid 16KB ELF */
+    char elf_link[256];
+    snprintf(elf_link, sizeof(elf_link), "%s/symlink.so", tmp_dir);
+    assert(symlink(elf16k, elf_link) == 0);
+    assert(wlgpu_check_elf_page_align(elf_link, 16384) == 0);
+    unlink(elf_link);
 
     /* Fail-closed before dlopen via wlgpu_init_target */
     assert(wlgpu_init_target(elf2k, WLGPU_TARGET_CUSTOM_ICD) == 0);
     assert(wlgpu_available() == 0 && wlgpu_driver_mode() == WLGPU_MODE_NONE);
-    assert(wlgpu_last_error()[0] != '\0');
+    {
+        char err_buf[256];
+        wlgpu_copy_last_error(err_buf, sizeof(err_buf));
+        assert(err_buf[0] != '\0');
+    }
 
     /* Prepare named copies of mock Vulkan .so */
     const char *mock_src = "build/host/libmock_vk_test.so";
@@ -586,7 +609,16 @@ int main(void) {
     assert(wlgpu_has_afbc() == 0);
     assert(g_mock_vk_cfg.used_loader_gipa > 0 && g_mock_vk_cfg.used_icd_gipa == 0);
     assert(g_mock_vk_cfg.selected_qfam == 1);
+    assert(g_mock_vk_cfg.enabled_queue_foreign == 1);
     assert(g_mock_vk_cfg.ahb_test_calls == 1);
+    wlgpu_shutdown();
+    assert_zero_leaks();
+
+    /* Mode 2A also succeeds when VK_EXT_queue_family_foreign is not advertised */
+    reset_cfg("Mali-G1-Ultra", 0x13B5U);
+    g_mock_vk_cfg.has_queue_foreign = 0;
+    assert(wlgpu_init_target(NULL, WLGPU_TARGET_SYSVK) == 1);
+    assert(g_mock_vk_cfg.enabled_queue_foreign == 0);
     wlgpu_shutdown();
     assert_zero_leaks();
 

@@ -157,6 +157,16 @@ public final class TurnipLogic {
         return null;
     }
 
+    /**
+     * Pure-JVM auto-SysVk eligibility rule (D3 + P0-2/P1-3 fail-closed):
+     * Adreno, empty/unknown renderer, and UNSUPPORTED_KNOWN devices stay on wl_shm in "auto" mode;
+     * only supported non-Turnip families (e.g. Mali/PanVK) silently try Android System Vulkan.
+     */
+    public static boolean isAutoSysVkEligible(String gpuRenderer, DeviceRecommendation rec) {
+        if (gpuRenderer != null && gpuRenderer.toLowerCase(Locale.US).contains("adreno")) return false;
+        return rec != null && rec.isSupported() && !FAMILY_TURNIP.equals(rec.family);
+    }
+
     /** Decodes 3-bit {@code WLGPU_MODE_*} from {@code nativeGpuStatus()} bits 4..6 (compat: avail&&mode==0 -> Turnip). */
     public static String hostGpuBackendName(int gpuStatusFlags) {
         if ((gpuStatusFlags & 1) == 0) return "";
@@ -361,11 +371,16 @@ public final class TurnipLogic {
             int io = (int) (phoff + (long) i * phent);
             if (readLe32(buf, io) != 1) continue; /* PT_LOAD */
             loadCount++;
+            long pOffset = readLe64(buf, io + 8);
+            long pVaddr = readLe64(buf, io + 16);
             long pAlign = readLe64(buf, io + 48);
             if (pAlign < 4096L || (pAlign & (pAlign - 1L)) != 0L) {
                 return I18n.t(S.turnip_elf_invalid);
             }
             if (pAlign < reqAlign) {
+                return I18n.t(S.turnip_elf_page_align, pAlign / 1024L, reqAlign / 1024L);
+            }
+            if (Long.remainderUnsigned(pVaddr, reqAlign) != Long.remainderUnsigned(pOffset, reqAlign)) {
                 return I18n.t(S.turnip_elf_page_align, pAlign / 1024L, reqAlign / 1024L);
             }
         }

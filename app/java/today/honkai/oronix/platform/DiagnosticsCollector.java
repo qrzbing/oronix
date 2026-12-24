@@ -284,7 +284,22 @@ public final class DiagnosticsCollector {
         TurnipLogic.GpuState globalGpu = TurnipStore.classifyGlobalGpu(app, instances);
         String globalFam = TurnipStore.detectGlobalDriverFamily(app, instances);
         String sysVkProbe = "";
-        try { sysVkProbe = WaylandServer.probeSystemVulkan(); } catch (Throwable ignored) {}
+        String sysVkBlocked = TurnipStore.hostSysVkBlockedError(app);
+        if (!sysVkBlocked.isEmpty()) {
+            sysVkProbe = "skipped (sysvk breaker tripped)";
+        } else {
+            TurnipStore.HostSysVkAttempt probeAtt = TurnipStore.beginHostSysVkProbe(app);
+            if (probeAtt.allowed) {
+                try {
+                    sysVkProbe = WaylandServer.probeSystemVulkan();
+                } catch (Throwable ignored) {
+                } finally {
+                    TurnipStore.finishHostSysVkProbe(app);
+                }
+            } else {
+                sysVkProbe = "skipped (sysvk breaker tripped)";
+            }
+        }
         b.gpuRenderer(gpuRenderer)
             .recommendedTurnipVariant(recSummary)
             .globalGpuStateLabel(globalGpu.name() + " (" + TurnipLogic.gpuBadgeLabel(globalGpu, globalFam) + ")")
