@@ -219,20 +219,47 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
     }
 
     if (g_keymap_fd < 0) {
-        int kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-        if (kfd < 0) kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC);
-        if (kfd >= 0) {
-            size_t len = MIN_XKB_KEYMAP_SIZE;
-            if (write(kfd, MIN_XKB_KEYMAP, len) == (ssize_t)len) {
-                lseek(kfd, 0, SEEK_SET);
-                (void)fcntl(kfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
-                char pfd[32];
-                snprintf(pfd, sizeof(pfd), "/proc/self/fd/%d", kfd);
-                int ro = open(pfd, O_RDONLY | O_CLOEXEC);
-                if (ro >= 0) { close(kfd); kfd = ro; }
-                g_keymap_fd = kfd;
-            } else {
-                close(kfd);
+        size_t len = MIN_XKB_KEYMAP_SIZE;
+        /* Prefer an unlinked O_RDONLY regular file next to the socket: Android SELinux denies
+         * reopening /proc/self/fd/<memfd> O_RDONLY, leaving a memfd O_RDWR; adding F_SEAL_WRITE
+         * on an O_RDWR memfd makes Linux <=5.15 kernels reject mmap(PROT_READ, MAP_SHARED) with
+         * EPERM, breaking wl_seat <7 clients (Electron 43 SEGV on modifiers, Chromium XKB error). */
+        char kpath[300];
+        int pn = snprintf(kpath, sizeof(kpath), "%s.xkb", g_sock_path);
+        if (pn > 0 && (size_t)pn < sizeof(kpath)) {
+            unlink(kpath);
+            int wfd = open(kpath, O_CREAT | O_EXCL | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+            if (wfd >= 0) {
+                if (write(wfd, MIN_XKB_KEYMAP, len) == (ssize_t)len) {
+                    int rfd = open(kpath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+                    if (rfd >= 0) g_keymap_fd = rfd;
+                }
+                unlink(kpath);
+                close(wfd);
+            }
+        }
+        if (g_keymap_fd < 0) {
+            int kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+            if (kfd < 0) kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC);
+            if (kfd >= 0) {
+                if (write(kfd, MIN_XKB_KEYMAP, len) == (ssize_t)len) {
+                    lseek(kfd, 0, SEEK_SET);
+                    char pfd[32];
+                    snprintf(pfd, sizeof(pfd), "/proc/self/fd/%d", kfd);
+                    int ro = open(pfd, O_RDONLY | O_CLOEXEC);
+                    if (ro >= 0) {
+                        (void)fcntl(kfd, F_ADD_SEALS,
+                                    F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
+                        close(kfd);
+                        kfd = ro;
+                    } else {
+                        /* Keep F_SEAL_WRITE off while fd is O_RDWR so MAP_SHARED+PROT_READ works on 5.10. */
+                        (void)fcntl(kfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW);
+                    }
+                    g_keymap_fd = kfd;
+                } else {
+                    close(kfd);
+                }
             }
         }
     }
