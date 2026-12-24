@@ -144,7 +144,11 @@ public final class WaylandWindowRegistry {
     public static boolean isWindowPointerLocked(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.pointerLocked; }
     public static boolean isWindowAutoImeDisabled(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.display.disableAutoIme; }
     public static String windowBackMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowBackMode(ctx, getWindowEntry(winId)); }
-    public static void markInteracted(int winId) { WindowEntry e = WINDOWS.get(winId); if (e != null) e.userInteracted = true; }
+    public static void markInteracted(int winId) {
+        if (Looper.myLooper() != Looper.getMainLooper()) return;
+        WindowEntry e = WINDOWS.get(winId);
+        if (e != null) e.userInteracted = true;
+    }
 
     public static boolean markCloseRequested(int winId) {
         WindowEntry e = WINDOWS.get(winId);
@@ -254,7 +258,7 @@ public final class WaylandWindowRegistry {
             WindowEntry p = WINDOWS.get(cur);
             if (p == null || p == e) break;
             String pidInst = effectiveInstanceId(p);
-            if (!pidInst.isEmpty()) { e.resolvedInstanceId = pidInst; return pidInst; }
+            if (!pidInst.isEmpty()) { e.resolvedInstanceId = pidInst; syncX11WindowCache(e); return pidInst; }
             cur = p.parentWinId;
         }
         int clientPid = e.clientPid > 0 ? e.clientPid : WaylandServer.clientPid(e.winId);
@@ -278,7 +282,7 @@ public final class WaylandWindowRegistry {
             }
         }
         String sole = LinuxService.soleRunningInstanceId();
-        if (!sole.isEmpty()) { e.resolvedInstanceId = sole; return sole; }
+        if (!sole.isEmpty()) { e.resolvedInstanceId = sole; syncX11WindowCache(e); return sole; }
         if (!e.instLookupStarted && clientPid > 0) {
             e.instLookupStarted = true;
             final int pid = clientPid, wid = e.winId;

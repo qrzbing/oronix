@@ -76,6 +76,7 @@ public final class CastProtocolLogic {
     public static final int IME_ROUTE_X11_BRIDGE = 2;
     public static final int IME_ROUTE_X11_EVDEV = 3;
     public static final int MAX_X11_IME_DELETE_KEYS = 64;
+    public static final int MAX_X11_IME_COMMIT_CHARS = 512;
 
     private CastProtocolLogic() {}
 
@@ -555,18 +556,31 @@ public final class CastProtocolLogic {
         public final int delBeforeKeys;
         public final int delAfterKeys;
         public final boolean hasCommit;
+        public final String commitText;
 
-        public ImePlan(int route, int delBeforeKeys, int delAfterKeys, boolean hasCommit) {
+        public ImePlan(int route, int delBeforeKeys, int delAfterKeys, String commitText) {
             this.route = route;
             this.delBeforeKeys = delBeforeKeys;
             this.delAfterKeys = delAfterKeys;
-            this.hasCommit = hasCommit;
+            this.commitText = commitText != null ? commitText : "";
+            this.hasCommit = !this.commitText.isEmpty();
         }
     }
 
     public static int clampX11DeleteCount(int raw) {
         if (raw <= 0) return 0;
         return Math.min(raw, MAX_X11_IME_DELETE_KEYS);
+    }
+
+    /** Truncates an X11 fallback commit string to {@link #MAX_X11_IME_COMMIT_CHARS} without splitting a surrogate pair. */
+    public static String truncateX11Commit(String s) {
+        if (s == null || s.isEmpty()) return "";
+        if (s.length() <= MAX_X11_IME_COMMIT_CHARS) return s;
+        int end = MAX_X11_IME_COMMIT_CHARS;
+        if (end > 0 && Character.isHighSurrogate(s.charAt(end - 1))) {
+            end--;
+        }
+        return s.substring(0, end);
     }
 
     private static boolean isX11BridgeFriendlyAscii(String s) {
@@ -584,11 +598,12 @@ public final class CastProtocolLogic {
      *   <li>{@link #IME_ROUTE_WAYLAND}: native Wayland windows or any window with an active
      *       {@code zwp_text_input_v3} session (preserves full preedit/commit/cancel/delete semantics).</li>
      *   <li>{@link #IME_ROUTE_X11_BRIDGE}: X11 windows without active {@code zwp_text_input_v3} when
-     *       committing non-ASCII text (CJK/punctuation/emoji) or ASCII while {@code X11ImeBridge} is
-     *       busy (preserving FIFO order and Qt5/WPS key pacing) and an X11 socket is available.</li>
-     *   <li>{@link #IME_ROUTE_X11_EVDEV}: X11 windows committing pure ASCII while idle, emitting
-     *       capped Backspace/Delete taps when {@code delBefore}/{@code delAfter} &gt; 0, or falling
-     *       back when no X11 socket is available.</li>
+     *       committing non-ASCII text (CJK/punctuation/emoji), emitting multi-key or busy-queued
+     *       Backspace/Delete taps, or committing ASCII while {@code X11ImeBridge} is busy (preserving
+     *       FIFO order, single-transport delete+commit ordering, and Qt5/WPS key pacing) when an X11
+     *       socket is available.</li>
+     *   <li>{@link #IME_ROUTE_X11_EVDEV}: X11 windows committing pure ASCII or a single Backspace/Delete
+     *       while idle, or falling back when no X11 socket is available.</li>
      *   <li>{@link #IME_ROUTE_NONE}: invalid {@code winId} or preedit-only/cancel updates on X11.</li>
      * </ul>
      */
@@ -596,22 +611,26 @@ public final class CastProtocolLogic {
                                           int delBefore, int delAfter,
                                           boolean isX11Window, boolean hasActiveTextInput,
                                           boolean hasX11Socket, boolean x11BridgeBusy) {
-        if (winId <= 0) return new ImePlan(IME_ROUTE_NONE, 0, 0, false);
-        boolean hasCommit = commit != null && !commit.isEmpty();
+        if (winId <= 0) return new ImePlan(IME_ROUTE_NONE, 0, 0, "");
+        String rawCommit = commit != null ? commit : "";
         if (!isX11Window || hasActiveTextInput) {
-            return new ImePlan(IME_ROUTE_WAYLAND, Math.max(0, delBefore), Math.max(0, delAfter), hasCommit);
+            return new ImePlan(IME_ROUTE_WAYLAND, Math.max(0, delBefore), Math.max(0, delAfter), rawCommit);
         }
         int db = clampX11DeleteCount(delBefore);
         int da = clampX11DeleteCount(delAfter);
-        if (!hasCommit) {
-            if (db == 0 && da == 0) return new ImePlan(IME_ROUTE_NONE, 0, 0, false);
-            return new ImePlan(IME_ROUTE_X11_EVDEV, db, da, false);
+        String x11Commit = truncateX11Commit(rawCommit);
+        if (x11Commit.isEmpty()) {
+            if (db == 0 && da == 0) return new ImePlan(IME_ROUTE_NONE, 0, 0, "");
+            if (hasX11Socket && (x11BridgeBusy || db + da > 1)) {
+                return new ImePlan(IME_ROUTE_X11_BRIDGE, db, da, "");
+            }
+            return new ImePlan(IME_ROUTE_X11_EVDEV, db, da, "");
         }
-        boolean hasNonAscii = ImePolicyLogic.containsNonAscii(commit);
-        if (hasX11Socket && (hasNonAscii || (x11BridgeBusy && isX11BridgeFriendlyAscii(commit)))) {
-            return new ImePlan(IME_ROUTE_X11_BRIDGE, db, da, true);
+        boolean hasNonAscii = ImePolicyLogic.containsNonAscii(x11Commit);
+        if (hasX11Socket && (hasNonAscii || (x11BridgeBusy && isX11BridgeFriendlyAscii(x11Commit)))) {
+            return new ImePlan(IME_ROUTE_X11_BRIDGE, db, da, x11Commit);
         }
-        return new ImePlan(IME_ROUTE_X11_EVDEV, db, da, true);
+        return new ImePlan(IME_ROUTE_X11_EVDEV, db, da, x11Commit);
     }
 
     /* ======================== 4. JSON CONTROL ENCODERS ======================== */

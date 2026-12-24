@@ -125,7 +125,9 @@ public final class CastServer {
 
     private final Object inputLock = new Object();
     private final Map<Integer, Set<Integer>> pressedKeysByWin = new HashMap<>();
-    private int focusedWinId;
+    private volatile int focusedWinId;
+    private int lastKeyMods;
+    private int lastKeyLocked;
     private int lockedPtrWinId;
     private int lastWheelWinId;
     private float lastWheelPx = Float.NaN;
@@ -149,7 +151,10 @@ public final class CastServer {
         @Override public void onWindowClosed(int id) {
             synchronized (inputLock) {
                 if (lockedPtrWinId == id) lockedPtrWinId = 0;
-                if (focusedWinId == id) focusedWinId = 0;
+                if (focusedWinId == id) {
+                    focusedWinId = 0;
+                    lastKeyMods = 0;
+                }
                 releasePressedKeysLocked(id);
             }
             dispatchWindowReconcileFromMain();
@@ -759,7 +764,7 @@ public final class CastServer {
                 handleWheel(msg);
                 break;
             case "key":
-                handleKey(msg);
+                handleKey(session, msg);
                 break;
             case "ime":
                 handleIme(session, msg);
@@ -804,6 +809,7 @@ public final class CastServer {
                             releasePressedKeysLocked(focusedWinId);
                             WaylandServer.setFocus(focusedWinId, false);
                         }
+                        if (focusedWinId != winId) lastKeyMods = 0;
                         focusedWinId = winId;
                         WaylandServer.setFocus(winId, true);
                     } else {
@@ -814,7 +820,10 @@ public final class CastServer {
                         }
                         releasePressedKeysLocked(winId);
                         WaylandServer.setFocus(winId, false);
-                        if (focusedWinId == winId) focusedWinId = 0;
+                        if (focusedWinId == winId) {
+                            focusedWinId = 0;
+                            lastKeyMods = 0;
+                        }
                     }
                 }
                 break;
@@ -833,6 +842,7 @@ public final class CastServer {
                                 releasePressedKeysLocked(focusedWinId);
                                 WaylandServer.setFocus(focusedWinId, false);
                             }
+                            lastKeyMods = 0;
                             focusedWinId = winId;
                             WaylandServer.setFocus(winId, true);
                         }
@@ -950,70 +960,125 @@ public final class CastServer {
         WaylandServer.pointer(winId, 0, 3, ts, (float) msg.dy, (float) msg.dx, msg.discrete ? 0 : 1);
     }
 
-    private void handleKey(CastProtocolLogic.ControlMessage msg) {
-        int winId = msg.winId;
-        if (winId <= 0) return;
-        int ts = eventTimeMs(msg.ts);
+    private void dispatchKeyLocked(int winId, int ts, int code, boolean down, int mods, int locked, boolean queued) {
         synchronized (inputLock) {
-            if (msg.code > 0) {
-                if (msg.down) {
-                    pressedKeysByWin.computeIfAbsent(winId, k -> new HashSet<>()).add(msg.code);
+            if (queued) {
+                if (down && focusedWinId != winId) return;
+                if (!down && focusedWinId != winId) {
+                    Set<Integer> s = pressedKeysByWin.get(winId);
+                    if (s == null || code <= 0 || !s.contains(code)) return;
+                }
+            }
+            if (mods >= 0) lastKeyMods = mods;
+            if (locked >= 0) lastKeyLocked = locked;
+            if (code > 0) {
+                if (down) {
+                    pressedKeysByWin.computeIfAbsent(winId, k -> new HashSet<>()).add(code);
                 } else {
                     Set<Integer> s = pressedKeysByWin.get(winId);
                     if (s != null) {
-                        s.remove(msg.code);
+                        s.remove(code);
                         if (s.isEmpty()) pressedKeysByWin.remove(winId);
                     }
                 }
             }
+            WaylandServer.key(winId, ts, code, down ? 1 : 0, mods, locked);
         }
-        WaylandServer.key(winId, ts, msg.code, msg.down ? 1 : 0, msg.mods, msg.locked);
+    }
+
+    private void handleKey(ClientSession session, CastProtocolLogic.ControlMessage msg) {
+        int winId = msg.winId;
+        if (winId <= 0) return;
+        int ts = eventTimeMs(msg.ts);
+        if (X11ImeBridge.isBusy() && X11ImeBridge.isX11Window(winId)) {
+            final int code = msg.code;
+            final boolean down = msg.down;
+            final int mods = msg.mods;
+            final int locked = msg.locked;
+            boolean queued = X11ImeBridge.runOrdered(() -> {
+                if (!isSessionActive(session)) return;
+                dispatchKeyLocked(winId, ts, code, down, mods, locked, true);
+            });
+            if (!queued && !down && code > 0) {
+                synchronized (inputLock) {
+                    Set<Integer> s = pressedKeysByWin.get(winId);
+                    if (s != null && s.remove(code)) {
+                        if (s.isEmpty()) pressedKeysByWin.remove(winId);
+                        WaylandServer.key(winId, ts, code, 0, mods, locked);
+                    }
+                }
+            }
+            return;
+        }
+        dispatchKeyLocked(winId, ts, msg.code, msg.down, msg.mods, msg.locked, false);
     }
 
     private boolean isSessionActive(ClientSession session) {
         return running && session != null && session.alive && activeClient == session;
     }
 
-    private void ensureImeFocusIfNone(int winId) {
+    private boolean isSessionFocusedOn(ClientSession session, int winId) {
+        return isSessionActive(session) && winId > 0 && focusedWinId == winId;
+    }
+
+    /** Ensures {@code winId} holds Wayland/X11 focus before X11 IME delivery; returns true if focus changed. */
+    private boolean ensureImeFocus(int winId) {
         synchronized (inputLock) {
-            if (focusedWinId <= 0) {
-                focusedWinId = winId;
-                WaylandServer.setFocus(winId, true);
+            if (focusedWinId == winId) return false;
+            if (lockedPtrWinId > 0 && lockedPtrWinId != winId) {
+                int prevLocked = lockedPtrWinId;
+                lockedPtrWinId = 0;
+                WaylandServer.setStreamPointerLock(prevLocked, false);
             }
+            if (focusedWinId > 0) {
+                releasePressedKeysLocked(focusedWinId);
+                WaylandServer.setFocus(focusedWinId, false);
+            }
+            lastKeyMods = 0;
+            focusedWinId = winId;
+            WaylandServer.setFocus(winId, true);
+            return true;
         }
     }
 
-    private void sendSyntheticKey(int winId, int evdev, boolean shift) {
-        if (winId <= 0 || evdev <= 0) return;
+    private boolean sendSyntheticKey(ClientSession session, int winId, int evdev, boolean shift) {
+        if (winId <= 0 || evdev <= 0) return false;
         int ts = (int) (SystemClock.uptimeMillis() & 0xffffffffL);
         synchronized (inputLock) {
+            if (!isSessionActive(session) || focusedWinId != winId) return false;
+            int savedMods = lastKeyMods;
+            int savedLocked = lastKeyLocked;
             if (shift) WaylandServer.setVirtualModifiers(winId, ModifierRailLogic.MOD_SHIFT);
             try {
-                WaylandServer.key(winId, ts, evdev, 1, -1, -1);
-                WaylandServer.key(winId, ts, evdev, 0, -1, -1);
+                WaylandServer.key(winId, ts, evdev, 1, 0, 0);
+                WaylandServer.key(winId, ts, evdev, 0, 0, 0);
             } finally {
                 if (shift) WaylandServer.setVirtualModifiers(winId, 0);
+                if (savedMods != 0 || savedLocked != 0) {
+                    WaylandServer.key(winId, ts, 0, 0, savedMods, savedLocked);
+                }
             }
+            return true;
         }
     }
 
     private void sendX11DeleteKeys(ClientSession session, int winId, int delBefore, int delAfter) {
-        for (int i = 0; i < delBefore && isSessionActive(session); i++) {
-            sendSyntheticKey(winId, 14, false); /* KEY_BACKSPACE */
+        for (int i = 0; i < delBefore; i++) {
+            if (!sendSyntheticKey(session, winId, 14, false)) return; /* KEY_BACKSPACE */
         }
-        for (int i = 0; i < delAfter && isSessionActive(session); i++) {
-            sendSyntheticKey(winId, 111, false); /* KEY_DELETE */
+        for (int i = 0; i < delAfter; i++) {
+            if (!sendSyntheticKey(session, winId, 111, false)) return; /* KEY_DELETE */
         }
     }
 
     private void sendX11AsciiFallback(ClientSession session, int winId, String text) {
         if (winId <= 0 || text == null || text.isEmpty()) return;
-        for (int i = 0; i < text.length() && isSessionActive(session); i++) {
+        for (int i = 0; i < text.length(); i++) {
             char ch = text.charAt(i);
             if (ch == '\r' && i + 1 < text.length() && text.charAt(i + 1) == '\n') continue;
             int code = ImePolicyLogic.asciiToEvdev(ch);
             if (code != 0) {
-                sendSyntheticKey(winId, code & 0xFF, (code & 0x100) != 0);
+                if (!sendSyntheticKey(session, winId, code & 0xFF, (code & 0x100) != 0)) return;
             }
         }
     }
@@ -1033,31 +1098,31 @@ public final class CastServer {
 
         if (plan.route == CastProtocolLogic.IME_ROUTE_NONE) return;
         if (plan.route == CastProtocolLogic.IME_ROUTE_WAYLAND) {
-            byte[] commit = !msg.commit.isEmpty() ? msg.commit.getBytes(StandardCharsets.UTF_8) : null;
+            byte[] commit = plan.hasCommit ? plan.commitText.getBytes(StandardCharsets.UTF_8) : null;
             byte[] preedit = !msg.preedit.isEmpty() ? msg.preedit.getBytes(StandardCharsets.UTF_8) : null;
             WaylandServer.imeUpdate(winId, Math.max(0, msg.delBefore), Math.max(0, msg.delAfter),
                 commit, preedit, Math.max(0, msg.cursor));
             return;
         }
 
-        ensureImeFocusIfNone(winId);
-        if (plan.delBeforeKeys > 0 || plan.delAfterKeys > 0) {
-            final int db = plan.delBeforeKeys;
-            final int da = plan.delAfterKeys;
-            X11ImeBridge.runOrdered(() -> {
-                if (isSessionActive(session)) sendX11DeleteKeys(session, winId, db, da);
-            });
-        }
-        if (!plan.hasCommit) return;
-
-        final String commitText = msg.commit;
+        boolean focusSwitched = ensureImeFocus(winId);
+        final int db = plan.delBeforeKeys;
+        final int da = plan.delAfterKeys;
+        final String commitText = plan.commitText;
         if (plan.route == CastProtocolLogic.IME_ROUTE_X11_BRIDGE) {
-            X11ImeBridge.submit(x11Socks, commitText, () -> {
-                if (isSessionActive(session)) sendX11AsciiFallback(session, winId, commitText);
-            });
+            X11ImeBridge.submit(
+                x11Socks, db, da, commitText, focusSwitched,
+                () -> isSessionFocusedOn(session, winId),
+                () -> {
+                    if (!isSessionFocusedOn(session, winId)) return;
+                    if (db > 0 || da > 0) sendX11DeleteKeys(session, winId, db, da);
+                    if (!commitText.isEmpty()) sendX11AsciiFallback(session, winId, commitText);
+                });
         } else {
             X11ImeBridge.runOrdered(() -> {
-                if (isSessionActive(session)) sendX11AsciiFallback(session, winId, commitText);
+                if (!isSessionFocusedOn(session, winId)) return;
+                if (db > 0 || da > 0) sendX11DeleteKeys(session, winId, db, da);
+                if (!commitText.isEmpty()) sendX11AsciiFallback(session, winId, commitText);
             });
         }
     }
@@ -1113,6 +1178,8 @@ public final class CastServer {
             int prevFocus = focusedWinId;
             lockedPtrWinId = 0;
             focusedWinId = 0;
+            lastKeyMods = 0;
+            lastKeyLocked = 0;
             lastWheelWinId = 0;
             lastWheelPx = Float.NaN;
             lastWheelPy = Float.NaN;
@@ -1126,6 +1193,7 @@ public final class CastServer {
         synchronized (inputLock) {
             if (focusedWinId > 0 && layout.findTile(focusedWinId) != null) return;
             focusedWinId = 0;
+            lastKeyMods = 0;
             for (CastAtlasLogic.Tile t : layout.tiles) {
                 if (t.focused && t.streamId > 0) {
                     focusedWinId = t.winId;
