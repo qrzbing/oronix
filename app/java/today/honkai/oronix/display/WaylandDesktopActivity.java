@@ -655,6 +655,29 @@ public final class WaylandDesktopActivity extends Activity
         rebuildTaskbar();
     }
 
+    /**
+     * Applies a layout/state transition (maximize, restore, snap left/right) and raises/focuses
+     * the target window even if it was already top-focused, ensuring compositor geometry, chrome,
+     * and multi-frame HWC triple-buffer damage flush always run.
+     */
+    private void applyWindowLayoutAndFocus(int winId) {
+        if (winId <= 0 || wm == null || wm.getWindow(winId) == null) return;
+        int prev = focusedWinId;
+        int actual = wm.focusAndRaise(winId);
+        focusedWinId = actual;
+        if (prev != actual && prev > 0) {
+            WaylandServer.setFocus(prev, false);
+        }
+        syncAllWindows(true);
+        syncFocusToServer();
+        notifyImeActiveWindowChanged(actual);
+        rebuildTaskbar();
+        if (root != null) {
+            root.invalidate();
+            root.postInvalidateOnAnimation();
+        }
+    }
+
     private void notifyImeActiveWindowChanged(int newWinId) {
         if (ime == null) return;
         if (newWinId == imeActiveWinId) return;
@@ -698,7 +721,7 @@ public final class WaylandDesktopActivity extends Activity
         if (emptyHint != null) {
             emptyHint.setVisibility(visibleCount == 0 ? View.VISIBLE : View.GONE);
         }
-        if (hasSurface) requestDesktopDamageFlush(5);
+        if (hasSurface) requestDesktopDamageFlush(8);
     }
 
     private void syncSingleWindow(DesktopWindowManagerLogic.WinState s, boolean hasSurface,
@@ -828,16 +851,17 @@ public final class WaylandDesktopActivity extends Activity
             .onSelectIndex(idx -> {
                 if (idx == 0) {
                     wm.toggleMaximize(winId);
-                    focusWindow(winId);
+                    applyWindowLayoutAndFocus(winId);
                 } else if (idx == 1) {
                     wm.snapWindow(winId, DesktopWindowManagerLogic.SNAP_LEFT);
-                    focusWindow(winId);
+                    applyWindowLayoutAndFocus(winId);
                 } else if (idx == 2) {
                     wm.snapWindow(winId, DesktopWindowManagerLogic.SNAP_RIGHT);
-                    focusWindow(winId);
+                    applyWindowLayoutAndFocus(winId);
                 } else if (idx == 3) {
-                    wm.setMinimized(winId, !s.minimized);
-                    focusedWinId = s.minimized ? winId : wm.topVisibleWinId();
+                    boolean wantMin = !s.minimized;
+                    wm.setMinimized(winId, wantMin);
+                    focusedWinId = wantMin ? wm.topVisibleWinId() : winId;
                     syncAllWindows(false);
                     syncFocusToServer();
                     rebuildTaskbar();
@@ -938,7 +962,7 @@ public final class WaylandDesktopActivity extends Activity
             }
             if (hit.zone == DesktopWindowManagerLogic.HIT_BTN_MAX) {
                 wm.toggleMaximize(hit.winId);
-                focusWindow(hit.winId);
+                applyWindowLayoutAndFocus(hit.winId);
                 return true;
             }
             if (hit.zone == DesktopWindowManagerLogic.HIT_BTN_MIN) {
@@ -956,8 +980,7 @@ public final class WaylandDesktopActivity extends Activity
                     lastTitleTapMs = 0L;
                     lastTitleTapWinId = 0;
                     wm.toggleMaximize(hit.winId);
-                    syncAllWindows(true);
-                    rebuildTaskbar();
+                    applyWindowLayoutAndFocus(hit.winId);
                     return true;
                 }
                 lastTitleTapMs = now;
@@ -1658,7 +1681,11 @@ public final class WaylandDesktopActivity extends Activity
         rebuildTaskbar();
     }
 
-    @Override public void onHostClientSizeChanged(int winId, int w, int h) {}
+    @Override public void onHostClientSizeChanged(int winId, int w, int h) {
+        if (wm != null && wm.getWindow(winId) != null) {
+            requestDesktopDamageFlush(5);
+        }
+    }
 
     @Override public void onHostRequestVsync(int winId) {
         if (!vsyncScheduled && isHostAlive() && surface != null && surface.isValid()) {
@@ -1705,13 +1732,11 @@ public final class WaylandDesktopActivity extends Activity
                 break;
             case WaylandServer.WM_REQ_MAXIMIZE:
                 wm.setMaximized(winId, true);
-                syncAllWindows(true);
-                rebuildTaskbar();
+                applyWindowLayoutAndFocus(winId);
                 break;
             case WaylandServer.WM_REQ_UNMAXIMIZE:
                 wm.setMaximized(winId, false);
-                syncAllWindows(true);
-                rebuildTaskbar();
+                applyWindowLayoutAndFocus(winId);
                 break;
             case WaylandServer.WM_REQ_MINIMIZE:
                 wm.setMinimized(winId, true);
