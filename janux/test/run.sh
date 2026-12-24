@@ -386,6 +386,23 @@ suite_android() {
         "$("$BUILD_DIR/wrap_android_eacces" --deny-proc-net-tcp "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_android_sim --proc-net-tcp)" \
         "SELinux /proc/net/tcp[6] fallback (no-fake-root)"
 
+    local merr="$ROOT/tmp/memfd.stderr"
+    assert_eq "MEMFD_DUP_RO_OK" \
+        "$(run_capture_stderr "$merr" "$BUILD_DIR/wrap_android_eacces" --deny-proc-fd-memfd \
+            "$JANUX_BIN" "$ROOT" /bin/test_android_sim --memfd-dup-ro)" \
+        "SELinux /proc/self/fd/<memfd> scoped DupReadOnly fallback (fake-root)"
+    assert_eq "" "$(cat "$merr")" "memfd DupReadOnly fallback stderr must be empty (fake-root)"
+    assert_eq "MEMFD_DUP_RO_OK" \
+        "$(run_capture_stderr "$merr" "$BUILD_DIR/wrap_android_eacces" --deny-proc-fd-memfd \
+            "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_android_sim --memfd-dup-ro)" \
+        "SELinux /proc/self/fd/<memfd> scoped DupReadOnly fallback (no-fake-root)"
+    assert_eq "" "$(cat "$merr")" "memfd DupReadOnly fallback stderr must be empty (no-fake-root)"
+    assert_eq "MEMFD_NOSYS_FALLBACK_OK" \
+        "$(run_capture_stderr "$merr" "$BUILD_DIR/wrap_android_eacces" --deny-proc-fd-memfd --deny-seal-future-write \
+            "$JANUX_BIN" "$ROOT" /bin/test_android_sim --memfd-nosys-fallback)" \
+        "SELinux /proc/self/fd/<memfd> + no F_SEAL_FUTURE_WRITE Conditional-2B ENOSYS fallback"
+    assert_eq "" "$(cat "$merr")" "memfd Conditional-2B ENOSYS fallback stderr must be empty"
+
     local lsof_host
     lsof_host="$(find_host_lsof)"
     if [ -n "$lsof_host" ]; then

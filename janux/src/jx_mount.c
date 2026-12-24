@@ -678,35 +678,12 @@ static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) {
 /* --- /proc/self/fd/<N>, /proc/self/{uid_map,gid_map,setgroups}, /proc/self/mountinfo --- */
 
 /* Strip "/proc/(self|thread-self|<my_pid>)/" prefix; returns pointer to tail or NULL. */
-static const char *dmnt_strip_proc_self_prefix(const char *p) {
-    if (!p || c_strncmp(p, "/proc/", 6) != 0) return NULL;
-    p += 6;
-    if (c_strncmp(p, "self/", 5) == 0) return p + 5;
-    if (c_strncmp(p, "thread-self/", 12) == 0) return p + 12;
-    if (*p < '0' || *p > '9') return NULL;
-    long pid = 0;
-    while (*p >= '0' && *p <= '9') {
-        if (pid > 100000000L) return NULL;
-        pid = pid * 10L + (*p++ - '0');
-    }
-    if (*p != '/' || pid != sc0(__NR_getpid)) return NULL;
-    return p + 1;
+static inline const char *dmnt_strip_proc_self_prefix(const char *p) {
+    return proc_strip_self_prefix(p, 0);
 }
 
-static int dmnt_parse_proc_self_fd(const char *path, int *fd_out) {
-    const char *t = dmnt_strip_proc_self_prefix(path);
-    if (!t || c_strncmp(t, "fd/", 3) != 0) return 0;
-    t += 3;
-    if (*t < '0' || *t > '9') return 0;
-    if (*t == '0' && t[1] != '\0') return 0;
-    long fd = 0;
-    while (*t >= '0' && *t <= '9') {
-        fd = fd * 10L + (*t++ - '0');
-        if (fd > 1048576L) return 0;
-    }
-    if (*t != '\0') return 0;
-    *fd_out = (int)fd;
-    return 1;
+static inline int dmnt_parse_proc_self_fd(const char *path, int *fd_out) {
+    return proc_parse_self_fd(path, fd_out, 0);
 }
 
 static int dmnt_is_idmap_path(const char *path) {

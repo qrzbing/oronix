@@ -431,6 +431,79 @@ static inline long host_access_fallback(const char *hpath, long mode, long ret) 
     return ret;
 }
 
+/* Strip "/proc/(self|thread-self|<getpid()>[|<gettid()>])/" prefix; returns tail or NULL. */
+static const char *proc_strip_self_prefix(const char *p, int allow_tid) {
+    if (!p || c_strncmp(p, "/proc/", 6) != 0) return NULL;
+    p += 6;
+    if (c_strncmp(p, "self/", 5) == 0) return p + 5;
+    if (c_strncmp(p, "thread-self/", 12) == 0) return p + 12;
+    if (*p < '1' || *p > '9') return NULL;
+    long id = 0;
+    while (*p >= '0' && *p <= '9') {
+        if (id > 100000000L) return NULL;
+        id = id * 10L + (*p++ - '0');
+    }
+    if (*p != '/') return NULL;
+    if (id != sc0(__NR_getpid) && (!allow_tid || id != sc0(__NR_gettid))) return NULL;
+    return p + 1;
+}
+
+static int proc_parse_self_fd(const char *path, int *fd_out, int allow_tid) {
+    const char *t = proc_strip_self_prefix(path, allow_tid);
+    if (!t || c_strncmp(t, "fd/", 3) != 0) return 0;
+    t += 3;
+    if (*t < '0' || *t > '9') return 0;
+    if (*t == '0' && t[1] != '\0') return 0;
+    long fd = 0;
+    while (*t >= '0' && *t <= '9') {
+        long d = *t++ - '0';
+        if (fd > (2147483647L - d) / 10L) return 0;
+        fd = fd * 10L + d;
+    }
+    if (*t != '\0') return 0;
+    *fd_out = (int)fd;
+    return 1;
+}
+
+/* Android SELinux untrusted_app denies open("/proc/self/fd/<memfd>", O_RDONLY) on appdomain_tmpfs
+ * with -EACCES. For Firefox >= 155 IPC memfds ("mozilla-ipc" / "mozilla-ipc-test") when host
+ * F_SEAL_FUTURE_WRITE is supported, dup-first-then-validate satisfies DupReadOnly() without TOCTOU. */
+static long __attribute__((noinline)) memfd_dup_readonly_fallback(const char *hpath, long flags) {
+    if ((flags & O_ACCMODE) != O_RDONLY) return -EACCES;
+    long bad_flags = (long)(O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CREAT | O_TRUNC);
+#ifdef O_TMPFILE
+    bad_flags |= (long)O_TMPFILE;
+#endif
+    if (flags & bad_flags) return -EACCES;
+
+    int pfd = -1;
+    if (!proc_parse_self_fd(hpath, &pfd, 1)) return -EACCES;
+    if (sc3(__NR_fcntl, pfd, K_F_GET_SEALS, 0) < 0) return -EACCES;
+
+    long dfd = sc3(__NR_fcntl, pfd, (flags & O_CLOEXEC) ? K_F_DUPFD_CLOEXEC : K_F_DUPFD, 0);
+    if (dfd < 0) return -EACCES;
+
+    char linkpath[40];
+    char target[64];
+    fmt_proc_fd(linkpath, (int)dfd);
+    long n = sc4(__NR_readlinkat, AT_FDCWD, (long)linkpath, (long)target, (long)(sizeof(target) - 1));
+    if (n < 19 || c_strncmp(target, "/memfd:mozilla-ipc", 18) != 0 ||
+        (target[18] != ' ' && target[18] != '-')) {
+        (void)sc1(__NR_close, dfd);
+        return -EACCES;
+    }
+
+    long seals = sc3(__NR_fcntl, dfd, K_F_GET_SEALS, 0);
+    if (seals < 0 ||
+        ((seals & K_F_SEAL_SEAL) != 0 &&
+         (seals & (K_F_SEAL_WRITE | K_F_SEAL_FUTURE_WRITE)) == 0) ||
+        ((seals & (K_F_SEAL_WRITE | K_F_SEAL_FUTURE_WRITE)) == 0 && !g_memfd_fw_support)) {
+        (void)sc1(__NR_close, dfd);
+        return -EACCES;
+    }
+    return dfd;
+}
+
 static long __attribute__((noinline)) host_open_with_proc_fallback(const char *hpath, long flags, long mode) {
     long r = sc4(__NR_openat, AT_FDCWD, (long)hpath, flags, mode);
     if ((flags & O_ACCMODE) != O_RDONLY) return r;
@@ -461,6 +534,8 @@ static long __attribute__((noinline)) host_open_with_proc_fallback(const char *h
             return sc4(__NR_openat, AT_FDCWD, (long)"/dev/null",
                        (flags & (O_CLOEXEC | O_PATH)) | O_RDONLY, 0);
         }
+        long mfd = memfd_dup_readonly_fallback(hpath, flags);
+        if (mfd >= 0) return mfd;
         return synth_proc_fd(hpath, flags);
     }
     return r;

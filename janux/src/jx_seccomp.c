@@ -541,6 +541,10 @@ static void install_seccomp_and_sigsys(void) {
         if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
         list[lcnt++] = __NR_getsockopt;
     }
+    if (g_memfd_need_nosys) {
+        if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
+        list[lcnt++] = __NR_memfd_create;
+    }
     for (int i = 1; i < lcnt; i++) {
         uint32_t v = list[i];
         int j = i - 1;

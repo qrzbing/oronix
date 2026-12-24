@@ -54,11 +54,13 @@
 #define PR_CAPBSET_DROP 24
 #endif
 
-#define WRAP_TCGETS2      0x802c542aU
-#define WRAP_TCSETS2      0x402c542bU
-#define WRAP_TCSETSW2     0x402c542cU
-#define WRAP_TCSETSF2     0x402c542dU
-#define WRAP_SIOCGIFINDEX 0x8933U
+#define WRAP_TCGETS2             0x802c542aU
+#define WRAP_TCSETS2             0x402c542bU
+#define WRAP_TCSETSW2            0x402c542cU
+#define WRAP_TCSETSF2            0x402c542dU
+#define WRAP_SIOCGIFINDEX        0x8933U
+#define WRAP_F_ADD_SEALS         1033U
+#define WRAP_F_SEAL_FUTURE_WRITE 0x0010U
 
 static int wr_str(const char *p, const char *s) {
     int fd = open(p, O_WRONLY);
@@ -503,11 +505,236 @@ static int run_deny_proc_net_tcp(int argc, char **argv) {
     return 1;
 }
 
+static int is_denied_proc_fd_memfd(pid_t req_pid, const char *path) {
+    if (strncmp(path, "/proc/", 6) != 0) return 0;
+    const char *p = path + 6;
+    char pid_buf[32];
+    if (strncmp(p, "self/", 5) == 0) {
+        snprintf(pid_buf, sizeof(pid_buf), "%u", (unsigned)req_pid);
+        p += 5;
+    } else if (strncmp(p, "thread-self/", 12) == 0) {
+        snprintf(pid_buf, sizeof(pid_buf), "%u", (unsigned)req_pid);
+        p += 12;
+    } else if (*p >= '1' && *p <= '9') {
+        const char *st = p;
+        while (*p >= '0' && *p <= '9') p++;
+        size_t len = (size_t)(p - st);
+        if (*p != '/' || len == 0 || len >= sizeof(pid_buf)) return 0;
+        memcpy(pid_buf, st, len);
+        pid_buf[len] = '\0';
+        p++;
+    } else {
+        return 0;
+    }
+    if (strncmp(p, "fd/", 3) != 0) return 0;
+    p += 3;
+    if (*p < '0' || *p > '9') return 0;
+    const char *fd_st = p;
+    while (*p >= '0' && *p <= '9') p++;
+    if (*p != '\0') return 0;
+    size_t fd_len = (size_t)(p - fd_st);
+    if (fd_len == 0 || fd_len > 10) return 0;
+
+    char proc_fd[64];
+    snprintf(proc_fd, sizeof(proc_fd), "/proc/%s/fd/%s", pid_buf, fd_st);
+    char target[64];
+    ssize_t rl = readlink(proc_fd, target, sizeof(target) - 1);
+    if (rl <= 0) return 0;
+    target[rl] = '\0';
+    return strncmp(target, "/memfd:", 7) == 0;
+}
+
+/* Simulates Android SELinux denying open("/proc/.../fd/<memfd>") with -EACCES
+ * (appdomain_tmpfs:file { open }) and/or ancient Linux 4.14 lacking F_SEAL_FUTURE_WRITE (-EINVAL). */
+static int run_deny_memfd_sim(int deny_proc_fd_memfd, int deny_seal_future_write, char **cmd) {
+    if (!deny_proc_fd_memfd) {
+        struct sock_filter flt[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_AUDIT_ARCH, 1, 0),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_fcntl, 0, 5),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_F_ADD_SEALS, 0, 3),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])),
+            BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, WRAP_F_SEAL_FUTURE_WRITE, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EINVAL),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        int rc = install_filter(flt, sizeof(flt) / sizeof(flt[0]));
+        if (rc != 0) return rc;
+        execv(cmd[0], cmd);
+        perror("execv");
+        return 127;
+    }
+
+    int sv[2];
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) != 0) {
+        perror("socketpair");
+        return 3;
+    }
+
+    pid_t child = fork();
+    if (child < 0) {
+        perror("fork");
+        return 3;
+    }
+    if (child == 0) {
+        close(sv[0]);
+        struct sock_filter flt[32];
+        size_t n = 0;
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
+        flt[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_AUDIT_ARCH, 1, 0);
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+        if (deny_seal_future_write) {
+            flt[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_fcntl, 0, 6);
+            flt[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1]));
+            flt[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_F_ADD_SEALS, 0, 2);
+            flt[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2]));
+            flt[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JSET | BPF_K, WRAP_F_SEAL_FUTURE_WRITE, 1, 0);
+            flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+            flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EINVAL);
+        }
+        flt[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_openat, 0, 1);
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF);
+#ifdef SYS_open
+        flt[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_open, 0, 1);
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_USER_NOTIF);
+#endif
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+
+        if (prctl(PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0) _exit(3);
+        struct sock_fprog pr = { .len = (unsigned short)n, .filter = flt };
+        int nfd = (int)syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER,
+                               SECCOMP_FILTER_FLAG_NEW_LISTENER, &pr);
+        if (nfd < 0) _exit(4);
+        if (send_fd(sv[1], nfd) != 0) _exit(5);
+        close(nfd);
+        char ack = 0;
+        if (read(sv[1], &ack, 1) != 1) _exit(6);
+        close(sv[1]);
+        execv(cmd[0], cmd);
+        perror("execv");
+        _exit(127);
+    }
+
+    close(sv[1]);
+    int nfd = recv_fd(sv[0]);
+    if (nfd < 0) {
+        close(sv[0]);
+        int st = 0;
+        (void)waitpid(child, &st, 0);
+        return 5;
+    }
+    char ack = 'G';
+    if (write(sv[0], &ack, 1) < 0) {}
+    close(sv[0]);
+
+    struct seccomp_notif req;
+    struct seccomp_notif_resp resp;
+    int child_reaped = 0;
+    int child_st = 0;
+    for (;;) {
+        struct pollfd pfd = { .fd = nfd, .events = POLLIN, .revents = 0 };
+        int pr = poll(&pfd, 1, 100);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        if (pr == 0) {
+            if (!child_reaped && waitpid(child, &child_st, WNOHANG) == child) {
+                child_reaped = 1;
+            }
+            continue;
+        }
+        if (!(pfd.revents & POLLIN)) {
+            if (pfd.revents & (POLLHUP | POLLERR | POLLNVAL)) break;
+            continue;
+        }
+
+        memset(&req, 0, sizeof(req));
+        if (ioctl(nfd, SECCOMP_IOCTL_NOTIF_RECV, &req) != 0) {
+            if (errno == EINTR || errno == ENOENT) continue;
+            break;
+        }
+
+        int nr = req.data.nr;
+        (void)nr;
+        uint64_t pptr = req.data.args[1];
+        int dfd = (int)req.data.args[0];
+#ifdef SYS_open
+        if (nr == SYS_open) { pptr = req.data.args[0]; dfd = AT_FDCWD; }
+#endif
+
+        int deny = 0;
+        char path[256];
+        if (read_remote_path((pid_t)req.pid, pptr, path, sizeof(path)) == 0) {
+            if (ioctl(nfd, SECCOMP_IOCTL_NOTIF_ID_VALID, &req.id) != 0) continue;
+            if (is_denied_proc_fd_memfd((pid_t)req.pid, path)) {
+                deny = 1;
+            } else if (dfd >= 0 && path[0] != '/' && path[0] != '\0') {
+                char fdlnk[64], dirp[128];
+                snprintf(fdlnk, sizeof(fdlnk), "/proc/%u/fd/%d", (unsigned)req.pid, dfd);
+                ssize_t dl = readlink(fdlnk, dirp, sizeof(dirp) - 1);
+                if (dl > 0) {
+                    dirp[dl] = '\0';
+                    char full[384];
+                    snprintf(full, sizeof(full), "%s/%s", dirp, path);
+                    if (is_denied_proc_fd_memfd((pid_t)req.pid, full)) deny = 1;
+                }
+            }
+        }
+
+        memset(&resp, 0, sizeof(resp));
+        resp.id = req.id;
+        if (deny) {
+            resp.error = -EACCES;
+            resp.val = 0;
+            resp.flags = 0;
+        } else {
+            resp.error = 0;
+            resp.val = 0;
+            resp.flags = SECCOMP_USER_NOTIF_FLAG_CONTINUE;
+        }
+        (void)ioctl(nfd, SECCOMP_IOCTL_NOTIF_SEND, &resp);
+    }
+
+    close(nfd);
+    if (!child_reaped) {
+        if (waitpid(child, &child_st, 0) == child) child_reaped = 1;
+    }
+    if (child_reaped) {
+        if (WIFEXITED(child_st)) return WEXITSTATUS(child_st);
+        if (WIFSIGNALED(child_st)) return 128 + WTERMSIG(child_st);
+    }
+    return 1;
+}
+
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <--proc-mount|--deny-linkat|--deny-tcgets2|--deny-siocgifindex-highfd|--deny-netlink-all|--deny-netlink-getlink32|--trap-robust-list|--deny-proc-net-tcp|--android-sandbox|--android-sandbox-vnetns> ...\n",
+        fprintf(stderr, "usage: %s <--proc-mount|--deny-linkat|--deny-tcgets2|--deny-siocgifindex-highfd|--deny-netlink-all|--deny-netlink-getlink32|--trap-robust-list|--deny-proc-net-tcp|--deny-proc-fd-memfd|--deny-seal-future-write|--android-sandbox|--android-sandbox-vnetns> ...\n",
                 argc > 0 ? argv[0] : "wrap_android_eacces");
         return 2;
+    }
+
+    int deny_proc_fd_memfd = 0;
+    int deny_seal_future_write = 0;
+    int argi = 1;
+    while (argi < argc) {
+        if (strcmp(argv[argi], "--deny-proc-fd-memfd") == 0) {
+            deny_proc_fd_memfd = 1;
+            argi++;
+        } else if (strcmp(argv[argi], "--deny-seal-future-write") == 0) {
+            deny_seal_future_write = 1;
+            argi++;
+        } else {
+            break;
+        }
+    }
+    if (deny_proc_fd_memfd || deny_seal_future_write) {
+        if (argi >= argc) return 2;
+        return run_deny_memfd_sim(deny_proc_fd_memfd, deny_seal_future_write, &argv[argi]);
     }
 
     if (strcmp(argv[1], "--proc-mount") == 0) {

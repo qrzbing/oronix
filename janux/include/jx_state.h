@@ -38,6 +38,7 @@ struct scratch_slot {
     char rem[PATH_MAX_LEN];
     char target[PATH_MAX_LEN];
     uint8_t nix_immut_deferred;
+    uint8_t leaf_is_pass;
 #if JANUX_ENABLE_DIR_CACHE
     uint32_t dc_lgen;
     uint32_t dc_pending_len;
@@ -110,6 +111,8 @@ static int g_fake_root = 1;
 static int g_allow_ptrace_attach;
 static int g_tcgets2_denied;
 static int g_nl_bind_denied;
+static int g_memfd_fw_support;
+static int g_memfd_need_nosys;
 static uint32_t g_real_uid;
 static uint32_t g_real_gid;
 static uint32_t g_ruid, g_euid, g_suid, g_fsuid;

@@ -104,6 +104,19 @@ static uintptr_t detect_va_limit(uintptr_t init_sp) {
     return lim;
 }
 
+static void probe_memfd_caps(void) {
+    int fd = (int)sc2(__NR_memfd_create, (long)"jx-probe", K_MFD_CLOEXEC | K_MFD_ALLOW_SEALING);
+    if (fd < 0) return;
+    char p[40];
+    fmt_proc_fd(p, fd);
+    long ro = sc4(__NR_openat, AT_FDCWD, (long)p, O_RDONLY | O_CLOEXEC, 0);
+    if (ro >= 0) (void)sc1(__NR_close, ro);
+    long fw = sc3(__NR_fcntl, fd, K_F_ADD_SEALS, K_F_SEAL_FUTURE_WRITE);
+    if (fw == 0) g_memfd_fw_support = 1;
+    if (ro == -EACCES && fw < 0) g_memfd_need_nosys = 1;
+    (void)sc1(__NR_close, fd);
+}
+
 void c_main(unsigned long *init_sp) {
     int argc = (int)init_sp[0];
     char **argv = (char **)(init_sp + 1);
@@ -284,6 +297,7 @@ void c_main(unsigned long *init_sp) {
     (void)sc2(__NR_munmap, env_map, (long)env_map_sz);
     if (rc < 0) die("failed to load initial guest ELF", rc);
 
+    probe_memfd_caps();
     install_seccomp_and_sigsys();
     enter_guest(entry, sp);
 }

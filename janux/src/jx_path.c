@@ -310,6 +310,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
     char *vpath_out, size_t vpath_out_sz,
     char *vpath, char *rem, char *target,
     struct scratch_slot *sc) {
+    if (sc) sc->leaf_is_pass = 0;
     if (!guest_path) return -EFAULT;
     if (guest_path[0] == '\0') {
         if (host_sz < 1) return -ENAMETOOLONG;
@@ -362,6 +363,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
     int symlinks = 0;
     int nix_dir_seen = 0;
     int host_valid = 0;
+    int host_is_pass = 0;
     uint8_t parent_ck = NC_EMPTY;
     size_t off = 0;
 
@@ -486,6 +488,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             int rc = map_vpath_to_host(vpath, vlen, host_out, host_sz, &is_pass);
             if (rc < 0) return rc;
             host_valid = 1;
+            host_is_pass = is_pass;
             if (sc && immut_root_len) sc->nix_immut_deferred = 1;
 #if JANUX_ENABLE_DIR_CACHE
             if (sc && dc_clean && dc_pending_len > 0 && !is_pass &&
@@ -525,6 +528,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             int rc = map_vpath_to_host(vpath, vlen, host_out, host_sz, &is_pass);
             if (rc < 0) return rc;
             host_valid = 1;
+            host_is_pass = is_pass;
             if (is_pass) {
 #if JANUX_ENABLE_DIR_CACHE
                 dc_clean = 0;
@@ -647,8 +651,11 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
         if (vlen + 1 > vpath_out_sz) return -ENAMETOOLONG;
         memcpy(vpath_out, vpath, vlen + 1);
     }
-    int map_rc = host_valid ? 0 : map_vpath_to_host(vpath, vlen, host_out, host_sz, NULL);
-    if (map_rc < 0) return map_rc;
+    if (!host_valid) {
+        int map_rc = map_vpath_to_host(vpath, vlen, host_out, host_sz, &host_is_pass);
+        if (map_rc < 0) return map_rc;
+    }
+    if (sc) sc->leaf_is_pass = (uint8_t)host_is_pass;
     if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE)) && dyn_mnt_active(), 0)) {
         return dmnt_check_path_ro(host_out, vpath, vlen, (flags & RP_CHECK_RO_CREATE) != 0);
     }

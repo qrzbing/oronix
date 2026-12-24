@@ -4,6 +4,7 @@
 #include <arpa/inet.h>
 #include <dirent.h>
 #include <ifaddrs.h>
+#include <linux/falloc.h>
 #include <linux/filter.h>
 #include <linux/futex.h>
 #include <linux/netlink.h>
@@ -32,6 +33,42 @@
 #define SIM_EVIOCGVERSION 0x80044501U
 #ifndef NETLINK_SOCK_DIAG
 #define NETLINK_SOCK_DIAG 4
+#endif
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 1U
+#endif
+#ifndef MFD_ALLOW_SEALING
+#define MFD_ALLOW_SEALING 2U
+#endif
+#ifndef F_ADD_SEALS
+#define F_ADD_SEALS 1033
+#endif
+#ifndef F_GET_SEALS
+#define F_GET_SEALS 1034
+#endif
+#ifndef F_SEAL_SEAL
+#define F_SEAL_SEAL 0x0001
+#endif
+#ifndef F_SEAL_SHRINK
+#define F_SEAL_SHRINK 0x0002
+#endif
+#ifndef F_SEAL_GROW
+#define F_SEAL_GROW 0x0004
+#endif
+#ifndef F_SEAL_WRITE
+#define F_SEAL_WRITE 0x0008
+#endif
+#ifndef F_SEAL_FUTURE_WRITE
+#define F_SEAL_FUTURE_WRITE 0x0010
+#endif
+#ifndef FALLOC_FL_KEEP_SIZE
+#define FALLOC_FL_KEEP_SIZE 0x01
+#endif
+#ifndef FALLOC_FL_PUNCH_HOLE
+#define FALLOC_FL_PUNCH_HOLE 0x02
+#endif
+#ifndef O_PATH
+#define O_PATH 010000000
 #endif
 
 struct sim_termios2 {
@@ -1607,6 +1644,290 @@ static int run_proc_net_lsof(const char *lsof_path) {
     return 0;
 }
 
+struct memfd_tid_ctx {
+    int mfd;
+    pid_t main_pid;
+    int ok;
+};
+
+static void *memfd_tid_thread(void *arg) {
+    struct memfd_tid_ctx *ctx = (struct memfd_tid_ctx *)arg;
+    pid_t tid = (pid_t)syscall(SYS_gettid);
+    TEST_ASSERT(tid > 0 && tid != ctx->main_pid);
+    char p[64];
+    snprintf(p, sizeof(p), "/proc/%d/fd/%d", (int)tid, ctx->mfd);
+    int ro = open(p, O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(ro >= 0 && ro != ctx->mfd);
+    TEST_ASSERT((fcntl(ro, F_GETFD) & FD_CLOEXEC) != 0);
+    close(ro);
+    ctx->ok = 1;
+    return NULL;
+}
+
+static int run_memfd_dup_ro(void) {
+    /* Exercised under wrap_android_eacces --deny-proc-fd-memfd. */
+    char p[64];
+
+    /* 1. Full Firefox >= 155 lifecycle: HaveMemfd() -> CreateImpl() -> FreezeWithMutableMapping() -> IsSafeToMap() */
+    {
+        int test_fd = (int)syscall(SYS_memfd_create, "mozilla-ipc-test",
+                                   MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(test_fd >= 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", test_fd);
+        int ro_test = open(p, O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(ro_test >= 0 && ro_test != test_fd);
+        TEST_ASSERT((fcntl(ro_test, F_GETFD) & FD_CLOEXEC) != 0);
+        close(ro_test);
+        close(test_fd);
+
+        int mfd = (int)syscall(SYS_memfd_create, "mozilla-ipc", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(mfd >= 0);
+        const size_t sz = 4096;
+        TEST_ASSERT(ftruncate(mfd, (off_t)sz) == 0);
+        TEST_ASSERT(fcntl(mfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) == 0);
+
+        char *rw = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, mfd, 0);
+        TEST_ASSERT(rw != MAP_FAILED);
+        memcpy(rw, "firefox-shm-v1", 15);
+
+        /* FreezeWithMutableMapping(): DupReadOnly -> add seals -> close original handle */
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", mfd);
+        int frozen_fd = open(p, O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(frozen_fd >= 0 && frozen_fd != mfd);
+        TEST_ASSERT((fcntl(frozen_fd, F_GETFD) & FD_CLOEXEC) != 0);
+        TEST_ASSERT(fcntl(mfd, F_ADD_SEALS,
+                          F_SEAL_GROW | F_SEAL_SHRINK | F_SEAL_SEAL | F_SEAL_FUTURE_WRITE) == 0);
+        close(mfd);
+
+        /* Parent continues mutating through existing RW mapping */
+        memcpy(rw, "firefox-shm-v2", 15);
+
+        /* Receiver IsSafeToMap() + security invariants on frozen_fd */
+        int seals = fcntl(frozen_fd, F_GET_SEALS);
+        TEST_ASSERT(seals >= 0);
+        TEST_ASSERT((seals & (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL | F_SEAL_FUTURE_WRITE)) ==
+                    (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL | F_SEAL_FUTURE_WRITE));
+        struct stat st;
+        TEST_ASSERT(fstat(frozen_fd, &st) == 0 && (size_t)st.st_size == sz);
+
+        errno = 0;
+        void *bad_rw = mmap(NULL, sz, PROT_READ | PROT_WRITE, MAP_SHARED, frozen_fd, 0);
+        TEST_ASSERT(bad_rw == MAP_FAILED && errno == EPERM);
+
+        const char *ro = mmap(NULL, sz, PROT_READ, MAP_SHARED, frozen_fd, 0);
+        TEST_ASSERT(ro != MAP_FAILED && memcmp(ro, "firefox-shm-v2", 15) == 0);
+
+        memcpy(rw, "firefox-shm-v3", 15);
+        TEST_ASSERT(memcmp(ro, "firefox-shm-v3", 15) == 0);
+
+        TEST_ASSERT_ERRNO(mprotect((void *)ro, sz, PROT_READ | PROT_WRITE), EACCES);
+
+        char byte = 'X';
+        TEST_ASSERT_ERRNO(write(frozen_fd, &byte, 1), EPERM);
+        TEST_ASSERT_ERRNO(pwrite(frozen_fd, &byte, 1, 0), EPERM);
+        TEST_ASSERT_ERRNO(ftruncate(frozen_fd, 128), EPERM);
+        TEST_ASSERT_ERRNO(ftruncate(frozen_fd, 8192), EPERM);
+        TEST_ASSERT_ERRNO(fallocate(frozen_fd, FALLOC_FL_PUNCH_HOLE | FALLOC_FL_KEEP_SIZE, 0, (off_t)sz),
+                          EPERM);
+
+        TEST_ASSERT(munmap((void *)ro, sz) == 0);
+        TEST_ASSERT(munmap(rw, sz) == 0);
+        close(frozen_fd);
+    }
+
+    /* 2. O_RDONLY without O_CLOEXEC (FD_CLOEXEC must NOT be set) + benign O_NONBLOCK */
+    {
+        int mfd = (int)syscall(SYS_memfd_create, "mozilla-ipc", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(mfd >= 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", mfd);
+        int ro_noclo = open(p, O_RDONLY);
+        TEST_ASSERT(ro_noclo >= 0 && ro_noclo != mfd);
+        TEST_ASSERT((fcntl(ro_noclo, F_GETFD) & FD_CLOEXEC) == 0);
+        close(ro_noclo);
+
+        int ro_nb = open(p, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+        TEST_ASSERT(ro_nb >= 0 && ro_nb != mfd);
+        TEST_ASSERT((fcntl(ro_nb, F_GETFD) & FD_CLOEXEC) != 0);
+        close(ro_nb);
+
+        /* 3. /proc/<getpid()>/fd/<fd>, /proc/thread-self/fd/<fd>, and /proc/<gettid()>/fd/<fd> */
+        snprintf(p, sizeof(p), "/proc/%d/fd/%d", (int)getpid(), mfd);
+        int ro_pid = open(p, O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(ro_pid >= 0 && ro_pid != mfd);
+        close(ro_pid);
+
+        snprintf(p, sizeof(p), "/proc/thread-self/fd/%d", mfd);
+        int ro_ts = open(p, O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(ro_ts >= 0 && ro_ts != mfd);
+        close(ro_ts);
+
+        struct memfd_tid_ctx tctx = { .mfd = mfd, .main_pid = getpid(), .ok = 0 };
+        pthread_t th;
+        TEST_ASSERT(pthread_create(&th, NULL, memfd_tid_thread, &tctx) == 0);
+        TEST_ASSERT(pthread_join(th, NULL) == 0 && tctx.ok == 1);
+        close(mfd);
+    }
+
+    /* 4. Negative tests: ALL must still return -EACCES */
+    {
+        /* 4a. Chromium-style shared-memory-region */
+        int cfd = (int)syscall(SYS_memfd_create, "shared-memory-region",
+                               MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(cfd >= 0);
+        TEST_ASSERT(fcntl(cfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL) == 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", cfd);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_CLOEXEC), EACCES);
+        close(cfd);
+
+        /* 4b. Unsealed non-mozilla memfd */
+        int wfd = (int)syscall(SYS_memfd_create, "wl-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(wfd >= 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", wfd);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_CLOEXEC), EACCES);
+        close(wfd);
+
+        /* 4c. Prefix spoof ("mozilla-ipc2") */
+        int sfd = (int)syscall(SYS_memfd_create, "mozilla-ipc2", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(sfd >= 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", sfd);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_CLOEXEC), EACCES);
+        close(sfd);
+
+        /* 4d. Sealed non-write ("mozilla-ipc" without MFD_ALLOW_SEALING => F_SEAL_SEAL only) */
+        int nfd = (int)syscall(SYS_memfd_create, "mozilla-ipc", MFD_CLOEXEC);
+        TEST_ASSERT(nfd >= 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", nfd);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_CLOEXEC), EACCES);
+        close(nfd);
+
+        /* 4e. Disallowed open flags on valid "mozilla-ipc" */
+        int vfd = (int)syscall(SYS_memfd_create, "mozilla-ipc", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(vfd >= 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", vfd);
+        TEST_ASSERT_ERRNO(open(p, O_RDWR | O_CLOEXEC), EACCES);
+        TEST_ASSERT_ERRNO(open(p, O_WRONLY | O_CLOEXEC), EACCES);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_NOFOLLOW | O_CLOEXEC), EACCES);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_DIRECTORY | O_CLOEXEC), EACCES);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_PATH | O_CLOEXEC), EACCES);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_CREAT | O_CLOEXEC, 0600), EACCES);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_TRUNC | O_CLOEXEC), EACCES);
+        close(vfd);
+
+        /* 4f. Another process's /proc/<child_pid>/fd/<N> must fail -EACCES, never dup parent's fd N */
+        int info_p[2], hold_p[2];
+        TEST_ASSERT(pipe(info_p) == 0 && pipe(hold_p) == 0);
+        pid_t ch = fork();
+        if (ch == 0) {
+            close(info_p[0]);
+            close(hold_p[1]);
+            int cmfd = (int)syscall(SYS_memfd_create, "mozilla-ipc",
+                                    MFD_CLOEXEC | MFD_ALLOW_SEALING);
+            if (cmfd < 0) _exit(10);
+            int target_fd = 42;
+            if (dup2(cmfd, target_fd) != target_fd) _exit(11);
+            close(cmfd);
+            if (write(info_p[1], &target_fd, sizeof(target_fd)) != (ssize_t)sizeof(target_fd)) _exit(12);
+            close(info_p[1]);
+            char b = 0;
+            if (read(hold_p[0], &b, 1) < 0) {}
+            close(hold_p[0]);
+            close(target_fd);
+            _exit(0);
+        }
+        TEST_ASSERT(ch > 0);
+        close(info_p[1]);
+        close(hold_p[0]);
+        int child_fd = -1;
+        TEST_ASSERT(read(info_p[0], &child_fd, sizeof(child_fd)) == (ssize_t)sizeof(child_fd));
+        close(info_p[0]);
+        TEST_ASSERT(child_fd == 42);
+
+        /* Also open a valid "mozilla-ipc" memfd at the exact same fd number in the parent
+         * to prove /proc/<child_pid>/fd/42 does NOT erroneously dup parent's fd 42. */
+        int pmfd = (int)syscall(SYS_memfd_create, "mozilla-ipc", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+        TEST_ASSERT(pmfd >= 0);
+        TEST_ASSERT(dup2(pmfd, child_fd) == child_fd);
+        close(pmfd);
+
+        snprintf(p, sizeof(p), "/proc/%d/fd/%d", (int)ch, child_fd);
+        TEST_ASSERT_ERRNO(open(p, O_RDONLY | O_CLOEXEC), EACCES);
+
+        close(child_fd);
+        close(hold_p[1]);
+        int st = 0;
+        TEST_ASSERT(waitpid(ch, &st, 0) == ch && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    }
+
+    /* 5. leaf_is_pass regression checks */
+    {
+        int reg_fd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(reg_fd >= 0);
+        snprintf(p, sizeof(p), "/proc/self/fd/%d", reg_fd);
+        int dup_reg = open(p, O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(dup_reg >= 0);
+        char buf[128] = {0};
+        TEST_ASSERT(read(dup_reg, buf, sizeof(buf) - 1) > 0 &&
+                    strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+        close(dup_reg);
+        close(reg_fd);
+
+        int exe_fd = open("/proc/self/exe", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(exe_fd >= 0);
+        unsigned char magic[4] = {0};
+        TEST_ASSERT(read(exe_fd, magic, 4) == 4 &&
+                    magic[0] == 0x7f && magic[1] == 'E' && magic[2] == 'L' && magic[3] == 'F');
+        close(exe_fd);
+
+        int mnt_fd = open("/proc/mounts", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(mnt_fd >= 0);
+        TEST_ASSERT(read(mnt_fd, buf, sizeof(buf) - 1) > 0);
+        close(mnt_fd);
+
+        int null_fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+        TEST_ASSERT(null_fd >= 0);
+        TEST_ASSERT(write(null_fd, "abc", 3) == 3);
+        TEST_ASSERT(read(null_fd, buf, 4) == 0);
+        close(null_fd);
+
+        (void)unlink("/dev/shm/jx_leaf_pass_test");
+        int shm_fd = open("/dev/shm/jx_leaf_pass_test", O_CREAT | O_RDWR | O_TRUNC | O_CLOEXEC, 0600);
+        TEST_ASSERT(shm_fd >= 0);
+        TEST_ASSERT(write(shm_fd, "shm-ok", 6) == 6);
+        close(shm_fd);
+        shm_fd = open("/dev/shm/jx_leaf_pass_test", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(shm_fd >= 0);
+        memset(buf, 0, sizeof(buf));
+        TEST_ASSERT(read(shm_fd, buf, 6) == 6 && memcmp(buf, "shm-ok", 6) == 0);
+        close(shm_fd);
+        TEST_ASSERT(unlink("/dev/shm/jx_leaf_pass_test") == 0);
+    }
+
+    printf("MEMFD_DUP_RO_OK\n");
+    return 0;
+}
+
+static int run_memfd_nosys_fallback(void) {
+    /* Exercised under wrap_android_eacces --deny-proc-fd-memfd --deny-seal-future-write
+     * (Conditional-2B ancient 4.14 fallback). */
+    TEST_ASSERT_ERRNO(syscall(SYS_memfd_create, "mozilla-ipc-test",
+                              MFD_CLOEXEC | MFD_ALLOW_SEALING), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SYS_memfd_create, "mozilla-ipc",
+                              MFD_CLOEXEC | MFD_ALLOW_SEALING), ENOSYS);
+
+    int wl_fd = (int)syscall(SYS_memfd_create, "wl-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    TEST_ASSERT(wl_fd >= 0);
+    close(wl_fd);
+
+    int spoof_fd = (int)syscall(SYS_memfd_create, "mozilla-ipc2", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    TEST_ASSERT(spoof_fd >= 0);
+    close(spoof_fd);
+
+    TEST_ASSERT_ERRNO(syscall(SYS_memfd_create, (const char *)NULL, MFD_CLOEXEC), EFAULT);
+
+    printf("MEMFD_NOSYS_FALLBACK_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--proc-fallback") == 0) return run_proc_fallback();
     if (argc >= 2 && strcmp(argv[1], "--linkat-fallback") == 0) return run_linkat_fallback();
@@ -1618,5 +1939,7 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--proc-net-tcp") == 0) return run_proc_net_tcp_fallback();
     if (argc >= 2 && strcmp(argv[1], "--proc-net-post-exec") == 0) return run_proc_net_post_exec();
     if (argc >= 3 && strcmp(argv[1], "--proc-net-lsof") == 0) return run_proc_net_lsof(argv[2]);
+    if (argc >= 2 && strcmp(argv[1], "--memfd-dup-ro") == 0) return run_memfd_dup_ro();
+    if (argc >= 2 && strcmp(argv[1], "--memfd-nosys-fallback") == 0) return run_memfd_nosys_fallback();
     return run_baseline();
 }

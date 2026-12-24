@@ -159,6 +159,12 @@ static long handle_rt_sigprocmask_syscall(long a1, long a2, long a3, long a4, uc
     return 0;
 }
 
+static int is_mozilla_ipc_memfd_name(const char *name) {
+    if (!name) return 0;
+    if (c_strncmp(name, "mozilla-ipc", 11) != 0) return 0;
+    return name[11] == '\0' || name[11] == '-';
+}
+
 static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *info, void *ucontext,
                                                            char *p1, char *p2, struct scratch_slot *sc,
                                                            int *slot_idx) {
@@ -403,6 +409,14 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
     case __NR_semtimedop:
         ret = handle_semtimedop((int32_t)a1, (const struct sembuf *)a2, (size_t)a3,
                                 (const struct k_timespec *)a4, p1, slot_idx);
+        break;
+
+    case __NR_memfd_create:
+        if (g_memfd_need_nosys && is_mozilla_ipc_memfd_name((const char *)a1)) {
+            ret = -ENOSYS;
+        } else {
+            ret = sc2(__NR_memfd_create, a1, a2);
+        }
         break;
 
     /* Harmless syscalls that Android Zygote seccomp may trap with RET_TRAP (higher priority than our RET_ERRNO) */

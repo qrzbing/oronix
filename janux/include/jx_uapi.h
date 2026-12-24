@@ -174,7 +174,37 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #endif
 
 #ifndef K_MFD_CLOEXEC
-#define K_MFD_CLOEXEC 1U
+#define K_MFD_CLOEXEC         1U
+#endif
+#ifndef K_MFD_ALLOW_SEALING
+#define K_MFD_ALLOW_SEALING   2U
+#endif
+#ifndef K_F_DUPFD
+#define K_F_DUPFD             0
+#endif
+#ifndef K_F_DUPFD_CLOEXEC
+#define K_F_DUPFD_CLOEXEC     1030
+#endif
+#ifndef K_F_ADD_SEALS
+#define K_F_ADD_SEALS         1033
+#endif
+#ifndef K_F_GET_SEALS
+#define K_F_GET_SEALS         1034
+#endif
+#ifndef K_F_SEAL_SEAL
+#define K_F_SEAL_SEAL         0x0001
+#endif
+#ifndef K_F_SEAL_SHRINK
+#define K_F_SEAL_SHRINK       0x0002
+#endif
+#ifndef K_F_SEAL_GROW
+#define K_F_SEAL_GROW         0x0004
+#endif
+#ifndef K_F_SEAL_WRITE
+#define K_F_SEAL_WRITE        0x0008
+#endif
+#ifndef K_F_SEAL_FUTURE_WRITE
+#define K_F_SEAL_FUTURE_WRITE 0x0010
 #endif
 #ifndef O_PATH
 #define O_PATH 010000000

@@ -222,11 +222,12 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
             int rc = resolve_guest_path_slot(dirfd, path, rflags, p1, PATH_MAX_LEN,
                                              need_vp ? p2 : NULL, need_vp ? PATH_MAX_LEN : 0, sc);
             if (rc < 0) return rc;
+            int leaf_pass = (sc && sc->leaf_is_pass);
             int ro_defer_symlink = 0;
             if (__builtin_expect(dyn_on || vuser_on, 0)) {
                 if (dmnt_try_open_resolved_special(p2, flags, &ret)) return ret;
                 if (dyn_on) {
-                    long ro = dmnt_check_open_ro(p1, p2, flags, 1);
+                    long ro = dmnt_check_open_ro(p1, p2, flags, leaf_pass ? 0 : 1);
                     if (ro == -ELOOP) {
                         ro_defer_symlink = 1;
                     } else if (ro < 0) {
@@ -238,7 +239,7 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
                 if (vinput_is_enabled() && !(flags & O_DIRECTORY) && vinput_try_open(p1, p2, flags, &ret)) {
                     return ret;
                 }
-                ret = host_open_with_proc_fallback(p1, flags | O_NOFOLLOW, mode);
+                ret = host_open_with_proc_fallback(p1, leaf_pass ? flags : (flags | O_NOFOLLOW), mode);
                 dir_cache_commit_pending(sc, ret);
                 if (ret >= 0) {
                     if (__builtin_expect(dyn_on, 0)) dmnt_record_open_fd((int)ret, p1, p2);
@@ -246,7 +247,7 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
                     if (flags & O_CREAT) nix_cache_invalidate_path(p1);
                     return ret;
                 }
-                if (ret != -ELOOP && !((flags & O_DIRECTORY) && ret == -ENOTDIR)) {
+                if (leaf_pass || (ret != -ELOOP && !((flags & O_DIRECTORY) && ret == -ENOTDIR))) {
                     if (ret == -ENOENT && !(flags & O_CREAT) && sc && sc->nix_immut_deferred) {
                         nix_cache_note_enoent(p1);
                     }
