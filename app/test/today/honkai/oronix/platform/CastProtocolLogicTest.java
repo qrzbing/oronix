@@ -332,10 +332,10 @@ public final class CastProtocolLogicTest {
         checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window"),
             CastProtocolLogic.DEFAULT_FEATURES, "DEFAULT_FEATURES unchanged");
         checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
-                "pointer-lock", "file-drop", "image-clipboard", "fanout"),
+                "pointer-lock", "file-drop", "image-clipboard", "fanout", "workspaces"),
             CastProtocolLogic.buildFeatures(false), "buildFeatures(false)");
         checkEq(Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
-                "pointer-lock", "file-drop", "image-clipboard", "fanout", "launcher"),
+                "pointer-lock", "file-drop", "image-clipboard", "fanout", "workspaces", "launcher"),
             CastProtocolLogic.buildFeatures(true), "buildFeatures(true)");
 
         /* Launcher LAN gating */
@@ -496,10 +496,10 @@ public final class CastProtocolLogicTest {
         CastAtlasLogic.AtlasLayout ptrLay = new CastAtlasLogic.AtlasLayout(
             2, 64, 1, CastProtocolLogic.CODEC_H264, 2560, 1440, 60, ptrTiles);
         String ptrLayJson = CastProtocolLogic.buildLayoutJson(ptrLay);
-        check(ptrLayJson.contains("\"imeActive\":false,\"ptrLocked\":true,\"claimed\":false}"),
-            "layout emits ptrLocked:true and claimed:false after imeActive");
-        check(ptrLayJson.contains("\"imeActive\":true,\"ptrLocked\":false,\"claimed\":false}"),
-            "layout emits ptrLocked:false and claimed:false after imeActive");
+        check(ptrLayJson.contains("\"imeActive\":false,\"ptrLocked\":true,\"claimed\":false,\"ws\":1}"),
+            "layout emits ptrLocked:true, claimed:false, ws:1 after imeActive");
+        check(ptrLayJson.contains("\"imeActive\":true,\"ptrLocked\":false,\"claimed\":false,\"ws\":1}"),
+            "layout emits ptrLocked:false, claimed:false, ws:1 after imeActive");
         check(CastProtocolLogic.parseMessage(ptrLayJson) != null, "layout with ptrLocked parses cleanly");
 
         /* 3. buildWinMetaJson 3-arg and 4-arg overloads */
@@ -1306,13 +1306,13 @@ public final class CastProtocolLogicTest {
         CastAtlasLogic.AtlasLayout claimedLay = new CastAtlasLogic.AtlasLayout(
             5, 64, 1, CastProtocolLogic.CODEC_H264, 2560, 1440, 60, claimedTiles);
         String claimedJson = CastProtocolLogic.buildLayoutJson(claimedLay);
-        check(claimedJson.contains("\"winId\":1,") && claimedJson.contains("\"ptrLocked\":false,\"claimed\":true}"),
-            "visible claimed tile emits claimed:true");
-        check(claimedJson.contains("\"winId\":2,") && claimedJson.contains("\"ptrLocked\":false,\"claimed\":false}"),
-            "visible unclaimed tile emits claimed:false");
+        check(claimedJson.contains("\"winId\":1,") && claimedJson.contains("\"ptrLocked\":false,\"claimed\":true,\"ws\":1}"),
+            "visible claimed tile emits claimed:true, ws:1");
+        check(claimedJson.contains("\"winId\":2,") && claimedJson.contains("\"ptrLocked\":false,\"claimed\":false,\"ws\":1}"),
+            "visible unclaimed tile emits claimed:false, ws:1");
         check(claimedJson.contains("\"winId\":3,\"streamId\":0,\"x\":0,\"y\":0,\"w\":0,\"h\":0,")
-            && claimedJson.contains("\"ptrLocked\":true,\"claimed\":true}"),
-            "culled claimed tile emits claimed:true");
+            && claimedJson.contains("\"ptrLocked\":true,\"claimed\":true,\"ws\":1}"),
+            "culled claimed tile emits claimed:true, ws:1");
         check(CastProtocolLogic.parseMessage(claimedJson) != null, "layout with claimed parses cleanly");
 
         /* 6. negotiateSharedProfile heterogeneous codec intersection */
@@ -1499,6 +1499,153 @@ public final class CastProtocolLogicTest {
         check(!qLate.isWaitingForKey(), "markWaitingForKey on closed queue is no-op");
     }
 
+    private static void testWorkspacesV13Protocol() {
+        /* 1. Constants & protocol invariants */
+        checkEq(1, CastProtocolLogic.PROTOCOL_VERSION, "v1.3 preserves PROTOCOL_VERSION=1");
+        checkEq(24, CastProtocolLogic.BIN_HDR_LEN, "v1.3 preserves 24B binary header");
+        checkEq(1, CastProtocolLogic.MIN_WORKSPACE, "MIN_WORKSPACE=1");
+        checkEq(9, CastProtocolLogic.MAX_WORKSPACE, "MAX_WORKSPACE=9");
+        checkEq(1, CastProtocolLogic.DEFAULT_WORKSPACE, "DEFAULT_WORKSPACE=1");
+        checkEq(4, CastProtocolLogic.DEFAULT_WORKSPACE_PILLS, "DEFAULT_WORKSPACE_PILLS=4");
+
+        /* 2. Workspace ID validation & normalization helpers */
+        for (int ws = 1; ws <= 9; ws++) {
+            check(CastProtocolLogic.isValidWorkspaceId(ws), "isValidWorkspaceId(" + ws + ") true");
+            checkEq(ws, CastProtocolLogic.normalizeWorkspaceId(ws), "normalizeWorkspaceId(" + ws + ")");
+            checkEq(ws, CastProtocolLogic.normalizeRequestedWorkspaceId(ws), "normalizeRequestedWorkspaceId(" + ws + ")");
+        }
+        for (int bad : new int[]{Integer.MIN_VALUE, -99, -1, 0, 10, 99, Integer.MAX_VALUE}) {
+            check(!CastProtocolLogic.isValidWorkspaceId(bad), "isValidWorkspaceId(" + bad + ") false");
+            checkEq(1, CastProtocolLogic.normalizeWorkspaceId(bad), "normalizeWorkspaceId(" + bad + ") -> 1");
+            checkEq(0, CastProtocolLogic.normalizeRequestedWorkspaceId(bad), "normalizeRequestedWorkspaceId(" + bad + ") -> 0");
+        }
+
+        /* 3. Features & server_hello.ws */
+        check(CastProtocolLogic.buildFeatures(false).contains("workspaces"), "base features include workspaces");
+        check(CastProtocolLogic.buildFeatures(true).contains("workspaces"), "launcher features include workspaces");
+
+        String shDef = CastProtocolLogic.buildServerHelloJson("atlas-h264", CastProtocolLogic.buildFeatures(false));
+        check(shDef.contains("\"ws\":1}"), "2-arg buildServerHelloJson emits ws:1");
+        CastProtocolLogic.ControlMessage shDefParsed = CastProtocolLogic.parseMessage(shDef);
+        check(shDefParsed != null && "server_hello".equals(shDefParsed.t) && shDefParsed.v == 1
+            && shDefParsed.ws == 1 && shDefParsed.hasWs && shDefParsed.features.contains("workspaces"),
+            "2-arg server_hello roundtrip ws=1 + workspaces feature");
+
+        String shWs4 = CastProtocolLogic.buildServerHelloJson("atlas-hevc", CastProtocolLogic.buildFeatures(true), 4);
+        check(shWs4.contains("\"ws\":4}"), "3-arg buildServerHelloJson emits ws:4");
+        CastProtocolLogic.ControlMessage shWs4Parsed = CastProtocolLogic.parseMessage(shWs4);
+        check(shWs4Parsed != null && shWs4Parsed.ws == 4 && shWs4Parsed.hasWs
+            && shWs4Parsed.features.contains("workspaces") && shWs4Parsed.features.contains("launcher"),
+            "3-arg server_hello roundtrip ws=4");
+
+        String shBadLow = CastProtocolLogic.buildServerHelloJson("atlas-h264", null, 0);
+        check(shBadLow.contains("\"ws\":1}"), "3-arg buildServerHelloJson normalizes ws=0 -> 1");
+        String shBadHigh = CastProtocolLogic.buildServerHelloJson("atlas-h264", null, 12);
+        check(shBadHigh.contains("\"ws\":1}"), "3-arg buildServerHelloJson normalizes ws=12 -> 1");
+
+        /* 4. buildLayoutJson emits wsViewers on root & ws on every tile (visible and culled) */
+        CastAtlasLogic.AtlasLayout emptyLay = new CastAtlasLogic.AtlasLayout(
+            1, 64, 1, CastProtocolLogic.CODEC_H264, 1920, 1080, 60, Collections.emptyList());
+        String emptyJson = CastProtocolLogic.buildLayoutJson(emptyLay);
+        check(emptyJson.contains("\"wsViewers\":[]"), "empty layout emits wsViewers:[]");
+        check(CastProtocolLogic.parseMessage(emptyJson) != null, "empty layout with wsViewers parses cleanly");
+
+        List<CastAtlasLogic.Tile> wsTiles = Arrays.asList(
+            new CastAtlasLogic.Tile(1, 1, 0, 0, 1248, 1440, 1248, 1440, 120, "zed", "zed", 0, true, false, false, true, 2),
+            new CastAtlasLogic.Tile(2, 1, 1312, 0, 1248, 1440, 1248, 1440, 120, "foot", "foot", 0, false, false, false, false, 5),
+            new CastAtlasLogic.Tile(3, 0, 0, 0, 0, 0, 1248, 1440, 120, "bg", "firefox", 0, false, false, true, false, 9)
+        );
+        CastAtlasLogic.AtlasLayout wsLay = new CastAtlasLogic.AtlasLayout(
+            7, 64, 1, CastProtocolLogic.CODEC_HEVC, 2560, 1440, 60, wsTiles, Arrays.asList(5, 2, 5));
+        String wsLayJson = CastProtocolLogic.buildLayoutJson(wsLay);
+        check(wsLayJson.contains("\"wsViewers\":[2,5,5]"), "layout emits sorted wsViewers with multiplicity");
+        check(wsLayJson.contains("\"winId\":1,") && wsLayJson.contains("\"claimed\":true,\"ws\":2}"),
+            "visible claimed tile emits ws:2");
+        check(wsLayJson.contains("\"winId\":2,") && wsLayJson.contains("\"claimed\":false,\"ws\":5}"),
+            "visible unclaimed tile emits ws:5");
+        check(wsLayJson.contains("\"winId\":3,\"streamId\":0,\"x\":0,\"y\":0,\"w\":0,\"h\":0,")
+            && wsLayJson.contains("\"claimed\":false,\"ws\":9}"),
+            "culled tile emits ws:9");
+        check(CastProtocolLogic.parseMessage(wsLayJson) != null, "multi-workspace layout parses cleanly");
+
+        /* 5. ControlMessage defaults & parseMessage for ws / hasWs / hasVisible */
+        CastProtocolLogic.ControlMessage defMsg = new CastProtocolLogic.ControlMessage();
+        check(defMsg.ws == 0 && !defMsg.hasWs && !defMsg.hasVisible,
+            "ControlMessage defaults ws=0, hasWs=false, hasVisible=false");
+
+        CastProtocolLogic.ControlMessage chWs = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"tok\",\"clientId\":\"0123456789abcdef\","
+                + "\"mode\":\"workspace\",\"ws\":3,\"profiles\":[\"atlas-h264\"]}");
+        check(chWs != null && chWs.ws == 3 && chWs.hasWs && !chWs.hasVisible,
+            "client_hello parses ws=3, hasWs=true, hasVisible=false");
+
+        CastProtocolLogic.ControlMessage chNoWs = CastProtocolLogic.parseMessage(
+            "{\"t\":\"client_hello\",\"v\":1,\"auth\":\"tok\",\"profiles\":[\"atlas-h264\"]}");
+        check(chNoWs != null && chNoWs.ws == 0 && !chNoWs.hasWs && !chNoWs.hasVisible,
+            "client_hello without ws has ws=0, hasWs=false");
+
+        CastProtocolLogic.ControlMessage vpEmptyVis = CastProtocolLogic.parseMessage(
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900,\"dpr\":2,\"cols\":2,\"ws\":2,\"visible\":[]}");
+        check(vpEmptyVis != null && "viewport".equals(vpEmptyVis.t)
+            && vpEmptyVis.ws == 2 && vpEmptyVis.hasWs
+            && vpEmptyVis.hasVisible && vpEmptyVis.visible.isEmpty(),
+            "viewport with ws=2 and visible:[] sets hasVisible=true");
+
+        CastProtocolLogic.ControlMessage vpNonEmptyVis = CastProtocolLogic.parseMessage(
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900,\"dpr\":2,\"cols\":2,\"ws\":9,\"visible\":[4,5]}");
+        check(vpNonEmptyVis != null && vpNonEmptyVis.ws == 9 && vpNonEmptyVis.hasWs
+            && vpNonEmptyVis.hasVisible && Arrays.asList(4, 5).equals(vpNonEmptyVis.visible),
+            "viewport with ws=9 and visible:[4,5]");
+
+        CastProtocolLogic.ControlMessage vpFilteredEmptyVis = CastProtocolLogic.parseMessage(
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900,\"visible\":[0,-1,\"bad\"]}");
+        check(vpFilteredEmptyVis != null && vpFilteredEmptyVis.hasVisible && vpFilteredEmptyVis.visible.isEmpty(),
+            "viewport with visible array of invalid entries still sets hasVisible=true");
+
+        for (String badVis : new String[]{
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900}",
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900,\"visible\":null}",
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900,\"visible\":123}",
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900,\"visible\":\"1\"}",
+            "{\"t\":\"viewport\",\"w\":1440,\"h\":900,\"visible\":{}}"
+        }) {
+            CastProtocolLogic.ControlMessage bv = CastProtocolLogic.parseMessage(badVis);
+            check(bv != null && !bv.hasVisible && bv.visible.isEmpty(),
+                "absent/non-array visible keeps hasVisible=false: " + badVis);
+        }
+
+        CastProtocolLogic.ControlMessage launchWs = CastProtocolLogic.parseMessage(
+            "{\"t\":\"app_launch\",\"instId\":\"dev-1\",\"appKey\":\"dev.zed.Zed.desktop\",\"ws\":5}");
+        check(launchWs != null && "app_launch".equals(launchWs.t)
+            && "dev-1".equals(launchWs.instId) && "dev.zed.Zed.desktop".equals(launchWs.appKey)
+            && launchWs.ws == 5 && launchWs.hasWs,
+            "app_launch parses ws=5");
+
+        CastProtocolLogic.ControlMessage moveWs = CastProtocolLogic.parseMessage(
+            "{\"t\":\"win_ctrl\",\"winId\":7,\"op\":\"move_ws\",\"ws\":4}");
+        check(moveWs != null && "win_ctrl".equals(moveWs.t) && moveWs.winId == 7
+            && "move_ws".equals(moveWs.op) && moveWs.ws == 4 && moveWs.hasWs,
+            "win_ctrl(op=move_ws, ws=4) parses cleanly");
+
+        /* Out-of-range, overflow, float, and non-numeric ws values degrade safely to ws=0, hasWs=false */
+        for (String badWsJson : new String[]{
+            "{\"t\":\"viewport\",\"ws\":0}",
+            "{\"t\":\"viewport\",\"ws\":-1}",
+            "{\"t\":\"viewport\",\"ws\":10}",
+            "{\"t\":\"viewport\",\"ws\":4294967298}",
+            "{\"t\":\"viewport\",\"ws\":2.5}",
+            "{\"t\":\"viewport\",\"ws\":\"3\"}",
+            "{\"t\":\"viewport\",\"ws\":null}",
+            "{\"t\":\"viewport\",\"ws\":true}",
+            "{\"t\":\"viewport\",\"ws\":[2]}",
+            "{\"t\":\"viewport\",\"ws\":{\"id\":2}}"
+        }) {
+            CastProtocolLogic.ControlMessage bw = CastProtocolLogic.parseMessage(badWsJson);
+            check(bw != null && bw.ws == 0 && !bw.hasWs,
+                "invalid/out-of-range ws yields ws=0, hasWs=false: " + badWsJson);
+        }
+    }
+
     public static void main(String[] args) throws Exception {
         testBinaryHeaders();
         testOriginChecks();
@@ -1512,6 +1659,7 @@ public final class CastProtocolLogicTest {
         testImeRoutingPlan();
         testDropAndImageClipboardSideChannel();
         testFanOutV12ProtocolAndSharedQueue();
+        testWorkspacesV13Protocol();
         System.out.println("CastProtocolLogicTest: all " + passed + " checks passed");
     }
 }

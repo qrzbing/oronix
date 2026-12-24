@@ -56,6 +56,11 @@ public final class CastProtocolLogic {
     public static final String MODE_WORKSPACE = "workspace";
     public static final String MODE_WINDOW = "window";
 
+    public static final int MIN_WORKSPACE = 1;
+    public static final int MAX_WORKSPACE = 9;
+    public static final int DEFAULT_WORKSPACE = 1;
+    public static final int DEFAULT_WORKSPACE_PILLS = 4;
+
     public static final String PROFILE_ATLAS_H264 = "atlas-h264";
     public static final String PROFILE_ATLAS_HEVC = "atlas-hevc";
     public static final String CODEC_H264 = "avc1.640033";
@@ -91,10 +96,10 @@ public final class CastProtocolLogic {
 
     private static final List<String> V11_FEATURES_BASE = Collections.unmodifiableList(
         Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
-            "pointer-lock", "file-drop", "image-clipboard", "fanout"));
+            "pointer-lock", "file-drop", "image-clipboard", "fanout", "workspaces"));
     private static final List<String> V11_FEATURES_LAUNCHER = Collections.unmodifiableList(
         Arrays.asList("ime", "clipboard", "resize", "multi-window", "viewport", "active-set",
-            "pointer-lock", "file-drop", "image-clipboard", "fanout", "launcher"));
+            "pointer-lock", "file-drop", "image-clipboard", "fanout", "workspaces", "launcher"));
 
     public static final int DEFAULT_MAX_VIDEO_FRAMES = 8;
     public static final int DEFAULT_MAX_VIDEO_BYTES = 2 * 1024 * 1024;
@@ -671,6 +676,21 @@ public final class CastProtocolLogic {
         return MODE_WORKSPACE.equals(s) || MODE_WINDOW.equals(s);
     }
 
+    /** Returns {@code true} iff {@code ws} is a valid workspace ID in {@code [1, 9]}. */
+    public static boolean isValidWorkspaceId(int ws) {
+        return ws >= MIN_WORKSPACE && ws <= MAX_WORKSPACE;
+    }
+
+    /** Normalizes a workspace ID to {@code [1, 9]}, defaulting to {@link #DEFAULT_WORKSPACE} (1). */
+    public static int normalizeWorkspaceId(int ws) {
+        return isValidWorkspaceId(ws) ? ws : DEFAULT_WORKSPACE;
+    }
+
+    /** Normalizes a client-requested workspace ID to {@code [1, 9]}, or {@code 0} for auto-assign. */
+    public static int normalizeRequestedWorkspaceId(int ws) {
+        return isValidWorkspaceId(ws) ? ws : 0;
+    }
+
     private static int hexNibble(char c) {
         if (c >= '0' && c <= '9') return c - '0';
         if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
@@ -1133,8 +1153,12 @@ public final class CastProtocolLogic {
     }
 
     public static String buildServerHelloJson(String profile, List<String> features) {
+        return buildServerHelloJson(profile, features, DEFAULT_WORKSPACE);
+    }
+
+    public static String buildServerHelloJson(String profile, List<String> features, int workspaceId) {
         List<String> feats = features != null ? features : DEFAULT_FEATURES;
-        StringBuilder sb = new StringBuilder(160);
+        StringBuilder sb = new StringBuilder(176);
         sb.append("{\"t\":\"server_hello\",\"v\":").append(PROTOCOL_VERSION)
           .append(",\"profile\":");
         appendJsonString(sb, profile != null ? profile : PROFILE_ATLAS_H264);
@@ -1143,7 +1167,7 @@ public final class CastProtocolLogic {
             if (i > 0) sb.append(',');
             appendJsonString(sb, feats.get(i));
         }
-        sb.append("]}");
+        sb.append("],\"ws\":").append(normalizeWorkspaceId(workspaceId)).append('}');
         return sb.toString();
     }
 
@@ -1253,7 +1277,15 @@ public final class CastProtocolLogic {
               .append(",\"imeActive\":").append(t.imeActive)
               .append(",\"ptrLocked\":").append(t.ptrLocked)
               .append(",\"claimed\":").append(t.claimed)
+              .append(",\"ws\":").append(t.workspaceId)
               .append('}');
+        }
+        sb.append("],\"wsViewers\":[");
+        if (layout.wsViewers != null) {
+            for (int i = 0; i < layout.wsViewers.size(); i++) {
+                if (i > 0) sb.append(',');
+                sb.append(layout.wsViewers.get(i).intValue());
+            }
         }
         sb.append("]}");
         return sb.toString();
@@ -1456,6 +1488,11 @@ public final class CastProtocolLogic {
         public final boolean hasMode;
         public final int pinWinId;
 
+        /* Aquicast v1.3 multi-workspace additive fields: ws, hasWs, hasVisible */
+        public final int ws;
+        public final boolean hasWs;
+        public final boolean hasVisible;
+
         public ControlMessage() {
             this.vw = 0;
             this.vh = 0;
@@ -1468,11 +1505,15 @@ public final class CastProtocolLogic {
             this.mode = MODE_WORKSPACE;
             this.hasMode = false;
             this.pinWinId = 0;
+            this.ws = 0;
+            this.hasWs = false;
+            this.hasVisible = false;
         }
 
         private ControlMessage(ControlMessage src, int vw, int vh, double dpr, int cols,
                                List<Integer> visible, String instId, String appKey,
-                               String clientId, String mode, boolean hasMode, int pinWinId) {
+                               String clientId, String mode, boolean hasMode, int pinWinId,
+                               int ws, boolean hasWs, boolean hasVisible) {
             this.t = src.t;
             this.v = src.v;
             this.auth = src.auth;
@@ -1535,10 +1576,13 @@ public final class CastProtocolLogic {
             this.mode = mode != null ? mode : MODE_WORKSPACE;
             this.hasMode = hasMode;
             this.pinWinId = Math.max(0, pinWinId);
+            this.ws = isValidWorkspaceId(ws) ? ws : 0;
+            this.hasWs = hasWs && this.ws > 0;
+            this.hasVisible = hasVisible;
         }
     }
 
-    /** Parses any Aquicast v1 / v1.1 / v1.2 JSON control message using {@link JsonStream}, ignoring unknown fields. */
+    /** Parses any Aquicast v1 / v1.1 / v1.2 / v1.3 JSON control message using {@link JsonStream}, ignoring unknown fields. */
     public static ControlMessage parseMessage(String json) {
         if (json == null || json.isEmpty()) return null;
         try {
@@ -1551,12 +1595,15 @@ public final class CastProtocolLogic {
             double dpr = 0.0;
             int cols = 1;
             List<Integer> visible = Collections.emptyList();
+            boolean hasVisible = false;
             String instId = "";
             String appKey = "";
             String clientId = "";
             String mode = MODE_WORKSPACE;
             boolean hasMode = false;
             int pinWinId = 0;
+            int ws = 0;
+            boolean hasWs = false;
             boolean hasX = false;
             boolean hasY = false;
             while (!js.tryConsume('}')) {
@@ -1578,6 +1625,24 @@ public final class CastProtocolLogic {
                     case "pinWinId": {
                         long pv = js.readLongOrSkip();
                         pinWinId = (pv > 0L && pv <= Integer.MAX_VALUE) ? (int) pv : 0;
+                        break;
+                    }
+                    case "ws": {
+                        int b = js.peekNonWs();
+                        if ((b >= '0' && b <= '9') || b == '-') {
+                            long wv = js.readLongOrSkip();
+                            if (wv >= MIN_WORKSPACE && wv <= MAX_WORKSPACE) {
+                                ws = (int) wv;
+                                hasWs = true;
+                            } else {
+                                ws = 0;
+                                hasWs = false;
+                            }
+                        } else {
+                            js.skipValue(0);
+                            ws = 0;
+                            hasWs = false;
+                        }
                         break;
                     }
                     case "profiles":   m.profiles = readStringListOrSkip(js); break;
@@ -1608,7 +1673,17 @@ public final class CastProtocolLogic {
                         if (c > 0) cols = Math.max(1, Math.min(2, c));
                         break;
                     }
-                    case "visible":    visible = readVisibleIdsOrSkip(js); break;
+                    case "visible": {
+                        if (js.peekNonWs() == '[') {
+                            hasVisible = true;
+                            visible = readVisibleIdsOrSkip(js);
+                        } else {
+                            js.skipValue(0);
+                            visible = Collections.emptyList();
+                            hasVisible = false;
+                        }
+                        break;
+                    }
                     case "instId":     instId = nn(readStringOrNull(js)); break;
                     case "appKey":     appKey = nn(readStringOrNull(js)); break;
                     case "scale":      m.scale = js.readDoubleOrSkip(); break;
@@ -1654,7 +1729,7 @@ public final class CastProtocolLogic {
             if (js.peekNonWs() >= 0 || m.t.isEmpty()) return null;
             m.hasPos = hasX && hasY;
             return new ControlMessage(m, vw, vh, dpr, cols, visible, instId, appKey,
-                clientId, mode, hasMode, pinWinId);
+                clientId, mode, hasMode, pinWinId, ws, hasWs, hasVisible);
         } catch (IOException e) {
             return null;
         }

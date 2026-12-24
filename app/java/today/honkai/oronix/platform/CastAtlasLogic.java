@@ -1,10 +1,13 @@
 package today.honkai.oronix.platform;
 
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -139,9 +142,18 @@ public final class CastAtlasLogic {
         public final int cols;
         public final List<Integer> visibleWinIds;
         public final long lastInteractSeq;
+        public final int workspaceId;
+        public final boolean visibleReported;
 
         public ClientView(String clientId, String mode, int vw, int vh, double dpr,
                           int cols, List<Integer> visibleWinIds, long lastInteractSeq) {
+            this(clientId, mode, vw, vh, dpr, cols, visibleWinIds, lastInteractSeq,
+                CastProtocolLogic.DEFAULT_WORKSPACE, false);
+        }
+
+        public ClientView(String clientId, String mode, int vw, int vh, double dpr,
+                          int cols, List<Integer> visibleWinIds, long lastInteractSeq,
+                          int workspaceId, boolean visibleReported) {
             this.clientId = clientId != null ? clientId : "";
             this.mode = CastProtocolLogic.normalizeClientMode(mode);
             this.vw = Math.max(0, vw);
@@ -164,6 +176,8 @@ public final class CastAtlasLogic {
                     : Collections.unmodifiableList(dedup);
             }
             this.lastInteractSeq = lastInteractSeq;
+            this.workspaceId = CastProtocolLogic.normalizeWorkspaceId(workspaceId);
+            this.visibleReported = visibleReported;
         }
 
         public boolean isWindowMode() {
@@ -351,14 +365,22 @@ public final class CastAtlasLogic {
         public final boolean focused;
         public final boolean imeActive;
         public final boolean ptrLocked;
+        public final int workspaceId;
 
         public WindowSpec(int winId, String title, String appId, int parentWinId,
                           boolean focused, boolean imeActive) {
-            this(winId, title, appId, parentWinId, focused, imeActive, false);
+            this(winId, title, appId, parentWinId, focused, imeActive, false,
+                CastProtocolLogic.DEFAULT_WORKSPACE);
         }
 
         public WindowSpec(int winId, String title, String appId, int parentWinId,
                           boolean focused, boolean imeActive, boolean ptrLocked) {
+            this(winId, title, appId, parentWinId, focused, imeActive, ptrLocked,
+                CastProtocolLogic.DEFAULT_WORKSPACE);
+        }
+
+        public WindowSpec(int winId, String title, String appId, int parentWinId,
+                          boolean focused, boolean imeActive, boolean ptrLocked, int workspaceId) {
             this.winId = winId;
             this.title = title != null ? title : "";
             this.appId = appId != null ? appId : "";
@@ -366,6 +388,7 @@ public final class CastAtlasLogic {
             this.focused = focused;
             this.imeActive = imeActive;
             this.ptrLocked = ptrLocked;
+            this.workspaceId = CastProtocolLogic.normalizeWorkspaceId(workspaceId);
         }
     }
 
@@ -398,13 +421,15 @@ public final class CastAtlasLogic {
         public final boolean imeActive;
         public final boolean ptrLocked;
         public final boolean claimed;
+        public final int workspaceId;
 
         public Tile(int winId, int streamId, int x, int y, int w, int h,
                     int lw, int lh, int scale120,
                     String title, String appId, int parentWinId,
                     boolean focused, boolean imeActive) {
             this(winId, streamId, x, y, w, h, lw, lh, scale120,
-                title, appId, parentWinId, focused, imeActive, false, false);
+                title, appId, parentWinId, focused, imeActive, false, false,
+                CastProtocolLogic.DEFAULT_WORKSPACE);
         }
 
         public Tile(int winId, int streamId, int x, int y, int w, int h,
@@ -412,13 +437,24 @@ public final class CastAtlasLogic {
                     String title, String appId, int parentWinId,
                     boolean focused, boolean imeActive, boolean ptrLocked) {
             this(winId, streamId, x, y, w, h, lw, lh, scale120,
-                title, appId, parentWinId, focused, imeActive, ptrLocked, false);
+                title, appId, parentWinId, focused, imeActive, ptrLocked, false,
+                CastProtocolLogic.DEFAULT_WORKSPACE);
         }
 
         public Tile(int winId, int streamId, int x, int y, int w, int h,
                     int lw, int lh, int scale120,
                     String title, String appId, int parentWinId,
                     boolean focused, boolean imeActive, boolean ptrLocked, boolean claimed) {
+            this(winId, streamId, x, y, w, h, lw, lh, scale120,
+                title, appId, parentWinId, focused, imeActive, ptrLocked, claimed,
+                CastProtocolLogic.DEFAULT_WORKSPACE);
+        }
+
+        public Tile(int winId, int streamId, int x, int y, int w, int h,
+                    int lw, int lh, int scale120,
+                    String title, String appId, int parentWinId,
+                    boolean focused, boolean imeActive, boolean ptrLocked, boolean claimed,
+                    int workspaceId) {
             this.winId = winId;
             this.streamId = streamId;
             this.x = x;
@@ -435,6 +471,7 @@ public final class CastAtlasLogic {
             this.imeActive = imeActive;
             this.ptrLocked = ptrLocked;
             this.claimed = claimed;
+            this.workspaceId = CastProtocolLogic.normalizeWorkspaceId(workspaceId);
         }
 
         public double scale() {
@@ -451,9 +488,16 @@ public final class CastAtlasLogic {
         public final int canvasH;
         public final int fps;
         public final List<Tile> tiles;
+        public final List<Integer> wsViewers;
 
         public AtlasLayout(int epoch, int gutter, int streamId, String codec,
                            int canvasW, int canvasH, int fps, List<Tile> tiles) {
+            this(epoch, gutter, streamId, codec, canvasW, canvasH, fps, tiles, Collections.emptyList());
+        }
+
+        public AtlasLayout(int epoch, int gutter, int streamId, String codec,
+                           int canvasW, int canvasH, int fps, List<Tile> tiles,
+                           List<Integer> wsViewers) {
             this.epoch = epoch;
             this.gutter = gutter;
             this.streamId = streamId;
@@ -463,6 +507,22 @@ public final class CastAtlasLogic {
             this.fps = fps;
             this.tiles = tiles != null ? Collections.unmodifiableList(new ArrayList<>(tiles))
                 : Collections.emptyList();
+            if (wsViewers == null || wsViewers.isEmpty()) {
+                this.wsViewers = Collections.emptyList();
+            } else {
+                List<Integer> copy = new ArrayList<>(wsViewers.size());
+                for (Integer ws : wsViewers) {
+                    if (ws != null && CastProtocolLogic.isValidWorkspaceId(ws.intValue())) {
+                        copy.add(ws);
+                    }
+                }
+                if (copy.isEmpty()) {
+                    this.wsViewers = Collections.emptyList();
+                } else {
+                    Collections.sort(copy);
+                    this.wsViewers = Collections.unmodifiableList(copy);
+                }
+            }
         }
 
         public int[] winIdsArray() {
@@ -553,6 +613,20 @@ public final class CastAtlasLogic {
             }
             return true;
         }
+
+        public boolean sameWorkspaceState(AtlasLayout other) {
+            if (other == null || tiles.size() != other.tiles.size() || !wsViewers.equals(other.wsViewers)) {
+                return false;
+            }
+            for (int i = 0; i < tiles.size(); i++) {
+                Tile a = tiles.get(i);
+                Tile b = other.tiles.get(i);
+                if (a.winId != b.winId || a.workspaceId != b.workspaceId) {
+                    return false;
+                }
+            }
+            return true;
+        }
     }
 
     /** Computes canvas size (w, h) for active window count n (0..4). */
@@ -627,7 +701,8 @@ public final class CastAtlasLogic {
                 lh = Math.max(1, (int) Math.round(cellH * 120.0 / scale120));
             }
             tiles.add(new Tile(w.winId, STREAM_ID_ATLAS, cx, cy, tileW, tileH,
-                lw, lh, scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked));
+                lw, lh, scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked,
+                false, w.workspaceId));
         }
         return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, effFps, tiles);
     }
@@ -733,10 +808,12 @@ public final class CastAtlasLogic {
                     lh = Math.max(1, (int) Math.round(cellH * 120.0 / scale120));
                 }
                 tiles.add(new Tile(w.winId, STREAM_ID_ATLAS, cx, cy, tileW, tileH,
-                    lw, lh, scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked));
+                    lw, lh, scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked,
+                    false, w.workspaceId));
             } else {
                 tiles.add(new Tile(w.winId, 0, 0, 0, 0, 0,
-                    colLw, colLh, target.scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked));
+                    colLw, colLh, target.scale120, w.title, w.appId, w.parentWinId, w.focused, w.imeActive, w.ptrLocked,
+                    false, w.workspaceId));
             }
         }
         return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, effFps, tiles);
@@ -768,10 +845,424 @@ public final class CastAtlasLogic {
         return ordered;
     }
 
+    private static final int MAX_PARENT_CHAIN_DEPTH = 16;
+
+    private static final Set<String> REVERSE_DNS_ROOTS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "org", "com", "net", "io", "dev", "app", "me", "co", "de", "eu", "uk", "fr", "cn", "jp",
+        "ru", "tv", "cc", "xyz", "info", "edu", "gov", "today", "flatpak", "snap", "local"
+    )));
+
+    private static final Set<String> GENERIC_APP_SUFFIXES = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "desktop", "app", "client", "gui", "main", "bin", "window", "viewer"
+    )));
+
+    private static final Set<String> GENERIC_REVERSE_DNS_VENDORS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "kde", "gnome", "freedesktop", "mozilla", "github", "gitlab", "sourceforge",
+        "apache", "google", "microsoft", "apple", "xfce", "lxqt", "mate", "ubuntu", "debian", "fedora"
+    )));
+
+    private static final Set<String> GENERIC_HINT_STOPWORDS = Collections.unmodifiableSet(new HashSet<>(Arrays.asList(
+        "app", "bin", "gui", "web", "browser", "editor", "viewer", "player", "client", "server",
+        "desktop", "window", "manager", "office", "system", "settings", "tool", "tools", "utility",
+        "file", "files", "text", "media", "image", "video", "audio", "music", "mail", "chat",
+        "notes", "reader", "writer", "pro", "lite", "free", "open", "new", "the", "for", "and",
+        "gnu", "gtk", "qt5", "qt6", "kde", "gnome", "x11", "wayland", "linux", "nightly", "beta",
+        "dev", "canary", "esr", "stable", "launcher"
+    )));
+
+    /**
+     * Picks the lowest unoccupied workspace ID in {@code [1, 9]} not contained in
+     * {@code activePeerWorkspaces} (ignoring null/out-of-range entries; falls back to
+     * {@link CastProtocolLogic#DEFAULT_WORKSPACE} if all 9 workspaces are occupied).
+     */
+    public static int pickAutoWorkspace(Collection<Integer> activePeerWorkspaces) {
+        boolean[] occupied = new boolean[CastProtocolLogic.MAX_WORKSPACE + 1];
+        if (activePeerWorkspaces != null) {
+            for (Integer ws : activePeerWorkspaces) {
+                if (ws != null) {
+                    int v = ws.intValue();
+                    if (CastProtocolLogic.isValidWorkspaceId(v)) {
+                        occupied[v] = true;
+                    }
+                }
+            }
+        }
+        for (int ws = CastProtocolLogic.MIN_WORKSPACE; ws <= CastProtocolLogic.MAX_WORKSPACE; ws++) {
+            if (!occupied[ws]) return ws;
+        }
+        return CastProtocolLogic.DEFAULT_WORKSPACE;
+    }
+
+    /**
+     * Returns an unmodifiable ascending-sorted list of each non-null view's {@code workspaceId},
+     * preserving duplicates/multiplicity so clients can detect peer viewers on the same workspace.
+     */
+    public static List<Integer> collectSortedWsViewers(List<ClientView> views) {
+        if (views == null || views.isEmpty()) return Collections.emptyList();
+        List<Integer> out = new ArrayList<>(views.size());
+        for (ClientView v : views) {
+            if (v != null) {
+                out.add(CastProtocolLogic.normalizeWorkspaceId(v.workspaceId));
+            }
+        }
+        if (out.isEmpty()) return Collections.emptyList();
+        Collections.sort(out);
+        return Collections.unmodifiableList(out);
+    }
+
+    /**
+     * Cycle-safe (max depth 16) traversal returning an unmodifiable set containing {@code rootWinId}
+     * plus all live {@code winId} keys in {@code parentByWinId} whose ancestor chain reaches
+     * {@code rootWinId}.
+     */
+    public static Set<Integer> collectDescendants(int rootWinId, Map<Integer, Integer> parentByWinId) {
+        if (rootWinId <= 0) return Collections.emptySet();
+        if (parentByWinId == null || parentByWinId.isEmpty()) {
+            return Collections.singleton(rootWinId);
+        }
+        Set<Integer> result = new HashSet<>();
+        result.add(rootWinId);
+        for (Integer winIdObj : parentByWinId.keySet()) {
+            if (winIdObj == null) continue;
+            int candidate = winIdObj.intValue();
+            if (candidate <= 0 || candidate == rootWinId) continue;
+            int cur = candidate;
+            Set<Integer> visited = null;
+            for (int depth = 0; depth < MAX_PARENT_CHAIN_DEPTH; depth++) {
+                Integer parentObj = parentByWinId.get(cur);
+                if (parentObj == null) break;
+                int pv = parentObj.intValue();
+                if (pv <= 0) break;
+                if (pv == rootWinId) {
+                    result.add(candidate);
+                    break;
+                }
+                if (pv == candidate) break;
+                if (visited == null) {
+                    visited = new HashSet<>();
+                    visited.add(candidate);
+                }
+                if (!visited.add(pv)) break;
+                cur = pv;
+            }
+        }
+        return Collections.unmodifiableSet(result);
+    }
+
+    /**
+     * Walks {@code parentByWinId} upward (max depth 16, cycle-safe) starting from
+     * {@code parentByWinId.get(winId)} and returns the first valid workspace ({@code 1..9})
+     * found in {@code assignedWsByWinId}, or {@code 0} if none.
+     */
+    public static int resolveParentChainWorkspace(int winId,
+                                                  Map<Integer, Integer> parentByWinId,
+                                                  Map<Integer, Integer> assignedWsByWinId) {
+        if (winId <= 0 || parentByWinId == null || parentByWinId.isEmpty()
+                || assignedWsByWinId == null || assignedWsByWinId.isEmpty()) {
+            return 0;
+        }
+        int cur = winId;
+        Set<Integer> visited = new HashSet<>();
+        visited.add(winId);
+        for (int depth = 0; depth < MAX_PARENT_CHAIN_DEPTH; depth++) {
+            Integer parentObj = parentByWinId.get(cur);
+            if (parentObj == null) return 0;
+            int parentId = parentObj.intValue();
+            if (parentId <= 0 || !visited.add(parentId)) return 0;
+            Integer wsObj = assignedWsByWinId.get(parentId);
+            if (wsObj != null) {
+                int ws = wsObj.intValue();
+                if (CastProtocolLogic.isValidWorkspaceId(ws)) return ws;
+            }
+            cur = parentId;
+        }
+        return 0;
+    }
+
+    /**
+     * Case-insensitive normalized token/substring matcher correlating a launched app's
+     * {@code appKey}/{@code appName} with a newly mapped window's {@code winAppId}/{@code winTitle}.
+     * Strips common reverse-DNS prefixes and {@code .desktop} suffixes; returns {@code false}
+     * when window identifiers are empty or normalized hints are shorter than 2 characters.
+     */
+    public static boolean matchesLaunchHint(String appKey, String appName,
+                                            String winAppId, String winTitle) {
+        String winIdCore = normalizeClean(extractCoreIdentifier(winAppId));
+        String winTitleClean = normalizeClean(winTitle);
+        if (winIdCore.isEmpty() && winTitleClean.isEmpty()) return false;
+
+        String keyCore = normalizeClean(extractCoreIdentifier(appKey));
+        String nameClean = normalizeClean(appName);
+        if (keyCore.length() < 2 && nameClean.length() < 2) return false;
+
+        Set<String> winIdTokens = splitTokens(winIdCore);
+        Set<String> winTitleTokens = splitTokens(winTitleClean);
+        String winIdCompact = removeSpaces(winIdCore);
+
+        if (keyCore.length() >= 2
+                && hintMatchesWindow(keyCore, winIdCore, winIdCompact, winIdTokens, winTitleClean, winTitleTokens)) {
+            return true;
+        }
+        return nameClean.length() >= 2
+            && hintMatchesWindow(nameClean, winIdCore, winIdCompact, winIdTokens, winTitleClean, winTitleTokens);
+    }
+
+    private static String extractCoreIdentifier(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (s.isEmpty()) return "";
+        int slash = s.lastIndexOf('/');
+        if (slash >= 0) s = s.substring(slash + 1);
+        if (s.endsWith(".desktop")) {
+            s = s.substring(0, s.length() - ".desktop".length());
+        }
+        if (s.isEmpty()) return "";
+        if (s.indexOf('.') >= 0) {
+            String[] rawParts = s.split("\\.");
+            List<String> parts = new ArrayList<>(rawParts.length);
+            for (String p : rawParts) {
+                if (!p.isEmpty()) parts.add(p);
+            }
+            if (parts.size() >= 2 && REVERSE_DNS_ROOTS.contains(parts.get(0))) {
+                int idx = parts.size() - 1;
+                if (idx >= 2 && GENERIC_APP_SUFFIXES.contains(parts.get(idx))
+                        && !GENERIC_REVERSE_DNS_VENDORS.contains(parts.get(idx - 1))) {
+                    idx--;
+                }
+                return parts.get(idx);
+            }
+        }
+        return s;
+    }
+
+    private static String normalizeClean(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        String lower = raw.toLowerCase(Locale.ROOT);
+        StringBuilder sb = new StringBuilder(lower.length());
+        boolean prevSpace = true;
+        for (int i = 0; i < lower.length(); i++) {
+            char c = lower.charAt(i);
+            if (Character.isLetterOrDigit(c)) {
+                sb.append(c);
+                prevSpace = false;
+            } else if (!prevSpace) {
+                sb.append(' ');
+                prevSpace = true;
+            }
+        }
+        int end = sb.length();
+        while (end > 0 && sb.charAt(end - 1) == ' ') end--;
+        return end == sb.length() ? sb.toString() : sb.substring(0, end);
+    }
+
+    private static String removeSpaces(String clean) {
+        if (clean.indexOf(' ') < 0) return clean;
+        StringBuilder sb = new StringBuilder(clean.length());
+        for (int i = 0; i < clean.length(); i++) {
+            char c = clean.charAt(i);
+            if (c != ' ') sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    private static boolean isAscii(String s) {
+        for (int i = 0; i < s.length(); i++) {
+            if (s.charAt(i) > 0x7f) return false;
+        }
+        return true;
+    }
+
+    private static boolean containsWordSeq(String haystack, String needle) {
+        if (haystack.isEmpty() || needle.isEmpty() || needle.length() > haystack.length()) return false;
+        int idx = haystack.indexOf(needle);
+        while (idx >= 0) {
+            boolean leftOk = (idx == 0) || haystack.charAt(idx - 1) == ' ';
+            int end = idx + needle.length();
+            boolean rightOk = (end == haystack.length()) || haystack.charAt(end) == ' ';
+            if (leftOk && rightOk) return true;
+            idx = haystack.indexOf(needle, idx + 1);
+        }
+        return false;
+    }
+
+    private static Set<String> splitTokens(String clean) {
+        if (clean.isEmpty()) return Collections.emptySet();
+        Set<String> tokens = new HashSet<>();
+        int start = 0;
+        int len = clean.length();
+        while (start < len) {
+            int sp = clean.indexOf(' ', start);
+            int end = sp >= 0 ? sp : len;
+            if (end > start) {
+                tokens.add(clean.substring(start, end));
+            }
+            if (sp < 0) break;
+            start = sp + 1;
+        }
+        return tokens;
+    }
+
+    private static boolean hintMatchesWindow(String hint, String winIdCore, String winIdCompact,
+                                             Set<String> winIdTokens, String winTitleClean,
+                                             Set<String> winTitleTokens) {
+        String hintCompact = removeSpaces(hint);
+        boolean hintNonAscii = !isAscii(hint);
+        if (winIdCore.length() >= 2) {
+            if (containsWordSeq(winIdCore, hint) || containsWordSeq(hint, winIdCore)) return true;
+            if (hintCompact.length() >= 2 && winIdCompact.length() >= 2) {
+                if (hintCompact.equals(winIdCompact)) return true;
+                int minPrefixLen = (hintNonAscii || !isAscii(winIdCompact)) ? 2 : 3;
+                if (hintCompact.length() >= minPrefixLen && winIdCompact.length() >= minPrefixLen
+                        && (winIdCompact.startsWith(hintCompact) || hintCompact.startsWith(winIdCompact))) {
+                    return true;
+                }
+            }
+        }
+        if (winTitleClean.length() >= 2) {
+            if (containsWordSeq(winTitleClean, hint)) return true;
+            if (hintCompact.length() >= 3 && winTitleTokens.contains(hintCompact)) return true;
+            if (hintNonAscii && winTitleClean.contains(hint)) return true;
+        }
+        Set<String> hintTokens = splitTokens(hint);
+        for (String tok : hintTokens) {
+            boolean tokNonAscii = !isAscii(tok);
+            int minTokLen = tokNonAscii ? 2 : 3;
+            if (tok.length() < minTokLen || GENERIC_HINT_STOPWORDS.contains(tok)) continue;
+            if (winIdTokens.contains(tok) || winTitleTokens.contains(tok)) return true;
+        }
+        return false;
+    }
+
+    private static List<Integer> selectWorkspaceAnchor(List<WindowSpec> ordered, int workspaceId, int cols) {
+        List<WindowSpec> wsWindows = new ArrayList<>();
+        for (WindowSpec w : ordered) {
+            if (w.workspaceId == workspaceId) {
+                wsWindows.add(w);
+            }
+        }
+        if (wsWindows.isEmpty()) return Collections.emptyList();
+        int n = wsWindows.size();
+        int anchor = n - 1;
+        for (int i = 0; i < n; i++) {
+            if (wsWindows.get(i).focused) {
+                anchor = i;
+                break;
+            }
+        }
+        int want = Math.min(Math.max(1, cols), Math.min(MAX_WINDOWS, n));
+        int start = (anchor + want <= n) ? anchor : Math.max(0, n - want);
+        List<Integer> out = new ArrayList<>(want);
+        for (int i = 0; i < want; i++) {
+            out.add(wsWindows.get(start + i).winId);
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    private static boolean allMatchWorkspace(List<WindowSpec> ordered, int workspaceId) {
+        for (WindowSpec w : ordered) {
+            if (w.workspaceId != workspaceId) return false;
+        }
+        return true;
+    }
+
+    private static boolean hasAnyLiveId(List<Integer> ids, Map<Integer, WindowSpec> liveById) {
+        for (int id : ids) {
+            if (liveById.containsKey(id)) return true;
+        }
+        return false;
+    }
+
+    private static AtlasLayout withTagsAndViewers(AtlasLayout base, Set<Integer> claimedIds,
+                                                  Map<Integer, WindowSpec> liveById,
+                                                  List<Integer> wsViewers) {
+        List<Tile> tagged = new ArrayList<>(base.tiles.size());
+        for (Tile t : base.tiles) {
+            WindowSpec w = liveById != null ? liveById.get(t.winId) : null;
+            int wsId = w != null ? w.workspaceId : t.workspaceId;
+            boolean claimed = claimedIds != null && claimedIds.contains(t.winId);
+            tagged.add(new Tile(t.winId, t.streamId, t.x, t.y, t.w, t.h, t.lw, t.lh, t.scale120,
+                t.title, t.appId, t.parentWinId, t.focused, t.imeActive, t.ptrLocked, claimed, wsId));
+        }
+        return new AtlasLayout(base.epoch, base.gutter, base.streamId, base.codec,
+            base.canvasW, base.canvasH, base.fps, tagged, wsViewers);
+    }
+
+    private static AtlasLayout buildAllCulledLayout(int epoch, List<WindowSpec> ordered,
+                                                    Map<Integer, ResizePref> resizePrefs,
+                                                    Map<Integer, ClientView> owners,
+                                                    Set<Integer> claimedIds,
+                                                    List<Integer> wsViewers,
+                                                    String codec, int cw, int ch, int fps,
+                                                    int refCellW, int refCellH, int defaultScale120,
+                                                    boolean respectResizePref) {
+        List<Tile> tiles = new ArrayList<>(ordered.size());
+        for (WindowSpec w : ordered) {
+            boolean claimed = claimedIds != null && claimedIds.contains(w.winId);
+            ResizePref pref = respectResizePref && resizePrefs != null ? resizePrefs.get(w.winId) : null;
+            ClientView owner = owners != null ? owners.get(w.winId) : null;
+            int culledScale120 = (pref != null)
+                ? pref.scale120
+                : (owner != null ? clampScale120(owner.dpr) : defaultScale120);
+            int culledLw;
+            int culledLh;
+            if (pref != null && pref.lw > 0 && pref.lh > 0) {
+                int maxLw = Math.max(1, (int) Math.floor(refCellW * 120.0 / culledScale120));
+                int maxLh = Math.max(1, (int) Math.floor(refCellH * 120.0 / culledScale120));
+                int minLw = Math.min(MIN_LOGICAL_W, maxLw);
+                int minLh = Math.min(MIN_LOGICAL_H, maxLh);
+                culledLw = clamp(pref.lw, minLw, maxLw);
+                culledLh = clamp(pref.lh, minLh, maxLh);
+            } else {
+                culledLw = Math.max(1, (int) Math.round(refCellW * 120.0 / culledScale120));
+                culledLh = Math.max(1, (int) Math.round(refCellH * 120.0 / culledScale120));
+            }
+            tiles.add(new Tile(w.winId, 0, 0, 0, 0, 0,
+                culledLw, culledLh, culledScale120, w.title, w.appId, w.parentWinId,
+                w.focused, w.imeActive, w.ptrLocked, claimed, w.workspaceId));
+        }
+        return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, fps, tiles, wsViewers);
+    }
+
+    private static AtlasLayout packLegacySubsetWithCulled(int epoch, List<WindowSpec> ordered,
+                                                          List<WindowSpec> subset,
+                                                          Map<Integer, ResizePref> resizePrefs,
+                                                          Set<Integer> claimedIds,
+                                                          List<Integer> wsViewers,
+                                                          String codec, int baseFps, boolean allow4k,
+                                                          int lockedCanvasW, int lockedCanvasH) {
+        AtlasLayout packed = pack(epoch, subset, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+        Map<Integer, Tile> visibleById = new HashMap<>(packed.tiles.size() * 2);
+        for (Tile t : packed.tiles) {
+            visibleById.put(t.winId, t);
+        }
+        int refCellW = packed.tiles.isEmpty() ? packed.canvasW : packed.tiles.get(0).w;
+        int refCellH = packed.tiles.isEmpty() ? packed.canvasH : packed.tiles.get(0).h;
+        int refLw = Math.max(1, (int) Math.round(refCellW * 120.0 / MIN_SCALE120));
+        int refLh = Math.max(1, (int) Math.round(refCellH * 120.0 / MIN_SCALE120));
+        List<Tile> tiles = new ArrayList<>(ordered.size());
+        for (WindowSpec w : ordered) {
+            boolean claimed = claimedIds != null && claimedIds.contains(w.winId);
+            Tile vis = visibleById.get(w.winId);
+            if (vis != null) {
+                tiles.add(new Tile(vis.winId, vis.streamId, vis.x, vis.y, vis.w, vis.h,
+                    vis.lw, vis.lh, vis.scale120, vis.title, vis.appId, vis.parentWinId,
+                    vis.focused, vis.imeActive, vis.ptrLocked, claimed, w.workspaceId));
+            } else {
+                tiles.add(new Tile(w.winId, 0, 0, 0, 0, 0,
+                    refLw, refLh, MIN_SCALE120, w.title, w.appId, w.parentWinId,
+                    w.focused, w.imeActive, w.ptrLocked, claimed, w.workspaceId));
+            }
+        }
+        return new AtlasLayout(packed.epoch, packed.gutter, packed.streamId, packed.codec,
+            packed.canvasW, packed.canvasH, packed.fps, tiles, wsViewers);
+    }
+
     /**
      * Selects up to {@link #MAX_WINDOWS} visible window IDs from the union of all online client
      * views ordered by {@code lastInteractSeq} descending (stable tie-break on original list order).
-     * Falls back to the highest-priority view's anchor strategy when no view lists a live window.
+     * When no view lists a live window: returns empty if every connected view explicitly reported
+     * its visible set (empty workspace); otherwise anchors within the highest-MRU unreported
+     * view's workspace.
      */
     public static List<Integer> selectFanOutVisibleIds(List<WindowSpec> available, List<ClientView> views) {
         Map<Integer, WindowSpec> liveById = new HashMap<>();
@@ -798,21 +1289,14 @@ public final class CastAtlasLogic {
         }
         if (!out.isEmpty()) return Collections.unmodifiableList(out);
 
-        int n = ordered.size();
-        int anchor = n - 1;
-        for (int i = 0; i < n; i++) {
-            if (ordered.get(i).focused) {
-                anchor = i;
-                break;
+        for (ClientView v : sortedViews) {
+            if (v.visibleReported) continue;
+            List<Integer> anchorIds = selectWorkspaceAnchor(ordered, v.workspaceId, v.cols);
+            if (!anchorIds.isEmpty()) {
+                return anchorIds;
             }
         }
-        int topCols = sortedViews.isEmpty() ? 1 : sortedViews.get(0).cols;
-        int want = Math.min(topCols, n);
-        int start = (anchor + want <= n) ? anchor : Math.max(0, n - want);
-        for (int i = 0; i < want; i++) {
-            out.add(ordered.get(start + i).winId);
-        }
-        return Collections.unmodifiableList(out);
+        return Collections.emptyList();
     }
 
     /**
@@ -913,23 +1397,113 @@ public final class CastAtlasLogic {
         if (sortedViews.isEmpty()) {
             return pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
         }
+        List<Integer> wsViewers = collectSortedWsViewers(sortedViews);
         if (sortedViews.size() == 1) {
             ClientView single = sortedViews.get(0);
-            AtlasLayout base = (single.vw > 0 && single.vh > 0)
-                ? packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
-                    codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH)
-                : pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
-            if (!single.isWindowMode() || base.tiles.isEmpty()) return base;
-            Set<Integer> claimedIds = computeClaimedWinIds(windows, sortedViews);
-            if (claimedIds.isEmpty()) return base;
-            List<Tile> tagged = new ArrayList<>(base.tiles.size());
-            for (Tile t : base.tiles) {
-                tagged.add(new Tile(t.winId, t.streamId, t.x, t.y, t.w, t.h, t.lw, t.lh, t.scale120,
-                    t.title, t.appId, t.parentWinId, t.focused, t.imeActive, t.ptrLocked,
-                    claimedIds.contains(t.winId)));
+            boolean hasVp = single.vw > 0 && single.vh > 0;
+            Map<Integer, WindowSpec> liveById = new HashMap<>();
+            List<WindowSpec> ordered = dedupeLiveWindows(windows, liveById, MAX_STREAM_WINDOWS);
+            if (ordered.isEmpty()) {
+                AtlasLayout emptyBase = hasVp
+                    ? packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
+                        codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH)
+                    : pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                return new AtlasLayout(emptyBase.epoch, emptyBase.gutter, emptyBase.streamId,
+                    emptyBase.codec, emptyBase.canvasW, emptyBase.canvasH, emptyBase.fps,
+                    emptyBase.tiles, wsViewers);
             }
-            return new AtlasLayout(base.epoch, base.gutter, base.streamId, base.codec,
-                base.canvasW, base.canvasH, base.fps, tagged);
+
+            Set<Integer> claimedIds = computeClaimedWinIdsMap(liveById, sortedViews);
+            int effFps = baseFps > 0 ? baseFps : DEFAULT_FPS;
+            boolean emitAllCulled = false;
+            AtlasLayout base = null;
+
+            if (single.visibleReported) {
+                if (single.visibleWinIds.isEmpty() || !hasAnyLiveId(single.visibleWinIds, liveById)) {
+                    emitAllCulled = true;
+                } else if (hasVp) {
+                    base = packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
+                        codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                } else {
+                    List<WindowSpec> visSubset = new ArrayList<>();
+                    for (int id : single.visibleWinIds) {
+                        WindowSpec w = liveById.get(id);
+                        if (w != null) {
+                            visSubset.add(w);
+                            if (visSubset.size() >= MAX_WINDOWS) break;
+                        }
+                    }
+                    return packLegacySubsetWithCulled(epoch, ordered, visSubset, resizePrefs,
+                        claimedIds, wsViewers, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                }
+            } else {
+                if (!single.visibleWinIds.isEmpty() && hasAnyLiveId(single.visibleWinIds, liveById)) {
+                    base = hasVp
+                        ? packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
+                            codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH)
+                        : pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                } else {
+                    List<Integer> wsAnchor = selectWorkspaceAnchor(ordered, single.workspaceId, single.cols);
+                    if (wsAnchor.isEmpty()) {
+                        emitAllCulled = true;
+                    } else if (allMatchWorkspace(ordered, single.workspaceId)) {
+                        base = hasVp
+                            ? packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
+                                codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH)
+                            : pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                    } else if (hasVp) {
+                        ViewportSpec seededVp = new ViewportSpec(
+                            single.vw, single.vh, single.dpr, single.cols, wsAnchor);
+                        base = packViewport(epoch, windows, resizePrefs, seededVp, caps,
+                            codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                    } else {
+                        List<WindowSpec> wsSubset = new ArrayList<>();
+                        for (WindowSpec w : ordered) {
+                            if (w.workspaceId == single.workspaceId) wsSubset.add(w);
+                        }
+                        return packLegacySubsetWithCulled(epoch, ordered, wsSubset, resizePrefs,
+                            claimedIds, wsViewers, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                    }
+                }
+            }
+
+            if (emitAllCulled) {
+                int cw;
+                int ch;
+                int refCellW;
+                int refCellH;
+                int refScale120;
+                if (hasVp) {
+                    CanvasChoice target = computeAdaptiveCanvas(
+                        single.vw, single.vh, single.dpr, allow4k, caps);
+                    if (lockedCanvasW > 0 && lockedCanvasH > 0) {
+                        cw = lockedCanvasW;
+                        ch = lockedCanvasH;
+                    } else {
+                        cw = target.canvasW;
+                        ch = target.canvasH;
+                    }
+                    int availW = Math.min(target.canvasW, cw);
+                    int availH = Math.min(target.canvasH, ch);
+                    int[][] colCells = computeViewportCells(single.cols, availW, availH);
+                    refCellW = colCells[0][2];
+                    refCellH = colCells[0][3];
+                    refScale120 = target.scale120;
+                } else {
+                    int[] sz = (lockedCanvasW > 0 && lockedCanvasH > 0)
+                        ? new int[]{lockedCanvasW, lockedCanvasH}
+                        : canvasSizeForCount(0, allow4k);
+                    cw = sz[0];
+                    ch = sz[1];
+                    refCellW = cw;
+                    refCellH = ch;
+                    refScale120 = MIN_SCALE120;
+                }
+                return buildAllCulledLayout(epoch, ordered, resizePrefs, null, claimedIds, wsViewers,
+                    codec, cw, ch, effFps, refCellW, refCellH, refScale120, false);
+            }
+
+            return withTagsAndViewers(base, claimedIds, liveById, wsViewers);
         }
 
         /* N >= 2 */
@@ -940,12 +1514,22 @@ public final class CastAtlasLogic {
             FanOutCanvasChoice idle = computeFanOutCanvas(sortedViews.size(), 0, topView, allow4k, baseFps, caps);
             int cw = (lockedCanvasW > 0 && lockedCanvasH > 0) ? lockedCanvasW : idle.canvasW;
             int ch = (lockedCanvasW > 0 && lockedCanvasH > 0) ? lockedCanvasH : idle.canvasH;
-            return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, idle.fps, Collections.emptyList());
+            return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, idle.fps,
+                Collections.emptyList(), wsViewers);
         }
 
         List<Integer> mruVisibleIds = selectFanOutVisibleIdsSorted(ordered, liveById, sortedViews);
         Map<Integer, ClientView> owners = resolveWindowOwnersSorted(liveById, sortedViews);
         Set<Integer> claimedIds = computeClaimedWinIdsMap(liveById, sortedViews);
+
+        if (mruVisibleIds.isEmpty()) {
+            FanOutCanvasChoice idle = computeFanOutCanvas(sortedViews.size(), 0, topView, allow4k, baseFps, caps);
+            int cw = (lockedCanvasW > 0 && lockedCanvasH > 0) ? lockedCanvasW : idle.canvasW;
+            int ch = (lockedCanvasW > 0 && lockedCanvasH > 0) ? lockedCanvasH : idle.canvasH;
+            int refScale120 = topView != null ? clampScale120(topView.dpr) : idle.scale120;
+            return buildAllCulledLayout(epoch, ordered, resizePrefs, owners, claimedIds, wsViewers,
+                codec, cw, ch, idle.fps, cw, ch, refScale120, true);
+        }
 
         ClientView masterView = topView;
         if (mruVisibleIds.size() == 1) {
@@ -1029,7 +1613,7 @@ public final class CastAtlasLogic {
                 }
                 tiles.add(new Tile(w.winId, STREAM_ID_ATLAS, cx, cy, tileW, tileH,
                     lw, lh, scale120, w.title, w.appId, w.parentWinId,
-                    w.focused, w.imeActive, w.ptrLocked, claimed));
+                    w.focused, w.imeActive, w.ptrLocked, claimed, w.workspaceId));
             } else {
                 int culledScale120 = (pref != null)
                     ? pref.scale120
@@ -1049,10 +1633,10 @@ public final class CastAtlasLogic {
                 }
                 tiles.add(new Tile(w.winId, 0, 0, 0, 0, 0,
                     culledLw, culledLh, culledScale120, w.title, w.appId, w.parentWinId,
-                    w.focused, w.imeActive, w.ptrLocked, claimed));
+                    w.focused, w.imeActive, w.ptrLocked, claimed, w.workspaceId));
             }
         }
-        return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, choice.fps, tiles);
+        return new AtlasLayout(epoch, GUTTER, STREAM_ID_ATLAS, codec, cw, ch, choice.fps, tiles, wsViewers);
     }
 
     private static List<Integer> selectVisibleWinIds(List<WindowSpec> ordered,
@@ -1244,7 +1828,8 @@ public final class CastAtlasLogic {
                 AtlasLayout bumped = (nextEpoch == candidate.epoch)
                     ? candidate
                     : new AtlasLayout(nextEpoch, candidate.gutter, candidate.streamId,
-                        candidate.codec, candidate.canvasW, candidate.canvasH, candidate.fps, candidate.tiles);
+                        candidate.codec, candidate.canvasW, candidate.canvasH, candidate.fps,
+                        candidate.tiles, candidate.wsViewers);
                 current = bumped;
                 return bumped;
             }
@@ -1261,8 +1846,9 @@ public final class CastAtlasLogic {
 
         /**
          * Multi-browser 1-to-N fan-out reconcile: bumps {@code epoch} when canvas, tile geometry,
-         * or any tile's {@code claimed} flag changes (or on first call), while preserving stable
-         * slot ordering up to {@link #MAX_STREAM_WINDOWS}.
+         * any tile's {@code claimed} flag, or workspace state ({@code wsViewers} or tile
+         * {@code workspaceId}) changes (or on first call), while preserving stable slot ordering
+         * up to {@link #MAX_STREAM_WINDOWS}.
          */
         public AtlasLayout reconcileFanOut(List<WindowSpec> available, List<ClientView> views,
                                            String codec, int baseFps, boolean allow4k,
@@ -1271,7 +1857,8 @@ public final class CastAtlasLogic {
             boolean useStreamCap = activeViews.size() >= 2 || hasViewport();
             if (!useStreamCap) {
                 for (ClientView v : activeViews) {
-                    if (v.vw > 0 && v.vh > 0) {
+                    if ((v.vw > 0 && v.vh > 0) || v.visibleReported
+                            || v.workspaceId != CastProtocolLogic.DEFAULT_WORKSPACE) {
                         useStreamCap = true;
                         break;
                     }
@@ -1282,16 +1869,19 @@ public final class CastAtlasLogic {
             int probeEpoch = current != null ? current.epoch : 1;
             AtlasLayout candidate = packFanOut(probeEpoch, ordered, resizePrefs, activeViews,
                 encoderCaps, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
-            if (current == null || !candidate.sameGeometry(current) || !candidate.sameClaimedState(current)) {
+            if (current == null || !candidate.sameGeometry(current)
+                    || !candidate.sameClaimedState(current)
+                    || !candidate.sameWorkspaceState(current)) {
                 int nextEpoch = ++epoch;
                 AtlasLayout bumped = (nextEpoch == candidate.epoch)
                     ? candidate
                     : new AtlasLayout(nextEpoch, candidate.gutter, candidate.streamId,
-                        candidate.codec, candidate.canvasW, candidate.canvasH, candidate.fps, candidate.tiles);
+                        candidate.codec, candidate.canvasW, candidate.canvasH, candidate.fps,
+                        candidate.tiles, candidate.wsViewers);
                 current = bumped;
                 return bumped;
             }
-            /* Geometry & claimed state unchanged: keep epoch, refresh metadata snapshot */
+            /* Geometry, claimed & workspace state unchanged: keep epoch, refresh metadata snapshot */
             current = candidate;
             return candidate;
         }

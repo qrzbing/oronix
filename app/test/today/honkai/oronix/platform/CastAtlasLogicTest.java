@@ -8,6 +8,8 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -878,6 +880,381 @@ public final class CastAtlasLogicTest {
         }
     }
 
+    private static CastAtlasLogic.WindowSpec winWs(int id, String title, boolean focused, int ws) {
+        return new CastAtlasLogic.WindowSpec(id, title, title, 0, focused, false, false, ws);
+    }
+
+    private static void testWorkspacesV13CoreAndEmptySemantics() {
+        /* 1. WindowSpec / Tile / AtlasLayout / ClientView workspace constructors & normalization */
+        CastAtlasLogic.WindowSpec wDef = new CastAtlasLogic.WindowSpec(1, "a", "app", 0, true, false);
+        checkEq(1, wDef.workspaceId, "6-arg WindowSpec defaults workspaceId=1");
+        CastAtlasLogic.WindowSpec w7 = new CastAtlasLogic.WindowSpec(2, "b", "app", 0, false, false, true);
+        checkEq(1, w7.workspaceId, "7-arg WindowSpec defaults workspaceId=1");
+        CastAtlasLogic.WindowSpec w8Valid = new CastAtlasLogic.WindowSpec(3, "c", "app", 0, false, false, false, 7);
+        checkEq(7, w8Valid.workspaceId, "8-arg WindowSpec preserves workspaceId=7");
+        CastAtlasLogic.WindowSpec w8Bad = new CastAtlasLogic.WindowSpec(4, "d", "app", 0, false, false, false, 0);
+        checkEq(1, w8Bad.workspaceId, "8-arg WindowSpec normalizes 0 -> 1");
+        CastAtlasLogic.WindowSpec w8High = new CastAtlasLogic.WindowSpec(5, "e", "app", 0, false, false, false, 12);
+        checkEq(1, w8High.workspaceId, "8-arg WindowSpec normalizes 12 -> 1");
+
+        CastAtlasLogic.Tile t14 = new CastAtlasLogic.Tile(1, 1, 0, 0, 100, 100, 100, 100, 120, "a", "a", 0, true, false);
+        CastAtlasLogic.Tile t15 = new CastAtlasLogic.Tile(1, 1, 0, 0, 100, 100, 100, 100, 120, "a", "a", 0, true, false, true);
+        CastAtlasLogic.Tile t16 = new CastAtlasLogic.Tile(1, 1, 0, 0, 100, 100, 100, 100, 120, "a", "a", 0, true, false, true, true);
+        CastAtlasLogic.Tile t17 = new CastAtlasLogic.Tile(1, 1, 0, 0, 100, 100, 100, 100, 120, "a", "a", 0, true, false, true, true, 5);
+        CastAtlasLogic.Tile t17Bad = new CastAtlasLogic.Tile(1, 1, 0, 0, 100, 100, 100, 100, 120, "a", "a", 0, true, false, false, false, -2);
+        check(t14.workspaceId == 1 && t15.workspaceId == 1 && t16.workspaceId == 1
+            && t17.workspaceId == 5 && t17Bad.workspaceId == 1,
+            "Tile 14/15/16/17-arg workspaceId defaults & normalization");
+
+        CastAtlasLogic.AtlasLayout lay8 = new CastAtlasLogic.AtlasLayout(
+            1, 64, 1, CastProtocolLogic.CODEC_H264, 1920, 1080, 60, Collections.singletonList(t17));
+        check(lay8.wsViewers.isEmpty(), "8-arg AtlasLayout defaults empty wsViewers");
+        CastAtlasLogic.AtlasLayout lay9 = new CastAtlasLogic.AtlasLayout(
+            1, 64, 1, CastProtocolLogic.CODEC_H264, 1920, 1080, 60, Collections.singletonList(t17),
+            Arrays.asList(5, null, 0, 10, 2, 5));
+        checkEq(Arrays.asList(2, 5, 5), lay9.wsViewers, "9-arg AtlasLayout sorts valid wsViewers with multiplicity");
+        boolean unmodWsViewers = false;
+        try { lay9.wsViewers.add(1); } catch (UnsupportedOperationException e) { unmodWsViewers = true; }
+        check(unmodWsViewers, "AtlasLayout.wsViewers is unmodifiable");
+
+        /* sameWorkspaceState checks */
+        CastAtlasLogic.AtlasLayout lay9Same = new CastAtlasLogic.AtlasLayout(
+            2, 64, 1, CastProtocolLogic.CODEC_H264, 1920, 1080, 60,
+            Collections.singletonList(new CastAtlasLogic.Tile(1, 1, 0, 0, 100, 100, 100, 100, 120, "renamed", "a", 0, false, true, false, false, 5)),
+            Arrays.asList(2, 5, 5));
+        check(lay9.sameWorkspaceState(lay9Same), "sameWorkspaceState ignores metadata/claimed/epoch");
+        check(!lay9.sameWorkspaceState(null), "sameWorkspaceState(null) is false");
+        check(!lay9.sameWorkspaceState(lay8), "sameWorkspaceState detects wsViewers diff");
+        CastAtlasLogic.AtlasLayout lay9DiffTileWs = new CastAtlasLogic.AtlasLayout(
+            1, 64, 1, CastProtocolLogic.CODEC_H264, 1920, 1080, 60,
+            Collections.singletonList(t16), Arrays.asList(2, 5, 5));
+        check(!lay9.sameWorkspaceState(lay9DiffTileWs), "sameWorkspaceState detects tile workspaceId diff");
+        CastAtlasLogic.AtlasLayout lay9DiffMult = new CastAtlasLogic.AtlasLayout(
+            1, 64, 1, CastProtocolLogic.CODEC_H264, 1920, 1080, 60,
+            Collections.singletonList(t17), Arrays.asList(2, 5));
+        check(!lay9.sameWorkspaceState(lay9DiffMult), "sameWorkspaceState detects viewer multiplicity diff");
+
+        CastAtlasLogic.ClientView cv8 = new CastAtlasLogic.ClientView(
+            "c1", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 10L);
+        check(cv8.workspaceId == 1 && !cv8.visibleReported, "8-arg ClientView defaults ws=1, visibleReported=false");
+        CastAtlasLogic.ClientView cv10 = new CastAtlasLogic.ClientView(
+            "c2", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 20L, 4, true);
+        check(cv10.workspaceId == 4 && cv10.visibleReported, "10-arg ClientView preserves ws=4, visibleReported=true");
+        CastAtlasLogic.ClientView cv10Bad = new CastAtlasLogic.ClientView(
+            "c3", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 30L, 99, true);
+        checkEq(1, cv10Bad.workspaceId, "10-arg ClientView normalizes out-of-range ws -> 1");
+
+        /* 2. pickAutoWorkspace */
+        checkEq(1, CastAtlasLogic.pickAutoWorkspace(null), "pickAutoWorkspace(null) -> 1");
+        checkEq(1, CastAtlasLogic.pickAutoWorkspace(Collections.emptyList()), "pickAutoWorkspace(empty) -> 1");
+        checkEq(2, CastAtlasLogic.pickAutoWorkspace(Collections.singletonList(1)), "pickAutoWorkspace([1]) -> 2");
+        checkEq(2, CastAtlasLogic.pickAutoWorkspace(Arrays.asList(1, 3, 4)), "pickAutoWorkspace([1,3,4]) -> 2");
+        checkEq(1, CastAtlasLogic.pickAutoWorkspace(Arrays.asList(2, 3)), "pickAutoWorkspace([2,3]) -> 1");
+        checkEq(9, CastAtlasLogic.pickAutoWorkspace(Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8)), "pickAutoWorkspace([1..8]) -> 9");
+        checkEq(1, CastAtlasLogic.pickAutoWorkspace(Arrays.asList(1, 2, 3, 4, 5, 6, 7, 8, 9)), "pickAutoWorkspace(all 1..9) -> fallback 1");
+        checkEq(2, CastAtlasLogic.pickAutoWorkspace(Arrays.asList(null, 0, -5, 10, 99, 1, 1)), "pickAutoWorkspace ignores invalid/null/dups");
+
+        /* 3. collectSortedWsViewers */
+        check(CastAtlasLogic.collectSortedWsViewers(null).isEmpty(), "collectSortedWsViewers(null) empty");
+        check(CastAtlasLogic.collectSortedWsViewers(Collections.emptyList()).isEmpty(), "collectSortedWsViewers(empty) empty");
+        check(CastAtlasLogic.collectSortedWsViewers(Collections.singletonList(null)).isEmpty(), "collectSortedWsViewers([null]) empty");
+        List<Integer> sortedViewers = CastAtlasLogic.collectSortedWsViewers(Arrays.asList(
+            new CastAtlasLogic.ClientView("a", "workspace", 1280, 800, 1.0, 1, null, 1L, 4, true),
+            null,
+            new CastAtlasLogic.ClientView("b", "workspace", 1280, 800, 1.0, 1, null, 2L, 1, true),
+            new CastAtlasLogic.ClientView("c", "window", 1280, 800, 1.0, 1, null, 3L, 4, true),
+            new CastAtlasLogic.ClientView("d", "workspace", 1280, 800, 1.0, 1, null, 4L, 2, false)
+        ));
+        checkEq(Arrays.asList(1, 2, 4, 4), sortedViewers, "collectSortedWsViewers ascending with multiplicity");
+        boolean unmodCollected = false;
+        try { sortedViewers.add(3); } catch (UnsupportedOperationException e) { unmodCollected = true; }
+        check(unmodCollected, "collectSortedWsViewers returns unmodifiable list");
+
+        /* 4. collectDescendants (trees, cycles, and depth-16 guard) */
+        check(CastAtlasLogic.collectDescendants(0, Collections.emptyMap()).isEmpty(), "collectDescendants(0) empty");
+        check(CastAtlasLogic.collectDescendants(-1, null).isEmpty(), "collectDescendants(-1) empty");
+        checkEq(Collections.singleton(5), CastAtlasLogic.collectDescendants(5, null), "collectDescendants(5, null) -> {5}");
+        Map<Integer, Integer> tree = new HashMap<>();
+        tree.put(2, 1);
+        tree.put(3, 1);
+        tree.put(4, 2);
+        tree.put(6, 5);
+        Set<Integer> desc1 = CastAtlasLogic.collectDescendants(1, tree);
+        checkEq(new HashSet<>(Arrays.asList(1, 2, 3, 4)), desc1, "collectDescendants collects full subtree");
+        checkEq(new HashSet<>(Arrays.asList(2, 4)), CastAtlasLogic.collectDescendants(2, tree), "collectDescendants subtree of child");
+        boolean unmodDesc = false;
+        try { desc1.add(99); } catch (UnsupportedOperationException e) { unmodDesc = true; }
+        check(unmodDesc, "collectDescendants returns unmodifiable set");
+
+        Map<Integer, Integer> cyclic = new HashMap<>();
+        cyclic.put(1, 2);
+        cyclic.put(2, 1);
+        cyclic.put(3, 3); /* self-loop */
+        cyclic.put(4, 5);
+        cyclic.put(5, 4); /* disconnected 2-cycle */
+        cyclic.put(6, 7);
+        cyclic.put(7, 8);
+        cyclic.put(8, 7); /* lasso cycle */
+        checkEq(new HashSet<>(Arrays.asList(1, 2)), CastAtlasLogic.collectDescendants(1, cyclic),
+            "collectDescendants terminates cleanly on direct, self, disconnected, and lasso cycles");
+
+        Map<Integer, Integer> deep = new HashMap<>();
+        for (int node = 2; node <= 19; node++) {
+            deep.put(node, node - 1); /* 1 <- 2 <- 3 <- ... <- 17 (depth 16) <- 18 (depth 17) <- 19 */
+        }
+        Set<Integer> descDeep = CastAtlasLogic.collectDescendants(1, deep);
+        check(descDeep.contains(1) && descDeep.contains(2) && descDeep.contains(17),
+            "collectDescendants includes exact depth-16 descendant (node 17)");
+        check(!descDeep.contains(18) && !descDeep.contains(19),
+            "collectDescendants enforces max depth 16 (excludes depth 17+)");
+
+        /* 5. resolveParentChainWorkspace (inheritance, cycles, depth-16 guard) */
+        Map<Integer, Integer> assigned = new HashMap<>();
+        assigned.put(1, 6);
+        assigned.put(2, 0); /* invalid -> skipped */
+        assigned.put(5, 3);
+        checkEq(0, CastAtlasLogic.resolveParentChainWorkspace(0, tree, assigned), "invalid winId -> 0");
+        checkEq(0, CastAtlasLogic.resolveParentChainWorkspace(4, null, assigned), "null parentMap -> 0");
+        checkEq(0, CastAtlasLogic.resolveParentChainWorkspace(4, tree, null), "null assignedMap -> 0");
+        checkEq(6, CastAtlasLogic.resolveParentChainWorkspace(4, tree, assigned),
+            "walks past invalid parent 2 (ws=0) to grandparent 1 (ws=6)");
+        assigned.put(2, 4);
+        checkEq(4, CastAtlasLogic.resolveParentChainWorkspace(4, tree, assigned),
+            "nearest valid ancestor wins (parent 2 ws=4 over grandparent 1 ws=6)");
+        assigned.put(4, 9);
+        checkEq(4, CastAtlasLogic.resolveParentChainWorkspace(4, tree, assigned),
+            "starts from parentByWinId.get(winId), ignoring winId's own ws");
+        checkEq(0, CastAtlasLogic.resolveParentChainWorkspace(3, cyclic, assigned), "self-loop -> 0");
+        Map<Integer, Integer> emptyCycleAssigned = Collections.singletonMap(99, 2);
+        checkEq(0, CastAtlasLogic.resolveParentChainWorkspace(4, cyclic, emptyCycleAssigned), "unassigned 2-cycle -> 0");
+        checkEq(3, CastAtlasLogic.resolveParentChainWorkspace(4, cyclic, assigned), "2-cycle stops early when parent has valid ws");
+        checkEq(0, CastAtlasLogic.resolveParentChainWorkspace(6, cyclic, assigned), "lasso cycle -> 0");
+
+        Map<Integer, Integer> deepAssigned = Collections.singletonMap(1, 8);
+        checkEq(8, CastAtlasLogic.resolveParentChainWorkspace(17, deep, deepAssigned),
+            "resolveParentChainWorkspace reaches exact depth-16 ancestor");
+        checkEq(0, CastAtlasLogic.resolveParentChainWorkspace(18, deep, deepAssigned),
+            "resolveParentChainWorkspace stops at max depth 16 (excludes depth 17)");
+
+        /* 6. matchesLaunchHint */
+        check(CastAtlasLogic.matchesLaunchHint("foot.desktop", "Foot", "foot", "user@oronix: ~"),
+            "matchesLaunchHint foot exact");
+        check(CastAtlasLogic.matchesLaunchHint("foot.desktop", "Foot", "footclient", "~"),
+            "matchesLaunchHint foot -> footclient prefix");
+        check(CastAtlasLogic.matchesLaunchHint("dev.zed.Zed.desktop", "Zed", "dev.zed.Zed", "main.rs"),
+            "matchesLaunchHint dev.zed.Zed exact");
+        check(CastAtlasLogic.matchesLaunchHint("dev.zed.Zed.desktop", "Zed", "", "project — Zed"),
+            "matchesLaunchHint Zed in title");
+        check(CastAtlasLogic.matchesLaunchHint("dev.zed.Zed-Nightly.desktop", "Zed Nightly", "dev.zed.Zed", "Zed"),
+            "matchesLaunchHint Zed-Nightly -> dev.zed.Zed");
+        check(CastAtlasLogic.matchesLaunchHint("org.kde.kate.desktop", "Kate", "org.kde.kate", "Untitled"),
+            "matchesLaunchHint org.kde.kate");
+        check(CastAtlasLogic.matchesLaunchHint("org.kde.dolphin.desktop", "Dolphin", "dolphin", "Home"),
+            "matchesLaunchHint org.kde.dolphin -> dolphin");
+        check(CastAtlasLogic.matchesLaunchHint("org.mozilla.firefox.desktop", "Firefox Web Browser", "firefox", "New Tab"),
+            "matchesLaunchHint firefox appId");
+        check(CastAtlasLogic.matchesLaunchHint("org.mozilla.firefox.desktop", "Firefox", "Navigator", "Mozilla Firefox"),
+            "matchesLaunchHint firefox via title");
+        check(CastAtlasLogic.matchesLaunchHint("chromium-browser.desktop", "Chromium", "chromium", "New Tab"),
+            "matchesLaunchHint chromium-browser -> chromium");
+        check(CastAtlasLogic.matchesLaunchHint("wps-office-wps.desktop", "WPS Writer", "wps", "Doc1"),
+            "matchesLaunchHint wps-office-wps -> wps");
+        check(CastAtlasLogic.matchesLaunchHint("com.spotify.Client.desktop", "Spotify", "spotify", "Music"),
+            "matchesLaunchHint com.spotify.Client -> spotify");
+        check(CastAtlasLogic.matchesLaunchHint("code.desktop", "Visual Studio Code", "Code", "main.c"),
+            "matchesLaunchHint case-insensitive Code");
+        check(CastAtlasLogic.matchesLaunchHint("wechat.desktop", "微信", "", "微信聊天"),
+            "matchesLaunchHint CJK appName");
+
+        /* Negative & false-positive guards */
+        check(!CastAtlasLogic.matchesLaunchHint("foot.desktop", "Foot", "", ""),
+            "matchesLaunchHint empty window identifiers -> false");
+        check(!CastAtlasLogic.matchesLaunchHint("foot.desktop", "Foot", null, "   "),
+            "matchesLaunchHint null/blank window identifiers -> false");
+        check(!CastAtlasLogic.matchesLaunchHint("a.desktop", "x", "alpha", "xorg"),
+            "matchesLaunchHint hints < 2 chars -> false");
+        check(!CastAtlasLogic.matchesLaunchHint("", "", "firefox", "Mozilla Firefox"),
+            "matchesLaunchHint empty hints -> false");
+        check(!CastAtlasLogic.matchesLaunchHint("org.kde.kate.desktop", "Kate", "org.kde.dolphin", "Home — Dolphin"),
+            "matchesLaunchHint strips org.kde. so kate != dolphin");
+        check(!CastAtlasLogic.matchesLaunchHint("org.mozilla.firefox.desktop", "Firefox", "org.mozilla.thunderbird", "Inbox"),
+            "matchesLaunchHint strips org.mozilla. so firefox != thunderbird");
+        check(!CastAtlasLogic.matchesLaunchHint("org.mozilla.firefox.desktop", "Firefox Web Browser", "chromium", "Chromium Web Browser"),
+            "matchesLaunchHint ignores generic stop-words web/browser");
+        check(!CastAtlasLogic.matchesLaunchHint("dev.zed.Zed.desktop", "Zed", "foot", "Window Resized"),
+            "matchesLaunchHint avoids substring match inside unrelated prose word (Resized)");
+        check(!CastAtlasLogic.matchesLaunchHint("foot.desktop", "Foot", "firefox", "Mozilla Firefox"),
+            "matchesLaunchHint unrelated apps -> false");
+
+        /* 7. Empty-workspace & workspace-scoped anchor semantics (N=1 and N>=2) */
+        List<CastAtlasLogic.WindowSpec> mixedWsWins = Arrays.asList(
+            winWs(1, "term1", true, 1),
+            winWs(2, "term2", false, 1),
+            winWs(3, "zed", false, 2)
+        );
+
+        /* N=1 explicit visible:[] on empty WS 3 -> all live windows culled, hasVisibleTiles()==false */
+        CastAtlasLogic.ClientView n1EmptyExplicit = new CastAtlasLogic.ClientView(
+            "c1", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 10L, 3, true);
+        CastAtlasLogic.AtlasLayout layN1Empty = CastAtlasLogic.packFanOut(
+            1, mixedWsWins, null, Collections.singletonList(n1EmptyExplicit),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!layN1Empty.hasVisibleTiles() && layN1Empty.visibleCount() == 0,
+            "N=1 visibleReported=true + visible=[] -> hasVisibleTiles=false");
+        checkEq(3, layN1Empty.tiles.size(), "N=1 empty WS still emits all 3 live windows as culled");
+        checkEq(Collections.singletonList(3), layN1Empty.wsViewers, "N=1 empty WS sets wsViewers=[3]");
+        check(layN1Empty.findTile(1).streamId == 0 && layN1Empty.findTile(1).workspaceId == 1
+            && layN1Empty.findTile(3).streamId == 0 && layN1Empty.findTile(3).workspaceId == 2,
+            "N=1 culled tiles preserve workspaceId and streamId=0");
+
+        /* N=1 explicit visible:[99] (all closed) -> all culled rather than pulling WS 1 window */
+        CastAtlasLogic.ClientView n1StaleExplicit = new CastAtlasLogic.ClientView(
+            "c1", "workspace", 1440, 900, 2.0, 2, Collections.singletonList(99), 10L, 3, true);
+        CastAtlasLogic.AtlasLayout layN1Stale = CastAtlasLogic.packFanOut(
+            1, mixedWsWins, null, Collections.singletonList(n1StaleExplicit),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!layN1Stale.hasVisibleTiles() && layN1Stale.tiles.size() == 3,
+            "N=1 visibleReported=true with only closed IDs -> all culled");
+
+        /* N=1 initial handshake (visibleReported=false) on empty WS 3 -> does NOT pull WS 1 window! */
+        CastAtlasLogic.ClientView n1InitEmptyWs = new CastAtlasLogic.ClientView(
+            "c1", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 10L, 3, false);
+        CastAtlasLogic.AtlasLayout layN1InitEmpty = CastAtlasLogic.packFanOut(
+            1, mixedWsWins, null, Collections.singletonList(n1InitEmptyWs),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!layN1InitEmpty.hasVisibleTiles() && layN1InitEmpty.tiles.size() == 3
+            && Collections.singletonList(3).equals(layN1InitEmpty.wsViewers),
+            "N=1 initial handshake on empty WS 3 does NOT pull WS 1/WS 2 windows");
+
+        /* N=1 initial handshake (visibleReported=false) on populated WS 2 with cols=2 -> ONLY WS 2 win3 visible */
+        CastAtlasLogic.ClientView n1InitWs2 = new CastAtlasLogic.ClientView(
+            "c1", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 10L, 2, false);
+        CastAtlasLogic.AtlasLayout layN1InitWs2 = CastAtlasLogic.packFanOut(
+            1, mixedWsWins, null, Collections.singletonList(n1InitWs2),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(layN1InitWs2.hasVisibleTiles() && layN1InitWs2.visibleCount() == 1,
+            "N=1 initial handshake on WS 2 shows only WS 2's 1 window");
+        check(layN1InitWs2.findTile(3).streamId == CastAtlasLogic.STREAM_ID_ATLAS
+            && layN1InitWs2.findTile(1).streamId == 0 && layN1InitWs2.findTile(2).streamId == 0,
+            "N=1 WS 2 anchor does NOT pull WS 1 windows into column 2");
+        checkEq(Collections.singletonList(2), layN1InitWs2.wsViewers, "N=1 WS 2 sets wsViewers=[2]");
+
+        /* N=1 initial handshake on WS 2 with vw=0 (legacy no viewport) + mixed workspaces */
+        CastAtlasLogic.ClientView n1InitWs2NoVp = new CastAtlasLogic.ClientView(
+            "c1", "workspace", 0, 0, 1.0, 1, Collections.emptyList(), 10L, 2, false);
+        CastAtlasLogic.AtlasLayout layN1NoVpMixed = CastAtlasLogic.packFanOut(
+            1, mixedWsWins, null, Collections.singletonList(n1InitWs2NoVp),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(layN1NoVpMixed.visibleCount() == 1 && layN1NoVpMixed.findTile(3).streamId == 1
+            && layN1NoVpMixed.findTile(1).streamId == 0 && layN1NoVpMixed.findTile(2).streamId == 0,
+            "N=1 vw=0 mixed WS shows only WS 2 and culls WS 1");
+
+        /* N=1 v1.1 pixel-identical preservation when all live windows belong to single.workspaceId */
+        List<CastAtlasLogic.WindowSpec> ws1Only = Arrays.asList(
+            winWs(1, "a", true, 1), winWs(2, "b", false, 1), winWs(3, "c", false, 1));
+        CastAtlasLogic.ClientView n1V11 = new CastAtlasLogic.ClientView(
+            "legacy", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 1L);
+        CastAtlasLogic.AtlasLayout expectedV11 = CastAtlasLogic.packViewport(
+            1, ws1Only, null, n1V11.toViewportSpec(), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        CastAtlasLogic.AtlasLayout actualV11 = CastAtlasLogic.packFanOut(
+            1, ws1Only, null, Collections.singletonList(n1V11), CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        checkLayoutsPixelEqual(expectedV11, actualV11, "N=1 legacy v1.1 pixel-identical preservation");
+        checkEq(Collections.singletonList(1), actualV11.wsViewers, "N=1 legacy still tags wsViewers=[1]");
+
+        /* N>=2: both clients on empty workspaces (visibleReported=true, visible=[]) -> all culled, zero NPE/IOOB */
+        CastAtlasLogic.ClientView n2EmptyA = new CastAtlasLogic.ClientView(
+            "a", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 20L, 4, true);
+        CastAtlasLogic.ClientView n2EmptyB = new CastAtlasLogic.ClientView(
+            "b", "workspace", 1280, 800, 1.5, 1, Collections.emptyList(), 10L, 3, true);
+        check(CastAtlasLogic.selectFanOutVisibleIds(mixedWsWins, Arrays.asList(n2EmptyA, n2EmptyB)).isEmpty(),
+            "N=2 all visibleReported=true + visible=[] -> selectFanOutVisibleIds returns empty");
+        CastAtlasLogic.AtlasLayout layN2Empty = CastAtlasLogic.packFanOut(
+            1, mixedWsWins, null, Arrays.asList(n2EmptyA, n2EmptyB),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!layN2Empty.hasVisibleTiles() && layN2Empty.visibleCount() == 0 && layN2Empty.tiles.size() == 3,
+            "N=2 both empty workspaces -> all 3 windows culled, hasVisibleTiles=false");
+        checkEq(Arrays.asList(3, 4), layN2Empty.wsViewers, "N=2 empty workspaces sorted wsViewers=[3,4]");
+        check(layN2Empty.findTile(1).workspaceId == 1 && layN2Empty.findTile(3).workspaceId == 2
+            && layN2Empty.findTile(1).lw > 0 && layN2Empty.findTile(1).lh > 0,
+            "N=2 all-culled tiles preserve workspaceId and positive logical dimensions");
+
+        /* N>=2: both clients unreported on empty WS 4 & WS 5 -> all culled (never pulls WS 1/2!) */
+        CastAtlasLogic.ClientView n2UnrepA = new CastAtlasLogic.ClientView(
+            "a", "workspace", 1440, 900, 2.0, 2, Collections.emptyList(), 20L, 4, false);
+        CastAtlasLogic.ClientView n2UnrepB = new CastAtlasLogic.ClientView(
+            "b", "workspace", 1280, 800, 1.5, 1, Collections.emptyList(), 10L, 5, false);
+        check(CastAtlasLogic.selectFanOutVisibleIds(mixedWsWins, Arrays.asList(n2UnrepA, n2UnrepB)).isEmpty(),
+            "N=2 both unreported on empty workspaces -> empty visibleIds");
+        CastAtlasLogic.AtlasLayout layN2UnrepEmpty = CastAtlasLogic.packFanOut(
+            1, mixedWsWins, null, Arrays.asList(n2UnrepA, n2UnrepB),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!layN2UnrepEmpty.hasVisibleTiles() && Arrays.asList(4, 5).equals(layN2UnrepEmpty.wsViewers),
+            "N=2 both unreported empty workspaces -> all culled");
+
+        /* N>=2: higher-MRU unreported on empty WS 4, lower-MRU unreported on populated WS 1 -> anchors on WS 1 */
+        CastAtlasLogic.ClientView n2UnrepWs1 = new CastAtlasLogic.ClientView(
+            "b", "workspace", 1280, 800, 1.5, 2, Collections.emptyList(), 10L, 1, false);
+        checkEq(Arrays.asList(1, 2),
+            CastAtlasLogic.selectFanOutVisibleIds(mixedWsWins, Arrays.asList(n2UnrepA, n2UnrepWs1)),
+            "N=2 skips empty unreported WS 4 and anchors on next unreported WS 1");
+
+        /* N>=2: empty live window list preserves wsViewers */
+        CastAtlasLogic.AtlasLayout layN2NoWins = CastAtlasLogic.packFanOut(
+            1, Collections.emptyList(), null, Arrays.asList(n2EmptyA, n2EmptyB),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(layN2NoWins.tiles.isEmpty() && Arrays.asList(3, 4).equals(layN2NoWins.wsViewers),
+            "N=2 zero live windows still sets wsViewers=[3,4]");
+
+        /* 8. Planner.reconcileFanOut epoch bumps on ws and wsViewers changes */
+        CastAtlasLogic.Planner planner = new CastAtlasLogic.Planner();
+        CastAtlasLogic.ClientView pViewA = new CastAtlasLogic.ClientView(
+            "pa", "workspace", 1440, 900, 1.5, 1, Collections.singletonList(1), 20L, 1, true);
+        CastAtlasLogic.ClientView pViewB = new CastAtlasLogic.ClientView(
+            "pb", "workspace", 1440, 900, 1.5, 1, Collections.singletonList(3), 10L, 2, true);
+
+        CastAtlasLogic.AtlasLayout r1 = planner.reconcileFanOut(
+            mixedWsWins, Arrays.asList(pViewA, pViewB), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(1, r1.epoch, "ws planner initial epoch=1");
+        checkEq(Arrays.asList(1, 2), r1.wsViewers, "ws planner initial wsViewers=[1,2]");
+        checkEq(1, r1.findTile(2).workspaceId, "culled win2 initially on ws=1");
+
+        /* Moving culled win2 from ws=1 -> ws=4 keeps identical geometry & claimed, MUST bump epoch! */
+        List<CastAtlasLogic.WindowSpec> movedCulled = Arrays.asList(
+            winWs(1, "term1", true, 1),
+            winWs(2, "term2", false, 4),
+            winWs(3, "zed", false, 2)
+        );
+        CastAtlasLogic.AtlasLayout r2 = planner.reconcileFanOut(
+            movedCulled, Arrays.asList(pViewA, pViewB), CastProtocolLogic.CODEC_H264, 60, false);
+        check(r2.sameGeometry(r1) && r2.sameClaimedState(r1) && !r2.sameWorkspaceState(r1),
+            "moving culled win2 ws=1->4 changes only workspaceState");
+        checkEq(2, r2.epoch, "tile workspaceId change bumps epoch=2");
+        checkEq(4, r2.findTile(2).workspaceId, "tile2 workspaceId updated to 4");
+        checkEq(Arrays.asList(1, 2), r2.wsViewers, "wsViewers preserved across epoch bump");
+
+        /* Peer B switching wsViewer from 2 -> 5 with same visible win3 bumps epoch & updates wsViewers! */
+        CastAtlasLogic.ClientView pViewBMoved = new CastAtlasLogic.ClientView(
+            "pb", "workspace", 1440, 900, 1.5, 1, Collections.singletonList(3), 10L, 5, true);
+        CastAtlasLogic.AtlasLayout r3 = planner.reconcileFanOut(
+            movedCulled, Arrays.asList(pViewA, pViewBMoved), CastProtocolLogic.CODEC_H264, 60, false);
+        check(r3.sameGeometry(r2) && r3.sameClaimedState(r2) && !r3.sameWorkspaceState(r2),
+            "peer wsViewer change changes only workspaceState");
+        checkEq(3, r3.epoch, "wsViewers change bumps epoch=3");
+        checkEq(Arrays.asList(1, 5), r3.wsViewers, "wsViewers updated to [1,5]");
+
+        /* Metadata-only change (title/focused) with same geometry, claimed, ws & wsViewers keeps epoch=3 */
+        List<CastAtlasLogic.WindowSpec> metaOnly = Arrays.asList(
+            winWs(1, "term1-renamed", false, 1),
+            winWs(2, "term2", false, 4),
+            winWs(3, "zed-renamed", true, 2)
+        );
+        CastAtlasLogic.AtlasLayout r3Meta = planner.reconcileFanOut(
+            metaOnly, Arrays.asList(pViewA, pViewBMoved), CastProtocolLogic.CODEC_H264, 60, false);
+        checkEq(3, r3Meta.epoch, "metadata-only update preserves epoch=3");
+        checkEq("term1-renamed", r3Meta.findTile(1).title, "metadata refreshed while preserving epoch");
+        checkEq(Arrays.asList(1, 5), r3Meta.wsViewers, "wsViewers intact on metadata-only reconcile");
+    }
+
     public static void main(String[] args) throws Exception {
         testZeroToFourWindowsPacking();
         test4kOptIn();
@@ -888,6 +1265,7 @@ public final class CastAtlasLogicTest {
         testMode3ConstantCanvasAndCulling();
         testPointerLockPropagationAndMetadataEpoch();
         testFanOutMultiBrowserLayoutAndThermalGuardrail();
+        testWorkspacesV13CoreAndEmptySemantics();
         System.out.println("CastAtlasLogicTest: all " + passed + " checks passed");
     }
 }
