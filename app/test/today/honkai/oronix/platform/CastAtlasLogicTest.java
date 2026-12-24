@@ -1107,14 +1107,84 @@ public final class CastAtlasLogicTest {
             && layN1Empty.findTile(3).streamId == 0 && layN1Empty.findTile(3).workspaceId == 2,
             "N=1 culled tiles preserve workspaceId and streamId=0");
 
-        /* N=1 explicit visible:[99] (all closed) -> all culled rather than pulling WS 1 window */
+        /* N=1 explicit visible:[99] (all closed) on empty WS 3 -> all culled rather than pulling WS 1 window */
         CastAtlasLogic.ClientView n1StaleExplicit = new CastAtlasLogic.ClientView(
             "c1", "workspace", 1440, 900, 2.0, 2, Collections.singletonList(99), 10L, 3, true);
         CastAtlasLogic.AtlasLayout layN1Stale = CastAtlasLogic.packFanOut(
             1, mixedWsWins, null, Collections.singletonList(n1StaleExplicit),
             CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
         check(!layN1Stale.hasVisibleTiles() && layN1Stale.tiles.size() == 3,
-            "N=1 visibleReported=true with only closed IDs -> all culled");
+            "N=1 WS 3 last window closed (visibleReported=true, dead IDs) -> all culled, never pulls WS 1");
+
+        /* N=1 closing focused win1 in multi-window WS 1 ([win1, win2]) -> smoothly falls back to [win2], zero teardown */
+        List<CastAtlasLogic.WindowSpec> afterCloseWin1 = Arrays.asList(
+            winWs(2, "term2", false, 1),
+            winWs(3, "zed", false, 2)
+        );
+        CastAtlasLogic.ClientView n1Ws1ClosedWin1 = new CastAtlasLogic.ClientView(
+            "c1", "workspace", 1440, 900, 2.0, 1, Collections.singletonList(1), 15L, 1, true);
+        CastAtlasLogic.AtlasLayout layN1Ws1Fallback = CastAtlasLogic.packFanOut(
+            2, afterCloseWin1, null, Collections.singletonList(n1Ws1ClosedWin1),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(layN1Ws1Fallback.hasVisibleTiles() && layN1Ws1Fallback.visibleCount() == 1,
+            "N=1 closing focused win1 in WS 1 falls back to remaining WS 1 win2 (zero teardown)");
+        check(layN1Ws1Fallback.findTile(2).streamId == CastAtlasLogic.STREAM_ID_ATLAS
+            && layN1Ws1Fallback.findTile(3).streamId == 0,
+            "N=1 closed-win fallback selects WS 1 win2 and keeps WS 2 win3 culled");
+
+        /* N=1 closing focused win1 in single-WS [win1, win2] (only win2 remains) -> streams win2 */
+        List<CastAtlasLogic.WindowSpec> onlyWin2Left = Collections.singletonList(winWs(2, "term2", false, 1));
+        CastAtlasLogic.AtlasLayout layN1SingleWsFallback = CastAtlasLogic.packFanOut(
+            2, onlyWin2Left, null, Collections.singletonList(n1Ws1ClosedWin1),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(layN1SingleWsFallback.hasVisibleTiles() && layN1SingleWsFallback.visibleCount() == 1
+            && layN1SingleWsFallback.findTile(2).streamId == CastAtlasLogic.STREAM_ID_ATLAS,
+            "N=1 closing focused win1 when only win2 remains in WS 1 stays continuously streamed");
+
+        /* N=1 closing last window win3 in WS 3 while WS 1 still has win1 -> WS 3 empty, sleeps cleanly */
+        List<CastAtlasLogic.WindowSpec> onlyWs1Win1 = Collections.singletonList(winWs(1, "term1", true, 1));
+        CastAtlasLogic.ClientView n1Ws3ClosedWin3 = new CastAtlasLogic.ClientView(
+            "c1", "workspace", 1440, 900, 2.0, 1, Collections.singletonList(3), 15L, 3, true);
+        CastAtlasLogic.AtlasLayout layN1Ws3EmptyAfterClose = CastAtlasLogic.packFanOut(
+            2, onlyWs1Win1, null, Collections.singletonList(n1Ws3ClosedWin3),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!layN1Ws3EmptyAfterClose.hasVisibleTiles() && layN1Ws3EmptyAfterClose.tiles.size() == 1
+            && layN1Ws3EmptyAfterClose.findTile(1).streamId == 0,
+            "N=1 closing last win3 in WS 3 emits culled win1 (hasVisibleTiles=false, never pulls WS 1)");
+
+        /* N=1 mode=window with closed pinned win1 -> stays all-culled (never hijacks remaining WS 1 win2) */
+        CastAtlasLogic.ClientView n1WinModeDead = new CastAtlasLogic.ClientView(
+            "vr1", "window", 1440, 900, 2.0, 1, Collections.singletonList(1), 15L, 1, true);
+        CastAtlasLogic.AtlasLayout layN1WinModeDead = CastAtlasLogic.packFanOut(
+            2, onlyWin2Left, null, Collections.singletonList(n1WinModeDead),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!layN1WinModeDead.hasVisibleTiles() && layN1WinModeDead.findTile(2).streamId == 0,
+            "N=1 mode=window with dead pinned winId stays all-culled");
+
+        /* N=2 Browser 1 on WS 1 ([win1, win2], visible=[1]) + Browser 2 on empty WS 2 (visible=[]), win1 closes -> [win2] */
+        CastAtlasLogic.ClientView n2Ws1Closed = new CastAtlasLogic.ClientView(
+            "b1", "workspace", 1440, 900, 2.0, 1, Collections.singletonList(1), 20L, 1, true);
+        CastAtlasLogic.ClientView n2Ws2Empty = new CastAtlasLogic.ClientView(
+            "b2", "workspace", 1280, 800, 1.5, 1, Collections.emptyList(), 30L, 2, true);
+        checkEq(Collections.singletonList(2),
+            CastAtlasLogic.selectFanOutVisibleIds(onlyWin2Left, Arrays.asList(n2Ws1Closed, n2Ws2Empty)),
+            "N=2 selectFanOutVisibleIds falls back to remaining WS 1 win2 when Browser 1's win1 closes");
+        CastAtlasLogic.AtlasLayout layN2CloseFallback = CastAtlasLogic.packFanOut(
+            2, onlyWin2Left, null, Arrays.asList(n2Ws1Closed, n2Ws2Empty),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(layN2CloseFallback.hasVisibleTiles() && layN2CloseFallback.visibleCount() == 1
+            && layN2CloseFallback.findTile(2).streamId == CastAtlasLogic.STREAM_ID_ATLAS,
+            "N=2 packFanOut keeps win2 continuously streamed when Browser 1's win1 closes (zero teardown)");
+        checkEq(Arrays.asList(1, 2), layN2CloseFallback.wsViewers, "N=2 close fallback keeps wsViewers=[1,2]");
+
+        /* N=2 mode=window with dead pinned winId + Browser 2 empty WS 2 -> stays all-culled */
+        check(CastAtlasLogic.selectFanOutVisibleIds(onlyWin2Left, Arrays.asList(n1WinModeDead, n2Ws2Empty)).isEmpty(),
+            "N=2 mode=window dead winId + empty WS 2 returns empty visibleIds");
+        CastAtlasLogic.AtlasLayout layN2WinModeDead = CastAtlasLogic.packFanOut(
+            2, onlyWin2Left, null, Arrays.asList(n1WinModeDead, n2Ws2Empty),
+            CastAtlasLogic.DEFAULT_CAPS, CastProtocolLogic.CODEC_H264, 60, false);
+        check(!layN2WinModeDead.hasVisibleTiles() && layN2WinModeDead.findTile(2).streamId == 0,
+            "N=2 mode=window dead winId + empty WS 2 stays all-culled");
 
         /* N=1 initial handshake (visibleReported=false) on empty WS 3 -> does NOT pull WS 1 window! */
         CastAtlasLogic.ClientView n1InitEmptyWs = new CastAtlasLogic.ClientView(

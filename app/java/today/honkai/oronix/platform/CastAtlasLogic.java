@@ -1257,12 +1257,19 @@ public final class CastAtlasLogic {
             packed.canvasW, packed.canvasH, packed.fps, tiles, wsViewers);
     }
 
+    private static boolean canFallbackToWorkspaceAnchor(ClientView v) {
+        if (v == null) return false;
+        if (v.isWindowMode()) return !v.visibleReported && v.visibleWinIds.isEmpty();
+        return !v.visibleReported || !v.visibleWinIds.isEmpty();
+    }
+
     /**
      * Selects up to {@link #MAX_WINDOWS} visible window IDs from the union of all online client
      * views ordered by {@code lastInteractSeq} descending (stable tie-break on original list order).
-     * When no view lists a live window: returns empty if every connected view explicitly reported
-     * its visible set (empty workspace); otherwise anchors within the highest-MRU unreported
-     * view's workspace.
+     * When no view lists a live window: explicit empty workspaces ({@code visibleReported && visibleWinIds.isEmpty()})
+     * and {@code mode="window"} views with closed targets stay empty; unreported views and
+     * {@code workspace}-mode views whose previously visible window(s) all closed fall back to
+     * anchoring within their workspace.
      */
     public static List<Integer> selectFanOutVisibleIds(List<WindowSpec> available, List<ClientView> views) {
         Map<Integer, WindowSpec> liveById = new HashMap<>();
@@ -1290,7 +1297,7 @@ public final class CastAtlasLogic {
         if (!out.isEmpty()) return Collections.unmodifiableList(out);
 
         for (ClientView v : sortedViews) {
-            if (v.visibleReported) continue;
+            if (!canFallbackToWorkspaceAnchor(v)) continue;
             List<Integer> anchorIds = selectWorkspaceAnchor(ordered, v.workspaceId, v.cols);
             if (!anchorIds.isEmpty()) {
                 return anchorIds;
@@ -1418,13 +1425,11 @@ public final class CastAtlasLogic {
             boolean emitAllCulled = false;
             AtlasLayout base = null;
 
-            if (single.visibleReported) {
-                if (single.visibleWinIds.isEmpty() || !hasAnyLiveId(single.visibleWinIds, liveById)) {
-                    emitAllCulled = true;
-                } else if (hasVp) {
+            if (!single.visibleWinIds.isEmpty() && hasAnyLiveId(single.visibleWinIds, liveById)) {
+                if (hasVp) {
                     base = packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
                         codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
-                } else {
+                } else if (single.visibleReported) {
                     List<WindowSpec> visSubset = new ArrayList<>();
                     for (int id : single.visibleWinIds) {
                         WindowSpec w = liveById.get(id);
@@ -1435,35 +1440,32 @@ public final class CastAtlasLogic {
                     }
                     return packLegacySubsetWithCulled(epoch, ordered, visSubset, resizePrefs,
                         claimedIds, wsViewers, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                } else {
+                    base = pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
                 }
+            } else if (!canFallbackToWorkspaceAnchor(single)) {
+                emitAllCulled = true;
             } else {
-                if (!single.visibleWinIds.isEmpty() && hasAnyLiveId(single.visibleWinIds, liveById)) {
+                List<Integer> wsAnchor = selectWorkspaceAnchor(ordered, single.workspaceId, single.cols);
+                if (wsAnchor.isEmpty()) {
+                    emitAllCulled = true;
+                } else if (allMatchWorkspace(ordered, single.workspaceId)) {
                     base = hasVp
                         ? packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
                             codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH)
                         : pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                } else if (hasVp) {
+                    ViewportSpec seededVp = new ViewportSpec(
+                        single.vw, single.vh, single.dpr, single.cols, wsAnchor);
+                    base = packViewport(epoch, windows, resizePrefs, seededVp, caps,
+                        codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
                 } else {
-                    List<Integer> wsAnchor = selectWorkspaceAnchor(ordered, single.workspaceId, single.cols);
-                    if (wsAnchor.isEmpty()) {
-                        emitAllCulled = true;
-                    } else if (allMatchWorkspace(ordered, single.workspaceId)) {
-                        base = hasVp
-                            ? packViewport(epoch, windows, resizePrefs, single.toViewportSpec(), caps,
-                                codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH)
-                            : pack(epoch, windows, resizePrefs, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
-                    } else if (hasVp) {
-                        ViewportSpec seededVp = new ViewportSpec(
-                            single.vw, single.vh, single.dpr, single.cols, wsAnchor);
-                        base = packViewport(epoch, windows, resizePrefs, seededVp, caps,
-                            codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
-                    } else {
-                        List<WindowSpec> wsSubset = new ArrayList<>();
-                        for (WindowSpec w : ordered) {
-                            if (w.workspaceId == single.workspaceId) wsSubset.add(w);
-                        }
-                        return packLegacySubsetWithCulled(epoch, ordered, wsSubset, resizePrefs,
-                            claimedIds, wsViewers, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
+                    List<WindowSpec> wsSubset = new ArrayList<>();
+                    for (WindowSpec w : ordered) {
+                        if (w.workspaceId == single.workspaceId) wsSubset.add(w);
                     }
+                    return packLegacySubsetWithCulled(epoch, ordered, wsSubset, resizePrefs,
+                        claimedIds, wsViewers, codec, baseFps, allow4k, lockedCanvasW, lockedCanvasH);
                 }
             }
 

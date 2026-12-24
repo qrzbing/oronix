@@ -94,6 +94,7 @@ public final class CastServer {
     private static final long SYNC_COOLDOWN_MS = 250L;
     private static final long CHOOSER_PARENT_TTL_MS = 5_000L;
     private static final long PENDING_LAUNCH_TTL_MS = 30_000L;
+    private static final long FALLBACK_LAUNCH_TTL_MS = 12_000L;
     private static final int MAX_PENDING_WS_LAUNCHES = 16;
     private static final int MAX_CLIENT_CONNS = 16;
     private static final int MAX_HTTP_HEADERS = 128;
@@ -196,6 +197,7 @@ public final class CastServer {
     private final Map<Integer, Integer> winWorkspaceByWinId = new HashMap<>();
     private final Set<Integer> explicitlyMovedWinIds = new HashSet<>();
     private final List<PendingWsLaunch> pendingWsLaunches = new ArrayList<>();
+    private final Map<Integer, PendingWsLaunch> fallbackConsumedLaunchByWinId = new HashMap<>();
     private volatile Set<Integer> lastKnownOpenWinIds = Collections.emptySet();
 
     private final Object resizeLock = new Object();
@@ -717,15 +719,7 @@ public final class CastServer {
         if (!inst.isEmpty() && !focusInst.isEmpty() && !inst.equals(focusInst)) {
             return;
         }
-        Set<Integer> existingIds = Collections.emptySet();
-        CastAtlasLogic.AtlasLayout lay = cur.curLayout;
-        if (lay != null && !lay.tiles.isEmpty()) {
-            Set<Integer> ids = new HashSet<>(lay.tiles.size() * 2);
-            for (CastAtlasLogic.Tile t : lay.tiles) {
-                if (t.winId > 0) ids.add(t.winId);
-            }
-            existingIds = Collections.unmodifiableSet(ids);
-        }
+        Set<Integer> existingIds = cur.snapshotExistingWinIdsForLaunch();
         long nowMs = SystemClock.uptimeMillis();
         synchronized (cur.chooserParentLock) {
             cur.pendingChooserParentWinId = focus;
@@ -2898,12 +2892,24 @@ public final class CastServer {
             focusedSession = null;
             focusedWinId = 0;
             lastKeyMods = 0;
+            int target = 0;
             for (CastAtlasLogic.Tile t : layout.tiles) {
                 if (t.focused && t.streamId > 0) {
-                    focusedWinId = t.winId;
-                    WaylandServer.setFocus(t.winId, true);
+                    target = t.winId;
                     break;
                 }
+            }
+            if (target <= 0) {
+                for (CastAtlasLogic.Tile t : layout.tiles) {
+                    if (t.streamId > 0) {
+                        target = t.winId;
+                        break;
+                    }
+                }
+            }
+            if (target > 0) {
+                focusedWinId = target;
+                WaylandServer.setFocus(target, true);
             }
         }
     }
@@ -3209,6 +3215,8 @@ public final class CastServer {
 
     private void pruneExpiredPendingLaunchesLocked(long nowMs) {
         pendingWsLaunches.removeIf(p -> (nowMs - p.createdAtMs) > PENDING_LAUNCH_TTL_MS);
+        fallbackConsumedLaunchByWinId.values().removeIf(
+            p -> p == null || (nowMs - p.createdAtMs) > PENDING_LAUNCH_TTL_MS);
     }
 
     private void pruneWorkspaceForClosedWindow(int closedWinId) {
@@ -3216,6 +3224,7 @@ public final class CastServer {
         synchronized (workspaceLock) {
             winWorkspaceByWinId.remove(closedWinId);
             explicitlyMovedWinIds.remove(closedWinId);
+            fallbackConsumedLaunchByWinId.remove(closedWinId);
         }
     }
 
@@ -3224,6 +3233,7 @@ public final class CastServer {
             winWorkspaceByWinId.clear();
             explicitlyMovedWinIds.clear();
             pendingWsLaunches.clear();
+            fallbackConsumedLaunchByWinId.clear();
         }
         lastKnownOpenWinIds = Collections.emptySet();
     }
@@ -3273,6 +3283,7 @@ public final class CastServer {
             synchronized (workspaceLock) {
                 winWorkspaceByWinId.clear();
                 explicitlyMovedWinIds.clear();
+                fallbackConsumedLaunchByWinId.clear();
                 pruneExpiredPendingLaunchesLocked(nowMs);
             }
             return Collections.emptyList();
@@ -3301,6 +3312,7 @@ public final class CastServer {
             synchronized (workspaceLock) {
                 winWorkspaceByWinId.clear();
                 explicitlyMovedWinIds.clear();
+                fallbackConsumedLaunchByWinId.clear();
                 pruneExpiredPendingLaunchesLocked(nowMs);
             }
             return Collections.emptyList();
@@ -3316,6 +3328,7 @@ public final class CastServer {
         int n = eligible.size();
         int[] effectiveParents = new int[n];
         Map<Integer, Integer> parentByWinId = new HashMap<>(n * 2);
+        boolean chooserPending;
         synchronized (chooserParentLock) {
             logicalParentByWinId.entrySet().removeIf(
                 e -> !openIds.contains(e.getKey()) || !openIds.contains(e.getValue()));
@@ -3347,6 +3360,8 @@ public final class CastServer {
                 effectiveParents[i] = effectiveParentWinId;
                 parentByWinId.put(w.winId, effectiveParentWinId);
             }
+            chooserPending = pendingChooserParentWinId > 0
+                && (nowMs - pendingChooserAtMs) <= CHOOSER_PARENT_TTL_MS;
         }
 
         int fallbackWs = CastProtocolLogic.isValidWorkspaceId(focusedSessionWs)
@@ -3356,6 +3371,7 @@ public final class CastServer {
         synchronized (workspaceLock) {
             winWorkspaceByWinId.keySet().retainAll(openIds);
             explicitlyMovedWinIds.retainAll(openIds);
+            fallbackConsumedLaunchByWinId.keySet().retainAll(openIds);
             pruneExpiredPendingLaunchesLocked(nowMs);
 
             /* Pass 1: preserve existing assignments and attribute brand-new top-level windows. */
@@ -3363,8 +3379,8 @@ public final class CastServer {
                 WaylandServer.WindowSnapshot w = eligible.get(i);
                 if (winWorkspaceByWinId.containsKey(w.winId)) continue;
                 if (effectiveParents[i] == 0) {
-                    int matchedIdx = -1;
-                    int fallbackIdx = -1;
+                    int exactKeyIdx = -1;
+                    int hintIdx = -1;
                     for (int j = 0; j < pendingWsLaunches.size(); j++) {
                         PendingWsLaunch p = pendingWsLaunches.get(j);
                         if (p.existingWinIds.contains(w.winId)) continue;
@@ -3372,18 +3388,38 @@ public final class CastServer {
                                 && !p.instId.equals(w.instanceId)) {
                             continue;
                         }
-                        if (CastAtlasLogic.matchesLaunchHint(p.appKey, p.appName, w.appId, w.title)) {
-                            matchedIdx = j;
+                        if (!p.appKey.isEmpty() && w.appKey != null && p.appKey.equals(w.appKey)) {
+                            exactKeyIdx = j;
                             break;
                         }
-                        if (fallbackIdx < 0) {
-                            fallbackIdx = j;
+                        if (hintIdx < 0 && CastAtlasLogic.matchesLaunchHint(
+                                p.appKey, p.appName, w.appId, w.title)) {
+                            hintIdx = j;
                         }
                     }
-                    int chosenIdx = matchedIdx >= 0 ? matchedIdx : fallbackIdx;
+                    int chosenIdx = exactKeyIdx >= 0 ? exactKeyIdx : hintIdx;
+                    boolean usedFallback = false;
+                    if (chosenIdx < 0 && !(chooserPending && (w.appId == null || w.appId.isEmpty()))) {
+                        for (int j = pendingWsLaunches.size() - 1; j >= 0; j--) {
+                            PendingWsLaunch p = pendingWsLaunches.get(j);
+                            if (p.existingWinIds.contains(w.winId)) continue;
+                            if (!p.instId.isEmpty() && !w.instanceId.isEmpty()
+                                    && !p.instId.equals(w.instanceId)) {
+                                continue;
+                            }
+                            if ((nowMs - p.createdAtMs) <= FALLBACK_LAUNCH_TTL_MS) {
+                                chosenIdx = j;
+                                usedFallback = true;
+                                break;
+                            }
+                        }
+                    }
                     if (chosenIdx >= 0) {
                         PendingWsLaunch chosen = pendingWsLaunches.remove(chosenIdx);
                         winWorkspaceByWinId.put(w.winId, chosen.targetWs);
+                        if (usedFallback) {
+                            fallbackConsumedLaunchByWinId.put(w.winId, chosen);
+                        }
                     } else {
                         winWorkspaceByWinId.put(w.winId, fallbackWs);
                     }
@@ -3399,6 +3435,12 @@ public final class CastServer {
                         w.winId, parentByWinId, winWorkspaceByWinId);
                     if (CastProtocolLogic.isValidWorkspaceId(parentWs)) {
                         winWorkspaceByWinId.put(w.winId, parentWs);
+                        PendingWsLaunch restored = fallbackConsumedLaunchByWinId.remove(w.winId);
+                        if (restored != null
+                                && (nowMs - restored.createdAtMs) <= PENDING_LAUNCH_TTL_MS
+                                && pendingWsLaunches.size() < MAX_PENDING_WS_LAUNCHES) {
+                            pendingWsLaunches.add(restored);
+                        }
                     } else if (!winWorkspaceByWinId.containsKey(w.winId)) {
                         winWorkspaceByWinId.put(w.winId, fallbackWs);
                     }
@@ -3715,6 +3757,11 @@ public final class CastServer {
                 if (isSessionActive(s)) s.queue.offerText(layoutJson);
             }
             if (prev != null && next.sameGeometry(prev)) {
+                if (codec != null) {
+                    WaylandServer.setStreamLayout(next.epoch,
+                        next.winIdsArray(), next.tileRectsArray(),
+                        next.logicalSizesArray(), next.scales120Array());
+                }
                 if (newJoiner != null && isSessionActive(newJoiner)) {
                     primeNewJoinerConfigAndActivate(newJoiner);
                     if (codec != null) {
@@ -3832,7 +3879,10 @@ public final class CastServer {
         clearChooserParentState();
         if (!hasAnyLiveSession()) {
             synchronized (workspaceLock) {
-                if (!hasAnyLiveSession()) pendingWsLaunches.clear();
+                if (!hasAnyLiveSession()) {
+                    pendingWsLaunches.clear();
+                    fallbackConsumedLaunchByWinId.clear();
+                }
             }
         }
         cancelDelayedSyncTask();
