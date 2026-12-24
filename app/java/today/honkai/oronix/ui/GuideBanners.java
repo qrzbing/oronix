@@ -25,6 +25,7 @@ import today.honkai.oronix.display.TouchpadControllerActivity;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.gpu.TurnipActivity;
+import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.platform.CastProtocolLogic;
 import today.honkai.oronix.platform.CastServer;
@@ -139,21 +140,23 @@ public final class GuideBanners {
     }
 
     public static boolean maybeAddTurnipGuide(Activity act, UiKit.Palette p, LinearLayout parent,
-                                       String recommendedVariant, List<Instance> instances,
+                                       TurnipLogic.DeviceRecommendation rec, List<Instance> instances,
                                        Runnable onDismissed) {
         if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())
-                || recommendedVariant == null || recommendedVariant.isEmpty()
+                || rec == null || !rec.isSupported()
                 || PrefsStore.isTurnipHintDismissed(act)) {
             return false;
         }
-        boolean hasHost = TurnipStore.hostTurnipFile(act).isFile();
+        TurnipLogic.HostGpuState hostState = TurnipStore.probeHostGpuState(act);
+        boolean hasHost = hostState == TurnipLogic.HostGpuState.READY_IDLE
+            || hostState == TurnipLogic.HostGpuState.ACTIVE_DMABUF;
         if (hasHost) {
             if (instances == null || instances.isEmpty()) return false;
             if (TurnipStore.countInstancesWithGuestTurnip(act, instances) > 0 || !PrefsStore.getVkIcd(act).isEmpty()) {
                 return false;
             }
         }
-        LinearLayout card = turnipGuideCard(act, p, recommendedVariant, hasHost, () -> {
+        LinearLayout card = turnipGuideCard(act, p, rec.variant, hasHost, () -> {
             PrefsStore.setTurnipHintDismissed(act, true);
             if (onDismissed != null) onDismissed.run();
         });

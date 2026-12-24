@@ -21,6 +21,7 @@ import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.platform.AudioFocusLogic;
 import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastProtocolLogic;
+import today.honkai.oronix.platform.DiagnosticsLogic;
 
 /**
  * Core {@link SharedPreferences} keys, getters, setters, and display summaries grouped by domain
@@ -128,6 +129,12 @@ public final class PrefsStore {
     public static final String KEY_HOST_TURNIP_BLOCKED = "host_turnip_blocked_sha";
     public static final String KEY_HOST_TURNIP_ERR = "host_turnip_err";
     public static final String KEY_TURNIP_META_PREFIX = "turnip_meta_";
+    static final String KEY_HOST_GPU_MODE = "host_gpu_mode";
+    public static final String KEY_HOST_SYSVK_PENDING = "host_sysvk_pending";
+    public static final String KEY_HOST_SYSVK_BLOCKED_FP = "host_sysvk_blocked_fp";
+    public static final String KEY_HOST_SYSVK_BLOCKED_ERR = "host_sysvk_blocked_err";
+    static final String KEY_DIAG_UPLOAD_URL = "diag_upload_url";
+    public static final String DEFAULT_DIAG_UPLOAD_URL = "";
 
     private PrefsStore() {}
 
@@ -706,4 +713,43 @@ public final class PrefsStore {
     public static void setCompatSandbox(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_COMPAT_SANDBOX, v).apply(); }
     public static boolean isAllowDataControl(Context ctx) { return ctx != null && prefs(ctx).getBoolean(KEY_ALLOW_DATA_CONTROL, false); }
     public static void setAllowDataControl(Context ctx, boolean v) { if (ctx != null) prefs(ctx).edit().putBoolean(KEY_ALLOW_DATA_CONTROL, v).apply(); }
+
+    public static String getHostGpuMode(Context ctx) {
+        if (ctx == null) return GuestConfigLogic.HOST_GPU_MODE_AUTO;
+        return GuestConfigLogic.normalizeHostGpuMode(
+            prefs(ctx).getString(KEY_HOST_GPU_MODE, GuestConfigLogic.HOST_GPU_MODE_AUTO));
+    }
+
+    public static void setHostGpuMode(Context ctx, String mode) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putString(KEY_HOST_GPU_MODE, GuestConfigLogic.normalizeHostGpuMode(mode)).apply();
+    }
+
+    public static String hostGpuModeLabel(String mode) {
+        String norm = GuestConfigLogic.normalizeHostGpuMode(mode);
+        if (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(norm)) return I18n.t(S.turnip_host_mode_system);
+        if (GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(norm)) return I18n.t(S.turnip_host_mode_custom);
+        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(norm)) return I18n.t(S.turnip_host_mode_off);
+        return I18n.t(S.turnip_host_mode_auto);
+    }
+
+    public static String hostGpuModeSubtitle(String mode) {
+        String norm = GuestConfigLogic.normalizeHostGpuMode(mode);
+        if (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(norm)) return I18n.t(S.turnip_host_mode_system_sub);
+        if (GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(norm)) return I18n.t(S.turnip_host_mode_custom_sub);
+        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(norm)) return I18n.t(S.turnip_host_mode_off_sub);
+        return I18n.t(S.turnip_host_mode_auto_sub);
+    }
+
+    public static String getDiagUploadUrl(Context ctx) {
+        String saved = ctx != null ? prefs(ctx).getString(KEY_DIAG_UPLOAD_URL, "") : "";
+        String norm = DiagnosticsLogic.resolveDiagEndpointUrl(saved);
+        return !norm.isEmpty() ? norm : DiagnosticsLogic.resolveDiagEndpointUrl(DEFAULT_DIAG_UPLOAD_URL);
+    }
+
+    public static void setDiagUploadUrl(Context ctx, String url) {
+        if (ctx == null) return;
+        String norm = DiagnosticsLogic.resolveDiagEndpointUrl(url);
+        prefs(ctx).edit().putString(KEY_DIAG_UPLOAD_URL, norm).apply();
+    }
 }

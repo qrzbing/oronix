@@ -22,6 +22,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.gpu.GpuDeviceProbe;
+import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.store.NixStoreRepo;
 import today.honkai.oronix.template.BuiltinTemplates;
@@ -76,7 +77,7 @@ public final class CreateInstanceActivity extends OronixActivity {
     private boolean userAppliedFromTemplate;
     private String selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
     private List<TemplateLogic.TemplateSpec> templates = Collections.emptyList();
-    private String recommendedTurnip = "";
+    private TurnipLogic.DeviceRecommendation deviceRec = TurnipLogic.DeviceRecommendation.unknown();
     private boolean gpuProbeStarted;
     private boolean creating;
 
@@ -336,20 +337,24 @@ public final class CreateInstanceActivity extends OronixActivity {
     }
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
-        if (!isArm64()) { recommendedTurnip = ""; return; }
-        recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(this, GpuDeviceProbe.cachedGpuRenderer());
-        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
-            || TurnipStore.hostTurnipFile(this).isFile()) {
+        if (!isArm64()) { deviceRec = TurnipLogic.DeviceRecommendation.unknown(); return; }
+        deviceRec = GpuDeviceProbe.probeRecommendation(this, GpuDeviceProbe.cachedGpuRenderer());
+        TurnipLogic.HostGpuState hostState = TurnipStore.probeHostGpuState(this);
+        boolean hostReady = hostState == TurnipLogic.HostGpuState.READY_IDLE
+            || hostState == TurnipLogic.HostGpuState.ACTIVE_DMABUF;
+        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed() || hostReady) {
             return;
         }
         gpuProbeStarted = true;
         Context app = getApplicationContext();
         AsyncActionRunner.runAsync(this, () -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
-            return GpuDeviceProbe.recommendForCurrentDevice(app, gpu);
+            return GpuDeviceProbe.probeRecommendation(app, gpu);
         }, rec -> {
-            if (!rec.equals(recommendedTurnip)) {
-                recommendedTurnip = rec;
+            if (rec != null && (rec.status != deviceRec.status
+                    || !rec.family.equals(deviceRec.family)
+                    || !rec.variant.equals(deviceRec.variant))) {
+                deviceRec = rec;
                 refreshTurnipGuide();
             }
         }, null);
@@ -357,10 +362,13 @@ public final class CreateInstanceActivity extends OronixActivity {
 
     private void refreshTurnipGuide() {
         turnipGuideHost.removeAllViews();
-        if (!isArm64() || recommendedTurnip.isEmpty() || TurnipStore.hostTurnipFile(this).isFile()) {
+        TurnipLogic.HostGpuState hostState = TurnipStore.probeHostGpuState(this);
+        boolean hostReady = hostState == TurnipLogic.HostGpuState.READY_IDLE
+            || hostState == TurnipLogic.HostGpuState.ACTIVE_DMABUF;
+        if (!isArm64() || !deviceRec.isSupported() || hostReady) {
             return;
         }
-        turnipGuideHost.addView(GuideBanners.turnipGuideCard(this, p, recommendedTurnip, false, null),
+        turnipGuideHost.addView(GuideBanners.turnipGuideCard(this, p, deviceRec.variant, false, null),
             UiKit.lpMatchWrap(this, 6, 0));
     }
 

@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.os.Bundle;
+import android.text.InputType;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
@@ -18,9 +19,11 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.DiagnosticsCollector;
+import today.honkai.oronix.platform.DiagnosticsLogic;
 
 public final class LogActivity extends OronixActivity {
     public static final String EXTRA_INSTANCE_ID = "instance_id";
@@ -98,8 +101,13 @@ public final class LogActivity extends OronixActivity {
         LinearLayout exportDiagBtn = UiKit.compactTonalButton(this, I18n.t(S.rel_diag_btn_export_short),
             R.drawable.ic_download, p.surface, p.textPrimary, p.surfacePressed);
         exportDiagBtn.setOnClickListener(v -> exportDiagnostics());
+        LinearLayout uploadDiagBtn = UiKit.compactTonalButton(this, I18n.t(S.rel_diag_btn_upload_short),
+            R.drawable.ic_shield, p.surface, p.textPrimary, p.surfacePressed);
+        uploadDiagBtn.setOnClickListener(v -> onUploadDiagnosticsClicked());
+        uploadDiagBtn.setOnLongClickListener(v -> { showConfigureDiagEndpointDialog(false); return true; });
         diagBar.addView(copyDiagBtn);
         diagBar.addView(exportDiagBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+        diagBar.addView(uploadDiagBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
         diagScroll.addView(diagBar);
         page.col.addView(diagScroll, UiKit.lpMatchWrap(this, 10, 0));
 
@@ -166,6 +174,74 @@ public final class LogActivity extends OronixActivity {
             logView.setText(txt);
             logView.setTextColor(p.textPrimary);
         }
+    }
+
+    private void onUploadDiagnosticsClicked() {
+        String url = PrefsStore.getDiagUploadUrl(this);
+        if (url.isEmpty()) {
+            showConfigureDiagEndpointDialog(true);
+        } else {
+            confirmUploadDiagnostics(url);
+        }
+    }
+
+    private void confirmUploadDiagnostics(String url) {
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.rel_diag_upload_confirm_title),
+            I18n.t(S.rel_diag_upload_confirm_msg, url),
+            I18n.t(S.rel_diag_upload_confirm_btn), false,
+            () -> DiagnosticsCollector.uploadReportAsync(this, url));
+    }
+
+    private void showConfigureDiagEndpointDialog(boolean uploadAfterSave) {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        TextView msg = UiKit.text(this, I18n.t(S.rel_diag_upload_url_msg), 13.5f, p.textSecondary, UiKit.SANS);
+        msg.setLineSpacing(dp(2), 1f);
+        msg.setPadding(dp(2), 0, dp(2), dp(12));
+        box.addView(msg);
+
+        UiKit.InputField field = UiKit.inputField(this, p, I18n.t(S.rel_diag_upload_url_label),
+            I18n.t(S.rel_diag_upload_url_hint), PrefsStore.getDiagUploadUrl(this), false);
+        field.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        field.setMonospace();
+        box.addView(field.root, UiKit.lpMatchWrap(this, 0, 0));
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.rel_diag_upload_url_title), box);
+        if (uploadAfterSave) {
+            sd.addSecondaryAction(p, I18n.t(S.rel_diag_btn_export_short), () -> {
+                sd.dismiss();
+                exportDiagnostics();
+            });
+        } else {
+            sd.addSecondaryAction(p, I18n.t(S.common_clear), () -> {
+                PrefsStore.setDiagUploadUrl(this, "");
+                sd.dismiss();
+                Toast.makeText(this, I18n.t(S.rel_diag_upload_url_cleared), Toast.LENGTH_SHORT).show();
+            });
+        }
+        sd.addPrimaryAction(p,
+            I18n.t(uploadAfterSave ? S.rel_diag_upload_url_save_upload : S.common_save), () -> {
+                String raw = field.getTrimmed();
+                if (raw.isEmpty() && !uploadAfterSave) {
+                    PrefsStore.setDiagUploadUrl(this, "");
+                    sd.dismiss();
+                    Toast.makeText(this, I18n.t(S.rel_diag_upload_url_cleared), Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                String resolved = DiagnosticsLogic.resolveDiagEndpointUrl(raw);
+                if (resolved.isEmpty()) {
+                    field.setError(I18n.t(S.rel_diag_upload_url_invalid));
+                    return;
+                }
+                PrefsStore.setDiagUploadUrl(this, resolved);
+                sd.dismiss();
+                if (uploadAfterSave) {
+                    confirmUploadDiagnostics(resolved);
+                } else {
+                    Toast.makeText(this, I18n.t(S.rel_diag_upload_url_saved), Toast.LENGTH_SHORT).show();
+                }
+            });
+        sd.show();
     }
 
     @SuppressWarnings("deprecation")

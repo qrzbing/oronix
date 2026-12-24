@@ -204,6 +204,42 @@ public final class HudLogicTest {
         // 5f. formatBadge(null) safety
         checkEq("", HudLogic.formatBadge(null), "formatBadge(null) empty");
 
+        /* 5g. Multi-driver bit 59..61 decoding (F2) */
+        long panvkFlags = gpuFastFlags | HudLogic.packDriverMode(HudLogic.DRIVER_MODE_PANVK);
+        long sysvkFlags = gpuFastFlags | HudLogic.packDriverMode(HudLogic.DRIVER_MODE_SYSVK);
+        long venusFlags = gpuFastFlags | HudLogic.packDriverMode(HudLogic.DRIVER_MODE_EXT_AHB);
+        long icdFlags   = gpuFastFlags | HudLogic.packDriverMode(HudLogic.DRIVER_MODE_ICD_EXT);
+        long packedPanvk = HudLogic.pack(10, 0, HudLogic.MODE_DMABUF, HudLogic.MODE_NONE, panvkFlags);
+        check(packedPanvk > 0L, "driverMode packed in bits 59..61 keeps sign bit 63 clear");
+        checkEq(HudLogic.DRIVER_MODE_PANVK, HudLogic.driverMode(packedPanvk), "driverMode unpacks PanVK");
+        checkEq("Turnip", HudLogic.driverLabel(HudLogic.DRIVER_MODE_NONE, true), "compat avail&&mode=0 -> Turnip");
+        checkEq("Turnip", HudLogic.driverLabel(HudLogic.DRIVER_MODE_TURNIP, true), "mode=1 -> Turnip");
+        checkEq("PanVK", HudLogic.driverLabel(HudLogic.DRIVER_MODE_PANVK, true), "mode=2 -> PanVK");
+        checkEq("Vulkan", HudLogic.driverLabel(HudLogic.DRIVER_MODE_SYSVK, true), "mode=3 -> Vulkan");
+        checkEq("Venus", HudLogic.driverLabel(HudLogic.DRIVER_MODE_EXT_AHB, true), "mode=4 -> Venus");
+        checkEq("ICD", HudLogic.driverLabel(HudLogic.DRIVER_MODE_ICD_EXT, true), "mode=5 -> ICD");
+        checkEq("wl_shm", HudLogic.driverLabel(HudLogic.DRIVER_MODE_PANVK, false), "unavailable -> wl_shm");
+
+        HudLogic.Tracker tPanvk = new HudLogic.Tracker();
+        tPanvk.sample(HudLogic.pack(0, 0, HudLogic.MODE_DMABUF, HudLogic.MODE_NONE, panvkFlags), 1000L);
+        HudLogic.Sample sPanvk = tPanvk.sample(HudLogic.pack(30, 0, HudLogic.MODE_DMABUF, HudLogic.MODE_NONE, panvkFlags), 1500L);
+        checkEq("PanVK · dmabuf · 60 FPS", HudLogic.formatBadge(sPanvk), "PanVK dmabuf HUD badge");
+
+        HudLogic.Tracker tSysVk = new HudLogic.Tracker();
+        tSysVk.sample(HudLogic.pack(0, 0, HudLogic.MODE_DMABUF, HudLogic.MODE_NONE, sysvkFlags), 1000L);
+        HudLogic.Sample sSysVk = tSysVk.sample(HudLogic.pack(30, 0, HudLogic.MODE_DMABUF, HudLogic.MODE_NONE, sysvkFlags), 1500L);
+        checkEq("Vulkan · dmabuf · 60 FPS", HudLogic.formatBadge(sSysVk), "System Vulkan dmabuf HUD badge");
+
+        HudLogic.Tracker tVenus = new HudLogic.Tracker();
+        tVenus.sample(HudLogic.pack(0, 0, HudLogic.MODE_DMABUF, HudLogic.MODE_NONE, venusFlags), 1000L);
+        HudLogic.Sample sVenus = tVenus.sample(HudLogic.pack(30, 0, HudLogic.MODE_DMABUF, HudLogic.MODE_NONE, venusFlags), 1500L);
+        checkEq("Venus · dmabuf · 60 FPS", HudLogic.formatBadge(sVenus), "Venus dmabuf HUD badge");
+
+        HudLogic.Tracker tIcd = new HudLogic.Tracker();
+        tIcd.sample(HudLogic.pack(0, 0, HudLogic.MODE_SC_SHM, HudLogic.MODE_NONE, icdFlags), 1000L);
+        HudLogic.Sample sIcd = tIcd.sample(HudLogic.pack(30, 0, HudLogic.MODE_SC_SHM, HudLogic.MODE_NONE, icdFlags), 1500L);
+        checkEq("ICD · shm · 60 FPS", HudLogic.formatBadge(sIcd), "ICD shm HUD badge");
+
         /* 6. normalizePosition */
         checkEq(HudLogic.POS_TOP_END, HudLogic.normalizePosition(null), "null -> top_end");
         checkEq(HudLogic.POS_TOP_END, HudLogic.normalizePosition(""), "empty -> top_end");

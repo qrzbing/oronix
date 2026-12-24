@@ -347,8 +347,52 @@ public final class GuestConfigLogicTest {
         String gpZinkNoDirs = GuestConfigLogic.buildGpuProfile(sampleIcd, true, false, false);
         check(!gpZinkNoDirs.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
             && !gpZinkNoDirs.contains("LIBGL_DRIVERS_PATH")
-            && gpZinkNoDirs.contains("export MESA_LOADER_DRIVER_OVERRIDE=zink\n"),
-            "buildGpuProfile gates EGL/DRI exports on existence flags");
+            && gpZinkNoDirs.contains("export MESA_LOADER_DRIVER_OVERRIDE=zink\n")
+            && !gpZinkNoDirs.contains("PANVK_KBASE_DRI3"),
+            "buildGpuProfile gates EGL/DRI exports on existence flags and omits PANVK_KBASE_DRI3 for Turnip");
+
+        /* 9b. Host GPU mode normalization & PanVK dynamic wl-dmabuf PANVK_KBASE_DRI3 profile (F3) */
+        check(GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(GuestConfigLogic.normalizeHostGpuMode(null))
+            && GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(GuestConfigLogic.normalizeHostGpuMode("bogus"))
+            && GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(GuestConfigLogic.normalizeHostGpuMode(" SYSTEM "))
+            && GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(GuestConfigLogic.normalizeHostGpuMode("custom"))
+            && GuestConfigLogic.HOST_GPU_MODE_OFF.equals(GuestConfigLogic.normalizeHostGpuMode("off")),
+            "normalizeHostGpuMode validates 4-state host_gpu_mode");
+        String panvkIcd = "/run/opengl-driver/share/vulkan/icd.d/panfrost_icd.aarch64.json";
+        check(GuestConfigLogic.isPanvkIcdSpec(panvkIcd)
+            && GuestConfigLogic.isPanvkIcdSpec("/opt/panvk/custom.json")
+            && !GuestConfigLogic.isPanvkIcdSpec(sampleIcd), "isPanvkIcdSpec detects PanVK ICDs");
+        String gpPanvk = GuestConfigLogic.buildGpuProfile(panvkIcd, true, true, true);
+        check(gpPanvk.contains("/run/user/0/" + GuestConfigLogic.WL_DMABUF_MARKER)
+            && gpPanvk.contains("export PANVK_KBASE_DRI3=\"${PANVK_KBASE_DRI3:-1}\"")
+            && gpPanvk.contains("unset PANVK_KBASE_DRI3")
+            && !gpPanvk.contains("PAN_I_WANT_A_BROKEN_VULKAN_DRIVER"),
+            "F3: PanVK profile gates PANVK_KBASE_DRI3 on wl-dmabuf marker and never exports PAN_I_WANT_A_BROKEN_VULKAN_DRIVER");
+        if (new File("/bin/sh").canExecute()) {
+            File tmpRt = java.nio.file.Files.createTempDirectory("oronix-panvk-prof-").toFile();
+            try {
+                String rewritten = gpPanvk.replace("/run/user/0", tmpRt.getAbsolutePath());
+                ProcessBuilder pbOff = new ProcessBuilder("/bin/sh", "-c",
+                    rewritten + "printf 'DRI3=%s' \"${PANVK_KBASE_DRI3:-unset}\"");
+                pbOff.environment().put("PANVK_KBASE_DRI3", "1");
+                Process pOff = pbOff.start();
+                String outOff = new String(pOff.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                check(pOff.waitFor() == 0 && "DRI3=unset".equals(outOff),
+                    "F3: absent wl-dmabuf marker unsets PANVK_KBASE_DRI3: " + outOff);
+
+                java.nio.file.Files.write(new File(tmpRt, GuestConfigLogic.WL_DMABUF_MARKER).toPath(),
+                    "1\n".getBytes(StandardCharsets.UTF_8));
+                ProcessBuilder pbOn = new ProcessBuilder("/bin/sh", "-c",
+                    rewritten + "printf 'DRI3=%s' \"${PANVK_KBASE_DRI3:-unset}\"");
+                pbOn.environment().remove("PANVK_KBASE_DRI3");
+                Process pOn = pbOn.start();
+                String outOn = new String(pOn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                check(pOn.waitFor() == 0 && "DRI3=1".equals(outOn),
+                    "F3: present wl-dmabuf marker exports PANVK_KBASE_DRI3=1: " + outOn);
+            } finally {
+                deleteRec(tmpRt);
+            }
+        }
 
         String sshRoot = GuestConfigLogic.buildSshdGpuConf(sampleIcd, "/root");
         check(sshRoot.startsWith(GuestConfigLogic.MANAGED_SH_MARKER + "\n")

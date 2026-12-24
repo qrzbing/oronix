@@ -264,7 +264,8 @@ public final class InstanceDetailActivity extends OronixActivity {
 
         LinearLayout chips = UiKit.buttonRow(this);
         TurnipLogic.GpuState gpuState = TurnipStore.classifyInstanceGpu(this, inst);
-        chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState), R.drawable.ic_gpu, running));
+        String instFam = TurnipStore.detectInstanceDriverFamily(this, inst);
+        chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState, instFam), R.drawable.ic_gpu, running));
         String effUser = inst.effectiveUsername();
         chips.addView(UiKit.metaChip(this, p,
             inst.fakeRoot ? "fake-root" : (effUser.isEmpty() ? I18n.t(S.inst_user_normal_chip) : effUser), R.drawable.ic_shield, running),

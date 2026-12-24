@@ -299,7 +299,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         String saved = PrefsStore.getVkIcd(act);
         form.card(6, card -> card
             .option(I18n.t(S.setsec_vk_auto_title),
-                I18n.t(S.setsec_vk_auto_sub, InstanceProvisioner.DEFAULT_VK_ICD, InstanceProvisioner.FALLBACK_VK_ICD),
+                I18n.t(S.setsec_vk_auto_sub, InstanceProvisioner.DEFAULT_VK_ICD_DIR, InstanceProvisioner.FALLBACK_VK_ICD),
                 !vkCustomMode, () -> {
                     if (vkCustomMode || !saved.isEmpty()) {
                         resetVkIcdAuto();
@@ -317,7 +317,7 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         if (vkCustomMode) {
             form.inlineCustomForm(f -> f
                 .label(I18n.t(S.setsec_vk_input_label))
-                .hint(InstanceProvisioner.DEFAULT_VK_ICD)
+                .hint(InstanceProvisioner.DEFAULT_VK_ICD_DIR + "/<driver>_icd.aarch64.json")
                 .value(vkDraft)
                 .monospace()
                 .onDraftChanged(v -> vkDraft = v)

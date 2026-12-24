@@ -20,6 +20,11 @@ import today.honkai.oronix.S;
 public final class GuestConfigLogic {
     public static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
     public static final String PORTAL_USE_ANDROID_MARKER = "portal-use-android-filechooser";
+    public static final String WL_DMABUF_MARKER = "wl-dmabuf";
+    public static final String HOST_GPU_MODE_AUTO = "auto";
+    public static final String HOST_GPU_MODE_SYSTEM = "system";
+    public static final String HOST_GPU_MODE_CUSTOM = "custom";
+    public static final String HOST_GPU_MODE_OFF = "off";
     static final String EGL_MESA_VENDOR = "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json";
     static final String DRI_DRIVERS_DIR = "/run/opengl-driver/lib/dri";
     public static final String MANAGED_SH_MARKER = "# Managed by Oronix";
@@ -123,6 +128,21 @@ public final class GuestConfigLogic {
         return "'" + s.replace("'", "'\\''") + "'";
     }
 
+    public static String normalizeHostGpuMode(String raw) {
+        if (raw == null) return HOST_GPU_MODE_AUTO;
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (HOST_GPU_MODE_SYSTEM.equals(s)) return HOST_GPU_MODE_SYSTEM;
+        if (HOST_GPU_MODE_CUSTOM.equals(s)) return HOST_GPU_MODE_CUSTOM;
+        if (HOST_GPU_MODE_OFF.equals(s)) return HOST_GPU_MODE_OFF;
+        return HOST_GPU_MODE_AUTO;
+    }
+
+    public static boolean isPanvkIcdSpec(String icd) {
+        if (icd == null || icd.isEmpty()) return false;
+        String lower = icd.toLowerCase(Locale.US);
+        return lower.contains("panfrost") || lower.contains("panvk");
+    }
+
     public static String buildGpuProfile(String icd, boolean zink, boolean hasEglVendor, boolean hasDriDir) {
         String clean = icd != null ? icd.trim() : "";
         if (clean.isEmpty()) return "";
@@ -130,6 +150,13 @@ public final class GuestConfigLogic {
         StringBuilder sb = new StringBuilder();
         sb.append("export VK_DRIVER_FILES=").append(quoted).append('\n');
         sb.append("export VK_ICD_FILENAMES=").append(quoted).append('\n');
+        if (isPanvkIcdSpec(clean)) {
+            sb.append("if [ -e /run/user/0/").append(WL_DMABUF_MARKER).append(" ]; then\n")
+                .append("  export PANVK_KBASE_DRI3=\"${PANVK_KBASE_DRI3:-1}\"\n")
+                .append("else\n")
+                .append("  unset PANVK_KBASE_DRI3\n")
+                .append("fi\n");
+        }
         if (zink) {
             if (hasEglVendor) {
                 sb.append("export __EGL_VENDOR_LIBRARY_FILENAMES=\"${__EGL_VENDOR_LIBRARY_FILENAMES:-")

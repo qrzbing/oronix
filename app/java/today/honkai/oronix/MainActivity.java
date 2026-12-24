@@ -102,7 +102,7 @@ public final class MainActivity extends OronixActivity {
         }
     };
 
-    private String recommendedTurnip = "";
+    private TurnipLogic.DeviceRecommendation deviceRec = TurnipLogic.DeviceRecommendation.unknown();
     private boolean gpuProbeStarted;
     private boolean pendingStorageCheck;
     private boolean pendingBatteryCheck;
@@ -218,10 +218,12 @@ public final class MainActivity extends OronixActivity {
     }
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
-        if (!isArm64()) { recommendedTurnip = ""; return; }
-        recommendedTurnip = GpuDeviceProbe.recommendForCurrentDevice(this, GpuDeviceProbe.cachedGpuRenderer());
+        if (!isArm64()) { deviceRec = TurnipLogic.DeviceRecommendation.unknown(); return; }
+        deviceRec = GpuDeviceProbe.probeRecommendation(this, GpuDeviceProbe.cachedGpuRenderer());
         List<Instance> instances = InstanceStore.list(this);
-        boolean hostReady = TurnipStore.hostTurnipFile(this).isFile();
+        TurnipLogic.HostGpuState hostState = TurnipStore.probeHostGpuState(this);
+        boolean hostReady = hostState == TurnipLogic.HostGpuState.READY_IDLE
+            || hostState == TurnipLogic.HostGpuState.ACTIVE_DMABUF;
         boolean guestSatisfied = instances.isEmpty()
             || TurnipStore.countInstancesWithGuestTurnip(this, instances) > 0
             || !PrefsStore.getVkIcd(this).isEmpty();
@@ -234,10 +236,12 @@ public final class MainActivity extends OronixActivity {
         Context app = getApplicationContext();
         AsyncActionRunner.runAsync(this, () -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
-            return GpuDeviceProbe.recommendForCurrentDevice(app, gpu);
+            return GpuDeviceProbe.probeRecommendation(app, gpu);
         }, rec -> {
-            if (!rec.equals(recommendedTurnip)) {
-                recommendedTurnip = rec;
+            if (rec != null && (rec.status != deviceRec.status
+                    || !rec.family.equals(deviceRec.family)
+                    || !rec.variant.equals(deviceRec.variant))) {
+                deviceRec = rec;
                 if (activeTab == 0) renderCurrentTab();
             }
         }, null);
@@ -345,8 +349,9 @@ public final class MainActivity extends OronixActivity {
         bannerInner.setMinimumHeight(dp(64));
 
         TurnipLogic.GpuState globalGpu = TurnipStore.classifyGlobalGpu(this, instances);
+        String globalFam = TurnipStore.detectGlobalDriverFamily(this, instances);
         String gpuLabel = TurnipLogic.globalGpuBannerLabel(
-            globalGpu, WaylandServer.isGpuAvailable(), WaylandServer.gpuShortLabel(this));
+            globalGpu, WaylandServer.isGpuAvailable(), WaylandServer.gpuShortLabel(this), globalFam);
         String chipText = "Janux · " + I18n.t(S.main_rootless) + " · " + gpuLabel;
         bannerInner.addView(UiKit.metaChip(this, p, chipText, R.drawable.ic_chip, true));
         int running = LinuxService.runningCount();
@@ -370,7 +375,7 @@ public final class MainActivity extends OronixActivity {
         boolean hasStorageGuide = GuideBanners.maybeAddStorageGuide(
             this, p, col, null, this::openStoragePermissionSettings, this::renderCurrentTab);
         boolean hasTurnipGuide = GuideBanners.maybeAddTurnipGuide(
-            this, p, col, recommendedTurnip, instances, this::renderCurrentTab);
+            this, p, col, deviceRec, instances, this::renderCurrentTab);
         ReliabilityUi.maybeAddBatteryGuide(this, p, col, instances.size(), running,
             hasStorageGuide, hasTurnipGuide, this::openBatterySettings, this::renderCurrentTab);
         if (instances.isEmpty()) {
@@ -525,7 +530,8 @@ public final class MainActivity extends OronixActivity {
         chips.setOrientation(LinearLayout.HORIZONTAL);
         chips.setGravity(Gravity.CENTER_VERTICAL);
         TurnipLogic.GpuState gpuState = TurnipStore.classifyInstanceGpu(this, inst);
-        chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState), R.drawable.ic_gpu, false));
+        String instFam = TurnipStore.detectInstanceDriverFamily(this, inst);
+        chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState, instFam), R.drawable.ic_gpu, false));
         if (running) {
             int active = RunningTasksDialog.activeItemCount(inst.id);
             if (active > 0) {
@@ -655,13 +661,30 @@ public final class MainActivity extends OronixActivity {
         String guestTurnipSub = guestTurnipCount > 0
             ? I18n.t(S.main_set_guest_turnip_count, guestTurnipCount, allInstances.size())
             : I18n.t(S.main_set_guest_turnip_empty);
+        String hostGpuMode = PrefsStore.getHostGpuMode(this);
         String hostTurnipInfo = TurnipStore.hostTurnipSummaryWithMeta(this);
         String hostTurnipErr = TurnipStore.hostTurnipBlockedError(this);
-        String hostTurnipSub = !hostTurnipErr.isEmpty()
-            ? I18n.t(S.main_set_turnip_tripped, hostTurnipErr)
-            : (!hostTurnipInfo.isEmpty()
-                ? I18n.t(S.main_set_turnip_installed, hostTurnipInfo)
-                : I18n.t(S.main_set_host_turnip_empty));
+        String hostSysVkErr = TurnipStore.hostSysVkBlockedError(this);
+        String hostTurnipSub;
+        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(hostGpuMode)) {
+            hostTurnipSub = I18n.t(S.turnip_status_host_off);
+        } else if (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(hostGpuMode)) {
+            hostTurnipSub = !hostSysVkErr.isEmpty()
+                ? I18n.t(S.main_set_turnip_tripped, hostSysVkErr)
+                : I18n.t(S.turnip_status_sysvk_ready);
+        } else if (!hostTurnipErr.isEmpty()) {
+            hostTurnipSub = I18n.t(S.main_set_turnip_tripped, hostTurnipErr);
+        } else if (!hostTurnipInfo.isEmpty()) {
+            hostTurnipSub = I18n.t(S.main_set_turnip_installed, hostTurnipInfo);
+        } else if (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostGpuMode)
+                && TurnipStore.isAutoSysVkEligible(this)
+                && TurnipStore.hasSystemVulkanFeature(this)) {
+            hostTurnipSub = !hostSysVkErr.isEmpty()
+                ? I18n.t(S.main_set_turnip_tripped, hostSysVkErr)
+                : I18n.t(S.turnip_status_sysvk_ready);
+        } else {
+            hostTurnipSub = I18n.t(S.main_set_host_turnip_empty);
+        }
         String icd = PrefsStore.getVkIcd(this);
 
         int runCnt = LinuxService.runningCount();
@@ -738,7 +761,7 @@ public final class MainActivity extends OronixActivity {
                     FlakeAssetSync.syncAllInstalledAsync(this);
                 })
                 .nav(I18n.t(S.main_set_vk_icd),
-                    icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, InstanceProvisioner.DEFAULT_VK_ICD) : icd,
+                    icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, InstanceProvisioner.DEFAULT_VK_ICD_DIR) : icd,
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_VK_ICD))
                 .nav(I18n.t(S.main_set_hud), I18n.t(S.main_set_hud_sub),
                     PrefsStore.isHudEnabled(this)

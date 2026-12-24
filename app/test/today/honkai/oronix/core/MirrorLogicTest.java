@@ -233,6 +233,19 @@ public final class MirrorLogicTest {
             String log2 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
             check(log2.contains("#runtime") && log2.contains("#fonts-conf") && !log2.contains("#opengl-driver"),
                 "runtime refresh with external Turnip skips building local #opengl-driver");
+
+            /* Branch 3: external Flake PanVK opengl-driver GC root -> preserves opengl-driver and builds only 2 targets */
+            String extPanvkTarget = "/nix/store/88888888888888888888888888888888-oronix-opengl-driver-panvk-universal-panvk-kbase-v26.3.1";
+            Files.deleteIfExists(gcDir.resolve("opengl-driver"));
+            Files.createSymbolicLink(gcDir.resolve("opengl-driver"), Paths.get(extPanvkTarget));
+            Files.deleteIfExists(logFile);
+
+            runTestShell(testScript, binDir);
+            check(extPanvkTarget.equals(Files.readSymbolicLink(gcDir.resolve("opengl-driver")).toString()),
+                "runtime refresh preserves external PanVK opengl-driver GC root");
+            String log3 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
+            check(log3.contains("#runtime") && log3.contains("#fonts-conf") && !log3.contains("#opengl-driver"),
+                "runtime refresh with external PanVK skips building local #opengl-driver");
         } catch (Exception e) {
             throw new AssertionError("FAIL: runtime install branch test: " + e.getMessage(), e);
         } finally {
@@ -411,6 +424,7 @@ public final class MirrorLogicTest {
             && rtCmd.contains("path:/etc/oronix/flake#opengl-driver")
             && rtCmd.contains("path:/etc/oronix/flake#fonts-conf")
             && rtCmd.contains(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN)
+            && rtCmd.contains(MirrorLogic.EXTERNAL_PANVK_GL_TOKEN)
             && rtCmd.contains("/nix/var/nix/gcroots/oronix/nix-2"), "runtime install command");
         verifyRuntimeInstallBranches(rtCmd);
 
