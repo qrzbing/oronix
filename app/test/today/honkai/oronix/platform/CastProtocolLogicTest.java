@@ -566,6 +566,14 @@ public final class CastProtocolLogicTest {
         check(pdWithPos != null && pdWithPos.hasPos && Math.abs(pdWithPos.x - 50.5) < 1e-6
             && Math.abs(pdWithPos.y - 80.25) < 1e-6, "parse pointer down with x,y -> hasPos=true");
 
+        CastProtocolLogic.ControlMessage pdNullPos = CastProtocolLogic.parseMessage(
+            "{\"t\":\"pointer\",\"winId\":1,\"op\":\"down\",\"x\":null,\"y\":null,\"btn\":272,\"src\":\"mouse\",\"ts\":123}");
+        check(pdNullPos != null && !pdNullPos.hasPos, "parse pointer down with null x,y -> hasPos=false");
+
+        CastProtocolLogic.ControlMessage pdPartialPos = CastProtocolLogic.parseMessage(
+            "{\"t\":\"pointer\",\"winId\":1,\"op\":\"down\",\"x\":10.0,\"btn\":272,\"src\":\"mouse\",\"ts\":123}");
+        check(pdPartialPos != null && !pdPartialPos.hasPos, "parse pointer down with x only -> hasPos=false");
+
         CastProtocolLogic.ControlMessage pRel = CastProtocolLogic.parseMessage(
             "{\"t\":\"pointer\",\"winId\":1,\"op\":\"rel\",\"dx\":12.5,\"dy\":-3.5,\"src\":\"mouse\",\"ts\":125}");
         check(pRel != null && "pointer".equals(pRel.t) && pRel.winId == 1 && "rel".equals(pRel.op)

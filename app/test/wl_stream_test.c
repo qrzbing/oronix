@@ -897,11 +897,78 @@ int main(void) {
     assert(wstub->stream_fit_active == 0);
     assert(g_clients[cidx2].ptr_view_valid == 0); /* fit 1 -> 0 invalidated ptr_view_valid! */
 
-    /* Re-enable fit, then verify culling clears stream_fit_active = 0 & ptr_view_valid = 0 */
+    /* Re-enable fit, then verify mapped popup hit-testing & touch use raw tile coords (NOT unmap_stream_fit),
+     * while crossing from popup to letterboxed root produces zero phantom relative jump! */
     wl_test_attach_commit(cidx2, 10, 200, 0, 0, 1);
     t_now = 3200 * MS;
     assert(wl_stream_maybe_composite_at(t_now) == 1);
     assert(wstub->stream_fit_active == 1);
+    assert(wstub->stream_fit_x == 0 && wstub->stream_fit_y == 270 &&
+           wstub->stream_fit_w == 960 && wstub->stream_fit_h == 540);
+
+    /* Create mapped popup on wstub at raw tile rect (20, 20, 120, 80) — inside top letterbox bar */
+    wl_test_send_u32_1(cidx2, 3, 0, 60);
+    wl_test_send_u32_2(cidx2, 5, 2, 61, 60);
+    wl_test_send_u32_1(cidx2, 5, 1, 62);
+    {
+        struct msg_buf pm = {.n = 0}; mb_i32(&pm, 120); mb_i32(&pm, 80);
+        wl_test_send_req(cidx2, 62, 1, &pm); /* set_size(120, 80) */
+    }
+    {
+        struct msg_buf am = {.n = 0}; mb_i32(&am, 20); mb_i32(&am, 20); mb_i32(&am, 1); mb_i32(&am, 1);
+        wl_test_send_req(cidx2, 62, 2, &am); /* set_anchor_rect(20, 20, 1, 1) */
+    }
+    wl_test_send_u32_1(cidx2, 62, 3, 5); /* TOP_LEFT */
+    wl_test_send_u32_1(cidx2, 62, 4, 8); /* BOTTOM_RIGHT -> placed at (20, 20) */
+    wl_test_send_u32_3(cidx2, 61, 2, 63, 11, 62); /* get_popup(63, parent=11, pos=62) */
+    wl_test_send_req(cidx2, 60, 6, NULL); /* initial commit maps popup */
+    wl_test_drain_client_out(cidx2, peer2);
+
+    /* Pointer move at raw tile (60, 50) hits popup surf 60 at popup-local (40, 30), NOT unmapped root! */
+    wl_test_clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 185, 60.0f, 50.0f, 0);
+    wl_test_drain_client_out(cidx2, peer2);
+    {
+        int ei = wl_test_find_ev(15, 0, 0); /* wl_pointer.enter */
+        int mi = wl_test_find_ev(15, 2, 0); /* wl_pointer.motion */
+        assert(ei >= 0 && g_wl_evs[ei].args[1] == 60U);
+        assert((int32_t)g_wl_evs[ei].args[2] == 40 * 256 && (int32_t)g_wl_evs[ei].args[3] == 30 * 256);
+        assert(mi >= 0 && (int32_t)g_wl_evs[mi].args[1] == 40 * 256 && (int32_t)g_wl_evs[mi].args[2] == 30 * 256);
+        assert(g_clients[cidx2].ptr_view_fit == 0);
+    }
+
+    /* Crossing from popup (raw tile space) into letterboxed root (fit space) at tile (480, 540):
+     * enters root at unmapped (960, 540) with ZERO phantom relative_motion jump across spaces! */
+    wl_test_clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 186, 480.0f, 540.0f, 0);
+    wl_test_drain_client_out(cidx2, peer2);
+    {
+        int ei = wl_test_find_ev(15, 0, 0);
+        int mi = wl_test_find_ev(15, 2, 0);
+        assert(ei >= 0 && g_wl_evs[ei].args[1] == 10U);
+        assert((int32_t)g_wl_evs[mi].args[1] == 960 * 256 && (int32_t)g_wl_evs[mi].args[2] == 540 * 256);
+        assert(wl_test_find_ev(16, 0, 0) < 0); /* ZERO cross-space phantom relative delta! */
+        assert(g_clients[cidx2].ptr_view_fit == 1);
+    }
+
+    /* Touch down + motion on popup (raw tile space) stays in popup-local coords without unmap_stream_fit! */
+    wl_test_clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeTouch(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 187, 2, 50.0f, 45.0f);
+    Java_today_honkai_oronix_WaylandServer_nativeTouch(&g_wl_jni_env, g_cls, wid_stub, 0, 1, 188, 2, 70.0f, 65.0f);
+    Java_today_honkai_oronix_WaylandServer_nativeTouch(&g_wl_jni_env, g_cls, wid_stub, 0, 2, 189, 2, 0.0f, 0.0f);
+    wl_test_drain_client_out(cidx2, peer2);
+    {
+        int td = wl_test_find_ev(17, 0, 0);
+        int tm = wl_test_find_ev(17, 2, 0);
+        assert(td >= 0 && tm > td);
+        assert(g_wl_evs[td].args[2] == 60U); /* popup surface 60! */
+        assert((int32_t)g_wl_evs[td].args[4] == 30 * 256 && (int32_t)g_wl_evs[td].args[5] == 25 * 256);
+        assert((int32_t)g_wl_evs[tm].args[2] == 50 * 256 && (int32_t)g_wl_evs[tm].args[3] == 45 * 256);
+    }
+    wl_test_send_req(cidx2, 63, 0, NULL); /* destroy popup */
+    wl_test_drain_client_out(cidx2, peer2);
+
+    /* Verify culling clears stream_fit_active = 0 & ptr_view_valid = 0 */
     Java_today_honkai_oronix_WaylandServer_nativePointer(&g_wl_jni_env, g_cls, wid_stub, 0, 0, 190, 480.0f, 540.0f, 0);
     assert(g_clients[cidx2].ptr_view_valid == 1);
     {

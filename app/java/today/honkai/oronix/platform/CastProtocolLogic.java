@@ -920,6 +920,8 @@ public final class CastProtocolLogic {
             List<Integer> visible = Collections.emptyList();
             String instId = "";
             String appKey = "";
+            boolean hasX = false;
+            boolean hasY = false;
             while (!js.tryConsume('}')) {
                 String k = js.readString();
                 js.expect(':');
@@ -960,8 +962,18 @@ public final class CastProtocolLogic {
                     case "appKey":     appKey = nn(readStringOrNull(js)); break;
                     case "scale":      m.scale = js.readDoubleOrSkip(); break;
                     case "focused":    m.focused = js.readBooleanOrSkip(); m.hasFocused = true; break;
-                    case "x":          m.x = js.readDoubleOrSkip(); m.hasPos = true; break;
-                    case "y":          m.y = js.readDoubleOrSkip(); m.hasPos = true; break;
+                    case "x": {
+                        int b = js.peekNonWs();
+                        m.x = js.readDoubleOrSkip();
+                        if ((b >= '0' && b <= '9') || b == '-') hasX = true;
+                        break;
+                    }
+                    case "y": {
+                        int b = js.peekNonWs();
+                        m.y = js.readDoubleOrSkip();
+                        if ((b >= '0' && b <= '9') || b == '-') hasY = true;
+                        break;
+                    }
                     case "dx":         m.dx = js.readDoubleOrSkip(); break;
                     case "dy":         m.dy = js.readDoubleOrSkip(); break;
                     case "btn":        m.btn = (int) js.readLongOrSkip(); break;
@@ -987,6 +999,7 @@ public final class CastProtocolLogic {
                 if (!js.tryConsume(',')) { js.expect('}'); break; }
             }
             if (js.peekNonWs() >= 0 || m.t.isEmpty()) return null;
+            m.hasPos = hasX && hasY;
             return new ControlMessage(m, vw, vh, dpr, cols, visible, instId, appKey);
         } catch (IOException e) {
             return null;

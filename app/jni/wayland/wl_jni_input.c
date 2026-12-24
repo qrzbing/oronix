@@ -69,10 +69,6 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
     struct wl_client *c = &g_clients[win->client_idx];
     uint32_t root_sid = win->surf_id;
     int hit_pi = -1;
-    if (popupId == 0 && (kind == 0 || kind == 1 || kind == 2)) {
-        unmap_stream_fit(win, &x, &y);
-    }
-    float rx = x, ry = y;
 
     if (kind == 5 || kind == 6) {
         /* Captured-mode button down/up without moving or warping the pointer position. */
@@ -81,8 +77,14 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             cursor_switch_to_pointer_locked(win, c);
         }
         if (kind == 6 && !c->focused_ptr_surf) return;
-        if (!c->focused_ptr_surf) ensure_pointer_enter(c, win->surf_id, 0, 0);
-        if (send_ptr_button(c, timeMs, (uint32_t)arg, kind == 5 ? 1U : 0U)) {
+        int entered = 0;
+        if (kind == 5 &&
+            (!c->focused_ptr_surf || find_win_idx_for_surf(c, c->focused_ptr_surf) != wi)) {
+            ensure_pointer_enter(c, win->surf_id, 0, 0);
+            entered = 1;
+        }
+        int sent_btn = send_ptr_button(c, timeMs, (uint32_t)arg, kind == 5 ? 1U : 0U);
+        if (entered || sent_btn) {
             send_pointer_frame(c);
             flush_or_wake(c);
         }
@@ -92,13 +94,19 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
     struct wl_ptr_constraint *locked = (kind == 0 || kind == 1 || kind == 2)
                                        ? ptr_active_lock_for_win(c, wi) : NULL;
     if (locked) {
+        uint8_t fit_used = 0;
+        if (popupId == 0 && win->stream_active && win->stream_fit_active) {
+            unmap_stream_fit(win, &x, &y);
+            fit_used = 1;
+        }
         if (g_cursor.enabled && g_cursor.win_id == win->win_id &&
             g_cursor.active_src != WL_CURSOR_SRC_POINTER) {
             cursor_switch_to_pointer_locked(win, c);
         }
         if (kind == 0) {
             /* Locked pointer suppresses wl_pointer.motion; fallback non-captured moves still emit relative_motion. */
-            if (c->ptr_view_valid && c->ptr_view_win_id == win->win_id && c->ptr_view_popup_id == popupId) {
+            if (c->ptr_view_valid && c->ptr_view_win_id == win->win_id &&
+                c->ptr_view_popup_id == popupId && c->ptr_view_fit == fit_used) {
                 int32_t eff_s120 = win_eff_scale120(c, win);
                 int32_t dfx = to_fixed_delta(win_d2v_x(win, x - c->ptr_view_x), eff_s120);
                 int32_t dfy = to_fixed_delta(win_d2v_y(win, y - c->ptr_view_y), eff_s120);
@@ -113,6 +121,7 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             c->ptr_view_y = y;
             c->ptr_view_win_id = win->win_id;
             c->ptr_view_popup_id = popupId;
+            c->ptr_view_fit = fit_used;
         } else {
             if (kind == 1) {
                 c->ptr_view_valid = 1;
@@ -120,6 +129,7 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
                 c->ptr_view_y = y;
                 c->ptr_view_win_id = win->win_id;
                 c->ptr_view_popup_id = popupId;
+                c->ptr_view_fit = fit_used;
             }
             if (send_ptr_button(c, timeMs, (uint32_t)arg, kind == 1 ? 1U : 0U)) {
                 send_pointer_frame(c);
@@ -129,12 +139,15 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
         return;
     }
 
+    float rx = x, ry = y;
+    uint8_t fit_used = 0;
     if (popupId > 0) {
         struct wl_popup *p = find_popup(popupId);
         if (!p || p->win_idx != wi || !p->mapped || p->done_sent) return;
         root_sid = p->surf_id;
         hit_pi = (int)(p - g_popups);
     } else if (kind == 0 || kind == 1 || kind == 2) {
+        /* Hit-test popups in raw tile space before applying root-only stream aspect-fit unmapping. */
         int pi = find_popup_at(wi, x, y);
         if (pi < 0 && c->nptr_btns > 0 && c->ptr_grab_popup_id > 0) {
             struct wl_popup *gp = find_popup(c->ptr_grab_popup_id);
@@ -147,6 +160,11 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
             root_sid = g_popups[pi].surf_id;
             rx = x - (float)g_popups[pi].phys_x;
             ry = y - (float)g_popups[pi].phys_y;
+        } else if (win->stream_active && win->stream_fit_active) {
+            unmap_stream_fit(win, &x, &y);
+            rx = x;
+            ry = y;
+            fit_used = 1;
         }
     }
     if (kind == 4) {
@@ -200,7 +218,8 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
     } else {
         int32_t eff_s120 = win_eff_scale120(c, win);
         int32_t dfx = 0, dfy = 0;
-        if (kind == 0 && c->ptr_view_valid && c->ptr_view_win_id == win->win_id && c->ptr_view_popup_id == popupId) {
+        if (kind == 0 && c->ptr_view_valid && c->ptr_view_win_id == win->win_id &&
+            c->ptr_view_popup_id == popupId && c->ptr_view_fit == fit_used) {
             dfx = to_fixed_delta(win_d2v_x(win, x - c->ptr_view_x), eff_s120);
             dfy = to_fixed_delta(win_d2v_y(win, y - c->ptr_view_y), eff_s120);
         }
@@ -245,6 +264,7 @@ static void dispatch_pointer_locked(struct wl_win *win, int popupId, int kind,
         c->ptr_view_y = y;
         c->ptr_view_win_id = win->win_id;
         c->ptr_view_popup_id = popupId;
+        c->ptr_view_fit = fit_used;
         if (kind == 0) {
             for (uint32_t i = 1; i < c->objs_hi; i++) {
                 if (c->objs[i].type != OBJ_POINTER) continue;
@@ -295,6 +315,38 @@ Java_today_honkai_oronix_WaylandServer_nativePointer(JNIEnv *env, jclass cls, ji
     drain_cbs(env);
 }
 
+static void stream_ensure_ptr_for_lock_locked(struct wl_client *c, struct wl_win *win,
+                                              struct wl_ptr_constraint *want) {
+    uint32_t target = (want && want->surf_id) ? want->surf_id : win->surf_id;
+    if (!target) return;
+    if (c->focused_ptr_surf != target) {
+        int32_t fx = 0, fy = 0;
+        int32_t lw = 0, lh = 0;
+        struct wl_surf *ws = surf_get(c, target);
+        if (ws && surf_log_size(ws, &lw, &lh) && lw > 0 && lh > 0) {
+            fx = lw * 128;
+            fy = lh * 128;
+        } else if (win->phys_w > 0 && win->phys_h > 0) {
+            int32_t s120 = win_eff_scale120(c, win);
+            lw = phys_to_log(win->phys_w, s120);
+            lh = phys_to_log(win->phys_h, s120);
+            if (lw > 0 && lh > 0) {
+                fx = lw * 128;
+                fy = lh * 128;
+            }
+        }
+        if (want && want->has_region) ptr_constraint_clamp_pos(c, want, &fx, &fy);
+        ensure_pointer_enter(c, target, fx, fy);
+        send_pointer_frame(c);
+    } else if (want && want->has_region && c->ptr_pos_valid) {
+        int32_t fx = c->ptr_fx, fy = c->ptr_fy;
+        ptr_constraint_clamp_pos(c, want, &fx, &fy);
+        if (fx != c->ptr_fx || fy != c->ptr_fy) {
+            ensure_pointer_at_locked(c, target, now_ms(), fx, fy);
+        }
+    }
+}
+
 JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativePointerRelative(JNIEnv *env, jclass cls, jint winId,
                                                              jfloat dx, jfloat dy, jlong timeUs) {
@@ -305,6 +357,13 @@ Java_today_honkai_oronix_WaylandServer_nativePointerRelative(JNIEnv *env, jclass
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
             c->ptr_view_valid = 0;
+            int wi = (int)(win - g_wins);
+            if (win->stream_active && win->stream_ptr_locked && win->focused &&
+                (!c->focused_ptr_surf || find_win_idx_for_surf(c, c->focused_ptr_surf) != wi)) {
+                struct wl_ptr_constraint *want = ptr_wanted_lock_for_win(c, wi);
+                stream_ensure_ptr_for_lock_locked(c, win, want);
+                if (want) ptr_constraint_maybe_activate(c, want);
+            }
             if (c->focused_ptr_surf) {
                 /* Raw logical relative counts (1:1 for captured mouse, mm-normalized for captured touchpad):
                  * never attenuate by virtual-resolution ratio or HiDPI fractional scale. */
@@ -366,26 +425,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(
         win->ptr_constr_inhibited = 0;
         struct wl_ptr_constraint *want = ptr_wanted_lock_for_win(c, wi);
         if (want && want->surf_id) {
-            if (c->focused_ptr_surf != want->surf_id) {
-                int32_t fx = 0, fy = 0;
-                int32_t lw = 0, lh = 0;
-                struct wl_surf *ws = surf_get(c, want->surf_id);
-                if (ws && surf_log_size(ws, &lw, &lh) && lw > 0 && lh > 0) {
-                    fx = lw * 128;
-                    fy = lh * 128;
-                } else if (win->phys_w > 0 && win->phys_h > 0) {
-                    int32_t s120 = win_eff_scale120(c, win);
-                    lw = phys_to_log(win->phys_w, s120);
-                    lh = phys_to_log(win->phys_h, s120);
-                    if (lw > 0 && lh > 0) {
-                        fx = lw * 128;
-                        fy = lh * 128;
-                    }
-                }
-                if (want->has_region) ptr_constraint_clamp_pos(c, want, &fx, &fy);
-                ensure_pointer_enter(c, want->surf_id, fx, fy);
-                send_pointer_frame(c);
-            }
+            stream_ensure_ptr_for_lock_locked(c, win, want);
             if (win->focused) {
                 ptr_constraint_maybe_activate(c, want);
             }
@@ -792,9 +832,6 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
         int wi = (int)(win - g_wins);
         struct wl_client *c = &g_clients[win->client_idx];
         if (c->in_use && !c->dead) {
-            if (popupId == 0 && (kind == 0 || kind == 1)) {
-                unmap_stream_fit(win, &x, &y);
-            }
             int32_t eff_s120 = win_eff_scale120(c, win);
             uint32_t target = win->surf_id;
             float lx_px = win_d2v_x(win, x), ly_px = win_d2v_y(win, y);
@@ -812,12 +849,15 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
                     root_sid = p->surf_id;
                     hit_pi = (int)(p - g_popups);
                 } else {
+                    /* Hit-test popups in raw tile space before applying root-only stream aspect-fit unmapping. */
                     int pi = find_popup_at(wi, x, y);
                     if (pi >= 0) {
                         hit_pi = pi;
                         root_sid = g_popups[pi].surf_id;
                         base_x = (float)g_popups[pi].phys_x;
                         base_y = (float)g_popups[pi].phys_y;
+                    } else {
+                        unmap_stream_fit(win, &x, &y);
                     }
                 }
                 dismiss_win_grabbed_popups(wi, hit_pi);
@@ -840,6 +880,7 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
                         .active = 1, .pid = pid, .surf_id = target,
                         .ox = win_d2v_x(win, base_x) + ox, .oy = win_d2v_y(win, base_y) + oy,
                         .popup_id = popupId,
+                        .on_popup = (popupId > 0 || hit_pi >= 0) ? 1U : 0U,
                     };
                 } else {
                     emit = 0;
@@ -848,6 +889,7 @@ Java_today_honkai_oronix_WaylandServer_nativeTouch(JNIEnv *env, jclass cls, jint
                 emit = 0;
                 for (int i = 0; i < MAX_TOUCH_PTS; i++) {
                     if (win->touches[i].active && win->touches[i].pid == pid && win->touches[i].popup_id == popupId) {
+                        if (!win->touches[i].on_popup) unmap_stream_fit(win, &x, &y);
                         lx_px = win_d2v_x(win, x) - win->touches[i].ox;
                         ly_px = win_d2v_y(win, y) - win->touches[i].oy;
                         emit = 1;

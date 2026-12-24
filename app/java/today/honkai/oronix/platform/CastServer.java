@@ -726,6 +726,7 @@ public final class CastServer {
     /* ======================== CONTROL MESSAGE DISPATCH ======================== */
 
     private void handleClientMessage(ClientSession session, CastProtocolLogic.ControlMessage msg) {
+        if (activeClient != session) return;
         switch (msg.t) {
             case "ping": {
                 long submitted = WaylandServer.streamSubmittedCount();
@@ -817,6 +818,9 @@ public final class CastServer {
             case "ptr_lock": {
                 boolean lock = Boolean.TRUE.equals(msg.ptrLocked);
                 synchronized (inputLock) {
+                    lastWheelWinId = 0;
+                    lastWheelPx = Float.NaN;
+                    lastWheelPy = Float.NaN;
                     if (lock) {
                         if (lockedPtrWinId > 0 && lockedPtrWinId != winId) {
                             WaylandServer.setStreamPointerLock(lockedPtrWinId, false);
@@ -1030,7 +1034,7 @@ public final class CastServer {
         }
     }
 
-    private void clearLockedPointerIfHidden(CastAtlasLogic.AtlasLayout layout) {
+    private void syncLockedPointerWithLayout(CastAtlasLogic.AtlasLayout layout, boolean reapplyIfVisible) {
         synchronized (inputLock) {
             if (lockedPtrWinId <= 0) return;
             CastAtlasLogic.Tile t = layout != null ? layout.findTile(lockedPtrWinId) : null;
@@ -1038,6 +1042,9 @@ public final class CastServer {
                 int prevLocked = lockedPtrWinId;
                 lockedPtrWinId = 0;
                 WaylandServer.setStreamPointerLock(prevLocked, false);
+            } else if (reapplyIfVisible) {
+                /* Re-apply idempotently after setStreamLayout to heal ptr_lock racing with encoder reopen/uncull. */
+                WaylandServer.setStreamPointerLock(lockedPtrWinId, true);
             }
         }
     }
@@ -1369,6 +1376,7 @@ public final class CastServer {
             viewportActive = atlasPlanner.hasViewport();
 
             CastAtlasLogic.AtlasLayout next = reconcileWithVerifiedCanvasLocked(session, specs, false);
+            syncLockedPointerWithLayout(next, false);
 
             if (next.tiles.isEmpty() || !next.hasVisibleTiles()) {
                 /* Defer MediaCodec & EGL sink startup until the first window opens (zero idle power). */
@@ -1389,6 +1397,7 @@ public final class CastServer {
                 if (!openEncoderLocked(session.profile, next.canvasW, next.canvasH, next.fps, session, layoutJson)) {
                     curLayout = null;
                     atlasPlanner.resetLayoutOnly();
+                    syncLockedPointerWithLayout(null, false);
                     clearActiveStreamWindowsLocked();
                     return;
                 }
@@ -1424,7 +1433,7 @@ public final class CastServer {
         CastAtlasLogic.AtlasLayout prev = atlasPlanner.currentLayout();
         int prevEpoch = prev != null ? prev.epoch : 0;
         CastAtlasLogic.AtlasLayout next = reconcileWithVerifiedCanvasLocked(session, specs, lockToCurrentCanvas);
-        clearLockedPointerIfHidden(next);
+        syncLockedPointerWithLayout(next, false);
 
         if (next.epoch != prevEpoch) {
             if (next.tiles.isEmpty() || !next.hasVisibleTiles()) {
@@ -1446,7 +1455,7 @@ public final class CastServer {
                 if (!openEncoderLocked(session.profile, next.canvasW, next.canvasH, next.fps, session, layoutJson)) {
                     curLayout = null;
                     atlasPlanner.resetLayoutOnly();
-                    clearLockedPointerIfHidden(null);
+                    syncLockedPointerWithLayout(null, false);
                     clearActiveStreamWindowsLocked();
                     notifyStatusListeners();
                     return;
@@ -1515,6 +1524,7 @@ public final class CastServer {
             WaylandServer.setStreamLayout(layout.epoch,
                 layout.winIdsArray(), layout.tileRectsArray(),
                 layout.logicalSizesArray(), layout.scales120Array());
+            syncLockedPointerWithLayout(layout, true);
         }
         if (!removed.isEmpty()) {
             WaylandWindowRegistry.reattachLocalWindows(removed);

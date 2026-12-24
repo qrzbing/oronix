@@ -761,6 +761,73 @@ int main(void) {
     assert(w4->ptr_lock_reported == 0 && w4->stream_ptr_locked == 0);
     assert(g_nlock_cbs == 1 && g_lock_cbs[0].locked == 0);
 
+    /* 12j. Region-constrained OBJ_LOCKED_PTR already entered outside region:
+     *      nativeStreamSetPointerLock(JNI_TRUE) clamps pointer into region and activates lock;
+     *      idempotent repeated nativeStreamSetPointerLock(JNI_TRUE) emits zero duplicate locked/CB flicker;
+     *      and nativePointerRelative auto-recovers focus if focused_ptr_surf was cleared while stream_ptr_locked=1. */
+    send_req(cidx4, 32, 0, NULL); /* destroy inert locked_ptr 32 */
+    send_req(cidx4, 21, 0, NULL); /* destroy inert rel_ptr 21 */
+    send_u32_1(cidx4, 5, 0, 23);  /* wl_seat.get_pointer(23) */
+    send_u32_2(cidx4, 6, 1, 24, 23); /* get_relative_pointer(24, 23) */
+    send_u32_1(cidx4, 3, 1, 45);  /* create_region(45) */
+    {
+        struct msg_buf m = {.n = 0};
+        mb_i32(&m, 500); mb_i32(&m, 400); mb_i32(&m, 200); mb_i32(&m, 150); /* [500..700) x [400..550) */
+        send_req(cidx4, 45, 1, &m);
+    }
+    /* Enter surface at (10, 10) — outside [500..700) x [400..550) */
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4, 0, 0, 200, 10.0f, 10.0f, 0);
+    send_constraint(cidx4, 7, 1, 37, 10, 23, 45, PTR_LIFETIME_PERSISTENT);
+    send_req(cidx4, 45, 0, NULL);
+    drain_client_out(cidx4, peer4);
+    assert(w4->ptr_lock_reported == 1 && w4->ptr_locked == 0);
+
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(37, 0, 0) >= 0); /* locked activated after clamping into region! */
+    assert(w4->stream_ptr_locked == 1 && w4->ptr_locked == 1);
+    assert(g_clients[cidx4].ptr_fx == 500 * 256 && g_clients[cidx4].ptr_fy == 400 * 256);
+
+    /* Idempotent re-sync (simulates CastServer.applyStreamLayoutLocked post-layout re-apply) */
+    clear_evs(); clear_lock_cbs();
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSetPointerLock(&g_mock_env, g_cls, wid4, JNI_TRUE);
+    drain_client_out(cidx4, peer4);
+    assert(find_ev(37, 0, 0) < 0 && find_ev(37, 1, 0) < 0 && g_nlock_cbs == 0);
+
+    /* Simulated focused_ptr_surf loss while stream_ptr_locked=1 -> nativePointerRelative recovers & delivers */
+    g_clients[cidx4].focused_ptr_surf = 0;
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointerRelative(&g_mock_env, g_cls, wid4, 7.0f, -3.0f, 210000LL);
+    drain_client_out(cidx4, peer4);
+    assert(g_clients[cidx4].focused_ptr_surf == 10U);
+    {
+        int ri = find_ev(24, 0, 0);
+        assert(ri >= 0 && (int32_t)g_evs[ri].args[2] == 7 * 256 && (int32_t)g_evs[ri].args[3] == -3 * 256);
+    }
+
+    /* 12k. Multi-window client (same wl_client, e.g., Xwayland-satellite):
+     *      kind=5 locked button down on window B while pointer hovered on window A switches focus to B! */
+    send_u32_1(cidx4, 3, 0, 50); /* surface 50 (window B) */
+    send_u32_2(cidx4, 4, 2, 51, 50);
+    send_u32_1(cidx4, 51, 1, 52);
+    send_req(cidx4, 50, 6, NULL); /* maps window B */
+    drain_client_out(cidx4, peer4);
+    struct wl_surf *s4b = surf_get(&g_clients[cidx4], 50);
+    assert(s4b && s4b->win_idx >= 0);
+    int wid4b = g_wins[s4b->win_idx].win_id;
+    assert(g_clients[cidx4].focused_ptr_surf == 10U); /* currently on window A */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4b, 0, 5, 220, 0.0f, 0.0f, 0x110);
+    Java_today_honkai_oronix_WaylandServer_nativePointer(&g_mock_env, g_cls, wid4b, 0, 6, 221, 0.0f, 0.0f, 0x110);
+    drain_client_out(cidx4, peer4);
+    assert(g_clients[cidx4].focused_ptr_surf == 50U); /* switched to window B before button press! */
+    {
+        int ei = find_ev(23, 0, 0);
+        int bi = find_ev(23, 3, 0);
+        assert(ei >= 0 && g_evs[ei].args[1] == 50U && bi > ei);
+    }
+
     Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_mock_env, g_cls);
     pthread_mutex_lock(&g_lock);
     client_destroy(cidx4);

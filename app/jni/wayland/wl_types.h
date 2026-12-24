@@ -358,6 +358,7 @@ struct touch_pt {
     uint32_t surf_id;
     float ox, oy; /* target surface origin in virtual pixels */
     int popup_id;
+    uint8_t on_popup; /* 1 when touch down targeted an inline/separate popup (raw tile coords) */
 };
 
 struct wl_win {
@@ -639,6 +640,7 @@ struct wl_client {
     float ptr_view_x, ptr_view_y;
     int ptr_view_win_id;
     int ptr_view_popup_id;
+    uint8_t ptr_view_fit;
     uint32_t mods_depressed;
     uint32_t phys_mods_depressed;
     uint32_t virt_mods_depressed;
