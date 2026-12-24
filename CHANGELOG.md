@@ -4,6 +4,32 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### 新增功能
+- **Aquicast v1.2 VR 1-to-N 多浏览器窗口零拷贝扇出（`"fanout"`，零 `libwlbridge.so` C 改动）**：
+  - **纯 JVM 协议与并集图集底座（`CastProtocolLogic` + `CastAtlasLogic`）**：保持 `"v": 1` 与 24 字节视频帧头零破坏向后兼容，新增 `"fanout"` 能力、`ERR_MAX_CLIENTS = 4004`、`client_hello`（`clientId` / `mode` / `pinWinId`）、`viewport.mode`、`layout.tiles[].claimed`、`negotiateSharedProfile` 多端异构 HEVC/H.264 交集仲裁、`OutboundQueue.offerSharedVideo` 零拷贝共享不可变载荷与 `markWaitingForKey` 晚连预热，以及 `ClientView` / `packFanOut` / `reconcileFanOut` / `isResizeOwner`（`N=1` 与 v1.1 逐像素一致零退化，`N>=2` 按 `lastInteractSeq` MRU 取最多 4 槽并集，`2×1`/`2×2` 固定图集免拖拽重开编码器，4K 且 `|V|>=3` 强制 `3840×2160@30fps` VPU/热墙护栏）
+  - **1-to-N 零拷贝扇出与多会话状态隔离（`CastServer`）**：将单 `activeClient` 升级为最多 4 并发会话表（遵循严格锁序 `encoderLock → clientLock → inputLock`），支持同 `clientId` 刷新独立替换（`4003`）、老无 `clientId` 兼容单端抢占（`4003`）与满 4 槽拒绝新连（`4004 max_clients`），仅在最后一个客户端断开后才关闭 `MediaCodec`/EGL；`drainLoop` 每帧单次拷贝后零拷贝扇出至各会话独立背压队列（含每会话 `keyframe_req` 节流与 `syncLock` 合并延迟补帧，消除 0-FPS 静态桌面错峰唤醒黑屏）；全链路隔离每会话焦点、按下键集合、独占 Pointer Lock（含跨会话抢占下发 `win_meta(ptrLocked=false)` 与复焦回补）、IME 归属、主控 `resize` 仲裁、全员剪贴板广播及多会话 HTTP `/drop` `/clip/image` 访问
+  - **`PortalFileChooser` 逻辑父窗吸附**：在启动容器内 `zenity`/`kdialog` 前通过 `CastServer.recordPendingChooserParent()` 记录同实例聚焦父窗及已开窗快照（5 秒 TTL），新开文件框在 `snapshotWindowsOnMain()` 中锁存 `logicalParentByWinId` 直至对话框关闭，使文件框自动弹入对应的 VR 独立子窗栈
+  - **多窗口状态 UI 与双语 i18n**：新增 `CastServer.connectedClientCount()`，在 `statusSummary()`、首页警戒横幅（`GuideBanners`）、通知栏 `1003`（`LinuxService`）与 Aquicast 设置页状态卡（`SettingsDisplaySection`）展示多客户端窗口数（`N clients` / `N 个窗口`），一键停止立即断开全部客户端
+
+#### Bug 修复
+- **修复 Aquicast 网页端点击窗口关闭按钮导致手机端 Oronix 白屏**：`CastServer.handleWinCtrl("close")` 在 `Cast-Client` 后台线程调用 `WaylandServer.requestClose()` 时直接读写主线程 `WINDOWS` `SparseArray` 并同步触发 `MainActivity` / `InstanceDetailActivity` 的 `WindowListener`，导致 `scrollHost.removeAllViews()` 在子线程清屏后抛 `CalledFromWrongThreadException` 被吞并毒化 `DecorView` 的 `PFLAG_FORCE_LAYOUT` 标记；现将 `WaylandServer.requestClose()` 的状态标记与监听器通知切回 `MAIN.post(...)`，并在 `WaylandWindowRegistry.markCloseRequested()` / `notifyWindowChanged()` 补齐主线程守卫与兜底分发
+
+### English
+
+#### Added
+- **Aquicast v1.2 VR 1-to-N multi-browser zero-copy window fan-out (`"fanout"`, zero `libwlbridge.so` C changes)**:
+  - **Pure-JVM protocol & union atlas core (`CastProtocolLogic` + `CastAtlasLogic`)**: keeps `"v": 1` and the 24-byte binary video header intact, adding `"fanout"` feature negotiation, `ERR_MAX_CLIENTS = 4004`, optional `client_hello` (`clientId` / `mode` / `pinWinId`), `viewport.mode`, `layout.tiles[].claimed`, heterogeneous HEVC/H.264 intersection (`negotiateSharedProfile`), zero-copy `OutboundQueue.offerSharedVideo` + `markWaitingForKey`, and `ClientView` / `packFanOut` / `reconcileFanOut` / `isResizeOwner` (pixel-identical `N=1` v1.1 behavior, MRU 4-slot union `V = ⋃ V_i` for `N>=2`, fixed `2×1`/`2×2` atlas avoiding drag reopens, and forced `3840×2160@30fps` thermal guardrail at 4K `|V| >= 3`)
+  - **1-to-N zero-copy fan-out & per-session isolation (`CastServer`)**: replaces single `activeClient` with up to 4 concurrent sessions under strict `encoderLock → clientLock → inputLock` lock ordering (`4003` same-`clientId` replacement / legacy full preemption, `4004 max_clients` without kicking live sessions, encoder teardown only when the last client disconnects); `drainLoop` allocates each frame payload once and fans out zero-copy into independent per-session queues (with per-session `keyframe_req` throttling and coalesced trailing sync timer preventing 0-FPS idle wake blackouts); isolates per-session focus, pressed keys, exclusive Pointer Lock (including synthetic preemption `win_meta(ptrLocked=false)` unlock & focus refresh), IME, master-only `resize`, broadcast text/image clipboard, and multi-session HTTP `/drop` & `/clip/image` access
+  - **`PortalFileChooser` logical parent window attachment**: records same-instance focused parent + existing open window snapshot (`CastServer.recordPendingChooserParent()`, 5 s TTL) before spawning `zenity`/`kdialog` and latches `logicalParentByWinId` for the dialog's lifetime so file dialogs appear directly inside their parent VR browser window
+  - **Multi-client status UI & bilingual i18n**: added `CastServer.connectedClientCount()` and updated `statusSummary()`, Home banner (`GuideBanners`), notification `1003` (`LinuxService`), and Settings status card (`SettingsDisplaySection`) to display connected client counts (`N clients` / `N 个窗口`) while keeping one-tap Stop-all teardown
+
+#### Fixed
+- **Android UI white screen when closing a Linux window from the Aquicast web tab bar**: `CastServer.handleWinCtrl("close")` previously called `WaylandServer.requestClose()` on the background `Cast-Client` thread, mutating main-thread `WaylandWindowRegistry.WINDOWS` and invoking `MainActivity` / `InstanceDetailActivity` listeners off-thread (`scrollHost.removeAllViews()` cleared views before throwing `CalledFromWrongThreadException`, leaving `PFLAG_FORCE_LAYOUT` poisoned on `DecorView`); `WaylandServer.requestClose()` now marshals `markCloseRequested` and `notifyWindowChanged` onto `MAIN.post(...)`, backed by a main-thread guard in `WaylandWindowRegistry.markCloseRequested()` and defensive main-looper dispatch in `notifyWindowChanged()`
+
 ## v0.5.2 (2026-12-24)
 
 ### 中文
