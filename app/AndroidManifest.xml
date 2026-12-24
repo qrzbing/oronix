@@ -169,6 +169,19 @@
                 android:value="Runs user-initiated local Linux container sessions, Wayland compositor, and audio/portal bridges" />
         </service>
 
+        <service
+            android:name=".input.KeyboardInterceptService"
+            android:exported="true"
+            android:label="@string/a11y_key_intercept_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/key_intercept_accessibility" />
+        </service>
+
         <provider
             android:name=".OronixDocumentsProvider"
             android:authorities="today.honkai.oronix.documents"

@@ -43,6 +43,7 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.input.KeyboardInterceptService;
 import today.honkai.oronix.input.WaylandImeController;
 import today.honkai.oronix.input.WaylandImeHost;
 import today.honkai.oronix.input.WaylandInputController;
@@ -54,7 +55,8 @@ import today.honkai.oronix.x11.DndBridge;
  * emits native zwp_tablet_v2 (falling back to wl_pointer when the client does not bind it).
  */
 public final class WaylandActivity extends Activity
-    implements SurfaceHolder.Callback, WaylandWindowHost, WaylandImeHost {
+    implements SurfaceHolder.Callback, WaylandWindowHost, WaylandImeHost,
+               KeyboardInterceptService.Host {
     static final String EXTRA_WIN_ID = "win_id";
     private static final long DOUBLE_BACK_EXIT_MS = 2000L;
     private static final long EXT_QUICK_PILL_MS = 6000L;
@@ -228,6 +230,7 @@ public final class WaylandActivity extends Activity
         viewport.onResume();
         ime.onResume();
         WaylandServer.setForeground(this, true);
+        KeyboardInterceptService.registerHost(this);
         input.onResume();
         hud.onResume();
         ExternalDisplayController ext = ExternalDisplayController.getInstance();
@@ -272,6 +275,7 @@ public final class WaylandActivity extends Activity
         hud.onPause();
         viewport.onPause();
         lastBackCloseMs = 0L;
+        KeyboardInterceptService.unregisterHost(this);
         WaylandServer.setForeground(this, false);
         super.onPause();
     }
@@ -289,6 +293,7 @@ public final class WaylandActivity extends Activity
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
+            KeyboardInterceptService.registerHost(this);
             WaylandTaskController.onWindowFocused(this);
             applyDisplaySettings();
             WaylandServer.syncClipboardFromAndroid(this);
@@ -730,6 +735,23 @@ public final class WaylandActivity extends Activity
     public boolean dispatchKeyEvent(KeyEvent ev) {
         if (GamepadServer.dispatchKeyEvent(ev)) return true;
         return input.dispatchKeyEvent(ev) || super.dispatchKeyEvent(ev);
+    }
+
+    @Override
+    public boolean isKeyInterceptHostActive() {
+        return isHostAlive() && resumed && hasWindowFocus() && winId > 0;
+    }
+
+    @Override
+    public boolean isKeyInterceptModalOpen() {
+        return false;
+    }
+
+    @Override
+    public boolean dispatchInterceptedKeyEvent(KeyEvent ev) {
+        if (ev == null) return false;
+        if (GamepadServer.dispatchKeyEvent(ev)) return true;
+        return input.dispatchKeyEvent(ev);
     }
 
     @Override

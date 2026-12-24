@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_key_intercept_label">Oronix 硬件键盘快捷键透传</string>
+    <string name="a11y_key_intercept_desc">仅在 Oronix 的 Linux 窗口处于前台聚焦时，抢先将 Alt+Tab、Super/Win、Ctrl+Space、Esc 等物理键盘快捷键直接透传给 Linux，防止被系统拦截。不读取任何屏幕内容。</string>
+</resources>

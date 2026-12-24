@@ -828,6 +828,89 @@ public final class WaylandInputLogicTest {
             "default overload suppresses <250ms single touch");
     }
 
+    private static void testAccessibilityKeyInterceptPolicy() {
+        int ALT = WaylandInputLogic.META_ALT_ON;
+        int CTRL = WaylandInputLogic.META_CTRL_ON;
+        int META = WaylandInputLogic.META_META_ON;
+
+        /* Unfocused or modal overlay open -> never intercept */
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(61, 0, ALT, false, false, false),
+            "unfocused host never intercepts Alt+Tab");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(117, 0, META, true, true, false),
+            "modal overlay open never intercepts Meta");
+
+        /* Normal typing keys MUST pass through so Android IME works with physical keyboards */
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(29, 0, 0, true, false, false),
+            "letter A passes through to Android IME");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(62, 0, 0, true, false, false),
+            "Space passes through to Android IME");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(62, 0, CTRL, true, false, false),
+            "Ctrl+Space passes through to Android IME switcher");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(66, 0, 0, true, false, false),
+            "Enter passes through when Alt+Tab inactive");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(21, 0, 0, true, false, false),
+            "DPAD_LEFT passes through when Alt+Tab inactive");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(61, 0, 0, true, false, false),
+            "bare Tab passes through when Alt not pressed");
+
+        /* OS-stolen shortcuts -> intercept when focused */
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(61, 0, ALT, true, false, false),
+            "intercepts Alt+Tab down");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(61, 1, ALT, true, false, false),
+            "intercepts Alt+Tab up");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(134, 0, ALT, true, false, false),
+            "intercepts Alt+F4");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(111, 0, ALT, true, false, false),
+            "intercepts Alt+Esc");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(117, 0, 0, true, false, false),
+            "intercepts Meta Left down");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(117, 1, 0, true, false, false),
+            "intercepts Meta Left up");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(32, 0, META, true, false, false),
+            "intercepts Meta+D chord");
+
+        /* Active Alt+Tab preview captures Alt release + Left/Right + Tab + Enter + Esc */
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(57, 1, 0, true, false, true),
+            "intercepts Alt Left up during active Alt+Tab");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(21, 0, ALT, true, false, true),
+            "intercepts DPAD_LEFT during active Alt+Tab");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(22, 0, ALT, true, false, true),
+            "intercepts DPAD_RIGHT during active Alt+Tab");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(66, 0, ALT, true, false, true),
+            "intercepts Enter during active Alt+Tab");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(111, 0, ALT, true, false, true),
+            "intercepts Esc during active Alt+Tab");
+
+        /* Extended scope adds bare Esc + Ctrl+Space while still preserving letter typing for Android IME */
+        String EXT = WaylandInputLogic.KEY_INTERCEPT_SCOPE_EXTENDED;
+        String ALL = WaylandInputLogic.KEY_INTERCEPT_SCOPE_ALL;
+        check(WaylandInputLogic.KEY_INTERCEPT_SCOPE_SHORTCUTS.equals(
+            WaylandInputLogic.normalizeKeyInterceptScope("unknown")), "normalizes unknown scope to shortcuts");
+        check(EXT.equals(WaylandInputLogic.normalizeKeyInterceptScope("extended")), "keeps extended scope");
+        check(ALL.equals(WaylandInputLogic.normalizeKeyInterceptScope("all")), "keeps all scope");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(111, 0, 0, true, false, false),
+            "shortcuts scope passes bare Esc through");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(111, 0, 0, true, false, false, EXT),
+            "extended scope intercepts bare Esc");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(62, 0, CTRL, true, false, false, EXT),
+            "extended scope intercepts Ctrl+Space");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(29, 0, 0, true, false, false, EXT),
+            "extended scope still passes letter A to Android IME");
+        check(WaylandInputLogic.shouldAccessibilityInterceptKey(29, 0, 0, true, false, false, ALL),
+            "all scope intercepts letter A");
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(24, 0, 0, true, false, false, ALL),
+            "all scope still passes Volume Up through");
+
+        /* System hardware / media / navigation keys -> always pass through */
+        int[] passthrough = { 0, 3, 4, 24, 25, 26, 27, 79, 85, 86, 87, 88, 126, 127, 164, 187, 220, 221, 223, 224 };
+        for (int kc : passthrough) {
+            check(!WaylandInputLogic.shouldAccessibilityInterceptKey(kc, 0, META, true, false, true, ALL),
+                "passes through system keyCode=" + kc);
+        }
+        check(!WaylandInputLogic.shouldAccessibilityInterceptKey(61, 2, ALT, true, false, false),
+            "ignores non-DOWN/UP action");
+    }
+
     public static void main(String[] args) {
         testNormalZeroLatencyFinger();
         testPalmFirstThenStylusJoins();
@@ -840,6 +923,7 @@ public final class WaylandInputLogicTest {
         testLockedStylusToolKindAndLifecycleReset();
         testClearStylusHover();
         testForceCancelSingleTouchOnHover();
+        testAccessibilityKeyInterceptPolicy();
         System.out.println("WaylandInputLogicTest: " + passed + " checks passed");
     }
 }

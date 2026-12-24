@@ -15,6 +15,8 @@ import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.input.KeyboardInterceptService;
+import today.honkai.oronix.input.WaylandInputLogic;
 
 /**
  * Input-related settings sections: IME Mode, Back Button Mode, Input Controls, and Gamepad.
@@ -41,6 +43,8 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
     public void onResume(String section) {
         if (SettingsSectionActivity.SECTION_GAMEPAD.equals(section)) {
             registerGamepadListeners();
+            host.render();
+        } else if (SettingsSectionActivity.SECTION_INPUT_CONTROLS.equals(section)) {
             host.render();
         }
     }
@@ -245,6 +249,31 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                     PrefsStore.setThreeFingerMmbEnabled(act, on);
                     WaylandServer.refreshDisplaySettings();
                 }));
+
+        /* 5. Hardware Keyboard System Shortcut Interception (AccessibilityService) */
+        boolean a11yOn = KeyboardInterceptService.isEnabled(act);
+        String keyScope = PrefsStore.getKeyInterceptScope(act);
+        form.section(I18n.t(S.setsec_input_hwkbd_sec), card -> card
+            .nav(I18n.t(S.setsec_input_a11y_title), I18n.t(S.setsec_input_a11y_sub),
+                a11yOn ? I18n.t(S.common_enabled) : I18n.t(S.common_disabled),
+                () -> KeyboardInterceptService.openAccessibilitySettings(act)));
+
+        List<FormBuilder.RadioOption> scopeOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(WaylandInputLogic.KEY_INTERCEPT_SCOPE_SHORTCUTS,
+                I18n.t(S.setsec_input_a11y_scope_shortcuts_title),
+                I18n.t(S.setsec_input_a11y_scope_shortcuts_sub)),
+            FormBuilder.RadioOption.of(WaylandInputLogic.KEY_INTERCEPT_SCOPE_EXTENDED,
+                I18n.t(S.setsec_input_a11y_scope_extended_title),
+                I18n.t(S.setsec_input_a11y_scope_extended_sub)),
+            FormBuilder.RadioOption.of(WaylandInputLogic.KEY_INTERCEPT_SCOPE_ALL,
+                I18n.t(S.setsec_input_a11y_scope_all_title),
+                I18n.t(S.setsec_input_a11y_scope_all_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_input_a11y_scope_sec), scopeOpts, keyScope, key -> {
+            PrefsStore.setKeyInterceptScope(act, key);
+            KeyboardInterceptService.refreshScope(act);
+            host.render();
+        });
 
         form.footer(I18n.t(S.setsec_input_footer));
     }
