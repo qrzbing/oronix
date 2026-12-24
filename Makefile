@@ -46,7 +46,7 @@ WLBRIDGE_CORE_SRCS = \
 	app/jni/wayland/wl_cursor.c app/jni/wayland/wl_cursor_raster.c app/jni/wayland/wl_data.c \
 	app/jni/wayland/wl_dispatch.c app/jni/wayland/wl_dispatch_surface.c app/jni/wayland/wl_dispatch_input.c \
 	app/jni/wayland/wl_jni.c app/jni/wayland/wl_jni_input.c app/jni/wayland/wl_jni_data.c
-WLBRIDGE_GPU_SRCS = app/jni/gpu/wlgpu_vk.c app/jni/gpu/wlgpu_sc.c app/jni/gpu/wlgpu_present.c app/jni/gpu/wlgpu_stream.c
+WLBRIDGE_GPU_SRCS = app/jni/gpu/wlgpu_vk.c app/jni/gpu/wlgpu_probe.c app/jni/gpu/wlgpu_sc.c app/jni/gpu/wlgpu_present.c app/jni/gpu/wlgpu_stream.c
 WLBRIDGE_SRCS = $(WLBRIDGE_CORE_SRCS) $(WLBRIDGE_GPU_SRCS)
 WLBRIDGE_HDRS = \
 	app/jni/wayland/wlbridge_priv.h app/jni/wayland/wl_types.h app/jni/wayland/wl_wire.h \
@@ -60,6 +60,7 @@ GPBRIDGE_HDRS = janux/include/jx_vinput_proto.h
 # --- Host C test build caching (.o + -MMD -MP + build/libwlcore_host.a) ---
 HOST_WL_CFLAGS = -O2 -Wall -Wextra -Wno-format-truncation -DWL_TEST_FAKE_SURFACE_CAST -MMD -MP -Iapp/test/stubs $(WL_INC)
 HOST_WLGPU_SC_CFLAGS = -O2 -Wall -Wextra -DWLGPU_SC_HOST_TEST -MMD -MP -Iapp/test/stubs -Iapp/jni/gpu
+HOST_WLGPU_VK_CFLAGS = -O2 -Wall -Wextra -DWLGPU_VK_HOST_TEST -MMD -MP -Iapp/test/stubs -Iapp/jni/gpu
 HOST_PA_CFLAGS = -O2 -Wall -Wextra -DPABRIDGE_HOST_TEST -MMD -MP -Iapp/test/stubs $(PA_INC)
 HOST_PTY_CFLAGS = -O2 -Wall -Wextra -DPTYBRIDGE_HOST_TEST -MMD -MP
 HOST_GP_CFLAGS = -O2 -Wall -Wextra -DGPBRIDGE_HOST_TEST -MMD -MP $(GP_INC)
@@ -83,16 +84,20 @@ WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
 WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
 
 WLGPU_SC_HOST_OBJS := build/obj/host/gpu/wlgpu_sc.o build/obj/host/gpu/wlgpu_sc_test.o
+WLGPU_VK_HOST_OBJS := build/obj/host/gpu/wlgpu_vk.o build/obj/host/gpu/wlgpu_probe.o build/obj/host/gpu/wlgpu_vk_mode_test.o
 PA_HOST_SRCS := app/jni/audio/pa_aaudio.c app/jni/audio/pa_dsp.c app/jni/audio/pa_cmd.c app/jni/audio/pa_proto.c
 PA_HOST_OBJS := $(patsubst app/jni/audio/%.c,build/obj/host/pa/%.o,$(PA_HOST_SRCS)) build/obj/host/pa/pabridge_latency_test.o
 PTY_HOST_OBJS := build/obj/host/pty/ptybridge.o build/obj/host/pty/ptybridge_test.o
 GP_HOST_OBJS := build/obj/host/gp/gpbridge.o build/obj/host/gp/gpbridge_test.o
+ZINK_TEST_OBJ := build/obj/host/gpu/zinkkopper_test.o
 
-JNI_TEST_BINS := $(WL_TEST_BINS) build/wlgpu_sc_test build/pabridge_latency_test build/ptybridge_test build/gpbridge_test
+JNI_TEST_BINS := $(WL_TEST_BINS) build/wlgpu_sc_test build/wlgpu_vk_mode_test build/zinkkopper_test build/pabridge_latency_test build/ptybridge_test build/gpbridge_test
 HOST_ZINK_SO := build/host/libzinkkopper_host.so
-HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
+HOST_MOCK_VK_SO := build/host/libmock_vk_test.so
+HOST_MOCK_ICD_SO := build/host/libmock_icd_test.so
+HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(WLGPU_VK_HOST_OBJS:.o=.d) $(ZINK_TEST_OBJ:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
-.SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
+.SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(WLGPU_VK_HOST_OBJS) $(ZINK_TEST_OBJ) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
 .PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk clean
 
 all: janux
@@ -143,6 +148,38 @@ build/obj/host/gpu/wlgpu_sc_test.o: app/test/wlgpu_sc_test.c
 build/wlgpu_sc_test: $(WLGPU_SC_HOST_OBJS)
 	@mkdir -p $(dir $@)
 	$(CC) $^ -pthread -o $@
+
+build/obj/host/gpu/wlgpu_vk.o: app/jni/gpu/wlgpu_vk.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WLGPU_VK_CFLAGS) -c $< -o $@
+
+build/obj/host/gpu/wlgpu_probe.o: app/jni/gpu/wlgpu_probe.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WLGPU_VK_CFLAGS) -c $< -o $@
+
+build/obj/host/gpu/wlgpu_vk_mode_test.o: app/test/wlgpu_vk_mode_test.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WLGPU_VK_CFLAGS) -c $< -o $@
+
+$(HOST_MOCK_VK_SO): app/test/wlgpu_vk_mode_test.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -DMOCK_VK_SO -shared -fPIC -Wl,-z,max-page-size=16384 -Iapp/test/stubs -Iapp/jni/gpu $< -o $@
+
+build/wlgpu_vk_mode_test: $(WLGPU_VK_HOST_OBJS) $(HOST_MOCK_VK_SO)
+	@mkdir -p $(dir $@)
+	$(CC) $(WLGPU_VK_HOST_OBJS) -rdynamic -ldl -pthread -o $@
+
+build/obj/host/gpu/zinkkopper_test.o: app/test/zinkkopper_test.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -MMD -MP -c $< -o $@
+
+$(HOST_MOCK_ICD_SO): app/test/zinkkopper_test.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -DMOCK_ICD_SO -shared -fPIC $< -o $@
+
+build/zinkkopper_test: $(ZINK_TEST_OBJ) $(HOST_ZINK_SO) $(HOST_MOCK_ICD_SO)
+	@mkdir -p $(dir $@)
+	$(CC) $(ZINK_TEST_OBJ) -rdynamic -ldl -o $@
 
 build/obj/host/pa/%.o: app/jni/audio/%.c
 	@mkdir -p $(dir $@)
@@ -199,7 +236,7 @@ test-janux: janux
 bench-janux: janux
 	CC="$(CC)" JANUX_BIN=./build/janux ./janux/test/run.sh --bench
 
-test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO)
+test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO) $(HOST_MOCK_VK_SO) $(HOST_MOCK_ICD_SO)
 	@set -e; for t in $(JNI_TEST_BINS); do \
 		echo "=== $$t ==="; \
 		./"$$t"; \
@@ -365,7 +402,7 @@ endif
 	    readelf -S build/jni/arm64-v8a/libzinkkopper.so | grep -qE '\b(ANDROID_REL|ANDROID_RELR|RELR)\b|\.relr\.'; then \
 		echo "ERROR: unsupported Android/RELR dynamic relocations in libzinkkopper.so"; readelf -d -S build/jni/arm64-v8a/libzinkkopper.so; exit 1; \
 	fi
-	@if readelf -d build/jni/arm64-v8a/libwlbridge.so | grep -qiE 'libEGL|libGLES'; then echo "ERROR: static EGL/GLES DT_NEEDED in libwlbridge.so"; readelf -d build/jni/arm64-v8a/libwlbridge.so; exit 1; fi
+	@if readelf -d build/jni/arm64-v8a/libwlbridge.so | grep -qiE 'libEGL|libGLES|libvulkan'; then echo "ERROR: static EGL/GLES/Vulkan DT_NEEDED in libwlbridge.so"; readelf -d build/jni/arm64-v8a/libwlbridge.so; exit 1; fi
 	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins

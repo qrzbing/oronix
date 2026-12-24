@@ -14,10 +14,10 @@
  * 3. When ORONIX_EGL_HIDE_SW_DEVICE=1 (set by the Firefox recipe, not Electron/ANGLE),
  *    hide EGL_MESA_device_software from eglQueryDevicesEXT() so Firefox skips the
  *    pbuffer-only software EGLDevice (which lacks EGL_WINDOW_BIT) and picks Wayland.
- * 4. Linux Turnip built with the KGSL backend still advertises VK_KHR_display (and its
- *    DRM direct-display dependents), causing wgpu-hal (Veloren, etc.) to enable it and
+ * 4. Linux Turnip (KGSL) and PanVK (Mali kbase) still advertise VK_KHR_display (and its
+ *    DRM direct-display dependents), causing wgpu-hal (Veloren, Zed, etc.) to enable it and
  *    fail vkEnumeratePhysicalDevices with VK_ERROR_INITIALIZATION_FAILED ("I can't KHR_display").
- *    Filter those extensions out at Turnip's vk_icdGetInstanceProcAddr on KGSL devices.
+ *    Filter those extensions out at vk_icdGetInstanceProcAddr on KGSL and Mali devices.
  */
 #include <stddef.h>
 #include <stdint.h>
@@ -565,6 +565,19 @@ static void *my_icd_gipa(void *inst, const char *name) {
     return p;
 }
 
+static int is_android_non_drm_icd(const char *fname) {
+    if (!fname) return 0;
+    if ((has_sub(fname, "libvulkan_freedreno") || has_sub(fname, "turnip")) &&
+        access("/dev/kgsl-3d0", 0) == 0) {
+        return 1;
+    }
+    if ((has_sub(fname, "libvulkan_panfrost") || has_sub(fname, "panvk")) &&
+        access("/dev/mali0", 0) == 0) {
+        return 1;
+    }
+    return 0;
+}
+
 __attribute__((visibility("default")))
 void *dlsym(void *handle, const char *symbol) {
     void *(*fn)(void *, const char *) = get_real_dlsym();
@@ -576,9 +589,7 @@ void *dlsym(void *handle, const char *symbol) {
     if (symbol[0] == 'v') {
         if (streq(symbol, "vk_icdGetInstanceProcAddr") && p != (void *)my_icd_gipa) {
             Dl_info di = {0};
-            if (dladdr(p, &di) &&
-                (has_sub(di.dli_fname, "libvulkan_freedreno") || has_sub(di.dli_fname, "turnip")) &&
-                access("/dev/kgsl-3d0", 0) == 0) {
+            if (dladdr(p, &di) && is_android_non_drm_icd(di.dli_fname)) {
                 __atomic_store_n(&g_real_icd_gipa, (void *(*)(void *, const char *))p, __ATOMIC_RELEASE);
                 return (void *)my_icd_gipa;
             }

@@ -10,6 +10,10 @@
 /* wl_jni.c */
 JNIEXPORT jint JNICALL Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls);
 JNIEXPORT jstring JNICALL Java_today_honkai_oronix_WaylandServer_nativeGpuError(JNIEnv *env, jclass cls);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeInitGpu(
+    JNIEnv *env, jclass cls, jstring jDriverPath, jint targetMode);
+JNIEXPORT jstring JNICALL Java_today_honkai_oronix_WaylandServer_nativeProbeSystemVulkan(
+    JNIEnv *env, jclass cls);
 JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeStart(
     JNIEnv *env, jclass cls, jstring jPath, jint w, jint h, jint mmW, jint mmH,
     jint scale, jint refreshMhz, jstring jTurnipPath);

@@ -95,12 +95,54 @@ void wl_test_gpu_simulate_tx_complete(struct wlgpu_win *gw, uint64_t latch_us) {
     }
 }
 
-int wlgpu_init(const char *p) { (void)p; return g_wl_gpu.available; }
-void wlgpu_shutdown(void) {}
+int wlgpu_init_target(const char *p, int target_mode) {
+    maybe_assert_glock_unlocked("wlgpu_init_target");
+    __atomic_fetch_add(&g_wl_gpu.cnt_init_target, 1, __ATOMIC_RELAXED);
+    g_wl_gpu.last_init_target_mode = target_mode;
+    snprintf(g_wl_gpu.last_init_path, sizeof(g_wl_gpu.last_init_path), "%s", p ? p : "");
+    if (g_wl_gpu.init_target_fail ||
+        (target_mode != WLGPU_TARGET_CUSTOM_ICD && target_mode != WLGPU_TARGET_SYSVK) ||
+        (target_mode == WLGPU_TARGET_CUSTOM_ICD && (!p || !p[0]))) {
+        g_wl_gpu.available = 0;
+        g_wl_gpu.driver_mode = WLGPU_MODE_NONE;
+        g_wl_gpu.has_drm_mod = 0;
+        return 0;
+    }
+    g_wl_gpu.available = 1;
+    g_wl_gpu.has_drm_mod = 1;
+    g_wl_gpu.driver_mode = (target_mode == WLGPU_TARGET_SYSVK) ? WLGPU_MODE_SYSVK : WLGPU_MODE_TURNIP;
+    return 1;
+}
+int wlgpu_init(const char *p) {
+    maybe_assert_glock_unlocked("wlgpu_init");
+    __atomic_fetch_add(&g_wl_gpu.cnt_init, 1, __ATOMIC_RELAXED);
+    snprintf(g_wl_gpu.last_init_path, sizeof(g_wl_gpu.last_init_path), "%s", p ? p : "");
+    return g_wl_gpu.available;
+}
+void wlgpu_shutdown(void) {
+    maybe_assert_glock_unlocked("wlgpu_shutdown");
+    __atomic_fetch_add(&g_wl_gpu.cnt_shutdown, 1, __ATOMIC_RELAXED);
+    g_wl_gpu.available = 0;
+    g_wl_gpu.driver_mode = WLGPU_MODE_NONE;
+    g_wl_gpu.has_drm_mod = 0;
+}
 int wlgpu_available(void) { return g_wl_gpu.available; }
+int wlgpu_driver_mode(void) { return g_wl_gpu.available ? g_wl_gpu.driver_mode : WLGPU_MODE_NONE; }
 int wlgpu_has_ubwc(void) { return g_wl_gpu.available && g_wl_gpu.has_ubwc; }
+int wlgpu_has_drm_mod(void) { return g_wl_gpu.available && g_wl_gpu.has_drm_mod; }
+int wlgpu_has_afbc(void) { return g_wl_gpu.available && g_wl_gpu.has_afbc; }
 int wlgpu_has_sync_fd(void) { return g_wl_gpu.available ? g_wl_gpu.sync_fd_flags : 0; }
 const char *wlgpu_last_error(void) { return ""; }
+int wlgpu_probe_system_vulkan(char *out_buf, size_t out_cap) {
+    maybe_assert_glock_unlocked("wlgpu_probe_system_vulkan");
+    __atomic_fetch_add(&g_wl_gpu.cnt_probe_sysvk, 1, __ATOMIC_RELAXED);
+    if (!out_buf || out_cap == 0) return 0;
+    const char *msg = g_wl_gpu.probe_sysvk_reply
+        ? g_wl_gpu.probe_sysvk_reply
+        : "dev=MockGPU api=1.3.296 drv=0x1 mem_fd=1 dmabuf=1 drm_mod=1 ahb=1 fence_fd=1 sem_fd=1 sync_fd=1 lin_mod=1";
+    snprintf(out_buf, out_cap, "%s", msg);
+    return strncmp(msg, "err=", 4) != 0;
+}
 void wlgpu_set_wake_cb(void (*cb)(void)) { __atomic_store_n(&g_wl_gpu.wake_cb, cb, __ATOMIC_RELEASE); }
 void wlgpu_wait_idle(void) { maybe_assert_glock_unlocked("wlgpu_wait_idle"); }
 
@@ -606,7 +648,19 @@ JavaVM g_wl_jvm = &g_harness_vm_vtable;
 static jint harness_get_vm(JNIEnv *e, JavaVM **pvm) { (void)e; *pvm = &g_wl_jvm; return JNI_OK; }
 static jobject harness_new_gref(JNIEnv *e, jobject o) { (void)e; return o; }
 static void harness_del_lref(JNIEnv *e, jobject o) { (void)e; (void)o; }
-static jstring harness_new_str(JNIEnv *e, const char *s) { (void)e; (void)s; return (jstring)1; }
+static jstring harness_new_str(JNIEnv *e, const char *s) {
+    (void)e;
+    snprintf(g_wl_gpu.last_jni_str, sizeof(g_wl_gpu.last_jni_str), "%s", s ? s : "");
+    return (jstring)g_wl_gpu.last_jni_str;
+}
+static const char *harness_get_str(JNIEnv *e, jstring s, jboolean *isCopy) {
+    (void)e;
+    if (isCopy) *isCopy = JNI_FALSE;
+    return (const char *)s;
+}
+static void harness_rel_str(JNIEnv *e, jstring s, const char *utf) {
+    (void)e; (void)s; (void)utf;
+}
 static jboolean harness_exc_check(JNIEnv *e) { (void)e; return JNI_FALSE; }
 static void harness_exc_desc(JNIEnv *e) { (void)e; }
 static void harness_exc_clear(JNIEnv *e) { (void)e; }
@@ -669,6 +723,8 @@ static const struct JNINativeInterface_ g_harness_jni_vtable = {
     .GetStaticMethodID = harness_get_static_mid,
     .CallStaticVoidMethod = harness_call_static_void,
     .NewStringUTF = harness_new_str,
+    .GetStringUTFChars = harness_get_str,
+    .ReleaseStringUTFChars = harness_rel_str,
     .GetIntArrayRegion = harness_get_iarr,
     .SetLongArrayRegion = harness_set_larr,
     .SetFloatArrayRegion = harness_set_farr,
