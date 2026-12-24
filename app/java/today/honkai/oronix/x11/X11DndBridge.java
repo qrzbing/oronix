@@ -18,6 +18,7 @@ import java.util.List;
 final class X11DndBridge {
     private static final String TAG = "Oronix";
     private static final int MAX_SUN_PATH = 104;
+    private static final Object X11_DND_LOCK = new Object();
 
     static boolean performDrop(List<String> sockPaths, String winTitle, String winAppId,
                                float x, float y, int viewW, int viewH,
@@ -25,21 +26,23 @@ final class X11DndBridge {
         if (sockPaths == null || sockPaths.isEmpty() || entries == null || entries.isEmpty()) {
             return false;
         }
-        for (String path : sockPaths) {
-            if (path == null || path.isEmpty() || path.getBytes(StandardCharsets.UTF_8).length >= MAX_SUN_PATH) {
-                continue;
-            }
-            try (LocalSocket s = new LocalSocket()) {
-                s.connect(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));
-                XdndClientSession session = new XdndClientSession(
-                    s.getInputStream(), s.getOutputStream(), s::setSoTimeout);
-                if (session.performDrop(winTitle, winAppId, x, y, viewW, viewH, entries)) {
-                    return true;
+        synchronized (X11_DND_LOCK) {
+            for (String path : sockPaths) {
+                if (path == null || path.isEmpty() || path.getBytes(StandardCharsets.UTF_8).length >= MAX_SUN_PATH) {
+                    continue;
                 }
-            } catch (IOException e) {
-                Log.d(TAG, "X11 DnD unavailable on " + path + ": " + e.getMessage());
+                try (LocalSocket s = new LocalSocket()) {
+                    s.connect(new LocalSocketAddress(path, LocalSocketAddress.Namespace.FILESYSTEM));
+                    XdndClientSession session = new XdndClientSession(
+                        s.getInputStream(), s.getOutputStream(), s::setSoTimeout);
+                    if (session.performDrop(winTitle, winAppId, x, y, viewW, viewH, entries)) {
+                        return true;
+                    }
+                } catch (IOException e) {
+                    Log.d(TAG, "X11 DnD unavailable on " + path + ": " + e.getMessage());
+                }
             }
+            return false;
         }
-        return false;
     }
 }

@@ -142,16 +142,36 @@ public final class OronixClipProvider extends ContentProvider {
         return cursor;
     }
 
-    @Override
-    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
-        if (!"r".equals(mode)) {
-            throw new SecurityException("Read-only clipboard provider");
+    public static final class OpenedClipFile {
+        public final ParcelFileDescriptor pfd;
+        public final String fileName;
+        public final String mime;
+        public final long sizeBytes;
+
+        OpenedClipFile(ParcelFileDescriptor pfd, String fileName, String mime, long sizeBytes) {
+            this.pfd = pfd;
+            this.fileName = fileName;
+            this.mime = mime;
+            this.sizeBytes = sizeBytes;
         }
-        String fileName = validatedFileName(uri);
+    }
+
+    /**
+     * Validates {@code rawFileName} via {@link ClipboardLogic#parseProviderFileName}, enforces
+     * canonical containment inside {@link #clipDir}, checks {@code lstat} + {@code O_NOFOLLOW} +
+     * {@code fstat} {@code S_ISREG} (and optional size bounds when {@code maxBytes > 0}), and
+     * returns a duplicated read-only {@link ParcelFileDescriptor} alongside verified metadata.
+     */
+    public static OpenedClipFile openValidatedFile(Context ctx, String rawFileName, long maxBytes)
+            throws FileNotFoundException {
+        String fileName = ClipboardLogic.parseProviderFileName(rawFileName);
         if (fileName == null) {
-            throw new FileNotFoundException("Invalid clipboard URI");
+            throw new FileNotFoundException("Invalid clipboard file name");
         }
-        Context ctx = getContext();
+        String mime = mimeForFileName(fileName);
+        if (mime == null) {
+            throw new FileNotFoundException("Unsupported clipboard file type");
+        }
         if (ctx == null) {
             throw new FileNotFoundException("Provider context unavailable");
         }
@@ -191,7 +211,10 @@ public final class OronixClipProvider extends ContentProvider {
             if (!OsConstants.S_ISREG(fst.st_mode)) {
                 throw new SecurityException("Clipboard entry is not a regular file");
             }
-            return ParcelFileDescriptor.dup(rawFd);
+            if (maxBytes > 0L && (fst.st_size <= 0L || fst.st_size > maxBytes)) {
+                throw new FileNotFoundException("Clipboard file size out of range");
+            }
+            return new OpenedClipFile(ParcelFileDescriptor.dup(rawFd), fileName, mime, fst.st_size);
         } catch (ErrnoException e) {
             if (e.errno == OsConstants.ELOOP) {
                 throw new SecurityException("Symlink rejected");
@@ -206,6 +229,18 @@ public final class OronixClipProvider extends ContentProvider {
                 } catch (Throwable ignored) {}
             }
         }
+    }
+
+    @Override
+    public ParcelFileDescriptor openFile(Uri uri, String mode) throws FileNotFoundException {
+        if (!"r".equals(mode)) {
+            throw new SecurityException("Read-only clipboard provider");
+        }
+        String fileName = validatedFileName(uri);
+        if (fileName == null) {
+            throw new FileNotFoundException("Invalid clipboard URI");
+        }
+        return openValidatedFile(getContext(), fileName, 0L).pfd;
     }
 
     @Override

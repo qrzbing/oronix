@@ -934,6 +934,47 @@ public final class CastProtocolLogicTest {
         checkEq(16 * 1024 * 1024, CastProtocolLogic.MAX_CLIP_IMAGE_BYTES, "MAX_CLIP_IMAGE_BYTES=16MiB");
         checkEq(30_000, CastProtocolLogic.BODY_READ_TIMEOUT_MS, "BODY_READ_TIMEOUT_MS=30s");
         checkEq(60_000L, CastProtocolLogic.DROP_BATCH_TTL_MS, "DROP_BATCH_TTL_MS=60s");
+        checkEq(5L * 60_000L, CastProtocolLogic.DROP_MAX_UPLOAD_MS, "DROP_MAX_UPLOAD_MS=5m");
+        checkEq(60_000L, CastProtocolLogic.CLIP_IMAGE_MAX_UPLOAD_MS, "CLIP_IMAGE_MAX_UPLOAD_MS=60s");
+        checkEq(5_000, CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS, "HEADER_PHASE_TIMEOUT_MS=5s");
+        checkEq(8192, CastProtocolLogic.MAX_HTTP_LINE_BYTES, "MAX_HTTP_LINE_BYTES=8KiB");
+        checkEq(32 * 1024, CastProtocolLogic.MAX_HTTP_HEADER_BLOCK_BYTES, "MAX_HTTP_HEADER_BLOCK_BYTES=32KiB");
+        check(Math.abs(CastProtocolLogic.MAX_DROP_COORD - 1_000_000.0) < 1e-9, "MAX_DROP_COORD=1e6");
+
+        /* 1b. Tightened C0/DEL control-char check & RFC 7230 header-name validation */
+        check(!CastProtocolLogic.hasControlChars(null), "null has no control chars");
+        check(!CastProtocolLogic.hasControlChars("Hello 123 ~!@# 中文"), "printable + UTF-8 allowed");
+        for (char c : new char[]{'\0', '\u0001', '\u0007', '\t', '\n', '\u000b', '\r', '\u001b', '\u001f', '\u007f'}) {
+            check(CastProtocolLogic.hasControlChars("a" + c + "b"), "rejects C0/DEL char 0x" + Integer.toHexString(c));
+        }
+
+        check(CastProtocolLogic.isValidHttpHeaderName("Host"), "Host valid header name");
+        check(CastProtocolLogic.isValidHttpHeaderName("X-Cast-Win"), "X-Cast-Win valid header name");
+        check(CastProtocolLogic.isValidHttpHeaderName("Content-Length"), "Content-Length valid");
+        check(CastProtocolLogic.isValidHttpHeaderName("!#$%&'*+-.^_`|~09azAZ"), "all RFC 7230 tchar valid");
+        for (String badHdr : new String[]{
+            null, "", "Host ", " Host", "X Cast", "X\tCast", "X:Cast", "X(Cast)",
+            "X/Cast", "X\"Cast", "X\r\n", "X\0", "头"
+        }) {
+            check(!CastProtocolLogic.isValidHttpHeaderName(badHdr), "rejects invalid header name: " + badHdr);
+        }
+        StringBuilder hdr129 = new StringBuilder(129);
+        for (int i = 0; i < 129; i++) hdr129.append('a');
+        check(!CastProtocolLogic.isValidHttpHeaderName(hdr129.toString()), "rejects >128B header name");
+
+        /* 1c. MIME token sanitization (type/subtype safe chars only, invalid ignored gracefully) */
+        checkEq("image/png", CastProtocolLogic.sanitizeDropMime("image/png"), "plain image/png");
+        checkEq("image/png", CastProtocolLogic.sanitizeDropMime("  IMAGE/PNG ; charset=utf-8 "), "normalizes case & strips params");
+        checkEq("image/svg+xml", CastProtocolLogic.sanitizeDropMime("image/svg+xml"), "allows + in subtype");
+        checkEq("application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            CastProtocolLogic.sanitizeDropMime("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+            "long vendor MIME allowed");
+        for (String badMime : new String[]{
+            null, "", "   ", "not-a-mime", "/png", "image/", "a/b/c",
+            "image/*", "image/p ng", "image/png(1)", "image/\"png\""
+        }) {
+            checkEq("", CastProtocolLogic.sanitizeDropMime(badMime), "invalid MIME ignored gracefully: " + badMime);
+        }
 
         String sh = CastProtocolLogic.buildServerHelloJson("atlas-h264", CastProtocolLogic.buildFeatures(true));
         CastProtocolLogic.ControlMessage shParsed = CastProtocolLogic.parseMessage(sh);
@@ -1078,6 +1119,19 @@ public final class CastProtocolLogicTest {
         check(!CastProtocolLogic.parseDropHeaders("1", "abc", "0", null, null, null, null, null).ok, "non-num x rejected");
         check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "bad%ZZ", null, null, null, null).ok, "bad name rejected");
         check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", "text/plain\r\n", null, null, null).ok, "CRLF mime rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", "image/png\u0007", null, null, null).ok, "C0 BEL mime rejected");
+        check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", "image/png\t", null, null, null).ok, "C0 TAB mime rejected");
+        CastProtocolLogic.DropHeaders dhWeirdMime = CastProtocolLogic.parseDropHeaders(
+            "1", "0", "0", "a.txt", "not a/valid mime!", null, null, null);
+        check(dhWeirdMime.ok && "".equals(dhWeirdMime.mime), "invalid MIME syntax ignored gracefully to empty string");
+        CastProtocolLogic.DropHeaders dhClampCoords = CastProtocolLogic.parseDropHeaders(
+            "1", "1e308", "-1e308", "a.txt", "IMAGE/PNG; q=1", null, null, null);
+        check(dhClampCoords.ok
+            && Math.abs(dhClampCoords.x - CastProtocolLogic.MAX_DROP_COORD) < 1e-9
+            && Math.abs(dhClampCoords.y - (-CastProtocolLogic.MAX_DROP_COORD)) < 1e-9
+            && Float.isFinite((float) (dhClampCoords.x * 2.0))
+            && "image/png".equals(dhClampCoords.mime),
+            "extreme finite coords clamped to [-1e6, 1e6] & MIME normalized");
         check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, null, null, "0").ok, "count=0 rejected");
         check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, "0123456789abcdef", "0", "17").ok, "count=17 rejected");
         check(!CastProtocolLogic.parseDropHeaders("1", "0", "0", "a.txt", null, null, "1", "1").ok, "index>=count rejected");

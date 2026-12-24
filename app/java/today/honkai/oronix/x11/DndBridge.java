@@ -7,6 +7,9 @@ import android.content.Context;
 import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.util.Log;
 import android.view.DragAndDropPermissions;
 import android.view.DragEvent;
@@ -14,7 +17,7 @@ import android.webkit.MimeTypeMap;
 import android.widget.Toast;
 import java.io.BufferedOutputStream;
 import java.io.File;
-import java.io.FileInputStream;
+import java.io.FileDescriptor;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -185,7 +188,7 @@ public final class DndBridge {
         String singleImageMime = null;
         if (guestPaths.size() == 1 && hostFiles.size() == 1) {
             File hf = hostFiles.get(0);
-            if (hf != null && hf.isFile() && hf.length() > 0L) {
+            if (isSafeRegularChild(hf, stageDir)) {
                 String normMime = (rawMimes != null && !rawMimes.isEmpty())
                     ? DndLogic.normalizeMime(rawMimes.get(0)) : "";
                 String imgMime = inferConcreteImageMime(normMime, hf.getName());
@@ -210,13 +213,38 @@ public final class DndBridge {
         return WaylandServer.dndDrop(winId, waylandPx, waylandPy, entries);
     }
 
+    private static boolean isSafeRegularChild(File file, File parentDir) {
+        if (file == null || parentDir == null) return false;
+        try {
+            StructStat dirSt = Os.lstat(parentDir.getPath());
+            if (OsConstants.S_ISLNK(dirSt.st_mode) || !OsConstants.S_ISDIR(dirSt.st_mode)) return false;
+            StructStat fileSt = Os.lstat(file.getPath());
+            if (OsConstants.S_ISLNK(fileSt.st_mode) || !OsConstants.S_ISREG(fileSt.st_mode) || fileSt.st_size <= 0L) {
+                return false;
+            }
+            File canonParent = parentDir.getCanonicalFile();
+            File canonFile = file.getCanonicalFile();
+            return canonParent.equals(canonFile.getParentFile());
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     private static String sniffRasterImageMime(File f) {
         byte[] hdr = new byte[32];
-        int n;
-        try (InputStream is = new FileInputStream(f)) {
-            n = is.read(hdr);
+        int n = 0;
+        FileDescriptor fd = null;
+        try {
+            fd = Os.open(f.getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC, 0);
+            StructStat st = Os.fstat(fd);
+            if (!OsConstants.S_ISREG(st.st_mode) || st.st_size <= 0L) return null;
+            n = Os.read(fd, hdr, 0, hdr.length);
         } catch (Throwable ignored) {
             return null;
+        } finally {
+            if (fd != null) {
+                try { Os.close(fd); } catch (Throwable ignored) {}
+            }
         }
         if (n <= 0) return null;
         String detected = ClipboardLogic.detectImageMime(hdr, n);
@@ -503,7 +531,14 @@ public final class DndBridge {
     }
 
     private static void pruneStagedBatches(File dndRoot, File keepDir) {
+        if (dndRoot == null) return;
         synchronized (PRUNE_LOCK) {
+            try {
+                StructStat st = Os.lstat(dndRoot.getPath());
+                if (OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) return;
+            } catch (Throwable ignored) {
+                return;
+            }
             File[] children = dndRoot.listFiles();
             if (children == null || children.length == 0) return;
             String keepPath = keepDir != null ? keepDir.getAbsolutePath() : null;
@@ -511,7 +546,7 @@ public final class DndBridge {
             int totalCount = 0;
             long totalBytes = 0L;
             for (File child : children) {
-                long sz = treeBytes(child);
+                long sz = PosixFs.dirSizeNoFollow(child);
                 totalCount++;
                 totalBytes += sz;
                 String abs = child.getAbsolutePath();
@@ -528,16 +563,6 @@ public final class DndBridge {
                 totalBytes -= b.bytes;
             }
         }
-    }
-
-    private static long treeBytes(File f) {
-        if (f == null || !f.exists()) return 0L;
-        if (f.isFile()) return f.length();
-        File[] list = f.listFiles();
-        if (list == null) return 0L;
-        long sum = 0L;
-        for (File c : list) sum += treeBytes(c);
-        return sum;
     }
 
     private static void releasePerms(DragAndDropPermissions perms) {

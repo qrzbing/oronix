@@ -76,6 +76,12 @@ public final class CastProtocolLogic {
     public static final int MAX_DROP_MIME_HEADER_BYTES = 256;
     public static final long DROP_BATCH_TTL_MS = 60_000L;
     public static final int BODY_READ_TIMEOUT_MS = 30_000;
+    public static final long DROP_MAX_UPLOAD_MS = 5L * 60_000L;
+    public static final long CLIP_IMAGE_MAX_UPLOAD_MS = 60_000L;
+    public static final int HEADER_PHASE_TIMEOUT_MS = 5_000;
+    public static final int MAX_HTTP_LINE_BYTES = 8192;
+    public static final int MAX_HTTP_HEADER_BLOCK_BYTES = 32 * 1024;
+    public static final double MAX_DROP_COORD = 1_000_000.0;
     public static final int MAX_CLIP_IMAGE_BYTES = ClipboardLogic.MAX_IMAGE_BYTES;
 
     private static final List<String> V11_FEATURES_BASE = Collections.unmodifiableList(
@@ -196,9 +202,50 @@ public final class CastProtocolLogic {
         if (s == null) return false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);
-            if (c == '\r' || c == '\n' || c == '\0') return true;
+            if (c < 0x20 || c == 0x7f) return true;
         }
         return false;
+    }
+
+    /** Validates an RFC 7230 HTTP header field-name token (non-empty, {@code tchar} only). */
+    public static boolean isValidHttpHeaderName(String name) {
+        if (name == null || name.isEmpty() || name.length() > 128) return false;
+        for (int i = 0; i < name.length(); i++) {
+            char c = name.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '!' || c == '#' || c == '$' || c == '%' || c == '&' || c == '\''
+                || c == '*' || c == '+' || c == '-' || c == '.' || c == '^' || c == '_'
+                || c == '`' || c == '|' || c == '~';
+            if (!ok) return false;
+        }
+        return true;
+    }
+
+    private static boolean isSafeMimeTokenChar(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+            || c == '!' || c == '#' || c == '$' || c == '&' || c == '^'
+            || c == '_' || c == '.' || c == '+' || c == '-';
+    }
+
+    /**
+     * Validates and normalizes an optional {@code X-Cast-Mime} header to strict {@code type/subtype}
+     * syntax (RFC 6838 safe token chars only, stripping any {@code ;params} suffix).
+     * Returns {@code ""} gracefully when absent or syntactically invalid.
+     */
+    public static String sanitizeDropMime(String rawMime) {
+        if (rawMime == null) return "";
+        String s = rawMime.trim();
+        if (s.isEmpty() || s.length() > MAX_DROP_MIME_HEADER_BYTES) return "";
+        int semi = s.indexOf(';');
+        if (semi >= 0) s = s.substring(0, semi).trim();
+        s = s.toLowerCase(Locale.ROOT);
+        int slash = s.indexOf('/');
+        if (slash <= 0 || slash >= s.length() - 1 || s.indexOf('/', slash + 1) >= 0) return "";
+        for (int i = 0; i < s.length(); i++) {
+            if (i == slash) continue;
+            if (!isSafeMimeTokenChar(s.charAt(i))) return "";
+        }
+        return s;
     }
 
     /**
@@ -697,6 +744,7 @@ public final class CastProtocolLogic {
                 return DropHeaders.error(400, "invalid_coords");
             }
             if (!Double.isFinite(x)) return DropHeaders.error(400, "invalid_coords");
+            x = Math.max(-MAX_DROP_COORD, Math.min(MAX_DROP_COORD, x));
         }
         double y = 0.0;
         if (yHeader != null && !yHeader.trim().isEmpty()) {
@@ -707,6 +755,7 @@ public final class CastProtocolLogic {
                 return DropHeaders.error(400, "invalid_coords");
             }
             if (!Double.isFinite(y)) return DropHeaders.error(400, "invalid_coords");
+            y = Math.max(-MAX_DROP_COORD, Math.min(MAX_DROP_COORD, y));
         }
 
         String decodedName = "";
@@ -716,11 +765,9 @@ public final class CastProtocolLogic {
         }
 
         String mime = "";
-        if (mimeHeader != null && !mimeHeader.trim().isEmpty()) {
+        if (mimeHeader != null && !mimeHeader.isEmpty()) {
             if (hasControlChars(mimeHeader)) return DropHeaders.error(400, "invalid_mime");
-            String trimmedMime = mimeHeader.trim();
-            if (trimmedMime.length() > MAX_DROP_MIME_HEADER_BYTES) return DropHeaders.error(400, "invalid_mime");
-            mime = trimmedMime;
+            mime = sanitizeDropMime(mimeHeader);
         }
 
         int count = 1;

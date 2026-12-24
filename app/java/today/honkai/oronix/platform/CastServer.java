@@ -22,6 +22,7 @@ import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileDescriptor;
+import java.io.FileNotFoundException;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -86,7 +88,9 @@ public final class CastServer {
     private static final long SLOW_WRITE_NS = 100_000_000L;
     private static final long STALL_DISCONNECT_NS = 3_000_000_000L;
     private static final long CLIP_ECHO_WINDOW_NS = 2_000_000_000L;
+    private static final long CLIP_IMG_ECHO_WINDOW_NS = 500_000_000L;
     private static final long SYNC_COOLDOWN_MS = 250L;
+    private static final int MAX_CLIENT_CONNS = 16;
     private static final int MAX_HTTP_HEADERS = 128;
     private static final int MAX_PENDING_DROP_BATCHES = 8;
     private static final int MAX_CONCURRENT_CLIP_IMAGE_UPLOADS = 2;
@@ -94,6 +98,7 @@ public final class CastServer {
     private static final String JSON_MIME = "application/json; charset=utf-8";
     private static final String CSP_HEADER =
         "default-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; media-src 'self' blob:;";
+    private static final SecureRandom SECURE_RANDOM = new SecureRandom();
 
     private static final Object INST_LOCK = new Object();
     private static final CopyOnWriteArrayList<Runnable> STATUS_LISTENERS = new CopyOnWriteArrayList<>();
@@ -115,6 +120,8 @@ public final class CastServer {
 
     private final Object clientLock = new Object();
     private volatile ClientSession activeClient;
+    private final AtomicInteger activeClientConns = new AtomicInteger(0);
+    private final Set<Socket> activeHttpSockets = ConcurrentHashMap.newKeySet();
 
     private final Object encoderLock = new Object();
     private MediaCodec codec;
@@ -163,7 +170,8 @@ public final class CastServer {
     private long lastClientClipNs;
     private String lastGuestClipText;
     private long lastGuestClipNs;
-    private boolean hasClientClipImg;
+    private String lastClientClipImgMime;
+    private long lastClientClipImgBytes;
     private long lastClientClipImgNs;
     private String lastGuestClipImgFile;
     private long lastGuestClipImgNs;
@@ -173,6 +181,7 @@ public final class CastServer {
     private final Object dropLock = new Object();
     private final Map<String, DropBatch> dropBatches = new HashMap<>();
     private final AtomicInteger activeDropUploads = new AtomicInteger(0);
+    private long nextDropExpiryAtMs;
     private final Runnable dropExpiryTickOnMain = this::dispatchDropBatchExpiryFromMain;
 
     private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
@@ -213,6 +222,20 @@ public final class CastServer {
         final int h;
         final double scale;
         PendingResize(int w, int h, double scale) { this.w = w; this.h = h; this.scale = scale; }
+    }
+
+    private static final class BadHttpHeaderException extends IOException {
+        BadHttpHeaderException(String msg) { super(msg); }
+    }
+
+    private static final class DropFileHandle {
+        final File file;
+        final FileDescriptor fd;
+
+        DropFileHandle(File file, FileDescriptor fd) {
+            this.file = file;
+            this.fd = fd;
+        }
     }
 
     private static final class GuestClipImage {
@@ -545,7 +568,7 @@ public final class CastServer {
         this.boundPort = server.getLocalPort();
         this.lanHttpActive = lanHttpActive;
         this.cachedLanIp = lanHttpActive ? detectBestLanIpv4() : null;
-        this.token = generateHexToken128();
+        this.token = generateHex(16);
         this.avcProbe = probeHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_AVC);
         this.hevcProbe = probeHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC);
         this.hevcSupported = this.hevcProbe.hwSupported;
@@ -567,8 +590,15 @@ public final class CastServer {
         WaylandServer.MAIN.removeCallbacks(applyResizesOnMain);
         WaylandServer.MAIN.removeCallbacks(dropExpiryTickOnMain);
         try { server.close(); } catch (IOException ignored) {}
+        for (Socket s : activeHttpSockets) {
+            try { s.close(); } catch (IOException ignored) {}
+        }
+        activeHttpSockets.clear();
         synchronized (clipLock) {
             latestGuestClipImg = null;
+        }
+        synchronized (dropLock) {
+            nextDropExpiryAtMs = 0L;
         }
         cleanupPendingDropBatches(true);
 
@@ -602,11 +632,26 @@ public final class CastServer {
         while (running) {
             try {
                 Socket sock = server.accept();
+                if (!tryAcquireSlot(activeClientConns, MAX_CLIENT_CONNS)) {
+                    try { sock.close(); } catch (IOException ignored) {}
+                    continue;
+                }
                 sock.setTcpNoDelay(true);
                 try { sock.setSendBufferSize(SO_SNDBUF_BYTES); } catch (IOException ignored) {}
-                Thread t = new Thread(() -> handleClient(sock), "Cast-Client");
-                t.setDaemon(true);
-                t.start();
+                try {
+                    Thread t = new Thread(() -> {
+                        try {
+                            handleClient(sock);
+                        } finally {
+                            activeClientConns.decrementAndGet();
+                        }
+                    }, "Cast-Client");
+                    t.setDaemon(true);
+                    t.start();
+                } catch (Throwable err) {
+                    activeClientConns.decrementAndGet();
+                    try { sock.close(); } catch (IOException ignored) {}
+                }
             } catch (IOException e) {
                 if (!running) break;
             }
@@ -615,20 +660,40 @@ public final class CastServer {
 
     private void handleClient(Socket sock) {
         ClientSession session = null;
+        activeHttpSockets.add(sock);
+        if (!running) {
+            activeHttpSockets.remove(sock);
+            try { sock.close(); } catch (IOException ignored) {}
+            return;
+        }
         try {
-            sock.setSoTimeout(5000);
+            long headerDeadlineNs = System.nanoTime() + CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS * 1_000_000L;
+            int[] remainingHeaderBytes = new int[]{CastProtocolLogic.MAX_HTTP_HEADER_BLOCK_BYTES};
             InputStream in = new BufferedInputStream(sock.getInputStream());
             OutputStream out = sock.getOutputStream();
 
-            String reqLine = readLine(in);
+            String reqLine;
+            try {
+                reqLine = readHttpLine(sock, in, remainingHeaderBytes, headerDeadlineNs);
+            } catch (BadHttpHeaderException bad) {
+                sendHttp(out, 400, "text/plain", "bad request".getBytes(StandardCharsets.UTF_8), false);
+                return;
+            } catch (SocketTimeoutException timeout) {
+                sendHttp(out, 408, "text/plain", "request timeout".getBytes(StandardCharsets.UTF_8), false);
+                return;
+            }
             if (reqLine == null) return;
             String[] parts = reqLine.split(" ");
-            if (parts.length < 2) return;
+            if (parts.length < 2 || parts[0].isEmpty() || parts[1].isEmpty()) {
+                sendHttp(out, 400, "text/plain", "bad request".getBytes(StandardCharsets.UTF_8), false);
+                return;
+            }
             String method = parts[0];
             String rawTarget = parts[1];
             int q = rawTarget.indexOf('?');
             String path = q >= 0 ? rawTarget.substring(0, q) : rawTarget;
             String query = q >= 0 ? rawTarget.substring(q + 1) : "";
+            boolean isSideChannelPath = "/drop".equals(path) || "/clip/image".equals(path);
 
             Map<String, String> headers = new HashMap<>();
             boolean duplicateOrigin = false;
@@ -638,18 +703,27 @@ public final class CastServer {
             boolean sawEndOfHeaders = false;
             int headerCount = 0;
             String line;
-            while ((line = readLine(in)) != null) {
-                if (line.isEmpty()) {
-                    sawEndOfHeaders = true;
-                    break;
-                }
-                if (++headerCount > MAX_HTTP_HEADERS) {
-                    sendJson(out, 400, CastProtocolLogic.buildHttpErrorJson("too_many_headers"));
-                    return;
-                }
-                int c = line.indexOf(':');
-                if (c > 0) {
-                    String k = line.substring(0, c).trim().toLowerCase(Locale.ROOT);
+            try {
+                while ((line = readHttpLine(sock, in, remainingHeaderBytes, headerDeadlineNs)) != null) {
+                    if (line.isEmpty()) {
+                        sawEndOfHeaders = true;
+                        break;
+                    }
+                    if (++headerCount > MAX_HTTP_HEADERS) {
+                        sendHeaderError(out, isSideChannelPath, 400, "too_many_headers");
+                        return;
+                    }
+                    int c = line.indexOf(':');
+                    if (c <= 0) {
+                        sendHeaderError(out, isSideChannelPath, 400, "malformed_header");
+                        return;
+                    }
+                    String rawName = line.substring(0, c);
+                    if (!CastProtocolLogic.isValidHttpHeaderName(rawName)) {
+                        sendHeaderError(out, isSideChannelPath, 400, "malformed_header");
+                        return;
+                    }
+                    String k = rawName.toLowerCase(Locale.ROOT);
                     String v = line.substring(c + 1).trim();
                     if (headers.containsKey(k)) {
                         if ("origin".equals(k)) duplicateOrigin = true;
@@ -659,6 +733,12 @@ public final class CastServer {
                     }
                     headers.put(k, v);
                 }
+            } catch (BadHttpHeaderException bad) {
+                sendHeaderError(out, isSideChannelPath, 400, "malformed_header");
+                return;
+            } catch (SocketTimeoutException timeout) {
+                sendHeaderError(out, isSideChannelPath, 408, "timeout");
+                return;
             }
             if (!sawEndOfHeaders) return;
 
@@ -757,6 +837,7 @@ public final class CastServer {
                 superseded = activeClient;
                 activeClient = session;
             }
+            activeHttpSockets.remove(sock);
             if (superseded != null) {
                 releaseAllPressedKeys();
                 superseded.queue.offerText(CastProtocolLogic.buildErrorJson(
@@ -791,6 +872,7 @@ public final class CastServer {
             wsReadLoop(session, in);
         } catch (Throwable ignored) {
         } finally {
+            activeHttpSockets.remove(sock);
             if (session != null) {
                 session.closeNow();
                 boolean wasActive;
@@ -1299,8 +1381,15 @@ public final class CastServer {
         long now = System.nanoTime();
         long seq;
         synchronized (clipLock) {
-            if (hasClientClipImg && (now - lastClientClipImgNs) < CLIP_ECHO_WINDOW_NS) return;
-            if (fileName.equals(lastGuestClipImgFile) && (now - lastGuestClipImgNs) < 500_000_000L) return;
+            if (lastClientClipImgMime != null
+                    && (now - lastClientClipImgNs) < CLIP_IMG_ECHO_WINDOW_NS
+                    && sizeBytes == lastClientClipImgBytes
+                    && mime.equals(lastClientClipImgMime)) {
+                return;
+            }
+            if (fileName.equals(lastGuestClipImgFile) && (now - lastGuestClipImgNs) < CLIP_IMG_ECHO_WINDOW_NS) {
+                return;
+            }
             lastGuestClipImgFile = fileName;
             lastGuestClipImgNs = now;
             seq = ++clipSeq;
@@ -1309,9 +1398,10 @@ public final class CastServer {
         s.queue.offerText(CastProtocolLogic.buildClipboardImgJson(seq, mime, sizeBytes));
     }
 
-    private void recordClientClipImagePush() {
+    private void recordClientClipImagePush(String mime, long sizeBytes) {
         synchronized (clipLock) {
-            hasClientClipImg = true;
+            lastClientClipImgMime = mime;
+            lastClientClipImgBytes = sizeBytes;
             lastClientClipImgNs = System.nanoTime();
             latestGuestClipImg = null;
         }
@@ -1391,19 +1481,68 @@ public final class CastServer {
         return (clamped.isEmpty() ? "drop" : clamped) + ext;
     }
 
-    private static File reserveUniqueChildLocked(File stageDir, String baseName) throws IOException {
-        File candidate = new File(stageDir, baseName);
-        if (candidate.createNewFile()) return candidate;
+    private static void closeFdQuietly(FileDescriptor fd) {
+        if (fd != null) {
+            try { Os.close(fd); } catch (Throwable ignored) {}
+        }
+    }
+
+    private static boolean isSafeDirWithin(File dir, String allowedCanonPrefix) {
+        if (dir == null || allowedCanonPrefix == null || allowedCanonPrefix.isEmpty()) return false;
+        try {
+            StructStat st = Os.lstat(dir.getPath());
+            if (OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) return false;
+            return dir.getCanonicalPath().startsWith(allowedCanonPrefix);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static DropFileHandle openUniqueDropFileLocked(File stageDir, String dndCanonPrefix, String baseName)
+            throws IOException {
+        if (!isSafeDirWithin(stageDir, dndCanonPrefix)) {
+            throw new IOException("Unsafe drop staging directory");
+        }
         int dot = baseName.lastIndexOf('.');
         String stem = dot > 0 ? baseName.substring(0, dot) : baseName;
         String ext = dot > 0 ? baseName.substring(dot) : "";
-        for (int n = 1; n < 1000; n++) {
-            candidate = new File(stageDir, stem + "-" + n + ext);
-            if (candidate.createNewFile()) return candidate;
+        for (int attempt = 0; attempt <= 1000; attempt++) {
+            String name;
+            if (attempt == 0) {
+                name = baseName;
+            } else if (attempt < 1000) {
+                name = stem + "-" + attempt + ext;
+            } else {
+                name = System.currentTimeMillis() + "-" + baseName;
+            }
+            File candidate = new File(stageDir, name);
+            FileDescriptor fd = null;
+            try {
+                fd = Os.open(
+                    candidate.getPath(),
+                    OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL
+                        | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC,
+                    0600);
+                StructStat fst = Os.fstat(fd);
+                if (!OsConstants.S_ISREG(fst.st_mode)) {
+                    closeFdQuietly(fd);
+                    throw new IOException("Drop target is not a regular file");
+                }
+                return new DropFileHandle(candidate, fd);
+            } catch (ErrnoException e) {
+                closeFdQuietly(fd);
+                if (e.errno == OsConstants.EEXIST) continue;
+                throw new IOException("Open drop target failed: " + e.getMessage(), e);
+            }
         }
-        candidate = new File(stageDir, System.currentTimeMillis() + "-" + baseName);
-        if (candidate.createNewFile()) return candidate;
         throw new IOException("Unable to reserve unique drop file");
+    }
+
+    private static void applyRemainingTimeout(Socket sock, long deadlineNs, int maxIdleMs) throws IOException {
+        long remNs = deadlineNs - System.nanoTime();
+        if (remNs <= 0L) throw new SocketTimeoutException("Deadline exceeded");
+        int remMs = (int) Math.min((long) maxIdleMs, Math.max(1L, (remNs + 999_999L) / 1_000_000L));
+        sock.setSoTimeout(remMs);
     }
 
     private List<File> collectExpiredDropDirsLocked(long nowMs) {
@@ -1447,11 +1586,15 @@ public final class CastServer {
         }
     }
 
-    private void scheduleDropBatchExpiryCheck(long delayMs) {
+    private void armDropBatchExpiryLocked(long targetAtMs) {
         if (!running) return;
-        long d = Math.max(500L, delayMs);
+        if (nextDropExpiryAtMs > 0L && nextDropExpiryAtMs <= targetAtMs) {
+            return;
+        }
+        nextDropExpiryAtMs = targetAtMs;
+        long delayMs = Math.max(500L, targetAtMs - SystemClock.uptimeMillis());
         WaylandServer.MAIN.removeCallbacks(dropExpiryTickOnMain);
-        WaylandServer.MAIN.postDelayed(dropExpiryTickOnMain, d);
+        WaylandServer.MAIN.postDelayed(dropExpiryTickOnMain, delayMs);
     }
 
     private void dispatchDropBatchExpiryFromMain() {
@@ -1465,29 +1608,28 @@ public final class CastServer {
         if (!running) return;
         long nowMs = SystemClock.uptimeMillis();
         List<File> expired;
-        long nextDelayMs = -1L;
         synchronized (dropLock) {
+            nextDropExpiryAtMs = 0L;
             expired = collectExpiredDropDirsLocked(nowMs);
+            long earliestTargetAtMs = Long.MAX_VALUE;
             for (DropBatch b : dropBatches.values()) {
                 if (!b.delivered) {
-                    long age = Math.max(0L, nowMs - b.lastActivityMs);
-                    long rem = Math.max(500L, CastProtocolLogic.DROP_BATCH_TTL_MS - age + 250L);
-                    if (nextDelayMs < 0L || rem < nextDelayMs) nextDelayMs = rem;
+                    long targetAt = b.lastActivityMs + CastProtocolLogic.DROP_BATCH_TTL_MS + 250L;
+                    if (targetAt < earliestTargetAtMs) earliestTargetAtMs = targetAt;
                 }
+            }
+            if (earliestTargetAtMs < Long.MAX_VALUE && running) {
+                armDropBatchExpiryLocked(earliestTargetAtMs);
             }
         }
         if (expired != null) {
             for (File d : expired) PosixFs.deleteRecursive(d);
         }
-        if (nextDelayMs > 0L && running) {
-            scheduleDropBatchExpiryCheck(nextDelayMs);
-        }
     }
 
     private void rollbackDropUpload(DropBatch batch, int index, long contentLength, File dest) {
-        if (dest != null && dest.exists()) {
-            //noinspection ResultOfMethodCallIgnored
-            dest.delete();
+        if (dest != null) {
+            PosixFs.removeIfFileOrSymlink(dest);
         }
         File dirToDelete = null;
         synchronized (dropLock) {
@@ -1515,7 +1657,8 @@ public final class CastServer {
             sendJson(out, 405, CastProtocolLogic.buildHttpErrorJson("method_not_allowed"), "POST");
             return;
         }
-        if (checkSideChannelAccess(out, headers, duplicateOrigin, duplicateHost, duplicateAuth) == null) {
+        ClientSession session = checkSideChannelAccess(out, headers, duplicateOrigin, duplicateHost, duplicateAuth);
+        if (session == null) {
             return;
         }
         CastProtocolLogic.ContentLengthResult cl = CastProtocolLogic.parseContentLength(
@@ -1533,7 +1676,9 @@ public final class CastServer {
             sendJson(out, dh.httpStatus, CastProtocolLogic.buildHttpErrorJson(dh.errorMsg));
             return;
         }
-        if (!WaylandServer.isWindowOpen(dh.winId)) {
+        CastAtlasLogic.AtlasLayout initialLay = curLayout;
+        CastAtlasLogic.Tile initialTile = (initialLay != null) ? initialLay.findTile(dh.winId) : null;
+        if (initialTile == null || !WaylandServer.isWindowOpen(dh.winId)) {
             sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("window_not_found"));
             return;
         }
@@ -1549,11 +1694,37 @@ public final class CastServer {
         }
 
         try {
-            String batchId = (dh.batchId != null) ? dh.batchId : generateHexId64();
+            String rtCanon;
+            try {
+                rtCanon = rtDir.getCanonicalPath();
+            } catch (IOException e) {
+                sendJson(out, 500, CastProtocolLogic.buildHttpErrorJson("stage_failed"));
+                return;
+            }
+            String rtCanonPrefix = rtCanon.endsWith(File.separator) ? rtCanon : (rtCanon + File.separator);
+            File dndRoot = new File(rtDir, "dnd");
+            if (!PosixFs.ensurePrivateDirNoFollow(dndRoot, 0700)) {
+                sendJson(out, 500, CastProtocolLogic.buildHttpErrorJson("stage_failed"));
+                return;
+            }
+            String dndCanon;
+            try {
+                dndCanon = dndRoot.getCanonicalPath();
+            } catch (IOException e) {
+                sendJson(out, 500, CastProtocolLogic.buildHttpErrorJson("stage_failed"));
+                return;
+            }
+            if (!dndCanon.startsWith(rtCanonPrefix)) {
+                sendJson(out, 500, CastProtocolLogic.buildHttpErrorJson("stage_failed"));
+                return;
+            }
+            String dndCanonPrefix = dndCanon.endsWith(File.separator) ? dndCanon : (dndCanon + File.separator);
+
+            String batchId = (dh.batchId != null) ? dh.batchId : generateHex(8);
             long nowMs = SystemClock.uptimeMillis();
             List<File> expiredDirs;
             DropBatch batch = null;
-            File dest = null;
+            DropFileHandle destHandle = null;
             int errStatus = 0;
             String errMsg = null;
 
@@ -1565,6 +1736,9 @@ public final class CastServer {
                             || !existing.instId.equals(instId) || existing.delivered || existing.aborted) {
                         errStatus = 409;
                         errMsg = "batch_mismatch";
+                    } else if (!isSafeDirWithin(existing.stageDir, dndCanonPrefix)) {
+                        errStatus = 500;
+                        errMsg = "stage_failed";
                     } else if (existing.claimed[dh.index]) {
                         errStatus = 409;
                         errMsg = "duplicate_index";
@@ -1579,22 +1753,38 @@ public final class CastServer {
                         errStatus = 429;
                         errMsg = "too_many_batches";
                     } else {
-                        File dndRoot = new File(rtDir, "dnd");
                         String dirName = "cast-" + batchId;
                         File stageDir = new File(dndRoot, dirName);
-                        if (stageDir.exists()) {
+                        if (PosixFs.existsLstat(stageDir)) {
                             errStatus = 409;
                             errMsg = "batch_exists";
                         } else {
                             DndBridge.registerActiveBatchDir(stageDir);
-                            if (!stageDir.mkdirs() && !stageDir.isDirectory()) {
+                            boolean dirCreated = false;
+                            try {
+                                Os.mkdir(stageDir.getPath(), 0700);
+                                dirCreated = true;
+                            } catch (ErrnoException e) {
                                 DndBridge.unregisterActiveBatchDir(stageDir);
-                                errStatus = 500;
-                                errMsg = "stage_failed";
-                            } else {
-                                batch = new DropBatch(batchId, dirName, dndRoot, stageDir,
-                                    instId, dh.winId, dh.x, dh.y, dh.count, nowMs);
-                                dropBatches.put(batchId, batch);
+                                if (e.errno == OsConstants.EEXIST) {
+                                    errStatus = 409;
+                                    errMsg = "batch_exists";
+                                } else {
+                                    errStatus = 500;
+                                    errMsg = "stage_failed";
+                                }
+                            }
+                            if (dirCreated) {
+                                if (!isSafeDirWithin(stageDir, dndCanonPrefix)) {
+                                    DndBridge.unregisterActiveBatchDir(stageDir);
+                                    PosixFs.deleteRecursive(stageDir);
+                                    errStatus = 500;
+                                    errMsg = "stage_failed";
+                                } else {
+                                    batch = new DropBatch(batchId, dirName, dndRoot, stageDir,
+                                        instId, dh.winId, dh.x, dh.y, dh.count, nowMs);
+                                    dropBatches.put(batchId, batch);
+                                }
                             }
                         }
                     }
@@ -1604,7 +1794,7 @@ public final class CastServer {
                     String baseName = clampFileNameUtf8(
                         DndBridge.sanitizeCastFileName(dh.decodedName, dh.mime, "drop-" + (dh.index + 1)));
                     try {
-                        dest = reserveUniqueChildLocked(batch.stageDir, baseName);
+                        destHandle = openUniqueDropFileLocked(batch.stageDir, dndCanonPrefix, baseName);
                         batch.claimed[dh.index] = true;
                         batch.reservedBytes += cl.length;
                         batch.inFlightCount++;
@@ -1626,55 +1816,70 @@ public final class CastServer {
             if (expiredDirs != null) {
                 for (File d : expiredDirs) PosixFs.deleteRecursive(d);
             }
-            if (batch == null) {
+            if (batch == null || destHandle == null) {
+                if (destHandle != null) closeFdQuietly(destHandle.fd);
                 sendJson(out, errStatus > 0 ? errStatus : 500,
                     CastProtocolLogic.buildHttpErrorJson(errMsg != null ? errMsg : "stage_failed"));
                 return;
             }
 
-            /* Stream request body directly to disk (64 KiB buffer, zero heap buffering). */
+            final File dest = destHandle.file;
+            final FileDescriptor destFd = destHandle.fd;
+            /* Stream request body directly into the O_EXCL|O_NOFOLLOW fd (64 KiB buffer, zero heap buffering). */
             boolean streamOk = false;
             boolean rolledBack = false;
+            int streamErrStatus = 0;
+            String streamErrMsg = null;
+            long uploadDeadlineNs = System.nanoTime() + CastProtocolLogic.DROP_MAX_UPLOAD_MS * 1_000_000L;
             try {
                 maybeSendContinue(out, headers);
-                sock.setSoTimeout(CastProtocolLogic.BODY_READ_TIMEOUT_MS);
                 if (cl.length > 0L) {
-                    try (OutputStream fos = new BufferedOutputStream(new FileOutputStream(dest), DROP_IO_BUF_BYTES)) {
+                    try (OutputStream fos = new BufferedOutputStream(new FileOutputStream(destFd), DROP_IO_BUF_BYTES)) {
                         byte[] buf = new byte[DROP_IO_BUF_BYTES];
                         long remaining = cl.length;
                         while (remaining > 0L) {
-                            if (!running) throw new IOException("server_stopped");
+                            if (!isSessionActive(session)) {
+                                streamErrStatus = 409;
+                                streamErrMsg = "no_session";
+                                break;
+                            }
+                            applyRemainingTimeout(sock, uploadDeadlineNs, CastProtocolLogic.BODY_READ_TIMEOUT_MS);
                             int toRead = (int) Math.min(buf.length, remaining);
                             int r = in.read(buf, 0, toRead);
                             if (r < 0) {
-                                rolledBack = true;
-                                rollbackDropUpload(batch, dh.index, cl.length, dest);
-                                sendJson(out, 400, CastProtocolLogic.buildHttpErrorJson("incomplete_body"));
-                                return;
+                                streamErrStatus = 400;
+                                streamErrMsg = "incomplete_body";
+                                break;
                             }
                             if (r == 0) continue;
                             fos.write(buf, 0, r);
                             remaining -= r;
                         }
-                        fos.flush();
+                        if (remaining == 0L && streamErrStatus == 0) {
+                            fos.flush();
+                            streamOk = true;
+                        }
                     }
+                } else {
+                    streamOk = true;
                 }
-                streamOk = true;
             } catch (SocketTimeoutException timeout) {
-                rolledBack = true;
-                rollbackDropUpload(batch, dh.index, cl.length, dest);
-                sendJson(out, 408, CastProtocolLogic.buildHttpErrorJson("timeout"));
-                return;
+                streamErrStatus = 408;
+                streamErrMsg = "timeout";
             } catch (IOException ioe) {
-                rolledBack = true;
-                rollbackDropUpload(batch, dh.index, cl.length, dest);
-                sendJson(out, running ? 500 : 409,
-                    CastProtocolLogic.buildHttpErrorJson(running ? "io_error" : "no_session"));
-                return;
+                streamErrStatus = isSessionActive(session) ? 500 : 409;
+                streamErrMsg = isSessionActive(session) ? "io_error" : "no_session";
             } finally {
+                closeFdQuietly(destFd);
                 if (!streamOk && !rolledBack) {
+                    rolledBack = true;
                     rollbackDropUpload(batch, dh.index, cl.length, dest);
                 }
+            }
+            if (!streamOk) {
+                sendJson(out, streamErrStatus > 0 ? streamErrStatus : 500,
+                    CastProtocolLogic.buildHttpErrorJson(streamErrMsg != null ? streamErrMsg : "io_error"));
+                return;
             }
 
             boolean shouldDeliver = false;
@@ -1682,7 +1887,7 @@ public final class CastServer {
             File abortDirToDelete = null;
             synchronized (dropLock) {
                 batch.inFlightCount = Math.max(0, batch.inFlightCount - 1);
-                if (!running || batch.aborted) {
+                if (!isSessionActive(session) || batch.aborted) {
                     abortedNow = true;
                     if (batch.inFlightCount == 0 && !batch.delivered) {
                         dropBatches.remove(batch.batchId, batch);
@@ -1690,16 +1895,21 @@ public final class CastServer {
                         abortDirToDelete = batch.stageDir;
                     }
                 } else {
-                    batch.completed[dh.index] = true;
-                    batch.hostFiles[dh.index] = dest;
-                    batch.guestPaths[dh.index] = DndBridge.GUEST_DND_DIR + "/" + batch.dirName + "/" + dest.getName();
-                    batch.mimes[dh.index] = dh.mime;
-                    batch.completedCount++;
-                    batch.lastActivityMs = SystemClock.uptimeMillis();
+                    if (!batch.completed[dh.index]) {
+                        batch.completed[dh.index] = true;
+                        batch.hostFiles[dh.index] = dest;
+                        batch.guestPaths[dh.index] = DndBridge.GUEST_DND_DIR + "/" + batch.dirName + "/" + dest.getName();
+                        batch.mimes[dh.index] = dh.mime;
+                        batch.completedCount++;
+                    }
+                    long doneMs = SystemClock.uptimeMillis();
+                    batch.lastActivityMs = doneMs;
                     if (batch.completedCount == batch.count && !batch.delivered) {
                         batch.delivered = true;
                         dropBatches.remove(batch.batchId, batch);
                         shouldDeliver = true;
+                    } else if (!batch.delivered) {
+                        armDropBatchExpiryLocked(doneMs + CastProtocolLogic.DROP_BATCH_TTL_MS + 250L);
                     }
                 }
             }
@@ -1710,36 +1920,32 @@ public final class CastServer {
                 return;
             }
             if (!shouldDeliver) {
-                scheduleDropBatchExpiryCheck(CastProtocolLogic.DROP_BATCH_TTL_MS + 500L);
                 sendJson(out, 200, CastProtocolLogic.buildDropStagedJson(dh.index, batch.count));
                 return;
             }
 
             /* Final file received: prune old batches and deliver to Wayland or X11. */
             try {
-                ClientSession cur = activeClient;
-                if (!running || cur == null || !cur.alive) {
+                if (!isSessionActive(session)) {
                     PosixFs.deleteRecursive(batch.stageDir);
                     sendJson(out, 409, CastProtocolLogic.buildHttpErrorJson("no_session"));
                     return;
                 }
-                if (!WaylandServer.isWindowOpen(batch.winId)) {
+                CastAtlasLogic.AtlasLayout lay = curLayout;
+                CastAtlasLogic.Tile tile = (lay != null) ? lay.findTile(batch.winId) : null;
+                if (tile == null || !WaylandServer.isWindowOpen(batch.winId)) {
                     PosixFs.deleteRecursive(batch.stageDir);
                     sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("window_not_found"));
                     return;
                 }
-                CastAtlasLogic.AtlasLayout lay = curLayout;
-                CastAtlasLogic.Tile tile = (lay != null) ? lay.findTile(batch.winId) : null;
                 boolean isX11 = WaylandServer.isX11Window(batch.winId);
-                String title = (tile != null && !tile.title.isEmpty())
-                    ? tile.title : WaylandServer.windowTitle(batch.winId);
-                String appId = (tile != null && !tile.appId.isEmpty())
-                    ? tile.appId : WaylandServer.windowAppId(batch.winId);
-                float sc = tile != null ? (float) tile.scale() : 1.0f;
+                String title = !tile.title.isEmpty() ? tile.title : WaylandServer.windowTitle(batch.winId);
+                String appId = !tile.appId.isEmpty() ? tile.appId : WaylandServer.windowAppId(batch.winId);
+                float sc = (float) tile.scale();
                 float waylandPx = (float) (batch.logicalX * sc);
                 float waylandPy = (float) (batch.logicalY * sc);
-                int lw = (tile != null && tile.lw > 0) ? tile.lw : WaylandServer.windowClientWidth(batch.winId);
-                int lh = (tile != null && tile.lh > 0) ? tile.lh : WaylandServer.windowClientHeight(batch.winId);
+                int lw = tile.lw > 0 ? tile.lw : WaylandServer.windowClientWidth(batch.winId);
+                int lh = tile.lh > 0 ? tile.lh : WaylandServer.windowClientHeight(batch.winId);
                 if (lw <= 0) lw = 1280;
                 if (lh <= 0) lh = 720;
 
@@ -1751,7 +1957,7 @@ public final class CastServer {
 
                 String guestDir = DndBridge.GUEST_DND_DIR + "/" + batch.dirName;
                 String targetKind = isX11 ? "X11" : "Wayland";
-                String peer = !cur.peerIp.isEmpty() ? cur.peerIp : "unknown";
+                String peer = !session.peerIp.isEmpty() ? session.peerIp : "unknown";
                 AppLogStore.append(batch.instId, AppLogStore.CAT_EVENT, "aquicast",
                     "Cast drop " + (accepted ? "delivered" : "not accepted")
                         + " (" + targetKind + ", win=" + batch.winId + ", " + batch.count
@@ -1783,7 +1989,8 @@ public final class CastServer {
                                          Map<String, String> headers,
                                          boolean duplicateOrigin, boolean duplicateHost,
                                          boolean duplicateAuth, boolean duplicateContentLength) throws IOException {
-        if (checkSideChannelAccess(out, headers, duplicateOrigin, duplicateHost, duplicateAuth) == null) {
+        ClientSession session = checkSideChannelAccess(out, headers, duplicateOrigin, duplicateHost, duplicateAuth);
+        if (session == null) {
             return;
         }
         CastProtocolLogic.ContentLengthResult cl = CastProtocolLogic.parseContentLength(
@@ -1799,12 +2006,23 @@ public final class CastServer {
         }
         try {
             maybeSendContinue(out, headers);
-            sock.setSoTimeout(CastProtocolLogic.BODY_READ_TIMEOUT_MS);
+            final long uploadDeadlineNs = System.nanoTime() + CastProtocolLogic.CLIP_IMAGE_MAX_UPLOAD_MS * 1_000_000L;
+            InputStream boundedIn = new InputStream() {
+                @Override public int read() throws IOException {
+                    applyRemainingTimeout(sock, uploadDeadlineNs, CastProtocolLogic.BODY_READ_TIMEOUT_MS);
+                    return in.read();
+                }
+                @Override public int read(byte[] b, int off, int len) throws IOException {
+                    applyRemainingTimeout(sock, uploadDeadlineNs, CastProtocolLogic.BODY_READ_TIMEOUT_MS);
+                    return in.read(b, off, len);
+                }
+            };
             WaylandClipboardBridge.HostImageResult res =
-                WaylandClipboardBridge.stageHostImageFromStream(appCtx, in, cl.length, this::recordClientClipImagePush);
+                WaylandClipboardBridge.stageHostImageFromStream(
+                    appCtx, boundedIn, cl.length, CastProtocolLogic.CLIP_IMAGE_MAX_UPLOAD_MS,
+                    () -> isSessionActive(session), this::recordClientClipImagePush);
             switch (res.status) {
                 case OK:
-                    recordClientClipImagePush();
                     sendJson(out, 200, CastProtocolLogic.buildClipImageOkJson(res.detectedMime, res.writtenBytes));
                     return;
                 case UNSUPPORTED_IMAGE:
@@ -1853,79 +2071,27 @@ public final class CastServer {
             sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("not_found"));
             return;
         }
-        String validName = ClipboardLogic.parseProviderFileName(img.fileName);
-        if (validName == null) {
-            sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("not_found"));
-            return;
-        }
-        int dot = validName.lastIndexOf('.');
-        String mime = (dot > 0 && dot + 1 < validName.length())
-            ? ClipboardLogic.imageMimeForExtension(validName.substring(dot + 1)) : null;
-        if (mime == null) {
-            sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("not_found"));
-            return;
-        }
 
-        File clipDir = OronixClipProvider.clipDir(appCtx);
-        File canonDir;
-        File target;
-        File canonTarget;
+        OronixClipProvider.OpenedClipFile opened;
         try {
-            canonDir = clipDir.getCanonicalFile();
-            target = new File(canonDir, validName);
-            canonTarget = target.getCanonicalFile();
-        } catch (IOException e) {
-            sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("not_found"));
-            return;
-        }
-        File parent = canonTarget.getParentFile();
-        if (parent == null || !parent.equals(canonDir) || !validName.equals(canonTarget.getName())) {
+            opened = OronixClipProvider.openValidatedFile(appCtx, img.fileName, ClipboardLogic.MAX_IMAGE_BYTES);
+        } catch (FileNotFoundException | SecurityException e) {
             sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("not_found"));
             return;
         }
 
-        FileDescriptor rawFd = null;
-        ParcelFileDescriptor pfd = null;
-        long fileLen;
-        try {
-            StructStat lst = Os.lstat(target.getAbsolutePath());
-            if (!OsConstants.S_ISREG(lst.st_mode)) {
-                sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("not_found"));
-                return;
-            }
-            rawFd = Os.open(
-                target.getAbsolutePath(),
-                OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW | OsConstants.O_CLOEXEC,
-                0);
-            StructStat fst = Os.fstat(rawFd);
-            if (!OsConstants.S_ISREG(fst.st_mode)
-                    || fst.st_size <= 0L || fst.st_size > ClipboardLogic.MAX_IMAGE_BYTES) {
-                sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("not_found"));
-                return;
-            }
-            fileLen = fst.st_size;
-            pfd = ParcelFileDescriptor.dup(rawFd);
-        } catch (ErrnoException | IOException e) {
-            sendJson(out, 404, CastProtocolLogic.buildHttpErrorJson("not_found"));
-            return;
-        } finally {
-            if (rawFd != null) {
-                try { Os.close(rawFd); } catch (Throwable ignored) {}
-            }
-        }
-
-        try (ParcelFileDescriptor closePfd = pfd;
+        try (ParcelFileDescriptor closePfd = opened.pfd;
              InputStream fis = new ParcelFileDescriptor.AutoCloseInputStream(closePfd)) {
             StringBuilder hdr = new StringBuilder(224);
             hdr.append("HTTP/1.1 200 OK\r\n")
-               .append("Content-Type: ").append(mime).append("\r\n")
-               .append("Content-Length: ").append(fileLen).append("\r\n")
+               .append("Content-Type: ").append(opened.mime).append("\r\n")
+               .append("Content-Length: ").append(opened.sizeBytes).append("\r\n")
                .append("Cache-Control: no-store\r\n")
                .append("X-Content-Type-Options: nosniff\r\n")
                .append("Connection: close\r\n\r\n");
             out.write(hdr.toString().getBytes(StandardCharsets.US_ASCII));
             byte[] buf = new byte[DROP_IO_BUF_BYTES];
-            long remaining = fileLen;
+            long remaining = opened.sizeBytes;
             while (remaining > 0L) {
                 int toRead = (int) Math.min(buf.length, remaining);
                 int r = fis.read(buf, 0, toRead);
@@ -2929,6 +3095,14 @@ public final class CastServer {
         sendHttp(out, 200, "text/html; charset=utf-8", html, true);
     }
 
+    private static void sendHeaderError(OutputStream out, boolean json, int code, String msg) throws IOException {
+        if (json) {
+            sendJson(out, code, CastProtocolLogic.buildHttpErrorJson(msg));
+        } else {
+            sendHttp(out, code, "text/plain", msg.getBytes(StandardCharsets.UTF_8), false);
+        }
+    }
+
     private static void sendJson(OutputStream out, int code, String json) throws IOException {
         sendJson(out, code, json, null);
     }
@@ -3074,32 +3248,53 @@ public final class CastServer {
         return new ServerSocket(0, 8, addr);
     }
 
-    private static String generateHexToken128() {
-        byte[] rnd = new byte[16];
-        new SecureRandom().nextBytes(rnd);
-        StringBuilder sb = new StringBuilder(32);
+    private static String generateHex(int numBytes) {
+        byte[] rnd = new byte[numBytes];
+        SECURE_RANDOM.nextBytes(rnd);
+        StringBuilder sb = new StringBuilder(numBytes * 2);
         for (byte b : rnd) sb.append(String.format(Locale.US, "%02x", b & 0xff));
         return sb.toString();
     }
 
-    private static String generateHexId64() {
-        byte[] rnd = new byte[8];
-        new SecureRandom().nextBytes(rnd);
-        StringBuilder sb = new StringBuilder(16);
-        for (byte b : rnd) sb.append(String.format(Locale.US, "%02x", b & 0xff));
-        return sb.toString();
-    }
-
-    private static String readLine(InputStream in) throws IOException {
+    private static String readHttpLine(Socket sock, InputStream in, int[] remainingBlockBytes, long deadlineNs)
+            throws IOException {
         ByteArrayOutputStream baos = new ByteArrayOutputStream(128);
+        int rawLineBytes = 0;
+        applyRemainingTimeout(sock, deadlineNs, CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS);
         int b;
         while ((b = in.read()) >= 0) {
-            if (b == '\n') break;
-            if (b != '\r') baos.write(b);
-            if (baos.size() > 8192) throw new IOException("Header line too long");
+            if (++rawLineBytes > CastProtocolLogic.MAX_HTTP_LINE_BYTES) {
+                throw new BadHttpHeaderException("Header line too long");
+            }
+            if (--remainingBlockBytes[0] < 0) {
+                throw new BadHttpHeaderException("Header block too large");
+            }
+            if (b == 0) {
+                throw new BadHttpHeaderException("NUL byte in HTTP header");
+            }
+            if (b == '\r') {
+                int next = in.read();
+                if (next != '\n') {
+                    throw new BadHttpHeaderException("Bare CR in HTTP header");
+                }
+                if (++rawLineBytes > CastProtocolLogic.MAX_HTTP_LINE_BYTES) {
+                    throw new BadHttpHeaderException("Header line too long");
+                }
+                if (--remainingBlockBytes[0] < 0) {
+                    throw new BadHttpHeaderException("Header block too large");
+                }
+                return baos.toString("UTF-8");
+            }
+            if (b == '\n') {
+                return baos.toString("UTF-8");
+            }
+            baos.write(b);
+            if ((rawLineBytes & 0xff) == 0) {
+                applyRemainingTimeout(sock, deadlineNs, CastProtocolLogic.HEADER_PHASE_TIMEOUT_MS);
+            }
         }
-        if (b < 0 && baos.size() == 0) return null;
-        return baos.toString("UTF-8");
+        if (rawLineBytes == 0) return null;
+        throw new IOException("Premature EOF in HTTP header");
     }
 
     private static boolean readExact(InputStream in, byte[] buf, int len) throws IOException {
