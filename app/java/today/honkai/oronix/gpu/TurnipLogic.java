@@ -30,6 +30,15 @@ public final class TurnipLogic {
     private TurnipLogic() {}
 
     static final String TURNIP_DEFAULT_REPO = "The412Banner/Banners-Turnip";
+    static final String PANVK_DEFAULT_REPO = "zenithblue-oss/panvk-kbase-android";
+    public static final String FAMILY_TURNIP = "turnip";
+    public static final String FAMILY_PANVK = "panvk";
+    public static final int WLGPU_MODE_NONE    = 0;
+    public static final int WLGPU_MODE_TURNIP  = 1;
+    public static final int WLGPU_MODE_PANVK   = 2;
+    public static final int WLGPU_MODE_SYSVK   = 3;
+    public static final int WLGPU_MODE_EXT_AHB = 4;
+    public static final int WLGPU_MODE_ICD_EXT = 5;
     static final int TURNIP_PROBE_BYTES = 1024 * 1024;
     static final long TURNIP_MAX_BYTES = 64L * 1024 * 1024;
     static final String DRIVERS_MANIFEST_URL =
@@ -37,13 +46,37 @@ public final class TurnipLogic {
 
     /* ======================== 1. GPU BADGE & ICD CLASSIFICATION ======================== */
 
-    enum HostGpuState { MISSING, BLOCKED, READY_IDLE, ACTIVE_DMABUF, RUNTIME_FAILED }
+    public enum HostGpuState { MISSING, BLOCKED, READY_IDLE, ACTIVE_DMABUF, RUNTIME_FAILED }
     enum GuestTurnipSource { NONE, FLAKE_TURNIP, CUSTOM_ICD }
     public enum GpuState { TURNIP_ZINK, TURNIP_VULKAN, MISSING_HOST, MISSING_GUEST, HOST_FAILED, SW_SHM }
 
     public static final String ORONIX_TURNIP_MARKER_NAME = ".oronix-turnip";
+    public static final String ORONIX_GPU_MARKER_NAME = ".oronix-gpu-driver";
     static final String ORONIX_TURNIP_STORE_TOKEN = "-turnip-oronix-";
+    static final String ORONIX_PANVK_STORE_TOKEN = "-panvk-oronix-";
     private static final Pattern ICD_LIBRARY_PATH = Pattern.compile("\"library_path\"\\s*:\\s*\"([^\"]+)\"");
+    private static final Pattern SAFE_ICD_JSON_NAME = Pattern.compile("^[a-z0-9_.-]+\\.json$");
+
+    public static final class IcdCandidate {
+        public final String fileName, guestPath, resolvedPath, icdJson;
+
+        public IcdCandidate(String fileName, String guestPath, String resolvedPath, String icdJson) {
+            this.fileName = nn(fileName);
+            this.guestPath = nn(guestPath);
+            this.resolvedPath = nn(resolvedPath);
+            this.icdJson = nn(icdJson);
+        }
+    }
+
+    public static final class ResolvedGuestIcd {
+        public final String guestPath;
+        public final String family;
+
+        public ResolvedGuestIcd(String guestPath, String family) {
+            this.guestPath = nn(guestPath);
+            this.family = nn(family);
+        }
+    }
 
     static boolean isOronixTurnipIcd(boolean hasMarkerFile, String resolvedPath, String icdJson) {
         if (hasMarkerFile) return true;
@@ -59,6 +92,85 @@ public final class TurnipLogic {
             }
         }
         return false;
+    }
+
+    private static boolean isSoftwareIcdName(String fileName) {
+        String l = nn(fileName).toLowerCase(Locale.US);
+        return l.startsWith("lvp_") || l.startsWith("lvp.") || l.startsWith("swrast");
+    }
+
+    private static String extractIcdLibraryPath(String icdJson) {
+        if (icdJson == null || icdJson.isEmpty()) return "";
+        Matcher m = ICD_LIBRARY_PATH.matcher(icdJson);
+        return m.find() ? nn(m.group(1)) : "";
+    }
+
+    /**
+     * Selects an Oronix-managed guest Vulkan ICD from {@code /run/opengl-driver/share/vulkan/icd.d/*.json}.
+     * Matches package-level store tokens ({@code -panvk-oronix-} / {@code -turnip-oronix-}) on each file's
+     * resolved symlink target or {@code library_path}, never the parent {@code -oronix-opengl-driver-} buildEnv dir.
+     */
+    public static ResolvedGuestIcd selectOronixGuestIcd(List<IcdCandidate> candidates,
+                                                        String gpuMarkerContent,
+                                                        boolean hasLegacyTurnipMarker) {
+        if (candidates == null || candidates.isEmpty()) return null;
+        List<IcdCandidate> sorted = new ArrayList<>(candidates);
+        sorted.sort((a, b) -> nn(a != null ? a.fileName : "").compareTo(nn(b != null ? b.fileName : "")));
+
+        /* Rule 1: explicit .oronix-gpu-driver marker naming canonical ICD JSON file */
+        if (gpuMarkerContent != null && !gpuMarkerContent.trim().isEmpty()) {
+            String firstLine = gpuMarkerContent.trim();
+            int nl = firstLine.indexOf('\n');
+            if (nl >= 0) firstLine = firstLine.substring(0, nl).trim();
+            if (SAFE_ICD_JSON_NAME.matcher(firstLine).matches()
+                    && !firstLine.contains("..") && !isSoftwareIcdName(firstLine)) {
+                for (IcdCandidate c : sorted) {
+                    if (c != null && firstLine.equals(c.fileName) && !c.guestPath.isEmpty()) {
+                        String libPath = extractIcdLibraryPath(c.icdJson);
+                        String fam = inferFamilyFromFileName(c.resolvedPath + " " + libPath + " " + c.fileName);
+                        return new ResolvedGuestIcd(c.guestPath, fam);
+                    }
+                }
+            }
+        }
+
+        /* Rule 2: per-file symlink target or library_path package-level store token */
+        for (IcdCandidate c : sorted) {
+            if (c == null || c.guestPath.isEmpty() || isSoftwareIcdName(c.fileName)) continue;
+            String libPath = extractIcdLibraryPath(c.icdJson);
+            if (c.resolvedPath.contains(ORONIX_PANVK_STORE_TOKEN) || libPath.contains(ORONIX_PANVK_STORE_TOKEN)) {
+                return new ResolvedGuestIcd(c.guestPath, FAMILY_PANVK);
+            }
+            if (c.resolvedPath.contains(ORONIX_TURNIP_STORE_TOKEN) || libPath.contains(ORONIX_TURNIP_STORE_TOKEN)) {
+                return new ResolvedGuestIcd(c.guestPath, FAMILY_TURNIP);
+            }
+        }
+
+        /* Rule 3: legacy .oronix-turnip marker compatibility */
+        if (hasLegacyTurnipMarker) {
+            for (IcdCandidate c : sorted) {
+                if (c != null && "freedreno_icd.aarch64.json".equals(c.fileName) && !c.guestPath.isEmpty()) {
+                    return new ResolvedGuestIcd(c.guestPath, FAMILY_TURNIP);
+                }
+            }
+        }
+        return null;
+    }
+
+    /** Decodes 3-bit {@code WLGPU_MODE_*} from {@code nativeGpuStatus()} bits 4..6 (compat: avail&&mode==0 -> Turnip). */
+    public static String hostGpuBackendName(int gpuStatusFlags) {
+        if ((gpuStatusFlags & 1) == 0) return "";
+        int mode = (gpuStatusFlags >>> 4) & 7;
+        switch (mode) {
+            case WLGPU_MODE_PANVK: return "PanVK";
+            case WLGPU_MODE_SYSVK: return "Vulkan";
+            case WLGPU_MODE_EXT_AHB: return "Venus";
+            case WLGPU_MODE_ICD_EXT: return "ICD";
+            case WLGPU_MODE_TURNIP:
+            case WLGPU_MODE_NONE:
+            default:
+                return "Turnip";
+        }
     }
 
     static GpuState classifyInstanceGpu(HostGpuState host, GuestTurnipSource guest,
@@ -82,11 +194,22 @@ public final class TurnipLogic {
         return zinkEnabled ? GpuState.TURNIP_ZINK : GpuState.TURNIP_VULKAN;
     }
 
+    public static String familyShortName(String family) {
+        if (FAMILY_PANVK.equalsIgnoreCase(nn(family))) return "PanVK";
+        if ("vulkan".equalsIgnoreCase(nn(family))) return "Vulkan";
+        return "Turnip";
+    }
+
     public static String gpuBadgeLabel(GpuState state) {
+        return gpuBadgeLabel(state, FAMILY_TURNIP);
+    }
+
+    public static String gpuBadgeLabel(GpuState state, String family) {
         if (state == null) return "wl_shm";
+        String drv = familyShortName(family);
         switch (state) {
-            case TURNIP_ZINK: return "Turnip + Zink";
-            case TURNIP_VULKAN: return "Turnip";
+            case TURNIP_ZINK: return drv + " + Zink";
+            case TURNIP_VULKAN: return drv;
             case MISSING_HOST: return I18n.t(S.gpu_badge_missing_host);
             case MISSING_GUEST: return I18n.t(S.gpu_badge_missing_guest);
             case HOST_FAILED: return I18n.t(S.gpu_badge_host_failed);
@@ -96,32 +219,61 @@ public final class TurnipLogic {
     }
 
     public static String globalGpuBannerLabel(GpuState state, boolean hostActiveDmabuf, String activeHostShortLabel) {
-        if (hostActiveDmabuf && (state == GpuState.TURNIP_ZINK || state == GpuState.TURNIP_VULKAN)
-                && activeHostShortLabel != null && activeHostShortLabel.startsWith("Turnip")) {
-            return activeHostShortLabel;
-        }
-        return gpuBadgeLabel(state);
+        return globalGpuBannerLabel(state, hostActiveDmabuf, activeHostShortLabel, FAMILY_TURNIP);
     }
 
-    /* ======================== 2. HOST TURNIP FILENAME, ZIP & ELF VALIDATION ======================== */
+    public static String globalGpuBannerLabel(GpuState state, boolean hostActiveDmabuf,
+                                              String activeHostShortLabel, String family) {
+        if (hostActiveDmabuf && (state == GpuState.TURNIP_ZINK || state == GpuState.TURNIP_VULKAN)
+                && activeHostShortLabel != null && !activeHostShortLabel.isEmpty()
+                && !"wl_shm".equals(activeHostShortLabel)) {
+            return activeHostShortLabel;
+        }
+        return gpuBadgeLabel(state, family);
+    }
 
-    private static final Pattern SAFE_HOST_TURNIP_NAME = Pattern.compile(
-        "^libvulkan_freedreno(?:-[0-9a-f]{8})?\\.so$");
+    /* ======================== 2. HOST DRIVER FILENAME, ZIP & ELF VALIDATION ======================== */
+
+    private static final Pattern SAFE_HOST_DRIVER_NAME = Pattern.compile(
+        "^libvulkan_(?:freedreno|panfrost)(?:-[0-9a-f]{8})?\\.so$");
 
     static String normalizeTurnipSha(String raw) {
         return raw == null ? "" : MirrorLogic.normalizeSha256Digest(raw);
     }
 
-    static String hostTurnipFileName(String sha256) {
+    static String hostDriverFileName(String family, String sha256) {
+        String prefix = FAMILY_PANVK.equals(family) ? "libvulkan_panfrost" : "libvulkan_freedreno";
         String norm = normalizeTurnipSha(sha256);
-        return norm.length() < 8 ? "libvulkan_freedreno.so" : ("libvulkan_freedreno-" + norm.substring(0, 8) + ".so");
+        return norm.length() < 8 ? (prefix + ".so") : (prefix + "-" + norm.substring(0, 8) + ".so");
+    }
+
+    static String hostTurnipFileName(String sha256) {
+        return hostDriverFileName(FAMILY_TURNIP, sha256);
+    }
+
+    static boolean isSafeHostDriverFileName(String name) {
+        return name != null && SAFE_HOST_DRIVER_NAME.matcher(name).matches();
     }
 
     static boolean isSafeHostTurnipFileName(String name) {
-        return name != null && SAFE_HOST_TURNIP_NAME.matcher(name).matches();
+        return isSafeHostDriverFileName(name);
     }
 
-    /** Picks the Vulkan driver .so entry from a Host Turnip zip archive, rejecting unsafe paths. */
+    static String inferFamilyFromFileName(String name) {
+        String l = nn(name).toLowerCase(Locale.US);
+        return (l.contains("panfrost") || l.contains("panvk")) ? FAMILY_PANVK : FAMILY_TURNIP;
+    }
+
+    static String inferFamilyFromElf(byte[] head, int len, String nameHint) {
+        String hint = nn(nameHint).toLowerCase(Locale.US);
+        if (hint.contains("panfrost") || hint.contains("panvk")) return FAMILY_PANVK;
+        if (hint.contains("freedreno") || hint.contains("turnip")) return FAMILY_TURNIP;
+        int n = head == null ? 0 : Math.min(len, head.length);
+        if (n >= 64 && containsDynstr(head, n, "libvulkan_panfrost.so")) return FAMILY_PANVK;
+        return FAMILY_TURNIP;
+    }
+
+    /** Picks the Vulkan driver .so entry from a Host driver zip archive, rejecting unsafe paths. */
     static String chooseTurnipZipEntry(List<String> entries, String metaLibraryName) {
         if (entries == null || entries.isEmpty()) return null;
         String wantBase = (metaLibraryName != null && metaLibraryName.toLowerCase(Locale.US).endsWith(".so"))
@@ -139,8 +291,11 @@ public final class TurnipLogic {
             soCount++;
             if (onlySo == null) onlySo = raw;
             if (!wantBase.isEmpty() && base.equals(wantBase) && byMeta == null) byMeta = raw;
-            if ("libvulkan_freedreno.so".equals(bl) && byExact == null) byExact = raw;
-            if ((bl.contains("freedreno") || bl.contains("turnip") || bl.contains("vulkan")) && byHint == null) {
+            if (("libvulkan_freedreno.so".equals(bl) || "libvulkan_panfrost.so".equals(bl)) && byExact == null) {
+                byExact = raw;
+            }
+            if ((bl.contains("freedreno") || bl.contains("panfrost") || bl.contains("turnip")
+                    || bl.contains("panvk") || bl.contains("vulkan")) && byHint == null) {
                 byHint = raw;
             }
         }
@@ -151,30 +306,83 @@ public final class TurnipLogic {
     }
 
     /* shortcut: scans up to 1 MiB for NUL-delimited .dynstr names instead of parsing PT_DYNAMIC,
-       and requires EM_AARCH64 since Oronix only supports Turnip on ARM64 Adreno. */
+       and requires EM_AARCH64 since Oronix only supports host Vulkan ICDs on ARM64 Android. */
     static String validateHostTurnipElf(byte[] head, int len) {
+        return validateHostTurnipElf(head, len, 4096L);
+    }
+
+    static String validateHostTurnipElf(byte[] head, int len, long hostPageSize) {
         int n = head == null ? 0 : Math.min(len, head.length);
         if (n < 64 || head[0] != 0x7f || head[1] != 'E' || head[2] != 'L' || head[3] != 'F') {
             return I18n.t(S.turnip_elf_invalid);
         }
         if (head[4] != 2 || head[5] != 1) return I18n.t(S.turnip_elf_not_64le, "arm64-v8a Android");
-        int eType = (head[16] & 0xff) | ((head[17] & 0xff) << 8);
-        int eMachine = (head[18] & 0xff) | ((head[19] & 0xff) << 8);
+        int eType = readLe16(head, 16);
+        int eMachine = readLe16(head, 18);
         if (eType != 3) return I18n.t(S.turnip_elf_not_dyn);
         if (eMachine != 183) return I18n.t(S.turnip_elf_not_arm64, "arm64-v8a Android");
-        if (containsDynstr(head, n, "libc.so.6") && !containsDynstr(head, n, "liblog.so")
+
+        String alignErr = validateElfPtLoadAlignment(head, n, hostPageSize);
+        if (alignErr != null) return alignErr;
+
+        boolean hasLinuxLibc = containsDynstr(head, n, "libc.so.6")
+            || containsDynstr(head, n, "ld-linux-aarch64.so.1")
+            || containsDynstr(head, n, "libc.musl-aarch64.so.1")
+            || containsDynstr(head, n, "ld-musl-aarch64.so.1");
+        if (hasLinuxLibc && !containsDynstr(head, n, "liblog.so")
                 && !containsDynstr(head, n, "libnativewindow.so")) {
             return I18n.t(S.turnip_elf_host_got_linux);
         }
         boolean hasBionic = containsDynstr(head, n, "liblog.so")
             || containsDynstr(head, n, "libandroid.so")
             || containsDynstr(head, n, "libnativewindow.so")
-            || (containsDynstr(head, n, "libc.so") && !containsDynstr(head, n, "libc.so.6"));
+            || (containsDynstr(head, n, "libc.so") && !hasLinuxLibc);
         if (!hasBionic) return I18n.t(S.turnip_elf_host_no_bionic);
         if (!containsDynstr(head, n, "HMI") && !containsDynstr(head, n, "vk_icdGetInstanceProcAddr")) {
             return I18n.t(S.turnip_elf_host_no_vulkan);
         }
         return null;
+    }
+
+    private static String validateElfPtLoadAlignment(byte[] buf, int n, long hostPageSize) {
+        long reqAlign = hostPageSize >= 4096L ? hostPageSize : 4096L;
+        long phoff = readLe64(buf, 32);
+        int phent = readLe16(buf, 54);
+        int phnum = readLe16(buf, 56);
+        if (phoff < 64L || phent < 56 || phnum <= 0 || phnum > 128) {
+            return I18n.t(S.turnip_elf_invalid);
+        }
+        long tableEnd = phoff + (long) phent * phnum;
+        if (tableEnd < phoff || tableEnd > n) {
+            return I18n.t(S.turnip_elf_invalid);
+        }
+        int loadCount = 0;
+        for (int i = 0; i < phnum; i++) {
+            int io = (int) (phoff + (long) i * phent);
+            if (readLe32(buf, io) != 1) continue; /* PT_LOAD */
+            loadCount++;
+            long pAlign = readLe64(buf, io + 48);
+            if (pAlign < 4096L || (pAlign & (pAlign - 1L)) != 0L) {
+                return I18n.t(S.turnip_elf_invalid);
+            }
+            if (pAlign < reqAlign) {
+                return I18n.t(S.turnip_elf_page_align, pAlign / 1024L, reqAlign / 1024L);
+            }
+        }
+        return loadCount > 0 ? null : I18n.t(S.turnip_elf_invalid);
+    }
+
+    private static int readLe16(byte[] b, int o) {
+        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8);
+    }
+
+    private static int readLe32(byte[] b, int o) {
+        return (b[o] & 0xff) | ((b[o + 1] & 0xff) << 8)
+            | ((b[o + 2] & 0xff) << 16) | ((b[o + 3] & 0xff) << 24);
+    }
+
+    private static long readLe64(byte[] b, int o) {
+        return (readLe32(b, o) & 0xffffffffL) | ((long) readLe32(b, o + 4) << 32);
     }
 
     private static boolean containsDynstr(byte[] buf, int len, String name) {
@@ -236,15 +444,82 @@ public final class TurnipLogic {
         }
     }
 
+    static final class UnsupportedRule {
+        final String id;
+        final String rendererRegex;
+        final Pattern compiledPattern;
+        final List<String> socPrefixes;
+        final String reasonEn;
+        final String reasonZh;
+
+        UnsupportedRule(String id, String rendererRegex, List<String> socPrefixes, String reasonEn, String reasonZh) {
+            this.id = nn(id);
+            this.rendererRegex = nn(rendererRegex).trim();
+            Pattern pat = null;
+            if (!this.rendererRegex.isEmpty()) {
+                try { pat = Pattern.compile(this.rendererRegex, Pattern.CASE_INSENSITIVE); }
+                catch (Throwable ignored) {}
+            }
+            this.compiledPattern = pat;
+            this.socPrefixes = normalizeSocPrefixes(socPrefixes);
+            this.reasonEn = nn(reasonEn);
+            this.reasonZh = nn(reasonZh);
+        }
+
+        String localizedReason(boolean preferChinese) {
+            return preferChinese ? (!reasonZh.isEmpty() ? reasonZh : reasonEn) : (!reasonEn.isEmpty() ? reasonEn : reasonZh);
+        }
+    }
+
+    static final class FamilyRule {
+        final String family;
+        final String variant;
+        final String rendererRegex;
+        final Pattern compiledPattern;
+        final List<String> socPrefixes;
+
+        FamilyRule(String family, String variant, String rendererRegex, List<String> socPrefixes) {
+            this.family = nn(family).toLowerCase(Locale.US);
+            this.variant = nn(variant);
+            this.rendererRegex = nn(rendererRegex).trim();
+            Pattern pat = null;
+            if (!this.rendererRegex.isEmpty()) {
+                try { pat = Pattern.compile(this.rendererRegex, Pattern.CASE_INSENSITIVE); }
+                catch (Throwable ignored) {}
+            }
+            this.compiledPattern = pat;
+            this.socPrefixes = normalizeSocPrefixes(socPrefixes);
+        }
+    }
+
+    private static List<String> normalizeSocPrefixes(List<String> prefixes) {
+        List<String> norm = new ArrayList<>();
+        if (prefixes != null) {
+            for (String p : prefixes) {
+                if (p != null && !p.trim().isEmpty()) norm.add(p.trim().toUpperCase(Locale.US));
+            }
+        }
+        return Collections.unmodifiableList(norm);
+    }
+
     static final class DeviceRules {
         final String adrenoRegex;
         final Pattern compiledAdrenoPattern;
         final List<String> nonAdrenoKeywords;
         final List<AdrenoRule> adrenoRules;
         final List<SocRule> socRules;
+        final List<UnsupportedRule> unsupportedRules;
+        final List<FamilyRule> familyRules;
 
         DeviceRules(String adrenoRegex, List<String> nonAdrenoKeywords,
                     List<AdrenoRule> adrenoRules, List<SocRule> socRules) {
+            this(adrenoRegex, nonAdrenoKeywords, adrenoRules, socRules,
+                DEFAULT_UNSUPPORTED_RULES, DEFAULT_FAMILY_RULES);
+        }
+
+        DeviceRules(String adrenoRegex, List<String> nonAdrenoKeywords,
+                    List<AdrenoRule> adrenoRules, List<SocRule> socRules,
+                    List<UnsupportedRule> unsupportedRules, List<FamilyRule> familyRules) {
             String rx = (adrenoRegex != null && !adrenoRegex.trim().isEmpty()) ? adrenoRegex.trim() : DEFAULT_ADRENO_REGEX;
             Pattern pat;
             try { pat = Pattern.compile(rx, Pattern.CASE_INSENSITIVE); }
@@ -258,6 +533,8 @@ public final class TurnipLogic {
             this.nonAdrenoKeywords = Collections.unmodifiableList(kw);
             this.adrenoRules = immList(adrenoRules);
             this.socRules = immList(socRules);
+            this.unsupportedRules = immList(unsupportedRules);
+            this.familyRules = immList(familyRules);
         }
     }
 
@@ -311,26 +588,30 @@ public final class TurnipLogic {
         }
     }
 
-    static final class DriverCatalog {
-        final int schemaVersion;
-        final String upstreamRepo, generatedAt;
+    static final class DriverFamily {
+        final String id, displayName, upstreamRepo, libPrefix, icdFileName, kernelDevice;
         final List<VariantInfo> variants;
         final Map<String, VariantInfo> variantByName;
-        final DeviceRules deviceRules;
         final Map<String, VariantRelease> latest;
         final List<ReleaseEntry> releases;
 
-        DriverCatalog(int schemaVersion, String upstreamRepo, String generatedAt,
-                      List<VariantInfo> variants, DeviceRules deviceRules,
-                      Map<String, VariantRelease> latest, List<ReleaseEntry> releases) {
-            this.schemaVersion = schemaVersion;
-            this.upstreamRepo = (upstreamRepo != null && !upstreamRepo.isEmpty()) ? upstreamRepo : TURNIP_DEFAULT_REPO;
-            this.generatedAt = nn(generatedAt);
+        DriverFamily(String id, String displayName, String upstreamRepo, String libPrefix,
+                     String icdFileName, String kernelDevice, List<VariantInfo> variants,
+                     Map<String, VariantRelease> latest, List<ReleaseEntry> releases) {
+            this.id = nn(id).toLowerCase(Locale.US);
+            this.displayName = !nn(displayName).isEmpty() ? displayName : familyShortName(this.id);
+            this.upstreamRepo = !nn(upstreamRepo).isEmpty() ? upstreamRepo
+                : (FAMILY_PANVK.equals(this.id) ? PANVK_DEFAULT_REPO : TURNIP_DEFAULT_REPO);
+            this.libPrefix = !nn(libPrefix).isEmpty() ? libPrefix
+                : (FAMILY_PANVK.equals(this.id) ? "libvulkan_panfrost" : "libvulkan_freedreno");
+            this.icdFileName = !nn(icdFileName).isEmpty() ? icdFileName
+                : (FAMILY_PANVK.equals(this.id) ? "panfrost_icd.aarch64.json" : "freedreno_icd.aarch64.json");
+            this.kernelDevice = !nn(kernelDevice).isEmpty() ? kernelDevice
+                : (FAMILY_PANVK.equals(this.id) ? "/dev/mali0" : "/dev/kgsl-3d0");
             this.variants = immList(variants);
             Map<String, VariantInfo> vMap = new LinkedHashMap<>();
             for (VariantInfo vi : this.variants) vMap.put(vi.name, vi);
             this.variantByName = Collections.unmodifiableMap(vMap);
-            this.deviceRules = deviceRules;
             this.latest = latest != null ? Collections.unmodifiableMap(new LinkedHashMap<>(latest)) : Collections.emptyMap();
             this.releases = immList(releases);
         }
@@ -381,10 +662,146 @@ public final class TurnipLogic {
             if (installedTag == null || installedTag.isEmpty() || installedVariant == null || installedVariant.isEmpty()) {
                 return null;
             }
-            if (!upstreamRepo.equals(installedRepo) && !TURNIP_DEFAULT_REPO.equals(installedRepo)) return null;
+            String defRepo = FAMILY_PANVK.equals(id) ? PANVK_DEFAULT_REPO : TURNIP_DEFAULT_REPO;
+            if (!upstreamRepo.equals(installedRepo) && !defRepo.equals(installedRepo)) return null;
             VariantRelease vr = latest.get(installedVariant);
             if (vr == null || vr.host == null || vr.host.tag.isEmpty()) return null;
             return installedTag.equals(vr.host.tag) ? null : vr.host;
+        }
+    }
+
+    static final class DriverCatalog {
+        final int schemaVersion;
+        final int catalogRevision;
+        final String upstreamRepo, generatedAt;
+        final List<VariantInfo> variants;
+        final Map<String, VariantInfo> variantByName;
+        final DeviceRules deviceRules;
+        final Map<String, VariantRelease> latest;
+        final List<ReleaseEntry> releases;
+        final Map<String, DriverFamily> families;
+
+        DriverCatalog(int schemaVersion, String upstreamRepo, String generatedAt,
+                      List<VariantInfo> variants, DeviceRules deviceRules,
+                      Map<String, VariantRelease> latest, List<ReleaseEntry> releases) {
+            this(schemaVersion, 1, upstreamRepo, generatedAt, variants, deviceRules, latest, releases, null);
+        }
+
+        DriverCatalog(int schemaVersion, int catalogRevision, String upstreamRepo, String generatedAt,
+                      List<VariantInfo> variants, DeviceRules deviceRules,
+                      Map<String, VariantRelease> latest, List<ReleaseEntry> releases,
+                      Map<String, DriverFamily> extraFamilies) {
+            this.schemaVersion = schemaVersion;
+            this.catalogRevision = Math.max(1, catalogRevision);
+            this.upstreamRepo = (upstreamRepo != null && !upstreamRepo.isEmpty()) ? upstreamRepo : TURNIP_DEFAULT_REPO;
+            this.generatedAt = nn(generatedAt);
+            this.variants = immList(variants);
+            Map<String, VariantInfo> vMap = new LinkedHashMap<>();
+            for (VariantInfo vi : this.variants) vMap.put(vi.name, vi);
+            this.variantByName = Collections.unmodifiableMap(vMap);
+            this.deviceRules = deviceRules;
+            this.latest = latest != null ? Collections.unmodifiableMap(new LinkedHashMap<>(latest)) : Collections.emptyMap();
+            this.releases = immList(releases);
+
+            Map<String, DriverFamily> famMap = new LinkedHashMap<>();
+            if (!this.variants.isEmpty() || !this.latest.isEmpty() || !this.releases.isEmpty()) {
+                famMap.put(FAMILY_TURNIP, new DriverFamily(
+                    FAMILY_TURNIP, "Turnip (Adreno)", this.upstreamRepo,
+                    "libvulkan_freedreno", "freedreno_icd.aarch64.json", "/dev/kgsl-3d0",
+                    this.variants, this.latest, this.releases));
+            }
+            if (extraFamilies != null) {
+                for (Map.Entry<String, DriverFamily> e : extraFamilies.entrySet()) {
+                    if (e.getKey() != null && !e.getKey().isEmpty() && e.getValue() != null) {
+                        famMap.put(e.getKey().toLowerCase(Locale.US), e.getValue());
+                    }
+                }
+            }
+            this.families = Collections.unmodifiableMap(famMap);
+        }
+
+        DriverFamily family(String familyId) {
+            if (familyId == null || familyId.trim().isEmpty()) return families.get(FAMILY_TURNIP);
+            return families.get(familyId.trim().toLowerCase(Locale.US));
+        }
+
+        DriverFamily familyOrDefault(String familyId) {
+            DriverFamily f = family(familyId);
+            if (f != null) return f;
+            DriverFamily t = families.get(FAMILY_TURNIP);
+            if (t != null) return t;
+            return families.isEmpty() ? null : families.values().iterator().next();
+        }
+
+        List<DriverFamily> allFamilies() {
+            return Collections.unmodifiableList(new ArrayList<>(families.values()));
+        }
+
+        VariantInfo findVariantAcrossFamilies(String familyId, String slug) {
+            if (slug == null || slug.isEmpty()) return null;
+            if (familyId != null && !familyId.isEmpty()) {
+                DriverFamily f = family(familyId);
+                if (f != null) {
+                    VariantInfo vi = f.findVariantBySlug(slug);
+                    if (vi != null) return vi;
+                }
+            }
+            for (DriverFamily f : families.values()) {
+                VariantInfo vi = f.findVariantBySlug(slug);
+                if (vi != null) return vi;
+            }
+            return null;
+        }
+
+        DriverAsset findHostUpdateAcrossFamilies(String familyId, String installedRepo,
+                                                 String installedTag, String installedVariant) {
+            if (familyId != null && !familyId.isEmpty()) {
+                DriverFamily f = family(familyId);
+                if (f != null) {
+                    DriverAsset upd = f.findHostUpdate(installedRepo, installedTag, installedVariant);
+                    if (upd != null) return upd;
+                }
+            }
+            for (DriverFamily f : families.values()) {
+                DriverAsset upd = f.findHostUpdate(installedRepo, installedTag, installedVariant);
+                if (upd != null) return upd;
+            }
+            return null;
+        }
+
+        VariantInfo findVariant(String name) {
+            DriverFamily f = family(FAMILY_TURNIP);
+            return f != null ? f.findVariant(name) : null;
+        }
+
+        VariantInfo findVariantBySlug(String slug) {
+            DriverFamily f = family(FAMILY_TURNIP);
+            return f != null ? f.findVariantBySlug(slug) : null;
+        }
+
+        String variantDescription(String name) {
+            DriverFamily f = family(FAMILY_TURNIP);
+            return f != null ? f.variantDescription(name) : "";
+        }
+
+        VariantRelease latestFor(String variant) {
+            DriverFamily f = family(FAMILY_TURNIP);
+            return f != null ? f.latestFor(variant) : null;
+        }
+
+        List<String> hostVariantNames() {
+            DriverFamily f = family(FAMILY_TURNIP);
+            return f != null ? f.hostVariantNames() : Collections.emptyList();
+        }
+
+        List<VariantRelease> guestVariants() {
+            DriverFamily f = family(FAMILY_TURNIP);
+            return f != null ? f.guestVariants() : Collections.emptyList();
+        }
+
+        DriverAsset findHostUpdate(String installedRepo, String installedTag, String installedVariant) {
+            DriverFamily f = family(FAMILY_TURNIP);
+            return f != null ? f.findHostUpdate(installedRepo, installedTag, installedVariant) : null;
         }
     }
 
@@ -398,65 +815,99 @@ public final class TurnipLogic {
 
         int schemaVersion = (int) longVal(root.get("schemaVersion"), 0L);
         if (schemaVersion != 1) throw new IOException("unsupported drivers.json schemaVersion: " + schemaVersion);
+        int catalogRevision = (int) longVal(root.get("catalogRevision"), 1L);
         String upstreamRepo = strVal(root.get("upstreamRepo"));
         String generatedAt = strVal(root.get("generatedAt"));
 
-        List<VariantInfo> variants = new ArrayList<>();
-        Map<String, Object> vMap = asMap(root.get("variants"));
-        if (vMap != null) {
-            for (Map.Entry<String, Object> e : vMap.entrySet()) {
-                Map<String, Object> vo = asMap(e.getValue());
-                String name = e.getKey().trim();
-                if (name.isEmpty() || vo == null) continue;
-                Map<String, Object> dMap = asMap(vo.get("description"));
-                String en = dMap != null ? strVal(dMap.get("en")) : "";
-                String zh = dMap != null ? strVal(dMap.get("zh-CN")) : "";
-                String desc = preferChinese ? (!zh.isEmpty() ? zh : en) : (!en.isEmpty() ? en : zh);
-                variants.add(new VariantInfo(name, strVal(vo.get("slug")), strVal(vo.get("flakeAttr")),
-                    strVal(vo.get("openglDriverAttr")), desc, strList(vo.get("fallbackOrder"))));
-            }
-        }
-
+        List<VariantInfo> variants = parseVariantsMap(asMap(root.get("variants")), preferChinese);
         DeviceRules rules = parseDeviceRulesMap(asMap(root.get("deviceRules")));
+        Map<String, VariantRelease> latest = parseLatestMap(asMap(root.get("latest")));
+        List<ReleaseEntry> releases = parseReleasesList(asList(root.get("releases")));
 
-        Map<String, VariantRelease> latest = new LinkedHashMap<>();
-        Map<String, Object> lMap = asMap(root.get("latest"));
-        if (lMap != null) {
-            for (Map.Entry<String, Object> e : lMap.entrySet()) {
-                Map<String, Object> lo = asMap(e.getValue());
-                String varName = e.getKey().trim();
-                if (varName.isEmpty() || lo == null) continue;
-                String tag = strVal(lo.get("tag")), date = strVal(lo.get("date")), slug = strVal(lo.get("slug"));
-                String flakeAttr = strVal(lo.get("flakeAttr")), glAttr = strVal(lo.get("openglDriverAttr"));
-                DriverAsset host = parseAssetMap(asMap(lo.get("host")), varName, slug, tag, date, "", "");
-                DriverAsset guest = parseAssetMap(asMap(lo.get("guest")), varName, slug, tag, date, flakeAttr, glAttr);
-                if (host != null || guest != null) {
-                    latest.put(varName, new VariantRelease(varName, tag, date, slug, flakeAttr, glAttr, host, guest));
+        Map<String, DriverFamily> extraFamilies = new LinkedHashMap<>();
+        Map<String, Object> fMap = asMap(root.get("families"));
+        if (fMap != null) {
+            for (Map.Entry<String, Object> e : fMap.entrySet()) {
+                String famId = e.getKey().trim().toLowerCase(Locale.US);
+                Map<String, Object> fo = asMap(e.getValue());
+                if (famId.isEmpty() || fo == null) continue;
+                String dispName = localizedText(fo.get("displayName"), preferChinese);
+                List<VariantInfo> fVars = parseVariantsMap(asMap(fo.get("variants")), preferChinese);
+                Map<String, VariantRelease> fLatest = parseLatestMap(asMap(fo.get("latest")));
+                List<ReleaseEntry> fRels = parseReleasesList(asList(fo.get("releases")));
+                if (!fVars.isEmpty() || !fLatest.isEmpty() || !fRels.isEmpty()) {
+                    extraFamilies.put(famId, new DriverFamily(
+                        famId, dispName, strVal(fo.get("upstreamRepo")), strVal(fo.get("libPrefix")),
+                        strVal(fo.get("icdFileName")), strVal(fo.get("kernelDevice")),
+                        fVars, fLatest, fRels));
                 }
             }
         }
 
-        List<ReleaseEntry> releases = new ArrayList<>();
-        List<Object> rList = asList(root.get("releases"));
-        if (rList != null) {
-            for (Object item : rList) {
-                Map<String, Object> ro = asMap(item);
-                if (ro == null) continue;
-                String tag = strVal(ro.get("tag")), date = strVal(ro.get("date"));
-                if (tag.isEmpty()) continue;
-                boolean pre = boolVal(ro.get("prerelease"));
-                List<DriverAsset> hosts = parseAssetList(asList(ro.get("host")), tag, date);
-                List<DriverAsset> guests = parseAssetList(asList(ro.get("guest")), tag, date);
-                if (!hosts.isEmpty() || !guests.isEmpty()) {
-                    releases.add(new ReleaseEntry(tag, date, pre, hosts, guests));
-                }
-            }
-        }
-
-        if (variants.isEmpty() && latest.isEmpty() && releases.isEmpty()) {
+        if (variants.isEmpty() && latest.isEmpty() && releases.isEmpty() && extraFamilies.isEmpty()) {
             throw new IOException("empty drivers.json catalog");
         }
-        return new DriverCatalog(schemaVersion, upstreamRepo, generatedAt, variants, rules, latest, releases);
+        return new DriverCatalog(schemaVersion, catalogRevision, upstreamRepo, generatedAt,
+            variants, rules, latest, releases, extraFamilies);
+    }
+
+    private static List<VariantInfo> parseVariantsMap(Map<String, Object> vMap, boolean preferChinese) {
+        List<VariantInfo> variants = new ArrayList<>();
+        if (vMap == null) return variants;
+        for (Map.Entry<String, Object> e : vMap.entrySet()) {
+            Map<String, Object> vo = asMap(e.getValue());
+            String name = e.getKey().trim();
+            if (name.isEmpty() || vo == null) continue;
+            String desc = localizedText(vo.get("description"), preferChinese);
+            variants.add(new VariantInfo(name, strVal(vo.get("slug")), strVal(vo.get("flakeAttr")),
+                strVal(vo.get("openglDriverAttr")), desc, strList(vo.get("fallbackOrder"))));
+        }
+        return variants;
+    }
+
+    private static Map<String, VariantRelease> parseLatestMap(Map<String, Object> lMap) {
+        Map<String, VariantRelease> latest = new LinkedHashMap<>();
+        if (lMap == null) return latest;
+        for (Map.Entry<String, Object> e : lMap.entrySet()) {
+            Map<String, Object> lo = asMap(e.getValue());
+            String varName = e.getKey().trim();
+            if (varName.isEmpty() || lo == null) continue;
+            String tag = strVal(lo.get("tag")), date = strVal(lo.get("date")), slug = strVal(lo.get("slug"));
+            String flakeAttr = strVal(lo.get("flakeAttr")), glAttr = strVal(lo.get("openglDriverAttr"));
+            DriverAsset host = parseAssetMap(asMap(lo.get("host")), varName, slug, tag, date, "", "");
+            DriverAsset guest = parseAssetMap(asMap(lo.get("guest")), varName, slug, tag, date, flakeAttr, glAttr);
+            if (host != null || guest != null) {
+                latest.put(varName, new VariantRelease(varName, tag, date, slug, flakeAttr, glAttr, host, guest));
+            }
+        }
+        return latest;
+    }
+
+    private static List<ReleaseEntry> parseReleasesList(List<Object> rList) {
+        List<ReleaseEntry> releases = new ArrayList<>();
+        if (rList == null) return releases;
+        for (Object item : rList) {
+            Map<String, Object> ro = asMap(item);
+            if (ro == null) continue;
+            String tag = strVal(ro.get("tag")), date = strVal(ro.get("date"));
+            if (tag.isEmpty()) continue;
+            boolean pre = boolVal(ro.get("prerelease"));
+            List<DriverAsset> hosts = parseAssetList(asList(ro.get("host")), tag, date);
+            List<DriverAsset> guests = parseAssetList(asList(ro.get("guest")), tag, date);
+            if (!hosts.isEmpty() || !guests.isEmpty()) {
+                releases.add(new ReleaseEntry(tag, date, pre, hosts, guests));
+            }
+        }
+        return releases;
+    }
+
+    private static String localizedText(Object val, boolean preferChinese) {
+        if (val instanceof String) return ((String) val).trim();
+        Map<String, Object> m = asMap(val);
+        if (m == null) return "";
+        String en = strVal(m.get("en"));
+        String zh = strVal(m.get("zh-CN"));
+        return preferChinese ? (!zh.isEmpty() ? zh : en) : (!en.isEmpty() ? en : zh);
     }
 
     private static DeviceRules parseDeviceRulesMap(Map<String, Object> m) {
@@ -487,7 +938,53 @@ public final class TurnipLogic {
                     boolVal(r.get("requireOneUi")), strVal(r.get("variant"))));
             }
         }
-        return new DeviceRules(strVal(m.get("adrenoRegex")), strList(m.get("nonAdrenoKeywords")), aRules, sRules);
+        List<UnsupportedRule> uRules;
+        if (m.containsKey("unsupportedRules")) {
+            uRules = new ArrayList<>();
+            List<Object> rawU = asList(m.get("unsupportedRules"));
+            if (rawU != null) {
+                for (Object o : rawU) {
+                    Map<String, Object> r = asMap(o);
+                    if (r == null) continue;
+                    Object reasonObj = r.get("reason");
+                    String rEn = "", rZh = "";
+                    if (reasonObj instanceof String) {
+                        rEn = rZh = ((String) reasonObj).trim();
+                    } else {
+                        Map<String, Object> rm = asMap(reasonObj);
+                        if (rm != null) {
+                            rEn = strVal(rm.get("en"));
+                            rZh = strVal(rm.get("zh-CN"));
+                        }
+                    }
+                    uRules.add(new UnsupportedRule(
+                        strVal(r.get("id")), strVal(r.get("rendererRegex")),
+                        strList(r.get("socPrefixes")), rEn, rZh));
+                }
+            }
+        } else {
+            uRules = DEFAULT_UNSUPPORTED_RULES;
+        }
+        List<FamilyRule> fRules;
+        if (m.containsKey("familyRules")) {
+            fRules = new ArrayList<>();
+            List<Object> rawF = asList(m.get("familyRules"));
+            if (rawF != null) {
+                for (Object o : rawF) {
+                    Map<String, Object> r = asMap(o);
+                    if (r == null) continue;
+                    String fam = strVal(r.get("family"));
+                    String var = strVal(r.get("variant"));
+                    if (!fam.isEmpty() && !var.isEmpty()) {
+                        fRules.add(new FamilyRule(fam, var, strVal(r.get("rendererRegex")), strList(r.get("socPrefixes"))));
+                    }
+                }
+            }
+        } else {
+            fRules = DEFAULT_FAMILY_RULES;
+        }
+        return new DeviceRules(strVal(m.get("adrenoRegex")), strList(m.get("nonAdrenoKeywords")),
+            aRules, sRules, uRules, fRules);
     }
 
     private static List<DriverAsset> parseAssetList(List<Object> raw, String defTag, String defDate) {
@@ -569,7 +1066,102 @@ public final class TurnipLogic {
 
     /* ======================== 4. JSON-DRIVEN DEVICE RECOMMENDATION & FALLBACK ======================== */
 
+    public enum DeviceSupport { SUPPORTED, UNSUPPORTED_KNOWN, UNKNOWN }
+
+    public static final class DeviceRecommendation {
+        public final DeviceSupport status;
+        public final String family;
+        public final String variant;
+        public final String unsupportedId;
+        public final String unsupportedReason;
+
+        public DeviceRecommendation(DeviceSupport status, String family, String variant,
+                                    String unsupportedId, String unsupportedReason) {
+            this.status = status != null ? status : DeviceSupport.UNKNOWN;
+            this.family = nn(family);
+            this.variant = nn(variant);
+            this.unsupportedId = nn(unsupportedId);
+            this.unsupportedReason = nn(unsupportedReason);
+        }
+
+        public boolean isSupported() {
+            return status == DeviceSupport.SUPPORTED && !variant.isEmpty();
+        }
+
+        public boolean isUnsupportedKnown() {
+            return status == DeviceSupport.UNSUPPORTED_KNOWN;
+        }
+
+        public static DeviceRecommendation unknown() {
+            return new DeviceRecommendation(DeviceSupport.UNKNOWN, "", "", "", "");
+        }
+
+        public static DeviceRecommendation supported(String family, String variant) {
+            return new DeviceRecommendation(DeviceSupport.SUPPORTED, family, variant, "", "");
+        }
+
+        public static DeviceRecommendation unsupported(String id, String reason) {
+            return new DeviceRecommendation(DeviceSupport.UNSUPPORTED_KNOWN, "", "", id, reason);
+        }
+    }
+
     private static final String DEFAULT_ADRENO_REGEX = "adreno[^0-9]*([6-9][0-9]{2})";
+    private static final List<UnsupportedRule> DEFAULT_UNSUPPORTED_RULES = Collections.unmodifiableList(Arrays.asList(
+        new UnsupportedRule(
+            "mali-v15",
+            "(?:mali|immortalis)[^a-z0-9]*g2(?:[^0-9]|$)",
+            Arrays.asList("XRING O3", "XRINGO3"),
+            "Mali-G2 (Arch v15) is not yet supported by PanVK (v6–v14 only); avoid installing PanVK to prevent black screens or crashes.",
+            "Mali-G2（Arch v15，如玄戒 O3）暂未被 PanVK 支持（当前仅支持 v6–v14），请勿安装 PanVK 以免黑屏或闪退。"),
+        new UnsupportedRule(
+            "mali-legacy",
+            "mali[^a-z0-9]*(?:t[678][0-9]{2}|[234][057]0)(?:[^0-9]|$)",
+            Collections.emptyList(),
+            "Legacy Mali Utgard/Midgard GPUs (pre-Bifrost) have no PanVK Vulkan driver.",
+            "早期 Mali Utgard / Midgard GPU（Bifrost 之前架构）不支持 PanVK 驱动。"),
+        new UnsupportedRule(
+            "powervr",
+            "(?:powervr|img\\s*(?:dxt|bxm|bxs|cxt|ge|gm|rogue))",
+            Arrays.asList("TENSOR G5", "MT6855"),
+            "PowerVR GPUs (e.g. Pixel 10 Tensor G5) have no open-source Linux direct-passthrough Vulkan driver yet; use wl_shm software rendering.",
+            "PowerVR GPU（如 Pixel 10 Tensor G5）目前尚无开源 Linux 直通 Vulkan 驱动，当前将使用 wl_shm 软件呈现。"),
+        new UnsupportedRule(
+            "xclipse",
+            "xclipse",
+            Arrays.asList("S5E9925", "S5E9945", "S5E9955", "S5E8845", "S5E8855"),
+            "Samsung Xclipse (RDNA) is not yet supported for direct passthrough; use wl_shm for now.",
+            "三星 Xclipse（RDNA）暂不支持直通加速，当前请使用 wl_shm。"),
+        new UnsupportedRule(
+            "maleoon",
+            "maleoon",
+            Arrays.asList("KIRIN9000S", "KIRIN9010", "KIRIN9020"),
+            "Huawei Maleoon GPUs have no open-source Vulkan passthrough driver; use wl_shm software rendering.",
+            "华为 Maleoon GPU 尚无开源 Vulkan 直通驱动，当前将使用 wl_shm 软件呈现。"),
+        new UnsupportedRule(
+            "adreno-legacy",
+            "adreno[^0-9]*([1-5][0-9]{2})",
+            Collections.emptyList(),
+            "Adreno 5xx and earlier GPUs are not supported by Turnip (Adreno 6xx+ required).",
+            "Adreno 5xx 及更早 GPU 不受 Turnip 支持（需 Adreno 6xx 及以上）。"),
+        new UnsupportedRule(
+            "software",
+            "(?:swiftshader|llvmpipe|softpipe|vivante)",
+            Collections.emptyList(),
+            "Software or unsupported GPU detected; hardware Vulkan passthrough is unavailable.",
+            "检测到软件渲染器或不支持的 GPU，无法启用硬件 Vulkan 直通。")
+    ));
+    private static final List<FamilyRule> DEFAULT_FAMILY_RULES = Collections.unmodifiableList(Collections.singletonList(
+        new FamilyRule(
+            FAMILY_PANVK,
+            "PanVK-Universal",
+            "(?:mali|immortalis)[^a-z0-9]*(?:g1[\\s-]*(?:ultra|premium|pro)|g[35679][0-9]{1,2})(?:[^0-9]|$)",
+            Arrays.asList(
+                "MT6993", "MT6991", "MT6989", "MT6985", "MT6983",
+                "MT6899", "MT6897", "MT6895", "MT6893", "MT6886", "MT6878", "MT6877",
+                "XRING O1", "XRINGO1",
+                "GS101", "GS201", "TENSOR G1", "TENSOR G2", "TENSOR G3", "TENSOR G4",
+                "S5E9840", "S5E9830", "S5E8835", "S5E8825"))
+    ));
     private static final DeviceRules DEFAULT_DEVICE_RULES = new DeviceRules(
         DEFAULT_ADRENO_REGEX,
         Arrays.asList("mali", "immortalis", "xclipse", "powervr", "maleoon", "vivante", "swiftshader"),
@@ -587,8 +1179,96 @@ public final class TurnipLogic {
                 "SM8650", "SM8635", "SM8550", "SM8475", "SM8450", "SM8350", "SM8250", "SM8150",
                 "SM7675", "SM7475", "SM7450", "SM7325", "SM7250", "SM7150", "SM7125", "QCS8550", "QCM8550"),
                 false, false, "Standard")
-        )
+        ),
+        DEFAULT_UNSUPPORTED_RULES,
+        DEFAULT_FAMILY_RULES
     );
+
+    private static boolean socMatchesPrefix(String socUpper, String socCompact, List<String> prefixes) {
+        if (prefixes == null || prefixes.isEmpty()) return false;
+        for (String p : prefixes) {
+            if (p == null || p.isEmpty()) continue;
+            if (socUpper.startsWith(p) || socCompact.startsWith(p.replace(" ", ""))) return true;
+        }
+        return false;
+    }
+
+    /**
+     * Unified multi-vendor GPU recommendation engine.
+     * Strict evaluation order: unsupportedRules (highest priority) -> Adreno/Turnip -> familyRules (PanVK).
+     * When {@code gpuRenderer} is non-empty, {@code GL_RENDERER} is authoritative and never falls back to SoC prefixes.
+     */
+    public static DeviceRecommendation recommendDevice(DeviceRules rules, boolean isArm64, String gpuRenderer,
+                                                       String socModel, String manufacturer, String brand,
+                                                       boolean isOneUi, boolean preferChinese) {
+        if (!isArm64) return DeviceRecommendation.unknown();
+        DeviceRules eff = rules != null ? rules : DEFAULT_DEVICE_RULES;
+        boolean isSamsung = containsIgnoreCase(manufacturer, "samsung") || containsIgnoreCase(brand, "samsung");
+        String gpu = gpuRenderer != null ? gpuRenderer.trim() : "";
+
+        if (!gpu.isEmpty()) {
+            /* Step 2a: explicit unsupported GPUs (e.g. Mali-G2-Ultra v15, legacy Mali, PowerVR, Xclipse, Maleoon) */
+            for (UnsupportedRule u : eff.unsupportedRules) {
+                if (u.compiledPattern != null && u.compiledPattern.matcher(gpu).find()) {
+                    return DeviceRecommendation.unsupported(u.id, u.localizedReason(preferChinese));
+                }
+            }
+            /* Step 2b: Adreno -> Turnip */
+            Matcher am = eff.compiledAdrenoPattern.matcher(gpu);
+            if (am.find() && am.groupCount() >= 1) {
+                int adrenoNum = -1;
+                try { adrenoNum = Integer.parseInt(am.group(1)); } catch (NumberFormatException ignored) {}
+                if (adrenoNum >= 0) {
+                    for (AdrenoRule r : eff.adrenoRules) {
+                        if ((r.requireSamsung && !isSamsung) || (r.requireOneUi && !isOneUi)) continue;
+                        boolean match = !r.adrenoNumbers.isEmpty()
+                            ? r.adrenoNumbers.contains(adrenoNum)
+                            : ((r.minAdreno >= 0 || r.maxAdreno >= 0)
+                                && (r.minAdreno < 0 || adrenoNum >= r.minAdreno)
+                                && (r.maxAdreno < 0 || adrenoNum <= r.maxAdreno));
+                        if (match && !r.variant.isEmpty()) {
+                            return DeviceRecommendation.supported(FAMILY_TURNIP, r.variant);
+                        }
+                    }
+                    return DeviceRecommendation.unknown();
+                }
+            }
+            /* Step 2c: Non-Adreno supported families (PanVK for Mali/Immortalis v6-v14) */
+            for (FamilyRule f : eff.familyRules) {
+                if (f.compiledPattern != null && f.compiledPattern.matcher(gpu).find()
+                        && !f.family.isEmpty() && !f.variant.isEmpty()) {
+                    return DeviceRecommendation.supported(f.family, f.variant);
+                }
+            }
+            /* Step 2d: Explicit non-empty unknown renderer never falls back to SoC rules */
+            return DeviceRecommendation.unsupported("unknown", "");
+        }
+
+        /* Step 3: Synchronous pre-EGL phase (gpuRenderer empty) -> SoC prefix matching */
+        String soc = socModel != null ? socModel.trim() : "";
+        if (!soc.isEmpty()) {
+            String socUpper = soc.toUpperCase(Locale.US);
+            String socCompact = socUpper.replace(" ", "");
+            for (UnsupportedRule u : eff.unsupportedRules) {
+                if (socMatchesPrefix(socUpper, socCompact, u.socPrefixes)) {
+                    return DeviceRecommendation.unsupported(u.id, u.localizedReason(preferChinese));
+                }
+            }
+            for (SocRule r : eff.socRules) {
+                if ((r.requireSamsung && !isSamsung) || (r.requireOneUi && !isOneUi)) continue;
+                if (socMatchesPrefix(socUpper, socCompact, r.prefixes) && !r.variant.isEmpty()) {
+                    return DeviceRecommendation.supported(FAMILY_TURNIP, r.variant);
+                }
+            }
+            for (FamilyRule f : eff.familyRules) {
+                if (socMatchesPrefix(socUpper, socCompact, f.socPrefixes)
+                        && !f.family.isEmpty() && !f.variant.isEmpty()) {
+                    return DeviceRecommendation.supported(f.family, f.variant);
+                }
+            }
+        }
+        return DeviceRecommendation.unknown();
+    }
 
     static String recommendTurnipVariant(String gpuRenderer, String socModel) {
         return recommendTurnipVariant(null, gpuRenderer, socModel, "", "", false);
@@ -601,38 +1281,9 @@ public final class TurnipLogic {
 
     static String recommendTurnipVariant(DeviceRules rules, String gpuRenderer, String socModel,
                                          String manufacturer, String brand, boolean isOneUi) {
-        DeviceRules eff = rules != null ? rules : DEFAULT_DEVICE_RULES;
-        boolean isSamsung = containsIgnoreCase(manufacturer, "samsung") || containsIgnoreCase(brand, "samsung");
-        int adrenoNum = -1;
-        if (gpuRenderer != null && !gpuRenderer.isEmpty()) {
-            Matcher m = eff.compiledAdrenoPattern.matcher(gpuRenderer);
-            if (m.find() && m.groupCount() >= 1) {
-                try { adrenoNum = Integer.parseInt(m.group(1)); } catch (NumberFormatException ignored) {}
-            } else {
-                String gl = gpuRenderer.toLowerCase(Locale.US);
-                for (String kw : eff.nonAdrenoKeywords) if (gl.contains(kw)) return "";
-            }
-        }
-        if (adrenoNum >= 0) {
-            for (AdrenoRule r : eff.adrenoRules) {
-                if ((r.requireSamsung && !isSamsung) || (r.requireOneUi && !isOneUi)) continue;
-                boolean match = !r.adrenoNumbers.isEmpty()
-                    ? r.adrenoNumbers.contains(adrenoNum)
-                    : ((r.minAdreno >= 0 || r.maxAdreno >= 0)
-                        && (r.minAdreno < 0 || adrenoNum >= r.minAdreno)
-                        && (r.maxAdreno < 0 || adrenoNum <= r.maxAdreno));
-                if (match && !r.variant.isEmpty()) return r.variant;
-            }
-            return "";
-        }
-        if (socModel != null && !socModel.isEmpty()) {
-            String s = socModel.trim().toUpperCase(Locale.US);
-            for (SocRule r : eff.socRules) {
-                if ((r.requireSamsung && !isSamsung) || (r.requireOneUi && !isOneUi)) continue;
-                for (String p : r.prefixes) if (s.startsWith(p) && !r.variant.isEmpty()) return r.variant;
-            }
-        }
-        return "";
+        DeviceRecommendation rec = recommendDevice(rules, true, gpuRenderer, socModel,
+            manufacturer, brand, isOneUi, false);
+        return (rec.isSupported() && FAMILY_TURNIP.equals(rec.family)) ? rec.variant : "";
     }
 
     static boolean isDetectedNonAdrenoGpu(boolean isArm64, String gpuRenderer, String recommendedVariant) {
@@ -651,13 +1302,15 @@ public final class TurnipLogic {
         return !gl.contains("adreno");
     }
 
-    static List<String> variantFallbackOrder(DriverCatalog catalog, String recommended) {
+    static List<String> variantFallbackOrder(DriverFamily family, String recommended) {
         if (recommended == null || recommended.trim().isEmpty()) return Collections.emptyList();
         String rec = recommended.trim();
-        if (catalog != null) {
-            VariantInfo vi = catalog.findVariant(rec);
+        if (family != null) {
+            VariantInfo vi = family.findVariant(rec);
             if (vi != null && !vi.fallbackOrder.isEmpty()) return vi.fallbackOrder;
+            if (FAMILY_PANVK.equals(family.id)) return Collections.singletonList(rec);
         }
+        if ("PanVK-Universal".equals(rec)) return Collections.singletonList(rec);
         if ("8G2-OneUI".equals(rec)) return Collections.unmodifiableList(Arrays.asList("8G2-OneUI", "Standard", "Banners-AIO"));
         if ("710-720-Test".equals(rec)) return Collections.unmodifiableList(Arrays.asList("710-720-Test", "Standard"));
         if ("A8xx".equals(rec)) return Collections.unmodifiableList(Arrays.asList("A8xx", "Banners-AIO"));
@@ -666,16 +1319,26 @@ public final class TurnipLogic {
         return Collections.unmodifiableList(new ArrayList<>(out));
     }
 
-    static String pickDefaultVariant(DriverCatalog catalog, String installedVariant,
+    static List<String> variantFallbackOrder(DriverCatalog catalog, String recommended) {
+        return variantFallbackOrder(catalog != null ? catalog.family(FAMILY_TURNIP) : null, recommended);
+    }
+
+    static String pickDefaultVariant(DriverFamily family, String installedVariant,
                                      String recommendedVariant, List<String> availableVariants) {
         if (availableVariants == null || availableVariants.isEmpty()) return "";
         if (installedVariant != null && !installedVariant.isEmpty() && availableVariants.contains(installedVariant)) {
             return installedVariant;
         }
-        for (String cand : variantFallbackOrder(catalog, recommendedVariant)) {
+        for (String cand : variantFallbackOrder(family, recommendedVariant)) {
             if (availableVariants.contains(cand)) return cand;
         }
         return "";
+    }
+
+    static String pickDefaultVariant(DriverCatalog catalog, String installedVariant,
+                                     String recommendedVariant, List<String> availableVariants) {
+        return pickDefaultVariant(catalog != null ? catalog.family(FAMILY_TURNIP) : null,
+            installedVariant, recommendedVariant, availableVariants);
     }
 
     private static boolean containsIgnoreCase(String haystack, String needle) {
@@ -684,13 +1347,18 @@ public final class TurnipLogic {
 
     /* ======================== 5. GUEST FLAKE COMMANDS & GC-ROOT PARSING ======================== */
 
-    private static final Pattern VALID_OPENGL_DRIVER_ATTR = Pattern.compile("^opengl-driver-turnip-[a-z0-9-]+$");
-    private static final Pattern SPLIT_VERSION_TAG = Pattern.compile("-(v[0-9]|\\d+\\.\\d+|\\d{4}-\\d{2}-\\d{2}|\\d{8})");
+    private static final Pattern VALID_OPENGL_DRIVER_ATTR = Pattern.compile("^opengl-driver-(?:turnip|panvk)-[a-z0-9-]+$");
+    private static final Pattern VALID_DRIVER_FLAKE_ATTR = Pattern.compile("^(?:turnip|panvk)-[a-z0-9-]+$");
+    private static final Pattern SPLIT_VERSION_TAG = Pattern.compile("-(panvk-|v[0-9]|\\d+\\.\\d+|\\d{4}-\\d{2}-\\d{2}|\\d{8})");
     private static final List<String> KNOWN_SLUGS_LONGEST_FIRST = Arrays.asList(
-        "710-720-test", "banners-aio", "8g2-oneui", "standard", "a8xx");
+        "710-720-test", "banners-aio", "8g2-oneui", "universal", "standard", "a8xx");
 
     public static boolean isValidOpenGlDriverAttr(String attr) {
         return attr != null && attr.length() <= 64 && VALID_OPENGL_DRIVER_ATTR.matcher(attr).matches();
+    }
+
+    public static boolean isValidDriverFlakeAttr(String attr) {
+        return attr != null && attr.length() <= 64 && VALID_DRIVER_FLAKE_ATTR.matcher(attr).matches();
     }
 
     public static String buildFlakeOpenGlDriverInstallCmd(String safeId, String flakeRef, String openglDriverAttr) {
@@ -708,32 +1376,94 @@ public final class TurnipLogic {
         return buildOpenGlDriverGcCmd(safeId, "path:" + MirrorLogic.FLAKE_DIR_PATH + "#opengl-driver");
     }
 
+    /**
+     * Two-phase zero-compilation opengl-driver builder:
+     * 1. Dry-run and verify every derivation to be built is a pure {@code buildEnv} / {@code builder.pl}
+     *    (including {@code *-oronix-opengl-driver.drv} for Reset to Mesa), then pre-fetch all binary paths
+     *    strictly with {@code --option max-jobs 0}.
+     * 2. Assemble the {@code buildEnv} symlink tree with {@code --max-jobs 1 --offline} (never combining
+     *    {@code --max-jobs 1} with {@code --option fallback true}) and atomically pin {@code $GC/opengl-driver}.
+     */
     private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget) {
         String gcDir = GuestConfigLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
         return "set -eu\n"
+            + "set -f\n"
             + NixCommonLogic.NIX_ENV_PREFIX + "\n"
             + "GC=" + gcDir + "\n"
             + "mkdir -p \"$GC\"\n"
-            + "OUT=$(nix build --max-jobs 1 --no-link --print-out-paths " + buildTarget + ")\n"
+            + "DRY=$(nix build --dry-run --no-link --option flake-registry ''"
+            + " --option always-allow-substitutes true " + buildTarget + " 2>&1)\n"
+            + "MODE=none\n"
+            + "FETCH_LIST=\"\"\n"
+            + "NL='\n'\n"
+            + "OLD_IFS=$IFS\n"
+            + "IFS=$NL\n"
+            + "for LINE in $DRY; do\n"
+            + "  IFS=$OLD_IFS\n"
+            + "  case \"$LINE\" in\n"
+            + "    \"this derivation will be built:\"|\"these \"*\" derivations will be built:\") MODE=build ;;\n"
+            + "    \"this path will be fetched\"*|\"these \"*\" paths will be fetched\"*) MODE=fetch ;;\n"
+            + "    \"  /nix/store/\"*)\n"
+            + "      P=${LINE#  }\n"
+            + "      BASE=${P#/nix/store/}\n"
+            + "      case \"$BASE\" in */*|*\" \"*) echo \"invalid store path: $P\" >&2; exit 1 ;; esac\n"
+            + "      if [ \"$MODE\" = build ]; then\n"
+            + "        NAME=${BASE#*-}\n"
+            + "        case \"$NAME\" in\n"
+            + "          oronix-opengl-driver.drv|oronix-opengl-driver-turnip-*.drv|oronix-opengl-driver-panvk-*.drv|builder.pl.drv) ;;\n"
+            + "          *) echo \"refusing on-device compilation of $P (prebuilt cache miss; enable Honkai Cachix or check mirrors)\" >&2; exit 1 ;;\n"
+            + "        esac\n"
+            + "      elif [ \"$MODE\" = fetch ]; then\n"
+            + "        FETCH_LIST=\"$FETCH_LIST$P$NL\"\n"
+            + "      fi\n"
+            + "      ;;\n"
+            + "    *) MODE=none ;;\n"
+            + "  esac\n"
+            + "  IFS=$NL\n"
+            + "done\n"
+            + "IFS=$OLD_IFS\n"
+            + "if [ -n \"$FETCH_LIST\" ]; then\n"
+            + "  set --\n"
+            + "  IFS=$NL\n"
+            + "  for P in $FETCH_LIST; do\n"
+            + "    [ -n \"$P\" ] && set -- \"$@\" \"$P\"\n"
+            + "  done\n"
+            + "  IFS=$OLD_IFS\n"
+            + "  if [ \"$#\" -gt 0 ]; then\n"
+            + "    nix-store -r --option max-jobs 0 --option always-allow-substitutes true \"$@\" >/dev/null\n"
+            + "  fi\n"
+            + "fi\n"
+            + "OUT=$(nix build --max-jobs 1 --offline --no-link --print-out-paths --option flake-registry '' " + buildTarget + ")\n"
             + "set -- $OUT\n"
             + "[ \"$#\" -eq 1 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
             + "ln -sfn \"$1\" \"$GC/opengl-driver\"\n";
     }
 
     public static final class InstalledGuestInfo {
+        public final String family;
         final String slug, tag;
         public final boolean isFlakeTurnip;
 
         InstalledGuestInfo(String slug, String tag, boolean isFlakeTurnip) {
+            this(FAMILY_TURNIP, slug, tag, isFlakeTurnip);
+        }
+
+        InstalledGuestInfo(String family, String slug, String tag, boolean isFlakeTurnip) {
+            this.family = !nn(family).isEmpty() ? family.toLowerCase(Locale.US) : FAMILY_TURNIP;
             this.slug = nn(slug); this.tag = nn(tag); this.isFlakeTurnip = isFlakeTurnip;
+        }
+
+        public String familyPrefix() {
+            return FAMILY_PANVK.equals(family) ? FAMILY_PANVK : FAMILY_TURNIP;
         }
 
         String variantName(DriverCatalog catalog) {
             if (slug.isEmpty()) return "";
             if (catalog != null) {
-                VariantInfo vi = catalog.findVariantBySlug(slug);
+                VariantInfo vi = catalog.findVariantAcrossFamilies(family, slug);
                 if (vi != null && !vi.name.isEmpty()) return vi.name;
             }
+            if (FAMILY_PANVK.equals(family) && "universal".equals(slug)) return "PanVK-Universal";
             if ("standard".equals(slug)) return "Standard";
             if ("a8xx".equals(slug)) return "A8xx";
             if ("banners-aio".equals(slug)) return "Banners-AIO";
@@ -746,7 +1476,7 @@ public final class TurnipLogic {
             String vName = variantName(catalog);
             if (!tag.isEmpty() && !vName.isEmpty()) return tag + " · " + vName;
             if (!vName.isEmpty()) return vName;
-            return !tag.isEmpty() ? tag : "Turnip";
+            return !tag.isEmpty() ? tag : familyShortName(family);
         }
     }
 
@@ -758,34 +1488,49 @@ public final class TurnipLogic {
         int nextSlash = s.indexOf('/', afterStore);
         String entry = nextSlash > afterStore ? s.substring(afterStore, nextSlash) : s.substring(afterStore);
 
-        int flakeIdx = entry.indexOf(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN);
-        if (flakeIdx >= 0) {
-            String rest = entry.substring(flakeIdx + MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN.length());
+        int panvkFlakeIdx = entry.indexOf(MirrorLogic.EXTERNAL_PANVK_GL_TOKEN);
+        if (panvkFlakeIdx >= 0) {
+            String rest = entry.substring(panvkFlakeIdx + MirrorLogic.EXTERNAL_PANVK_GL_TOKEN.length());
             if (rest.isEmpty()) return null;
             String[] split = splitSlugAndTag(rest);
-            return new InstalledGuestInfo(split[0], split[1], true);
+            return new InstalledGuestInfo(FAMILY_PANVK, split[0], split[1], true);
+        }
+        int turnipFlakeIdx = entry.indexOf(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN);
+        if (turnipFlakeIdx >= 0) {
+            String rest = entry.substring(turnipFlakeIdx + MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN.length());
+            if (rest.isEmpty()) return null;
+            String[] split = splitSlugAndTag(rest);
+            return new InstalledGuestInfo(FAMILY_TURNIP, split[0], split[1], true);
+        }
+        int legacyPanvkIdx = entry.indexOf(ORONIX_PANVK_STORE_TOKEN);
+        if (legacyPanvkIdx >= 0) {
+            String rest = entry.substring(legacyPanvkIdx + ORONIX_PANVK_STORE_TOKEN.length());
+            if (rest.isEmpty()) return null;
+            if ("local".equals(rest)) return new InstalledGuestInfo(FAMILY_PANVK, "", "local", false);
+            String[] split = splitSlugAndTag(rest);
+            return new InstalledGuestInfo(FAMILY_PANVK, split[0], split[1], false);
         }
         int legacyIdx = entry.indexOf(ORONIX_TURNIP_STORE_TOKEN);
         if (legacyIdx >= 0) {
             String rest = entry.substring(legacyIdx + ORONIX_TURNIP_STORE_TOKEN.length());
             if (rest.isEmpty()) return null;
-            if ("local".equals(rest)) return new InstalledGuestInfo("", "local", false);
+            if ("local".equals(rest)) return new InstalledGuestInfo(FAMILY_TURNIP, "", "local", false);
             String[] split = splitSlugAndTag(rest);
-            return new InstalledGuestInfo(split[0], split[1], false);
+            return new InstalledGuestInfo(FAMILY_TURNIP, split[0], split[1], false);
         }
         return null;
     }
 
     private static String[] splitSlugAndTag(String rest) {
-        Matcher m = SPLIT_VERSION_TAG.matcher(rest);
-        if (m.find() && m.start() > 0) {
-            return new String[]{ rest.substring(0, m.start()), rest.substring(m.start() + 1) };
-        }
         for (String known : KNOWN_SLUGS_LONGEST_FIRST) {
             if (rest.equals(known)) return new String[]{ known, "" };
             if (rest.startsWith(known + "-") && rest.length() > known.length() + 1) {
                 return new String[]{ known, rest.substring(known.length() + 1) };
             }
+        }
+        Matcher m = SPLIT_VERSION_TAG.matcher(rest);
+        if (m.find() && m.start() > 0) {
+            return new String[]{ rest.substring(0, m.start()), rest.substring(m.start() + 1) };
         }
         int lastDash = rest.lastIndexOf('-');
         if (lastDash > 0 && lastDash + 1 < rest.length()) {

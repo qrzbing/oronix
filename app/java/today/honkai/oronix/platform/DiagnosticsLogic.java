@@ -1,5 +1,8 @@
 package today.honkai.oronix.platform;
 
+import java.io.ByteArrayInputStream;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -8,6 +11,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.regex.Pattern;
+import today.honkai.oronix.core.JsonStream;
 
 /**
  * Pure-JVM diagnostics redaction, report assembly, and TermServer WebSocket Origin validation
@@ -17,6 +21,11 @@ public final class DiagnosticsLogic {
     private DiagnosticsLogic() {}
 
     private static final String REDACTED = "<redacted>";
+    public static final int MAX_UPLOAD_BYTES = 65536;
+    public static final int MIN_UPLOAD_BYTES = 128;
+    public static final String REPORT_HEADER_PREFIX = "=== Oronix Diagnostics";
+    public static final String DIAG_USER_AGENT = "Oronix-Diag/1";
+    private static final Pattern DIAG_CODE_PATTERN = Pattern.compile("^OX-[0-9A-F]{4,8}$");
 
     private static final Set<String> BUILTIN_MIRROR_IDS = Collections.unmodifiableSet(
         new HashSet<>(Arrays.asList("nju", "cernet", "tuna", "bfsu", "ustc", "official", "manual")));
@@ -163,6 +172,10 @@ public final class DiagnosticsLogic {
         public final String waylandGpuStatusDetail;
         public final String hostTurnipVersion;
         public final String hostTurnipBreakerError;
+        public final String hostGpuMode;
+        public final String hostSysVkBreakerError;
+        public final String systemVulkanProbe;
+        public final List<String> deviceNodeProbes;
         public final boolean globalZinkEnabled;
         public final boolean customVkIcdSet;
 
@@ -226,6 +239,10 @@ public final class DiagnosticsLogic {
             this.waylandGpuStatusDetail = nn(b.waylandGpuStatusDetail, "unknown");
             this.hostTurnipVersion = nn(b.hostTurnipVersion, "");
             this.hostTurnipBreakerError = nn(b.hostTurnipBreakerError, "");
+            this.hostGpuMode = nn(b.hostGpuMode, "");
+            this.hostSysVkBreakerError = nn(b.hostSysVkBreakerError, "");
+            this.systemVulkanProbe = nn(b.systemVulkanProbe, "");
+            this.deviceNodeProbes = immList(b.deviceNodeProbes);
             this.globalZinkEnabled = b.globalZinkEnabled;
             this.customVkIcdSet = b.customVkIcdSet;
             this.compatGlycinDisabled = b.compatGlycinDisabled;
@@ -289,6 +306,10 @@ public final class DiagnosticsLogic {
             private String waylandGpuStatusDetail = "";
             private String hostTurnipVersion = "";
             private String hostTurnipBreakerError = "";
+            private String hostGpuMode = "";
+            private String hostSysVkBreakerError = "";
+            private String systemVulkanProbe = "";
+            private List<String> deviceNodeProbes;
             private boolean globalZinkEnabled;
             private boolean customVkIcdSet;
             private boolean compatGlycinDisabled;
@@ -346,6 +367,10 @@ public final class DiagnosticsLogic {
             public Builder waylandGpuStatusDetail(String v) { this.waylandGpuStatusDetail = v; return this; }
             public Builder hostTurnipVersion(String v) { this.hostTurnipVersion = v; return this; }
             public Builder hostTurnipBreakerError(String v) { this.hostTurnipBreakerError = v; return this; }
+            public Builder hostGpuMode(String v) { this.hostGpuMode = v; return this; }
+            public Builder hostSysVkBreakerError(String v) { this.hostSysVkBreakerError = v; return this; }
+            public Builder systemVulkanProbe(String v) { this.systemVulkanProbe = v; return this; }
+            public Builder deviceNodeProbes(List<String> v) { this.deviceNodeProbes = v; return this; }
             public Builder globalZinkEnabled(boolean v) { this.globalZinkEnabled = v; return this; }
             public Builder customVkIcdSet(boolean v) { this.customVkIcdSet = v; return this; }
             public Builder compatGlycinDisabled(boolean v) { this.compatGlycinDisabled = v; return this; }
@@ -527,6 +552,23 @@ public final class DiagnosticsLogic {
         sb.append("Host Circuit Breaker: ")
             .append(snap.hostTurnipBreakerError.isEmpty() ? "ok" : ("TRIPPED (" + snap.hostTurnipBreakerError + ")"))
             .append('\n');
+        if (!snap.hostGpuMode.isEmpty()) {
+            sb.append("Host GPU Mode: ").append(snap.hostGpuMode).append('\n');
+        }
+        if (!snap.hostSysVkBreakerError.isEmpty()) {
+            sb.append("Host SysVk Circuit Breaker: TRIPPED (").append(snap.hostSysVkBreakerError).append(")\n");
+        }
+        if (!snap.systemVulkanProbe.isEmpty()) {
+            sb.append("System Vulkan Probe: ").append(snap.systemVulkanProbe).append('\n');
+        }
+        if (!snap.deviceNodeProbes.isEmpty()) {
+            sb.append("GPU Device Nodes:\n");
+            for (String nodeLine : snap.deviceNodeProbes) {
+                if (nodeLine != null && !nodeLine.isEmpty()) {
+                    sb.append("  - ").append(nodeLine).append('\n');
+                }
+            }
+        }
         sb.append("Global Zink: ").append(snap.globalZinkEnabled ? "on" : "off")
             .append(" · Custom VK ICD: ").append(snap.customVkIcdSet ? "yes" : "no").append('\n');
 
@@ -607,6 +649,237 @@ public final class DiagnosticsLogic {
         appendLogSection(sb, "Recent Native/System Logcat", snap.nativeLogcat);
 
         return redact(sb.toString());
+    }
+
+    /* ======================== 5. CONTRACT_DIAG UPLOAD HELPERS ======================== */
+
+    public static final class UploadResult {
+        public final boolean ok;
+        public final String code;
+        public final String error;
+        public final int httpCode;
+
+        public UploadResult(boolean ok, String code, String error, int httpCode) {
+            this.ok = ok;
+            this.code = code != null ? code : "";
+            this.error = error != null ? error : "";
+            this.httpCode = httpCode;
+        }
+    }
+
+    /** Validates an HTTPS-only diagnostics upload URL (no userinfo, whitespace, control chars, or fragment). */
+    public static boolean isValidDiagUploadUrl(String raw) {
+        return !resolveDiagEndpointUrl(raw).isEmpty();
+    }
+
+    /**
+     * Normalizes an HTTPS diagnostics upload URL and appends {@code /diag} when no path is given.
+     * Returns {@code ""} if invalid or not {@code https://}.
+     */
+    public static String resolveDiagEndpointUrl(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim();
+        if (s.length() <= 8 || s.length() > 512) return "";
+        if (!s.regionMatches(true, 0, "https://", 0, 8)) return "";
+        s = "https://" + s.substring(8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c <= 0x20 || c >= 0x7f || c == '#' || c == '"' || c == '\'' || c == '@' || c == '\\' || c == '?') {
+                return "";
+            }
+        }
+        int slash = s.indexOf('/', 8);
+        String authority = slash >= 0 ? s.substring(8, slash) : s.substring(8);
+        String path = slash >= 0 ? s.substring(slash) : "";
+        if (authority.isEmpty()) return "";
+        String host = authority;
+        int colon = authority.lastIndexOf(':');
+        if (colon >= 0) {
+            host = authority.substring(0, colon);
+            String portStr = authority.substring(colon + 1);
+            if (portStr.isEmpty() || portStr.length() > 5) return "";
+            int port;
+            try { port = Integer.parseInt(portStr); } catch (NumberFormatException e) { return ""; }
+            if (port < 1 || port > 65535) return "";
+        }
+        if (host.isEmpty() || host.startsWith(".") || host.endsWith(".") || host.contains("..")) return "";
+        for (int i = 0; i < host.length(); i++) {
+            char c = host.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                || (c >= '0' && c <= '9') || c == '.' || c == '-';
+            if (!ok) return "";
+        }
+        if (path.isEmpty() || "/".equals(path)) {
+            return "https://" + authority + "/diag";
+        }
+        while (path.length() > 1 && path.endsWith("/")) path = path.substring(0, path.length() - 1);
+        return "https://" + authority + path;
+    }
+
+    /** Strips non-text control chars while keeping LF/TAB so uploads never fail server text validation. */
+    static String sanitizeUploadText(String raw) {
+        if (raw == null || raw.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(raw.length());
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c == '\r') continue;
+            if (c == '\n' || c == '\t' || (c >= 0x20 && c != 0x7f)) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
+    public static String truncateForUpload(String report) {
+        return truncateForUpload(report, MAX_UPLOAD_BYTES);
+    }
+
+    /**
+     * Redacts and safely truncates a diagnostics report to at most {@code maxBytes} UTF-8 bytes,
+     * preserving the report header + GPU/device-node probe section at the head and newest logs at the tail.
+     */
+    public static String truncateForUpload(String report, int maxBytes) {
+        if (maxBytes <= 0) return "";
+        String clean = sanitizeUploadText(redact(report));
+        byte[] fullBytes = clean.getBytes(StandardCharsets.UTF_8);
+        if (fullBytes.length <= maxBytes) return clean;
+
+        if (maxBytes < 160) {
+            return trimPrefixUtf8(clean, maxBytes);
+        }
+
+        int logIdx = clean.indexOf("\n[Recent Event Logs");
+        if (logIdx < 0) logIdx = clean.indexOf("\n[Recent App Logs");
+        if (logIdx < 0) logIdx = clean.indexOf("\n[Recent Native");
+
+        String probeMarker = "\n\n... [truncated 9999999 bytes to fit upload limit; tail logs preserved below] ...\n\n";
+        int markerReserve = probeMarker.getBytes(StandardCharsets.UTF_8).length;
+        int usable = Math.max(0, maxBytes - markerReserve);
+
+        int maxHeadBytes = (usable * 65) / 100;
+        String head;
+        if (logIdx > 0) {
+            String candidateHead = clean.substring(0, logIdx);
+            if (candidateHead.getBytes(StandardCharsets.UTF_8).length <= maxHeadBytes) {
+                head = candidateHead;
+            } else {
+                head = trimPrefixUtf8Line(clean, maxHeadBytes);
+            }
+        } else {
+            head = trimPrefixUtf8Line(clean, usable / 2);
+        }
+
+        int headByteLen = head.getBytes(StandardCharsets.UTF_8).length;
+        int tailBudget = Math.max(0, maxBytes - headByteLen - markerReserve);
+        String tail = tailBudget > 0 ? trimSuffixUtf8Line(clean, tailBudget, head.length()) : "";
+        int omitted = Math.max(1, fullBytes.length - headByteLen - tail.getBytes(StandardCharsets.UTF_8).length);
+        String marker = "\n\n... [truncated " + omitted + " bytes to fit upload limit; tail logs preserved below] ...\n\n";
+        String out = head + marker + tail;
+        if (out.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            int rem = Math.max(0, maxBytes - headByteLen - marker.getBytes(StandardCharsets.UTF_8).length);
+            tail = trimSuffixUtf8(clean, rem, head.length());
+            out = head + marker + tail;
+        }
+        if (out.getBytes(StandardCharsets.UTF_8).length > maxBytes) {
+            out = trimPrefixUtf8(out, maxBytes);
+        }
+        return out;
+    }
+
+    private static String trimPrefixUtf8Line(String s, int maxBytes) {
+        String pre = trimPrefixUtf8(s, maxBytes);
+        int nl = pre.lastIndexOf('\n');
+        return nl > pre.length() / 2 ? pre.substring(0, nl) : pre;
+    }
+
+    private static String trimPrefixUtf8(String s, int maxBytes) {
+        if (maxBytes <= 0 || s.isEmpty()) return "";
+        int bytes = 0;
+        int i = 0;
+        while (i < s.length()) {
+            int cp = s.codePointAt(i);
+            int charCount = Character.charCount(cp);
+            int cpBytes = utf8Length(cp);
+            if (bytes + cpBytes > maxBytes) break;
+            bytes += cpBytes;
+            i += charCount;
+        }
+        return s.substring(0, i);
+    }
+
+    private static String trimSuffixUtf8Line(String s, int maxBytes, int minStartIdx) {
+        String suf = trimSuffixUtf8(s, maxBytes, minStartIdx);
+        int nl = suf.indexOf('\n');
+        return (nl >= 0 && nl + 1 < suf.length() && nl < suf.length() / 2) ? suf.substring(nl + 1) : suf;
+    }
+
+    private static String trimSuffixUtf8(String s, int maxBytes, int minStartIdx) {
+        if (maxBytes <= 0 || s.length() <= minStartIdx) return "";
+        int bytes = 0;
+        int i = s.length();
+        while (i > minStartIdx) {
+            int cp = s.codePointBefore(i);
+            int charCount = Character.charCount(cp);
+            int cpBytes = utf8Length(cp);
+            if (bytes + cpBytes > maxBytes) break;
+            bytes += cpBytes;
+            i -= charCount;
+        }
+        return s.substring(i);
+    }
+
+    private static int utf8Length(int cp) {
+        if (cp < 0x80) return 1;
+        if (cp < 0x800) return 2;
+        if (cp < 0x10000) return 3;
+        return 4;
+    }
+
+    public static boolean isValidDiagCode(String code) {
+        return code != null && DIAG_CODE_PATTERN.matcher(code.trim()).matches();
+    }
+
+    /** Parses a {@code POST /diag} JSON response ({@code {"ok":true,"code":"OX-XXXX"}} or {@code {"ok":false,"error":"..."}}). */
+    public static UploadResult parseDiagUploadResponse(int httpCode, String body) {
+        boolean parsedOk = false;
+        String code = "";
+        String error = "";
+        if (body != null && !body.trim().isEmpty()) {
+            try {
+                JsonStream js = new JsonStream(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+                if (js.peekNonWs() == '{') {
+                    js.expect('{');
+                    while (!js.tryConsume('}')) {
+                        String k = js.readString();
+                        js.expect(':');
+                        if ("ok".equals(k)) {
+                            parsedOk = js.readBooleanOrSkip();
+                        } else if ("code".equals(k)) {
+                            code = js.peekNonWs() == '"' ? js.readString().trim() : "";
+                            if (code.isEmpty() && js.peekNonWs() != ',' && js.peekNonWs() != '}') js.skipValue(0);
+                        } else if ("error".equals(k)) {
+                            error = js.peekNonWs() == '"' ? js.readString().trim() : "";
+                            if (error.isEmpty() && js.peekNonWs() != ',' && js.peekNonWs() != '}') js.skipValue(0);
+                        } else {
+                            js.skipValue(0);
+                        }
+                        if (!js.tryConsume(',')) { js.expect('}'); break; }
+                    }
+                }
+            } catch (IOException ignored) {}
+        }
+        if (httpCode >= 200 && httpCode < 300 && parsedOk && isValidDiagCode(code)) {
+            return new UploadResult(true, code, "", httpCode);
+        }
+        if (!error.isEmpty()) {
+            return new UploadResult(false, "", error, httpCode);
+        }
+        if (httpCode == 429) return new UploadResult(false, "", "rate_limited", httpCode);
+        if (httpCode == 413) return new UploadResult(false, "", "too_large", httpCode);
+        if (httpCode == 404) return new UploadResult(false, "", "disabled", httpCode);
+        if (httpCode == 400 || httpCode == 415) return new UploadResult(false, "", "invalid_report", httpCode);
+        if (httpCode >= 200 && httpCode < 300) return new UploadResult(false, "", "invalid_response", httpCode);
+        return new UploadResult(false, "", "http_" + httpCode, httpCode);
     }
 
     private static void appendLogSection(StringBuilder sb, String title, List<String> lines) {

@@ -6,15 +6,22 @@ import android.app.ApplicationExitInfo;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.system.ErrnoException;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.system.StructUtsname;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.OutputStream;
+import java.net.Proxy;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.text.SimpleDateFormat;
@@ -22,6 +29,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -35,6 +43,7 @@ import today.honkai.oronix.PulseServer;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.distro.Instance;
@@ -46,6 +55,7 @@ import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.ui.AsyncActionRunner;
+import today.honkai.oronix.ui.UiKit;
 
 /**
  * Off-UI-thread Android diagnostics snapshot collector, clipboard copier, and SAF {@code .txt} exporter.
@@ -56,6 +66,13 @@ public final class DiagnosticsCollector {
     private static final int MAX_APP_LOG_LINES = 80;
     private static final int MAX_LOGCAT_LINES = 120;
     private static final int MAX_APP_EXITS = 5;
+    private static final String[] GPU_DEVICE_NODES = {
+        "/dev/kgsl-3d0",
+        "/dev/mali0",
+        "/dev/dma_heap/system",
+        "/dev/dma_heap/system-uncached",
+        "/dev/dri/renderD128"
+    };
 
     private DiagnosticsCollector() {}
 
@@ -110,6 +127,87 @@ public final class DiagnosticsCollector {
                     Toast.LENGTH_SHORT).show();
                 if (onDone != null) onDone.run();
             });
+    }
+
+    /**
+     * Collects a redacted diagnostics snapshot off the UI thread, safely truncates it to ≤ 64 KiB,
+     * POSTs it via HTTPS to {@code url}, and displays the returned {@code OX-XXXX} report code.
+     */
+    public static void uploadReportAsync(Activity act, String url) {
+        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+        String endpoint = DiagnosticsLogic.resolveDiagEndpointUrl(url);
+        if (endpoint.isEmpty()) {
+            Toast.makeText(act, I18n.t(S.rel_diag_upload_url_invalid), Toast.LENGTH_LONG).show();
+            return;
+        }
+        UiKit.Palette p = new UiKit.Palette(UiKit.isDark(act));
+        Context app = act.getApplicationContext();
+        AsyncActionRunner.runWithProgress(act, p, I18n.t(S.rel_diag_upload_confirm_title),
+            I18n.t(S.rel_diag_upload_progress), true, I18n.t(S.rel_diag_upload_confirm_title),
+            (cancel, progress) -> {
+                progress.onStage(I18n.t(S.rel_diag_upload_progress), 25);
+                DiagnosticsLogic.Snapshot snap = collect(app);
+                String report = DiagnosticsLogic.buildReport(snap);
+                byte[] payload = DiagnosticsLogic.truncateForUpload(report, DiagnosticsLogic.MAX_UPLOAD_BYTES)
+                    .getBytes(StandardCharsets.UTF_8);
+                if (cancel != null) cancel.check();
+                progress.onStage(I18n.t(S.rel_diag_upload_progress), 70);
+                boolean debugBuild = (app.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+                Map<String, String> headers = new LinkedHashMap<>();
+                headers.put("X-Oronix-Version", snap.appVersion);
+                headers.put("X-Oronix-Build", debugBuild ? "debug" : "release");
+                Proxy proxy = HttpClient.parseProxy(PrefsStore.getProxy(app));
+                HttpClient.PostResult post = HttpClient.postPlainText(
+                    app, endpoint, proxy, payload, DiagnosticsLogic.DIAG_USER_AGENT, headers, 16384, cancel);
+                progress.onStage(I18n.t(S.turnip_stage_done), 100);
+                return DiagnosticsLogic.parseDiagUploadResponse(post.code, post.body);
+            },
+            res -> showUploadResultDialog(act, p, res),
+            null,
+            err -> {
+                String msg = (err != null && err.getMessage() != null && !err.getMessage().isEmpty())
+                    ? err.getMessage() : "unknown";
+                UiKit.styledConfirmDialog(act, p, I18n.t(S.rel_diag_upload_confirm_title),
+                    I18n.t(S.rel_diag_upload_failed, msg), I18n.t(S.common_ok), false, null);
+            });
+    }
+
+    private static void showUploadResultDialog(Activity act, UiKit.Palette p, DiagnosticsLogic.UploadResult res) {
+        if (res != null && res.ok && !res.code.isEmpty()) {
+            TextView tv = UiKit.text(act, I18n.t(S.rel_diag_upload_done_msg, res.code), 14f, p.textSecondary, UiKit.SANS);
+            tv.setTextIsSelectable(true);
+            tv.setLineSpacing(UiKit.dp(act, 3), 1f);
+            tv.setPadding(UiKit.dp(act, 2), 0, UiKit.dp(act, 2), 0);
+            UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.rel_diag_upload_done_title), tv);
+            sd.addSecondaryAction(p, I18n.t(S.common_close), sd::dismiss);
+            sd.addPrimaryAction(p, I18n.t(S.rel_diag_upload_copy_code), () -> {
+                ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+                if (cm != null) {
+                    cm.setPrimaryClip(ClipData.newPlainText("Oronix Diag Code", res.code));
+                    Toast.makeText(act, I18n.t(S.rel_diag_upload_code_copied, res.code), Toast.LENGTH_SHORT).show();
+                }
+                sd.dismiss();
+            });
+            sd.show();
+            return;
+        }
+        String errCode = res != null ? res.error : "";
+        String msg;
+        if ("rate_limited".equals(errCode)) {
+            msg = I18n.t(S.rel_diag_upload_err_rate_limited);
+        } else if ("too_large".equals(errCode)) {
+            msg = I18n.t(S.rel_diag_upload_err_too_large);
+        } else if ("invalid_report".equals(errCode)) {
+            msg = I18n.t(S.rel_diag_upload_err_invalid);
+        } else if ("disabled".equals(errCode)) {
+            msg = I18n.t(S.rel_diag_upload_err_disabled);
+        } else {
+            String detail = !errCode.isEmpty() ? errCode
+                : (res != null && res.httpCode > 0 ? ("HTTP " + res.httpCode) : "unknown");
+            msg = I18n.t(S.rel_diag_upload_failed, detail);
+        }
+        UiKit.styledConfirmDialog(act, p, I18n.t(S.rel_diag_upload_confirm_title),
+            msg, I18n.t(S.common_ok), false, null);
     }
 
     /** Blocking: must be called off the UI thread. */
@@ -174,18 +272,29 @@ public final class DiagnosticsCollector {
         List<Instance> instances = InstanceStore.list(app);
         Map<String, Long> cachedSizes = readInstanceCachedSizes(app);
 
-        /* GPU & Turnip */
+        /* GPU, System Vulkan & read-only device-node probes */
         String gpuRenderer = "";
         try { gpuRenderer = GpuDeviceProbe.probeGpuRenderer(); } catch (Throwable ignored) {}
-        String recVariant = "";
-        try { recVariant = GpuDeviceProbe.recommendForCurrentDevice(app, gpuRenderer); } catch (Throwable ignored) {}
+        String recSummary = "";
+        try {
+            TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(app, gpuRenderer);
+            if (rec.isSupported()) recSummary = rec.family + "/" + rec.variant;
+            else if (rec.isUnsupportedKnown()) recSummary = "unsupported:" + rec.unsupportedId;
+        } catch (Throwable ignored) {}
         TurnipLogic.GpuState globalGpu = TurnipStore.classifyGlobalGpu(app, instances);
+        String globalFam = TurnipStore.detectGlobalDriverFamily(app, instances);
+        String sysVkProbe = "";
+        try { sysVkProbe = WaylandServer.probeSystemVulkan(); } catch (Throwable ignored) {}
         b.gpuRenderer(gpuRenderer)
-            .recommendedTurnipVariant(recVariant)
-            .globalGpuStateLabel(globalGpu.name() + " (" + TurnipLogic.gpuBadgeLabel(globalGpu) + ")")
+            .recommendedTurnipVariant(recSummary)
+            .globalGpuStateLabel(globalGpu.name() + " (" + TurnipLogic.gpuBadgeLabel(globalGpu, globalFam) + ")")
+            .hostGpuMode(PrefsStore.getHostGpuMode(app))
             .waylandGpuStatusDetail(WaylandServer.gpuStatusLabel(app))
             .hostTurnipVersion(TurnipStore.hostTurnipSummaryWithMeta(app))
             .hostTurnipBreakerError(TurnipStore.hostTurnipBlockedError(app))
+            .hostSysVkBreakerError(TurnipStore.hostSysVkBlockedError(app))
+            .systemVulkanProbe(sysVkProbe)
+            .deviceNodeProbes(probeGpuDeviceNodes())
             .globalZinkEnabled(PrefsStore.isZinkEnabled(app))
             .customVkIcdSet(!PrefsStore.getVkIcd(app).isEmpty());
 
@@ -264,6 +373,44 @@ public final class DiagnosticsCollector {
             .nativeLogcat(AppLogStore.recentLogcatLines(MAX_LOGCAT_LINES));
 
         return b.build();
+    }
+
+    private static List<String> probeGpuDeviceNodes() {
+        List<String> out = new ArrayList<>(GPU_DEVICE_NODES.length);
+        for (String path : GPU_DEVICE_NODES) {
+            out.add(probeSingleDeviceNode(path));
+        }
+        return out;
+    }
+
+    private static String probeSingleDeviceNode(String path) {
+        boolean exists = false;
+        String statInfo = "";
+        try {
+            StructStat st = Os.lstat(path);
+            exists = true;
+            statInfo = "mode=0" + Integer.toOctalString(st.st_mode & 07777);
+        } catch (ErrnoException e) {
+            if (e.errno == OsConstants.ENOENT) {
+                return path + ": missing (ENOENT)";
+            }
+            statInfo = "lstat=" + formatErrno(e.errno);
+        } catch (Throwable ignored) {}
+        try {
+            FileDescriptor fd = Os.open(path,
+                OsConstants.O_RDONLY | OsConstants.O_CLOEXEC | OsConstants.O_NONBLOCK, 0);
+            try { Os.close(fd); } catch (Throwable ignored) {}
+            return path + ": " + (exists ? (statInfo + " ") : "") + "open(O_RDONLY)=ok";
+        } catch (ErrnoException e) {
+            return path + ": " + (exists ? (statInfo + " ") : "") + "open(O_RDONLY)=" + formatErrno(e.errno);
+        } catch (Throwable ignored) {
+            return path + ": open(O_RDONLY)=err";
+        }
+    }
+
+    private static String formatErrno(int errno) {
+        String name = OsConstants.errnoName(errno);
+        return (name != null && !name.isEmpty()) ? (name + "(" + errno + ")") : ("errno=" + errno);
     }
 
     private static List<DiagnosticsLogic.ExitSummary> collectRecentAppExits(Context app) {

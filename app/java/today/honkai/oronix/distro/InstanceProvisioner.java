@@ -32,9 +32,12 @@ public final class InstanceProvisioner {
     static final String NIX_LD_BIN = RUNTIME_STATE + "/libexec/nix-ld";
     static final String NIX_LD_DIR = RUNTIME_STATE + "/share/nix-ld";
     static final String NIX_LD_LINK = "/run/current-system/sw/share/nix-ld";
-    public static final String DEFAULT_VK_ICD = OPENGL_DRIVER_LINK + "/share/vulkan/icd.d/freedreno_icd.aarch64.json";
-    public static final String DEFAULT_VK_ICD_MARKER = OPENGL_DRIVER_LINK + "/share/vulkan/icd.d/" + TurnipLogic.ORONIX_TURNIP_MARKER_NAME;
+    public static final String DEFAULT_VK_ICD_DIR = OPENGL_DRIVER_LINK + "/share/vulkan/icd.d";
+    public static final String DEFAULT_VK_ICD = DEFAULT_VK_ICD_DIR + "/freedreno_icd.aarch64.json";
+    public static final String DEFAULT_VK_ICD_MARKER = DEFAULT_VK_ICD_DIR + "/" + TurnipLogic.ORONIX_TURNIP_MARKER_NAME;
+    public static final String DEFAULT_VK_GPU_MARKER = DEFAULT_VK_ICD_DIR + "/" + TurnipLogic.ORONIX_GPU_MARKER_NAME;
     public static final String FALLBACK_VK_ICD = "/opt/turnip/freedreno_icd.aarch64.json";
+    public static final String FALLBACK_PANVK_ICD = "/opt/panvk/panfrost_icd.aarch64.json";
     static final String EGL_MESA_VENDOR = OPENGL_DRIVER_LINK + "/share/glvnd/egl_vendor.d/50_mesa.json";
     static final String DRI_DRIVERS_DIR = OPENGL_DRIVER_LINK + "/lib/dri";
     static final String DEFAULT_FONTS_CONF = "/etc/fonts/oronix-fonts.conf";

@@ -129,13 +129,23 @@ final class TurnipRepo {
     static void downloadAndInstallHost(Context app, String upstreamRepo, TurnipLogic.DriverAsset asset,
                                        String effProxy, HttpClient.CancelToken cancel,
                                        InstanceProvisioner.InstallListener progress) throws Exception {
+        downloadAndInstallHost(app, TurnipLogic.FAMILY_TURNIP, upstreamRepo, asset, effProxy, cancel, progress);
+    }
+
+    static void downloadAndInstallHost(Context app, String family, String upstreamRepo, TurnipLogic.DriverAsset asset,
+                                       String effProxy, HttpClient.CancelToken cancel,
+                                       InstanceProvisioner.InstallListener progress) throws Exception {
         if (asset == null || asset.url.isEmpty()) throw new IOException(I18n.t(S.turnip_op_failed));
+        String fam = (family != null && !family.trim().isEmpty()) ? family.trim() : TurnipLogic.FAMILY_TURNIP;
         Context a = app.getApplicationContext();
         File tmpZip = downloadHostZipInternal(a, asset.url, asset.sha256, asset.size, asset.name, effProxy, cancel, null, progress);
         try {
             if (progress != null) progress.onStage(I18n.t(S.turnip_stage_extract), 94);
-            String repo = (upstreamRepo != null && !upstreamRepo.isEmpty()) ? upstreamRepo : TurnipLogic.TURNIP_DEFAULT_REPO;
-            TurnipStore.importHostTurnipZip(a, tmpZip, new TurnipStore.TurnipMeta(repo, asset.tag, asset.name, asset.variant, "", ""));
+            String defRepo = TurnipLogic.FAMILY_PANVK.equals(fam)
+                ? TurnipLogic.PANVK_DEFAULT_REPO : TurnipLogic.TURNIP_DEFAULT_REPO;
+            String repo = (upstreamRepo != null && !upstreamRepo.isEmpty()) ? upstreamRepo : defRepo;
+            TurnipStore.importHostTurnipZip(a, tmpZip,
+                new TurnipStore.TurnipMeta(fam, repo, asset.tag, asset.name, asset.variant, "", ""));
             WaylandServer.clearCachedGpuFlags();
             if (progress != null) progress.onStage(I18n.t(S.turnip_stage_done), 100);
         } finally {

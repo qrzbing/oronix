@@ -25,7 +25,16 @@ public final class HudLogic {
     static final long FLAG_SYNC_POLL_FB   = 1L << 56;
     static final long FLAG_HAS_SC         = 1L << 57;
     static final long FLAG_SUB_ACTIVE     = 1L << 58;
+    static final int DRIVER_MODE_SHIFT    = 59;
+    static final long DRIVER_MODE_MASK    = 7L;
     static final long FLAG_VALID          = 1L << 62;
+
+    static final int DRIVER_MODE_NONE     = 0;
+    static final int DRIVER_MODE_TURNIP   = 1;
+    static final int DRIVER_MODE_PANVK    = 2;
+    static final int DRIVER_MODE_SYSVK    = 3;
+    static final int DRIVER_MODE_EXT_AHB  = 4;
+    static final int DRIVER_MODE_ICD_EXT  = 5;
 
     static final long MIN_SAMPLE_DT_MS = 100L;
     static final long MAX_SAMPLE_DT_MS = 5000L;
@@ -63,6 +72,28 @@ public final class HudLogic {
 
     static boolean hasFlag(long packed, long flag) {
         return (packed & flag) != 0L;
+    }
+
+    static int driverMode(long packed) {
+        return (int) ((packed >>> DRIVER_MODE_SHIFT) & DRIVER_MODE_MASK);
+    }
+
+    static long packDriverMode(int mode) {
+        return ((long) (mode & 7)) << DRIVER_MODE_SHIFT;
+    }
+
+    static String driverLabel(int driverMode, boolean gpuAvailable) {
+        if (!gpuAvailable) return "wl_shm";
+        switch (driverMode) {
+            case DRIVER_MODE_TURNIP: return "Turnip";
+            case DRIVER_MODE_PANVK: return "PanVK";
+            case DRIVER_MODE_SYSVK: return "Vulkan";
+            case DRIVER_MODE_EXT_AHB: return "Venus";
+            case DRIVER_MODE_ICD_EXT: return "ICD";
+            case DRIVER_MODE_NONE:
+            default:
+                return "Turnip";
+        }
     }
 
     static long delta24(int cur, int prev) {
@@ -125,10 +156,18 @@ public final class HudLogic {
         final boolean subActive;
         final boolean idle;
         final int tone;
+        final int driverMode;
 
         Sample(int fps, int effectiveMode, boolean gpuAvailable, boolean hasUbwc,
                boolean syncFdCap, boolean syncExportOk, boolean syncPollFallback,
                boolean hasSc, boolean subActive, boolean idle, int tone) {
+            this(fps, effectiveMode, gpuAvailable, hasUbwc, syncFdCap, syncExportOk,
+                syncPollFallback, hasSc, subActive, idle, tone, DRIVER_MODE_NONE);
+        }
+
+        Sample(int fps, int effectiveMode, boolean gpuAvailable, boolean hasUbwc,
+               boolean syncFdCap, boolean syncExportOk, boolean syncPollFallback,
+               boolean hasSc, boolean subActive, boolean idle, int tone, int driverMode) {
             this.fps = fps;
             this.effectiveMode = effectiveMode;
             this.gpuAvailable = gpuAvailable;
@@ -140,23 +179,25 @@ public final class HudLogic {
             this.subActive = subActive;
             this.idle = idle;
             this.tone = tone;
+            this.driverMode = driverMode & 7;
         }
     }
 
     static String formatBadge(Sample s) {
         if (s == null) return "";
         StringBuilder sb = new StringBuilder(32);
+        String drv = driverLabel(s.driverMode, s.gpuAvailable);
         if (s.effectiveMode == MODE_DMABUF) {
-            sb.append("Turnip · dmabuf");
+            sb.append(drv).append(" · dmabuf");
             if (s.syncPollFallback) {
                 sb.append(" (poll)");
             } else if (!s.syncFdCap) {
                 sb.append(" (sync)");
             }
         } else if (s.effectiveMode == MODE_SC_SHM) {
-            sb.append(s.gpuAvailable ? "Turnip · shm" : "wl_shm");
+            sb.append(s.gpuAvailable ? (drv + " · shm") : "wl_shm");
         } else {
-            sb.append(s.gpuAvailable ? "Turnip" : "wl_shm");
+            sb.append(s.gpuAvailable ? drv : "wl_shm");
         }
         sb.append(" · ");
         if (s.fps < 0) {
@@ -258,9 +299,10 @@ public final class HudLogic {
             boolean syncPollFb = hasFlag(packed, FLAG_SYNC_POLL_FB);
             boolean hasSc = hasFlag(packed, FLAG_HAS_SC);
             boolean subActive = hasFlag(packed, FLAG_SUB_ACTIVE);
+            int drvMode = driverMode(packed);
             int tone = classifyTone(effMode, gpuAvail, syncCap, syncPollFb);
             return new Sample(fps, effMode, gpuAvail, ubwc, syncCap, syncExportOk,
-                syncPollFb, hasSc, subActive, idle, tone);
+                syncPollFb, hasSc, subActive, idle, tone, drvMode);
         }
     }
 }

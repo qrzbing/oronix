@@ -258,6 +258,20 @@ public final class SessionManager {
 
     /* ---------------- Instance Session Lifecycle ---------------- */
 
+    private static void syncDmabufMarker(File rtDir, boolean gpuAvailable) {
+        if (rtDir == null || !rtDir.isDirectory()) return;
+        File marker = new File(rtDir, GuestConfigLogic.WL_DMABUF_MARKER);
+        if (gpuAvailable) {
+            try {
+                PosixFs.writeTextIfChanged(marker, "1\n");
+            } catch (Throwable e) {
+                Log.w(TAG, "Failed to write wl-dmabuf marker in " + rtDir, e);
+            }
+        } else if (marker.exists()) {
+            marker.delete();
+        }
+    }
+
     private static boolean hasRuntimeBind(String[] binds) {
         for (String b : binds) {
             if (b.endsWith(":/run/user/0")) return true;
@@ -359,6 +373,7 @@ public final class SessionManager {
                 XwaylandSupervisor.cleanRuntimeFiles(rtDir);
                 PosixFs.deleteRecursive(new File(rtDir, ".sysv"));
                 PosixFs.deleteRecursive(new File(rtDir, "dnd"));
+                syncDmabufMarker(rtDir, wlOk && WaylandServer.isGpuAvailable());
             }
             String[] binds = buildSessionBinds(ctx, inst, userBinds, wlDir, rtDir, vinputDir, wlOk, paOk, gpRegistered);
             String janux = ctx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
@@ -501,6 +516,7 @@ public final class SessionManager {
                 "Cleaned up " + orphans + " orphan process(es)");
         }
         if (sess.rtDir != null) {
+            syncDmabufMarker(sess.rtDir, false);
             XwaylandSupervisor.cleanRuntimeFiles(sess.rtDir);
             PosixFs.deleteRecursive(new File(sess.rtDir, ".sysv"));
             PosixFs.deleteRecursive(new File(sess.rtDir, "dnd"));
@@ -517,9 +533,14 @@ public final class SessionManager {
         synchronized (SESSIONS) {
             sessions = new ArrayList<>(SESSIONS.values());
         }
+        boolean gpuAvail = WaylandServer.isGpuAvailable();
         List<InstanceSession> toRespawn = new ArrayList<>();
         for (InstanceSession sess : sessions) {
-            if (sess.closed || !sess.waylandAcquired || sess.xwayland == null) continue;
+            if (sess.closed) continue;
+            if (sess.rtDir != null) {
+                syncDmabufMarker(sess.rtDir, sess.waylandAcquired && gpuAvail);
+            }
+            if (!sess.waylandAcquired || sess.xwayland == null) continue;
             sess.xwayland.markUserStoppedForRestart();
             toRespawn.add(sess);
         }
