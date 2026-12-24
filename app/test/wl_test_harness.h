@@ -75,8 +75,12 @@ struct wl_test_gpu_ops {
 struct wl_test_gpu_state {
     /* Capabilities & default return codes */
     int available;
+    int driver_mode;          /* returned by wlgpu_driver_mode() when available != 0 */
     int has_ubwc;
+    int has_drm_mod;          /* returned by wlgpu_has_drm_mod() when available != 0 */
+    int has_afbc;             /* returned by wlgpu_has_afbc() when available != 0 (0 in M1) */
     int sync_fd_flags;        /* returned by wlgpu_has_sync_fd() when available != 0 */
+    int init_target_fail;     /* when 1, mock wlgpu_init_target() fails closed */
     int present_rect_rc;
     int present_try_rc;
     int present_shm_rc;
@@ -92,6 +96,10 @@ struct wl_test_gpu_state {
     int live_gbufs;
 
     /* Call counters (atomic) */
+    int cnt_init;
+    int cnt_init_target;
+    int cnt_shutdown;
+    int cnt_probe_sysvk;
     int cnt_import;
     int cnt_free_dmabuf;
     int cnt_present_rect;
@@ -106,6 +114,10 @@ struct wl_test_gpu_state {
     int cnt_sink_close;
     int cnt_sink_composite;
     int sink_open_fail;
+    int last_init_target_mode;
+    char last_init_path[256];
+    const char *probe_sysvk_reply;
+    char last_jni_str[512];
 
     /* Shared mock stream sink state */
     int sink_open;

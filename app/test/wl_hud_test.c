@@ -14,6 +14,7 @@ static uint32_t unpack_top_frames(jlong p) { return (uint32_t)((uint64_t)p & 0xF
 static uint32_t unpack_sub_frames(jlong p) { return (uint32_t)(((uint64_t)p >> 24) & 0xFFFFFFULL); }
 static uint32_t unpack_top_mode(jlong p)   { return (uint32_t)(((uint64_t)p >> 48) & 3ULL); }
 static uint32_t unpack_sub_mode(jlong p)   { return (uint32_t)(((uint64_t)p >> 50) & 3ULL); }
+static uint32_t unpack_drv_mode(jlong p)   { return (uint32_t)(((uint64_t)p >> 59) & 7ULL); }
 static int unpack_bit(jlong p, int bit)    { return (((uint64_t)p >> bit) & 1ULL) != 0; }
 
 #define g_mock_env g_wl_jni_env
@@ -365,6 +366,59 @@ int main(void) {
     assert(unpack_top_mode(st) == WL_HUD_MODE_NONE);
     assert(unpack_sub_mode(st) == WL_HUD_MODE_NONE);
     assert(unpack_bit(st, 58) == 0);
+
+    /* === TEST 9: nativeGpuStatus bits 4..8 & HUD bits 59..61 driver mode encoding === */
+    {
+        /* Unavailable GPU: bits 0..2 = 0, bit 3 = 1 (ASurfaceControl), bits 4..8 = 0 */
+        g_wl_gpu.available = 0;
+        g_wl_gpu.driver_mode = WLGPU_MODE_PANVK;
+        g_wl_gpu.has_drm_mod = 1;
+        g_wl_gpu.has_afbc = 1;
+        jint gs = Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls);
+        assert(gs == 8);
+        st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win2_id);
+        assert(st > 0 && unpack_bit(st, 62) == 1 && unpack_bit(st, 63) == 0);
+        assert(unpack_drv_mode(st) == WLGPU_MODE_NONE);
+
+        /* Available GPU across all frozen 3-bit modes 0..5 (incl. legacy compat mode==0) */
+        const int modes[] = {
+            WLGPU_MODE_NONE, WLGPU_MODE_TURNIP, WLGPU_MODE_PANVK,
+            WLGPU_MODE_SYSVK, WLGPU_MODE_EXT_AHB, WLGPU_MODE_ICD_EXT
+        };
+        for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+            int m = modes[i];
+            g_wl_gpu.available = 1;
+            g_wl_gpu.driver_mode = m;
+            g_wl_gpu.has_ubwc = (m == WLGPU_MODE_TURNIP) ? 1 : 0;
+            g_wl_gpu.sync_fd_flags = (m == WLGPU_MODE_SYSVK) ? 0 : (WLGPU_SYNC_FD_CAP | WLGPU_SYNC_EXPORT_OK);
+            g_wl_gpu.has_drm_mod = (m != WLGPU_MODE_NONE) ? 1 : 0;
+            g_wl_gpu.has_afbc = 0;
+
+            gs = Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls);
+            assert((gs & 1) == 1);
+            assert(((gs >> 1) & 1) == g_wl_gpu.has_ubwc);
+            assert(((gs >> 2) & 1) == (g_wl_gpu.sync_fd_flags != 0 ? 1 : 0));
+            assert(((gs >> 3) & 1) == 1);
+            assert(((gs >> 4) & 7) == m);
+            assert(((gs >> 7) & 1) == g_wl_gpu.has_drm_mod);
+            assert(((gs >> 8) & 1) == 0);
+
+            st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win2_id);
+            assert(st > 0);
+            assert(unpack_bit(st, 52) == 1);
+            assert(unpack_bit(st, 53) == g_wl_gpu.has_ubwc);
+            assert(unpack_bit(st, 57) == 1);
+            assert(unpack_drv_mode(st) == (uint32_t)m);
+            assert(unpack_bit(st, 62) == 1);
+            assert(unpack_bit(st, 63) == 0);
+        }
+
+        /* Explicit afbc bit 8 wiring check */
+        g_wl_gpu.has_afbc = 1;
+        gs = Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls);
+        assert(((gs >> 8) & 1) == 1);
+        g_wl_gpu.has_afbc = 0;
+    }
 
     /* nativeStop() resets g_hud_enabled to 0 */
     Java_today_honkai_oronix_WaylandServer_nativeStop(&g_mock_env, g_cls);

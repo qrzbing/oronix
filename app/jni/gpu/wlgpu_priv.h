@@ -34,8 +34,10 @@
 #include <unistd.h>
 
 #if !defined(WLGPU_NO_VULKAN) && !defined(WLGPU_SC_HOST_TEST)
+#ifndef WLGPU_VK_HOST_TEST
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
+#endif
 #include <vulkan/vulkan.h>
 #include <vulkan/vulkan_android.h>
 #endif
@@ -164,11 +166,14 @@ struct gpu_slot_vk {
 
 struct wlgpu_vk_state {
     int ready;
+    int driver_mode;
     int has_ubwc;
+    int has_drm_mod;
     int has_sync_fd;
     int linear_blit_lin;
     int linear_blit_ubwc;
     int logged_ubwc;
+    uint32_t queue_family;
     void *hw_lib;
     void *vk_lib;
     struct hwvulkan_device_t *hdev;
@@ -290,6 +295,8 @@ extern struct wlgpu_vk_state g_vk;
 /* wlgpu_vk.c */
 void wlgpu_vk_lock(void);
 void wlgpu_vk_unlock(void);
+int wlgpu_check_elf_page_align(const char *path, size_t page_size);
+int wlgpu_classify_custom_icd_mode(const char *driver_path, const char *device_name, uint32_t vendor_id);
 void slot_free_ahb(struct gpu_slot *s);
 int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h);
 int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h);
