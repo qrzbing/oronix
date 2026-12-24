@@ -6,6 +6,7 @@ import android.content.Intent;
 import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.media.AudioManager;
@@ -18,6 +19,7 @@ import android.util.SparseArray;
 import android.util.TypedValue;
 import android.view.Choreographer;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
@@ -42,6 +44,7 @@ import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -62,6 +65,7 @@ import today.honkai.oronix.input.WaylandImeController;
 import today.honkai.oronix.input.WaylandImeHost;
 import today.honkai.oronix.input.WaylandKeyHost;
 import today.honkai.oronix.input.WaylandKeyboardController;
+import today.honkai.oronix.input.WaylandModifierRailView;
 import today.honkai.oronix.ui.SelectionDialog;
 import today.honkai.oronix.ui.SettingsSectionActivity;
 import today.honkai.oronix.ui.UiKit;
@@ -222,7 +226,12 @@ public final class WaylandDesktopActivity extends Activity
     private boolean flushVsyncPending = false;
 
     private final DesktopChromeRenderer chromeRenderer = new DesktopChromeRenderer();
-    private final ModifierRailLogic railLogic = new ModifierRailLogic(null);
+    private ModifierRailLogic railLogic;
+    private WaylandModifierRailView railView;
+    private boolean railCanvasActionActive = false;
+    private boolean touchUsingMmbEmu = false;
+    private long lastStylusEventMs = 0L;
+    private int lastVirtModWinId = 0;
     private WaylandKeyboardController keyboard;
     private WaylandImeController ime;
     private WaylandHudController hud;
@@ -319,6 +328,42 @@ public final class WaylandDesktopActivity extends Activity
             DesktopWindowManagerLogic.ChromeMetrics.forDensity(density),
             0, 0, initW, Math.max(240, initH - taskbarHeightPx), initW, initH);
 
+        railLogic = new ModifierRailLogic(new ModifierRailLogic.Listener() {
+            @Override public void onVirtualModifiersChanged(int mask) {
+                if (focusedWinId > 0) {
+                    WaylandServer.setVirtualModifiers(focusedWinId, mask);
+                    lastVirtModWinId = mask != 0 ? focusedWinId : 0;
+                }
+            }
+            @Override public void onEscRequested() {
+                if (keyboard != null && focusedWinId > 0) {
+                    keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_ESC, 0);
+                }
+            }
+            @Override public void onUndoRequested() {
+                if (keyboard != null && focusedWinId > 0) {
+                    keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_Z, ModifierRailLogic.MOD_CTRL);
+                }
+            }
+            @Override public void onRedoRequested() {
+                if (keyboard != null && focusedWinId > 0) {
+                    keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_Z,
+                        ModifierRailLogic.MOD_CTRL | ModifierRailLogic.MOD_SHIFT);
+                }
+            }
+            @Override public void onUnlockRequested() {
+                if (focusedWinId > 0) WaylandServer.unlockPointer(focusedWinId);
+                Toast.makeText(WaylandDesktopActivity.this,
+                    I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
+            }
+            @Override public void onHapticLock() {
+                View target = railView != null ? railView : sv;
+                if (target != null) target.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
+            @Override public void onVisualStateChanged() {
+                if (railView != null) railView.syncFromLogic();
+            }
+        });
         keyboard = new WaylandKeyboardController(this, railLogic);
         ime = new WaylandImeController(this);
         hud = new WaylandHudController(new WaylandHudController.Host() {
@@ -334,6 +379,7 @@ public final class WaylandDesktopActivity extends Activity
         ime.initViewConfiguration(kbdSlop * kbdSlop, Math.max(250L, ViewConfiguration.getLongPressTimeout()));
 
         buildUi();
+        syncModifierRailSettings();
         ime.syncHwX11Ime(getResources().getConfiguration());
         ime.syncManualImeButton();
         applyImmersiveChrome();
@@ -541,6 +587,10 @@ public final class WaylandDesktopActivity extends Activity
             lp.bottomMargin = imeBottomPx;
             taskbar.setLayoutParams(lp);
         }
+        int bottomReserve = (hasFullscreen ? 0 : taskbarHeightPx) + imeBottomPx;
+        if (railView != null) {
+            railView.setImeLiftPx(bottomReserve);
+        }
         boolean changed = (imeBottomPx != lastImeBottomPx)
             || (hasFullscreen != lastHasFullscreen)
             || (surfW != lastWorkSurfW)
@@ -550,10 +600,54 @@ public final class WaylandDesktopActivity extends Activity
             lastHasFullscreen = hasFullscreen;
             lastWorkSurfW = surfW;
             lastWorkSurfH = surfH;
-            int bottomReserve = (hasFullscreen ? 0 : taskbarHeightPx) + imeBottomPx;
             wm.updateWorkArea(0, 0, surfW, Math.max(180, surfH - bottomReserve), surfW, surfH, imeBottomPx > 0);
             syncAllWindows(true);
+            if (railView != null) railView.clampAndPosition(false);
         }
+    }
+
+    private void syncModifierRailSettings() {
+        if (railLogic == null || root == null) return;
+        boolean enabled = PrefsStore.isModRailEnabled(this);
+        if (!enabled) {
+            if (railView != null) {
+                railView.cleanup();
+                root.removeView(railView);
+                railView = null;
+                setRailGestureExclusionRect(null);
+            }
+            railLogic.setEnabled(false);
+            return;
+        }
+        railLogic.setDockRight(PrefsStore.isModRailRight(this));
+        railLogic.setYFraction(PrefsStore.getModRailY(this));
+        railLogic.setEnabled(true);
+        if (railView == null) {
+            railView = new WaylandModifierRailView(new WaylandModifierRailView.Host() {
+                @Override public Activity getHostActivity() { return WaylandDesktopActivity.this; }
+                @Override public FrameLayout getRailRoot() { return root; }
+                @Override public int dp(int v) { return WaylandDesktopActivity.this.dp(v); }
+                @Override public void setRailGestureExclusionRect(Rect rect) {
+                    WaylandDesktopActivity.this.setRailGestureExclusionRect(rect);
+                }
+                @Override public boolean supportsTrackpadToggle() { return false; }
+            }, railLogic, nowMs -> (nowMs - lastStylusEventMs) < 500L);
+            int bottomReserve = (lastHasFullscreen ? 0 : taskbarHeightPx) + Math.max(0, lastImeBottomPx);
+            railView.setImeLiftPx(bottomReserve);
+            int idx = startMenu != null ? root.indexOfChild(startMenu.getRootView()) : -1;
+            FrameLayout.LayoutParams rlp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP | Gravity.START);
+            if (idx >= 0) root.addView(railView, idx, rlp);
+            else root.addView(railView, rlp);
+        }
+        railView.syncFromLogic();
+        railView.clampAndPosition(false);
+    }
+
+    private void setRailGestureExclusionRect(Rect rect) {
+        if (Build.VERSION.SDK_INT < 29 || root == null) return;
+        root.setSystemGestureExclusionRects(rect != null ? Collections.singletonList(rect) : Collections.emptyList());
     }
 
     private int desktopScale120() {
@@ -565,6 +659,7 @@ public final class WaylandDesktopActivity extends Activity
     private void applyDisplayPrefs() {
         if (!isHostAlive()) return;
         applyImmersiveChrome();
+        syncModifierRailSettings();
         if (ime != null) ime.syncHardwareKeyboardPolicy();
         if (hud != null) hud.syncSettings();
         syncAllWindows(true);
@@ -697,11 +792,20 @@ public final class WaylandDesktopActivity extends Activity
             DesktopWindowManagerLogic.WinState s = list.get(i);
             WaylandServer.setFocus(s.winId, !s.minimized && s.winId == focusedWinId && resumed);
         }
+        if (lastVirtModWinId > 0 && lastVirtModWinId != focusedWinId) {
+            WaylandServer.setVirtualModifiers(lastVirtModWinId, 0);
+            lastVirtModWinId = 0;
+        }
         if (focusedWinId > 0 && resumed && sv != null) {
             if (!sv.hasFocus()) sv.requestFocus();
             /* Keep soft cursor disabled on local Display 0 (Android renders the hardware mouse
              * cursor natively, and touchscreens should never show a permanent center arrow). */
             WaylandServer.setSoftCursor(focusedWinId, false);
+            int vmask = railLogic != null ? railLogic.getActiveVirtualModMask() : 0;
+            if (vmask != 0) {
+                WaylandServer.setVirtualModifiers(focusedWinId, vmask);
+                lastVirtModWinId = focusedWinId;
+            }
         }
         notifyImeActiveWindowChanged(focusedWinId);
         if (hud != null) hud.onActiveWindowChanged();
@@ -883,6 +987,7 @@ public final class WaylandDesktopActivity extends Activity
         boolean isMouse = (toolType == MotionEvent.TOOL_TYPE_MOUSE)
             || ((ev.getSource() & InputDevice.SOURCE_MOUSE) == InputDevice.SOURCE_MOUSE);
         boolean isStylus = (toolType == MotionEvent.TOOL_TYPE_STYLUS || toolType == MotionEvent.TOOL_TYPE_ERASER);
+        if (isStylus) lastStylusEventMs = SystemClock.uptimeMillis();
         float px = ev.getX(0);
         float py = ev.getY(0);
         lastPointerPx = px;
@@ -1005,8 +1110,19 @@ public final class WaylandDesktopActivity extends Activity
             tapMoved = false;
             tapWasPopupOpen = wasPopupOpen;
             tapDownImeSeq = ime != null ? ime.getImeSeq() : 0;
+            if (railLogic != null && !railCanvasActionActive) {
+                railLogic.onCanvasActionStarted();
+                railCanvasActionActive = true;
+            }
             if (isMouse) {
+                touchUsingMmbEmu = false;
                 dispatchMouseToWindow(hit.winId, ev, hit.localX, hit.localY);
+                return true;
+            }
+            touchUsingMmbEmu = (railLogic != null && railLogic.isMmbActive());
+            if (touchUsingMmbEmu) {
+                WaylandServer.pointer(hit.winId, 0, 0, timeMs, hit.localX, hit.localY, 0);
+                WaylandServer.pointer(hit.winId, 0, 1, timeMs, hit.localX, hit.localY, 0x112);
                 return true;
             }
             if (isStylus) {
@@ -1031,8 +1147,10 @@ public final class WaylandDesktopActivity extends Activity
             DesktopWindowManagerLogic.WinState tw = wm.getWindow(touchWinId);
             if (tw == null || tw.minimized) {
                 touchWinId = 0;
+                touchUsingMmbEmu = false;
                 touchWinByPointerId.clear();
                 lastMouseButtons = 0;
+                finishRailCanvasAction(true);
                 return true;
             }
             float lx = px - tw.x;
@@ -1041,11 +1159,23 @@ public final class WaylandDesktopActivity extends Activity
                 float dx = lx - tapDownLx, dy = ly - tapDownLy;
                 if (ev.getPointerCount() > 1 || dx * dx + dy * dy > touchSlopSq) tapMoved = true;
             }
+            if (touchUsingMmbEmu) {
+                if (action == MotionEvent.ACTION_MOVE) {
+                    WaylandServer.pointer(touchWinId, 0, 0, timeMs, lx, ly, 0);
+                } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                    WaylandServer.pointer(touchWinId, 0, 2, timeMs, lx, ly, 0x112);
+                    touchWinId = 0;
+                    touchUsingMmbEmu = false;
+                    finishRailCanvasAction(action == MotionEvent.ACTION_CANCEL);
+                }
+                return true;
+            }
             if (isMouse) {
                 dispatchMouseToWindow(touchWinId, ev, lx, ly);
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                     releaseAllMouseButtons(touchWinId, timeMs, lx, ly);
                     touchWinId = 0;
+                    finishRailCanvasAction(action == MotionEvent.ACTION_CANCEL);
                 }
                 return true;
             }
@@ -1053,12 +1183,14 @@ public final class WaylandDesktopActivity extends Activity
                 dispatchStylusToWindow(touchWinId, ev, lx, ly);
                 if (action == MotionEvent.ACTION_UP) {
                     touchWinId = 0;
+                    finishRailCanvasAction(false);
                     if (ime != null) {
                         ime.maybeReshowImeAfterTap(0, tapDownLx, tapDownLy, tapDownTimeMs,
                             tapMoved, tapWasPopupOpen, tapDownImeSeq, ev);
                     }
                 } else if (action == MotionEvent.ACTION_CANCEL) {
                     touchWinId = 0;
+                    finishRailCanvasAction(true);
                 }
                 return true;
             }
@@ -1068,6 +1200,7 @@ public final class WaylandDesktopActivity extends Activity
                 } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                     WaylandServer.pointer(touchWinId, 0, 2, timeMs, lx, ly, 0x110);
                     touchWinId = 0;
+                    finishRailCanvasAction(action == MotionEvent.ACTION_CANCEL);
                     if (action == MotionEvent.ACTION_UP && ime != null) {
                         ime.maybeReshowImeAfterTap(0, tapDownLx, tapDownLy, tapDownTimeMs,
                             tapMoved, tapWasPopupOpen, tapDownImeSeq, ev);
@@ -1078,6 +1211,7 @@ public final class WaylandDesktopActivity extends Activity
                 if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
                     touchWinId = 0;
                     touchWinByPointerId.clear();
+                    finishRailCanvasAction(action == MotionEvent.ACTION_CANCEL);
                     if (action == MotionEvent.ACTION_UP && ime != null) {
                         ime.maybeReshowImeAfterTap(0, tapDownLx, tapDownLy, tapDownTimeMs,
                             tapMoved, tapWasPopupOpen, tapDownImeSeq, ev);
@@ -1087,6 +1221,13 @@ public final class WaylandDesktopActivity extends Activity
             return true;
         }
         return false;
+    }
+
+    private void finishRailCanvasAction(boolean cancelled) {
+        if (!railCanvasActionActive || railLogic == null) return;
+        railCanvasActionActive = false;
+        if (cancelled) railLogic.onCanvasActionCancelled();
+        else railLogic.onCanvasActionEnded();
     }
 
     private int hitTestOpenPopupWin(float px, float py) {
@@ -1144,6 +1285,9 @@ public final class WaylandDesktopActivity extends Activity
             buttons = MotionEvent.BUTTON_PRIMARY;
         } else if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             buttons = 0;
+        }
+        if ((buttons & MotionEvent.BUTTON_PRIMARY) != 0 && railLogic != null && railLogic.isMmbActive()) {
+            buttons = (buttons & ~MotionEvent.BUTTON_PRIMARY) | MotionEvent.BUTTON_TERTIARY;
         }
         WaylandServer.pointer(winId, 0, 0, timeMs, lx, ly, 0);
         int changed = buttons ^ lastMouseButtons;
@@ -1375,6 +1519,7 @@ public final class WaylandDesktopActivity extends Activity
         WaylandClipboardBridge.syncClipboardFromAndroid(this);
         if (ime != null) ime.onResume();
         if (hud != null) hud.onResume();
+        syncModifierRailSettings();
         applyImmersiveChrome();
         if (!yieldedForProjection) {
             adoptExistingWindows();
@@ -1400,6 +1545,10 @@ public final class WaylandDesktopActivity extends Activity
             wm.cancelDrag();
             hideSnapPreviewOverlay();
         }
+        finishRailCanvasAction(true);
+        if (railView != null) railView.cancelPendingTimers();
+        if (railLogic != null) railLogic.resetAll(false);
+        if (keyboard != null) keyboard.resetEscapeState();
         if (ime != null) ime.onPause();
         if (hud != null) hud.onPause();
         if (focusedWinId > 0) WaylandServer.setFocus(focusedWinId, false);
@@ -1414,6 +1563,17 @@ public final class WaylandDesktopActivity extends Activity
             WaylandTaskController.onWindowFocused(this);
             applyImmersiveChrome();
             if (ime != null) ime.onWindowFocusGainedPost();
+            if (railLogic != null && focusedWinId > 0) {
+                int mask = railLogic.getActiveVirtualModMask();
+                if (mask != 0) {
+                    WaylandServer.setVirtualModifiers(focusedWinId, mask);
+                    lastVirtModWinId = focusedWinId;
+                }
+            }
+        } else {
+            finishRailCanvasAction(true);
+            if (railView != null) railView.cancelPendingTimers();
+            if (railLogic != null) railLogic.onFocusLost();
         }
     }
 
@@ -1422,6 +1582,7 @@ public final class WaylandDesktopActivity extends Activity
         super.onConfigurationChanged(newConfig);
         applyImmersiveChrome();
         if (ime != null) ime.onConfigurationChanged(newConfig);
+        if (railView != null) railView.clampAndPosition(false);
         if (startMenu != null && startMenu.isShowing()) startMenu.onConfigurationChanged();
     }
 
@@ -1433,6 +1594,12 @@ public final class WaylandDesktopActivity extends Activity
         cancelPendingDragVsync();
         cancelPendingFlushVsync();
         WaylandServer.stepDesktopDamageFlush(null, 0, 0, 0);
+        finishRailCanvasAction(true);
+        if (railView != null) {
+            railView.cleanup();
+            railView = null;
+        }
+        if (railLogic != null) railLogic.resetAll(false);
         if (ime != null) ime.onDestroy();
         if (hud != null) hud.onDestroy();
         if (vsyncScheduled) {
@@ -1491,6 +1658,9 @@ public final class WaylandDesktopActivity extends Activity
     public void surfaceDestroyed(SurfaceHolder holder) {
         cancelPendingFlushVsync();
         WaylandServer.stepDesktopDamageFlush(null, 0, 0, 0);
+        finishRailCanvasAction(true);
+        if (railView != null) railView.cancelPendingTimers();
+        if (railLogic != null) railLogic.resetAll(true);
         Surface dead = surface;
         surface = null;
         if (wm != null && dead != null) {

@@ -133,13 +133,13 @@ public final class ModifierRailLogic {
         setUserExpanded(!userExpanded);
     }
 
-    void setDockRight(boolean right) {
+    public void setDockRight(boolean right) {
         if (this.dockRight == right) return;
         this.dockRight = right;
         if (listener != null) listener.onVisualStateChanged();
     }
 
-    void setYFraction(float fraction) {
+    public void setYFraction(float fraction) {
         float clamped = Float.isFinite(fraction) ? Math.max(0f, Math.min(1f, fraction)) : 0.5f;
         this.yFraction = clamped;
     }
@@ -250,7 +250,7 @@ public final class ModifierRailLogic {
         syncModifiersAndVisual();
     }
 
-    void onCanvasActionStarted() {
+    public void onCanvasActionStarted() {
         activeCanvasActions++;
         boolean visualChanged = false;
         for (int s = 0; s < SLOT_COUNT; s++) {
@@ -266,7 +266,7 @@ public final class ModifierRailLogic {
         if (visualChanged && listener != null) listener.onVisualStateChanged();
     }
 
-    void onCanvasActionEnded() {
+    public void onCanvasActionEnded() {
         if (activeCanvasActions > 0) activeCanvasActions--;
         if (activeCanvasActions == 0) {
             boolean changed = false;
@@ -281,7 +281,7 @@ public final class ModifierRailLogic {
         }
     }
 
-    void onCanvasActionCancelled() {
+    public void onCanvasActionCancelled() {
         if (activeCanvasActions > 0) activeCanvasActions--;
         /* Do not consume ONESHOT slots on palm/gesture cancellation. */
     }
