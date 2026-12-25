@@ -2,6 +2,7 @@ package today.honkai.oronix.template;
 
 import java.io.File;
 import java.io.IOException;
+import java.util.Collections;
 import java.util.Locale;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.core.GuestConfigLogic;
@@ -40,6 +41,7 @@ public final class ConfigBundleLogicTest {
         testLegacyRawPresetCompatibility();
         testMalformedAndOversizedRejection();
         testFilenameAndLabelHelpers();
+        testCrossStageIntegration();
 
         System.out.println("ConfigBundleLogicTest: ALL " + passed + " CHECKS PASSED");
     }
@@ -570,5 +572,53 @@ public final class ConfigBundleLogicTest {
         check("github:alice/repo/main/cfg.json".equals(
             ConfigBundleLogic.shortUrlLabel("https://raw.githubusercontent.com/alice/repo/main/cfg.json")),
             "shortUrlLabel compacts raw.githubusercontent.com");
+    }
+
+    private static void testCrossStageIntegration() throws Exception {
+        /* 1. Custom template sources serialize/parse cleanly & surface as sensitive network items */
+        ConfigBundleLogic.ConfigBundle b = new ConfigBundleLogic.ConfigBundle();
+        b.kind = ConfigBundleLogic.KIND_BACKUP;
+        b.globalSettings.networkAndMirrors.customTemplateSources.add(
+            new TemplateSourceLogic.TemplateSourceSpec(
+                "community-hub", "Community Hub", "https://example.com/templates/index.json", false));
+        ConfigBundleLogic.InstanceBundle ib = new ConfigBundleLogic.InstanceBundle();
+        ib.name = "CustomPkgBox";
+        ib.packages.add(new ConfigBundleLogic.PackageSpec("oronix-packages", "box64-wine", false));
+        ib.packages.add(new ConfigBundleLogic.PackageSpec("my-flake", "my-tool", false));
+        b.instances.add(ib);
+
+        String json = ConfigBundleLogic.serialize(b);
+        ConfigBundleLogic.ConfigBundle parsed = ConfigBundleLogic.parseJson(json, false);
+        check(parsed.globalSettings.networkAndMirrors.customTemplateSources.size() == 1,
+            "customTemplateSources round-tripped");
+        TemplateSourceLogic.TemplateSourceSpec ts = parsed.globalSettings.networkAndMirrors.customTemplateSources.get(0);
+        check("community-hub".equals(ts.id) && "https://example.com/templates/index.json".equals(ts.url),
+            "customTemplateSources fields preserved");
+        ConfigBundleLogic.ImportRiskReport risk = ConfigBundleLogic.inspectRisks(parsed);
+        boolean foundTplRisk = false;
+        for (String s : risk.networkAndSources) {
+            if (s.contains("template source") && s.contains("community-hub")) foundTplRisk = true;
+        }
+        check(foundTplRisk, "customTemplateSources listed in sensitive networkAndSources report");
+
+        /* 2. toTemplateSpec keeps official=false (no green-light auto-install), allows verified glue, and gates custom Nix sources */
+        ConfigBundleLogic.ImportOptions optsOff = new ConfigBundleLogic.ImportOptions();
+        TemplateLogic.TemplateSpec specOff = ConfigBundleLogic.toTemplateSpec(
+            parsed.instances.get(0), optsOff, Collections.singleton("my-flake"));
+        check(!specOff.official && specOff.allowVerifiedOronixGlue,
+            "config-import spec sets official=false and allowVerifiedOronixGlue=true");
+        check(!TemplateLogic.isGreenLightAutoInstall(specOff.official, true, 1, 1, 0, 0, 0, 0, false),
+            "config-import spec never qualifies for green-light auto-install");
+        check(specOff.packages.size() == 1 && "box64-wine".equals(specOff.packages.get(0).attr)
+            && specOff.packages.get(0).allowLocalBuild,
+            "without allowNetworkAndSources, only builtin pkgs kept & trusted oronix glue preserved");
+
+        ConfigBundleLogic.ImportOptions optsOn = new ConfigBundleLogic.ImportOptions();
+        optsOn.allowNetworkAndSources = true;
+        TemplateLogic.TemplateSpec specOn = ConfigBundleLogic.toTemplateSpec(
+            parsed.instances.get(0), optsOn, Collections.singleton("my-flake"));
+        check(specOn.packages.size() == 2 && "my-flake".equals(specOn.packages.get(1).sourceId)
+            && !specOn.packages.get(1).allowLocalBuild,
+            "with allowNetworkAndSources, known custom Nix source package restored with allowLocalBuild=false");
     }
 }

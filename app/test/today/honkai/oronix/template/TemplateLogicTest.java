@@ -13,6 +13,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import today.honkai.oronix.I18n;
+import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.store.NixStoreLogic;
@@ -71,11 +72,11 @@ public final class TemplateLogicTest {
 
         List<TemplateLogic.TemplateSpec> presetsEn = TemplateLogic.parseCatalogJson(catalogJson, false);
         List<TemplateLogic.TemplateSpec> presetsZh = TemplateLogic.parseCatalogJson(catalogJson, true);
-        check(presetsEn.size() == 8 && presetsZh.size() == 8, "bundled catalog parses exactly 8 official presets");
+        check(presetsEn.size() == 9 && presetsZh.size() == 9, "bundled catalog parses exactly 9 official presets");
 
         List<String> expectedIds = Arrays.asList(
             "starter-desktop", "kde-desktop", "gpu-benchmark", "creative-suite",
-            "dev-workspace", "local-vulkan-ai", "wps-office", "box64-wine");
+            "dev-workspace", "local-vulkan-ai", "wps-office", "box64-wine", "cli-workspace");
         Map<String, String> expectedTiers = new HashMap<>();
         expectedTiers.put("starter-desktop", TemplateLogic.SIZE_TIER_LIGHT);
         expectedTiers.put("kde-desktop", TemplateLogic.SIZE_TIER_MEDIUM);
@@ -85,6 +86,7 @@ public final class TemplateLogicTest {
         expectedTiers.put("local-vulkan-ai", TemplateLogic.SIZE_TIER_MEDIUM);
         expectedTiers.put("wps-office", TemplateLogic.SIZE_TIER_LARGE);
         expectedTiers.put("box64-wine", TemplateLogic.SIZE_TIER_LARGE);
+        expectedTiers.put("cli-workspace", TemplateLogic.SIZE_TIER_LIGHT);
 
         Map<String, TemplateLogic.TemplateSpec> byIdEn = new HashMap<>();
         Map<String, TemplateLogic.TemplateSpec> byIdZh = new HashMap<>();
@@ -220,6 +222,22 @@ public final class TemplateLogicTest {
             && ViewportLayoutLogic.ORIENT_LANDSCAPE.equals(wine.appOverrides.get("builtin:wine-explorer").orientation)
             && wine.appOverrides.get("builtin:wine-explorer").disableAutoIme,
             "box64-wine preset contract");
+
+        TemplateLogic.TemplateSpec cliWs = byIdEn.get("cli-workspace");
+        check("CLI".equals(cliWs.suggestedName) && TemplateLogic.SIZE_TIER_LIGHT.equals(cliWs.sizeTier)
+            && dualSystems.equals(cliWs.systems)
+            && GuestConfigLogic.BASE_PROFILE_CLI.equals(cliWs.baseProfile)
+            && "preset-cli".equals(cliWs.flakeAttr)
+            && cliWs.packages.size() == 1
+            && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(cliWs.packages.get(0).sourceId)
+            && "preset-cli".equals(cliWs.packages.get(0).attr)
+            && !cliWs.packages.get(0).allowUnfree && cliWs.packages.get(0).allowLocalBuild
+            && cliWs.customApps.size() == 2
+            && "fastfetch --logo-type small".equals(cliWs.customApps.get(0).exec)
+            && cliWs.customApps.get(0).terminal
+            && "htop".equals(cliWs.customApps.get(1).exec)
+            && cliWs.customApps.get(1).terminal,
+            "cli-workspace preset contract");
 
         /* Verify every preset-* glue derivation name passes NixStoreLogic allowlist */
         for (TemplateLogic.TemplateSpec p : presetsEn) {
@@ -538,8 +556,14 @@ public final class TemplateLogicTest {
         /* 11. Split portable base settings vs package-dependent app customizations */
         check(starter.hasBaseInstanceSettings() && starter.hasAppCustomizations() && starter.hasPortableSettings(),
             "starter-desktop has both base instance settings and app customizations");
-        check(!kde.hasBaseInstanceSettings() && !kde.hasAppCustomizations() && !kde.hasPortableSettings(),
-            "kde-desktop has neither base settings nor app customizations");
+        check(kde.hasBaseInstanceSettings() && GuestConfigLogic.BASE_PROFILE_DESKTOP.equals(kde.baseProfile)
+            && !kde.hasAppCustomizations() && kde.hasPortableSettings(),
+            "kde-desktop declares baseProfile=desktop and no app customizations");
+        TemplateLogic.TemplateSpec pkgOnlyNoSettings = new TemplateLogic.TemplateSpec();
+        pkgOnlyNoSettings.packages.add(freeNixPkg);
+        check(!pkgOnlyNoSettings.hasBaseInstanceSettings() && !pkgOnlyNoSettings.hasAppCustomizations()
+            && !pkgOnlyNoSettings.hasPortableSettings(),
+            "package-only preset without baseProfile has neither base settings nor app customizations");
         check(dev.hasBaseInstanceSettings() && !dev.hasAppCustomizations() && dev.hasPortableSettings(),
             "dev-workspace has base settings only");
         check(creative.hasBaseInstanceSettings() && creative.hasAppCustomizations() && creative.hasPortableSettings(),
@@ -628,7 +652,7 @@ public final class TemplateLogicTest {
         /* 11d. Existing-instance preflight merge checkbox & merge-only eligibility */
         check(!TemplateLogic.shouldShowMergeSettingsCheckbox(starter, true, 1, 0, 0),
             "merge-cb: never shown on new instance");
-        check(!TemplateLogic.shouldShowMergeSettingsCheckbox(kde, false, 1, 0, 0),
+        check(!TemplateLogic.shouldShowMergeSettingsCheckbox(pkgOnlyNoSettings, false, 1, 0, 0),
             "merge-cb: hidden when preset has no portable settings");
         check(TemplateLogic.shouldShowMergeSettingsCheckbox(dev, false, 0, 0, 0),
             "merge-cb: shown for base-settings preset even when 0 packages installable");
@@ -653,7 +677,7 @@ public final class TemplateLogicTest {
             "merge-only: apps-only package preset allowed when >=1 already installed");
         check(TemplateLogic.canMergeSettingsWithoutInstall(settingsOnlyApps, 0),
             "merge-only: settings-only apps preset allowed");
-        check(!TemplateLogic.canMergeSettingsWithoutInstall(kde, 1),
+        check(!TemplateLogic.canMergeSettingsWithoutInstall(pkgOnlyNoSettings, 1),
             "merge-only: preset with no portable settings returns false");
 
         check(!TemplateLogic.willMergeIncludeAppCustomizations(starter, 0, 0),

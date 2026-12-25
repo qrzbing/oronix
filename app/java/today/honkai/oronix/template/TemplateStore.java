@@ -170,6 +170,40 @@ public final class TemplateStore {
         PrefsStore.prefs(ctx).edit().putString(PREF_CUSTOM_SOURCES, encoded).apply();
     }
 
+    static void mergeCustomSources(Context ctx, List<TemplateSourceLogic.TemplateSourceSpec> incoming) {
+        if (ctx == null || incoming == null || incoming.isEmpty()) return;
+        Context app = ctx.getApplicationContext();
+        synchronized (LOCK) {
+            List<TemplateSourceLogic.TemplateSourceSpec> cur = TemplateSourceLogic.parseCustomSourcesJson(
+                PrefsStore.prefs(app).getString(PREF_CUSTOM_SOURCES, ""));
+            List<TemplateSourceLogic.TemplateSourceSpec> merged = new ArrayList<>(cur);
+            java.util.Set<String> seenIds = new HashSet<>();
+            java.util.Set<String> seenUrls = new HashSet<>();
+            for (TemplateSourceLogic.TemplateSourceSpec s : cur) {
+                if (s != null) {
+                    seenIds.add(s.id);
+                    seenUrls.add(s.url);
+                }
+            }
+            boolean changed = false;
+            for (TemplateSourceLogic.TemplateSourceSpec s : incoming) {
+                if (merged.size() >= TemplateSourceLogic.MAX_CUSTOM_SOURCES) break;
+                if (s == null || !s.isValidCustom() || TemplateLogic.CATALOG_URL.equals(s.url)) continue;
+                if (seenUrls.contains(s.url)) continue;
+                String id = seenIds.contains(s.id)
+                    ? TemplateSourceLogic.allocateCustomSourceId(s.name, s.url, merged)
+                    : s.id;
+                TemplateSourceLogic.TemplateSourceSpec next = new TemplateSourceLogic.TemplateSourceSpec(
+                    id, s.name, s.url, false);
+                if (next.isValidCustom() && seenIds.add(next.id) && seenUrls.add(next.url)) {
+                    merged.add(next);
+                    changed = true;
+                }
+            }
+            if (changed) saveCustomSourcesLocked(app, merged);
+        }
+    }
+
     private static TemplateSourceLogic.TemplateSourceSpec prepareNewCustomSourceLocked(
             Context app, String rawName, String rawUrl, List<TemplateSourceLogic.TemplateSourceSpec> existing)
             throws IOException {

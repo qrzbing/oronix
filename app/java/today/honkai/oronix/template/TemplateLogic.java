@@ -145,6 +145,7 @@ public final class TemplateLogic {
         public String sourceId = TemplateSourceLogic.OFFICIAL_SOURCE_ID;
         public String sourceName = "";
         public boolean official = true;
+        boolean allowVerifiedOronixGlue;
         public final List<String> systems = new ArrayList<>();
         final List<TemplatePkg> packages = new ArrayList<>();
         final List<String> strippedDangerousEnvKeys = new ArrayList<>();

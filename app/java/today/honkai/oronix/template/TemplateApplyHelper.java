@@ -128,6 +128,30 @@ public final class TemplateApplyHelper {
         stepCheckLinkedCaches(act, p, inst, template, isNewInstance, done);
     }
 
+    /**
+     * Applies a template spec whose sensitive items have already been reviewed and filtered by an
+     * upstream preview dialog (e.g. {@link ConfigTransferHelper} portable JSON import). Skips Step 0
+     * to avoid duplicate prompts while still honoring {@code template.official == false} (no
+     * green-light auto-install; always shows package preflight confirmation).
+     */
+    static void applyPreReviewed(Activity act, UiKit.Palette p, Instance inst,
+                                 TemplateLogic.TemplateSpec template, boolean isNewInstance,
+                                 Consumer<Boolean> onFinished) {
+        Consumer<Boolean> done = onFinished != null ? onFinished : applied -> {};
+        if (act == null || act.isFinishing() || act.isDestroyed() || inst == null || template == null) {
+            done.accept(false);
+            return;
+        }
+        if (!template.hasAnythingToApply()) {
+            if (!isNewInstance) {
+                Toast.makeText(act, I18n.t(S.tapply_nothing_to_apply), Toast.LENGTH_SHORT).show();
+            }
+            done.accept(false);
+            return;
+        }
+        stepCheckLinkedCaches(act, p, inst, template, isNewInstance, done);
+    }
+
     /* ======================== STEP 0: MANDATORY THIRD-PARTY SECURITY REVIEW ======================== */
 
     private static void showThirdPartySecurityReviewDialog(Activity act, UiKit.Palette p, Instance inst,
@@ -675,7 +699,8 @@ public final class TemplateApplyHelper {
                             plan = NixStoreRepo.probePackage(
                                 app, inst, spec, src, flakeRef, pkg.attr, true, cancel, onStepLine);
                         }
-                        items.add(classifyPreflight(template.official, pkg, spec, src, plan, needsUnfree));
+                        boolean canUseOronixGlue = template.official || template.allowVerifiedOronixGlue;
+                        items.add(classifyPreflight(canUseOronixGlue, pkg, spec, src, plan, needsUnfree));
                     } catch (HttpClient.CancelledException ce) {
                         throw ce;
                     } catch (Throwable t) {
@@ -1027,7 +1052,8 @@ public final class TemplateApplyHelper {
                 try {
                     NixStoreLogic.SourceState effSrc = it.src;
                     NixStoreLogic.DryRunPlan effPlan = it.plan;
-                    boolean effAllowLocal = template.official && it.allowLocalBuild;
+                    boolean canUseOronixGlue = template.official || template.allowVerifiedOronixGlue;
+                    boolean effAllowLocal = canUseOronixGlue && it.allowLocalBuild;
                     String flakeRef = NixStoreRepo.resolveFlakeRef(app, it.spec, effSrc);
 
                     if (reprobeBeforeInstall) {
@@ -1044,7 +1070,7 @@ public final class TemplateApplyHelper {
                             continue;
                         }
                         if (!effPlan.toBuild.isEmpty()) {
-                            if (template.official && it.pkg.allowLocalBuild
+                            if (canUseOronixGlue && it.pkg.allowLocalBuild
                                     && NixStoreRepo.canBuildVerifiedOronixGlue(it.spec, it.pkg.attr, effPlan)) {
                                 effAllowLocal = true;
                             } else {

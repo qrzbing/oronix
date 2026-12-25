@@ -209,6 +209,7 @@ public final class ConfigTransferHelper {
         n.customMirrors.addAll(PrefsStore.getCustomMirrors(app));
         n.extraCaches.addAll(PrefsStore.getExtraCaches(app));
         n.customSources.addAll(StorePrefs.getCustomSources(app));
+        n.customTemplateSources.addAll(TemplateStore.listCustomSources(app));
         boolean allowProxy = PrefsStore.isCastAllowRemoteProxy(app);
         boolean allowLanHttp = PrefsStore.isCastAllowLanHttp(app);
         boolean allowLanLauncher = PrefsStore.isCastAllowLanLauncher(app);
@@ -819,14 +820,15 @@ public final class ConfigTransferHelper {
         Context app = act.getApplicationContext();
         if (mergeTargetOrNull != null) {
             boolean directChanged = applyDirectInstanceOverrides(app, mergeTargetOrNull, ib, opts);
-            TemplateLogic.TemplateSpec spec = ConfigBundleLogic.toTemplateSpec(ib, opts);
+            TemplateLogic.TemplateSpec spec = ConfigBundleLogic.toTemplateSpec(
+                ib, opts, knownCustomPackageSourceIds(app));
             Runnable finish = () -> {
                 if (markSynced) ConfigSyncStore.markSyncedNow(app);
                 AppCatalog.invalidate(mergeTargetOrNull.id);
                 if (onDone != null) onDone.run();
             };
             if (spec.hasAnythingToApply()) {
-                TemplateApplyHelper.applyWithResult(act, p, mergeTargetOrNull, spec, false, applied -> {
+                TemplateApplyHelper.applyPreReviewed(act, p, mergeTargetOrNull, spec, false, applied -> {
                     if (applied || directChanged) {
                         Toast.makeText(act, I18n.t(S.setsec_backup_import_done), Toast.LENGTH_SHORT).show();
                     }
@@ -882,9 +884,10 @@ public final class ConfigTransferHelper {
             (cancel, progress) -> InstanceProvisioner.createInstance(app, finalName, user, sharedSsh, baseProfile, progress),
             created -> {
                 applyDirectInstanceOverrides(app, created, ib, opts);
-                TemplateLogic.TemplateSpec spec = ConfigBundleLogic.toTemplateSpec(ib, opts);
+                TemplateLogic.TemplateSpec spec = ConfigBundleLogic.toTemplateSpec(
+                    ib, opts, knownCustomPackageSourceIds(app));
                 if (spec.hasAnythingToApply()) {
-                    TemplateApplyHelper.applyWithResult(act, p, created, spec, true, applied -> {
+                    TemplateApplyHelper.applyPreReviewed(act, p, created, spec, true, applied -> {
                         AppCatalog.invalidate(created.id);
                         onResult.accept(true);
                     });
@@ -1017,6 +1020,9 @@ public final class ConfigTransferHelper {
             if (!n.customSources.isEmpty()) {
                 mergeCustomSources(app, n.customSources);
             }
+            if (!n.customTemplateSources.isEmpty()) {
+                TemplateStore.mergeCustomSources(app, n.customTemplateSources);
+            }
             if (n.castAllowRemoteProxy != null) PrefsStore.setCastAllowRemoteProxy(app, n.castAllowRemoteProxy);
             if (n.castAllowLanHttp != null) PrefsStore.setCastAllowLanHttp(app, n.castAllowLanHttp);
             if (n.castAllowLanLauncher != null) PrefsStore.setCastAllowLanLauncher(app, n.castAllowLanLauncher);
@@ -1125,6 +1131,14 @@ public final class ConfigTransferHelper {
             }
         }
         StorePrefs.saveCustomSources(app, new ArrayList<>(byId.values()));
+    }
+
+    private static java.util.Set<String> knownCustomPackageSourceIds(Context app) {
+        java.util.Set<String> out = new java.util.HashSet<>();
+        for (NixStoreLogic.SourceSpec s : StorePrefs.getCustomSources(app)) {
+            if (s != null && !s.builtin && !s.id.isEmpty()) out.add(s.id);
+        }
+        return out;
     }
 
     /* ======================== IO & NETWORK HELPERS ======================== */

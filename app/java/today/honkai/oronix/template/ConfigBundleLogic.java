@@ -278,6 +278,7 @@ public final class ConfigBundleLogic {
         public final List<MirrorLogic.MirrorSpec> customMirrors = new ArrayList<>();
         public final List<MirrorLogic.ExtraCacheSpec> extraCaches = new ArrayList<>();
         public final List<NixStoreLogic.SourceSpec> customSources = new ArrayList<>();
+        public final List<TemplateSourceLogic.TemplateSourceSpec> customTemplateSources = new ArrayList<>();
         public Boolean castAllowRemoteProxy;
         public Boolean castAllowLanHttp;
         public Boolean castAllowLanLauncher;
@@ -297,6 +298,7 @@ public final class ConfigBundleLogic {
             if ((proxy != null && !proxy.isEmpty())
                     || !customMirrors.isEmpty()
                     || !customSources.isEmpty()
+                    || !customTemplateSources.isEmpty()
                     || Boolean.TRUE.equals(castAllowRemoteProxy)
                     || Boolean.TRUE.equals(castAllowLanHttp)
                     || Boolean.TRUE.equals(castAllowLanLauncher)) {
@@ -676,6 +678,22 @@ public final class ConfigBundleLogic {
                 if (!s.indexUrl.isEmpty()) w.fieldStr("indexUrl", s.indexUrl);
                 if (!s.attrStripPrefix.isEmpty()) w.fieldStr("attrStripPrefix", s.attrStripPrefix);
                 if (!s.cacheId.isEmpty()) w.fieldStr("cacheId", s.cacheId);
+                w.endObj();
+            }
+            w.endArr();
+        }
+        if (!n.customTemplateSources.isEmpty()) {
+            w.key("customTemplateSources");
+            w.beginArr();
+            int cnt = 0;
+            for (TemplateSourceLogic.TemplateSourceSpec ts : n.customTemplateSources) {
+                if (ts == null || !ts.isValidCustom()) continue;
+                if (cnt++ >= TemplateSourceLogic.MAX_CUSTOM_SOURCES) break;
+                w.arrElem();
+                w.beginObj();
+                w.fieldStr("id", ts.id);
+                w.fieldStr("name", ts.name);
+                w.fieldStr("url", ts.url);
                 w.endObj();
             }
             w.endArr();
@@ -1158,6 +1176,8 @@ public final class ConfigBundleLogic {
                 readExtraCaches(js, n.extraCaches);
             } else if ("customSources".equals(k) && js.peekNonWs() == '[') {
                 readCustomSources(js, n.customSources);
+            } else if ("customTemplateSources".equals(k) && js.peekNonWs() == '[') {
+                readCustomTemplateSources(js, n.customTemplateSources);
             } else if ("castAllowRemoteProxy".equals(k)) {
                 n.castAllowRemoteProxy = readNullableBool(js);
             } else if ("castAllowLanHttp".equals(k)) {
@@ -1275,6 +1295,35 @@ public final class ConfigBundleLogic {
                     NixStoreLogic.SourceSpec sp = new NixStoreLogic.SourceSpec(
                         id, name, NixStoreLogic.SOURCE_TYPE_FLAKE, flakeUrl, indexUrl, strip, cacheId, false);
                     if (!sp.flakeUrl.isEmpty()) out.add(sp);
+                }
+            } else {
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) { js.expect(']'); break; }
+        }
+    }
+
+    private static void readCustomTemplateSources(JsonStream js, List<TemplateSourceLogic.TemplateSourceSpec> out) throws IOException {
+        js.expect('[');
+        Set<String> seenIds = new HashSet<>();
+        Set<String> seenUrls = new HashSet<>();
+        while (!js.tryConsume(']')) {
+            if (js.peekNonWs() == '{' && out.size() < TemplateSourceLogic.MAX_CUSTOM_SOURCES) {
+                js.expect('{');
+                String id = "", name = "", url = "";
+                while (!js.tryConsume('}')) {
+                    String k = js.readString();
+                    js.expect(':');
+                    if ("id".equals(k) && js.peekNonWs() == '"') id = js.readString().trim();
+                    else if ("name".equals(k) && js.peekNonWs() == '"') name = js.readString();
+                    else if ("url".equals(k) && js.peekNonWs() == '"') url = js.readString();
+                    else js.skipValue(0);
+                    if (!js.tryConsume(',')) { js.expect('}'); break; }
+                }
+                TemplateSourceLogic.TemplateSourceSpec ts = new TemplateSourceLogic.TemplateSourceSpec(id, name, url, false);
+                if (ts.isValidCustom() && !TemplateLogic.CATALOG_URL.equals(ts.url)
+                        && seenIds.add(ts.id) && seenUrls.add(ts.url)) {
+                    out.add(ts);
                 }
             } else {
                 js.skipValue(0);
@@ -1569,6 +1618,10 @@ public final class ConfigBundleLogic {
                 if (s == null || s.builtin) continue;
                 netAndSources.add("[Global] source " + s.name + " (" + s.id + "): " + s.flakeUrl);
             }
+            for (TemplateSourceLogic.TemplateSourceSpec ts : net.customTemplateSources) {
+                if (ts == null || !ts.isValidCustom()) continue;
+                netAndSources.add("[Global] template source " + ts.name + " (" + ts.id + "): " + ts.url);
+            }
             if (Boolean.TRUE.equals(net.castAllowRemoteProxy)) {
                 netAndSources.add("[Global] Aquicast: castAllowRemoteProxy=true");
             }
@@ -1654,11 +1707,21 @@ public final class ConfigBundleLogic {
      * {@code allowLocalBuild} flags (only official {@code oronix-packages} glue attrs qualify).
      */
     public static TemplateLogic.TemplateSpec toTemplateSpec(InstanceBundle ib, ImportOptions opts) {
+        return toTemplateSpec(ib, opts, null);
+    }
+
+    public static TemplateLogic.TemplateSpec toTemplateSpec(InstanceBundle ib, ImportOptions opts,
+                                                            Set<String> knownCustomSourceIds) {
         TemplateLogic.TemplateSpec spec = new TemplateLogic.TemplateSpec();
+        spec.official = false;
+        spec.builtin = false;
+        spec.allowVerifiedOronixGlue = true;
         if (ib == null) return spec;
 
         boolean allowCustomApps = opts != null && opts.allowCustomApps;
         boolean allowEnvAndArgs = opts != null && opts.allowExtraEnvAndArgs;
+        boolean allowCustomSources = opts != null && opts.allowNetworkAndSources
+            && knownCustomSourceIds != null && !knownCustomSourceIds.isEmpty();
 
         spec.id = "config-import";
         spec.name = ib.effectiveDisplayName();
@@ -1677,12 +1740,16 @@ public final class ConfigBundleLogic {
 
         Set<String> seenPkgs = new HashSet<>();
         for (PackageSpec p : ib.packages) {
-            if (p == null || !p.isValid() || !p.isBuiltinSource()) continue;
+            if (p == null || !p.isValid()) continue;
+            boolean isBuiltin = p.isBuiltinSource();
+            boolean allowCustom = !isBuiltin && allowCustomSources && knownCustomSourceIds.contains(p.sourceId);
+            if (!isBuiltin && !allowCustom) continue;
             if (!seenPkgs.add(p.sourceId + "#" + p.attr)) continue;
-            boolean trustedGlue = NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(p.sourceId)
+            boolean trustedGlue = isBuiltin
+                && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(p.sourceId)
                 && NixStoreLogic.isTrustedOronixGlueAttr(p.attr);
             TemplateLogic.TemplatePkg tp = new TemplateLogic.TemplatePkg(
-                p.sourceId, p.attr, p.allowUnfree, trustedGlue, null);
+                p.sourceId, p.attr, p.allowUnfree, trustedGlue, null, allowCustom);
             if (tp.isValid()) spec.packages.add(tp);
         }
 
