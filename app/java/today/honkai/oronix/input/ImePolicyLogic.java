@@ -165,6 +165,76 @@ public final class ImePolicyLogic {
             && tapX >= curX - padLeft && tapX <= curX + curW + padRight;
     }
 
+    /** Android InputConnection.CURSOR_UPDATE_IMMEDIATE (1 << 0). */
+    public static final int CURSOR_UPDATE_IMMEDIATE = 1;
+    /** Android InputConnection.CURSOR_UPDATE_MONITOR (1 << 1). */
+    public static final int CURSOR_UPDATE_MONITOR = 1 << 1;
+
+    /** Pure-JVM view-local insertion marker geometry for Android CursorAnchorInfo. */
+    public static final class CursorAnchorRect {
+        public final float x;
+        public final float top;
+        public final float baseline;
+        public final float bottom;
+        public final boolean visible;
+
+        CursorAnchorRect(float x, float top, float baseline, float bottom, boolean visible) {
+            this.x = x;
+            this.top = top;
+            this.baseline = baseline;
+            this.bottom = bottom;
+            this.visible = visible;
+        }
+    }
+
+    public static boolean shouldEmitImmediateCursorUpdate(int cursorUpdateMode) {
+        return (cursorUpdateMode & CURSOR_UPDATE_IMMEDIATE) != 0;
+    }
+
+    public static boolean shouldMonitorCursorUpdates(int cursorUpdateMode) {
+        return (cursorUpdateMode & CURSOR_UPDATE_MONITOR) != 0;
+    }
+
+    /**
+     * Maps a zwp_text_input_v3 cursor rectangle (in window-local physical pixels) into the
+     * host View's pixel coordinates for Android {@code CursorAnchorInfo.Builder.setInsertionMarkerLocation}.
+     * Returns {@code null} when inputs are invalid or non-finite.
+     */
+    public static CursorAnchorRect computeCursorAnchorRect(
+            int curX, int curY, int curW, int curH,
+            float offsetX, float offsetY, float scaleX, float scaleY,
+            int viewW, int viewH, float density) {
+        if ((curW <= 0 && curH <= 0) || viewW <= 0 || viewH <= 0) return null;
+        if (!Float.isFinite(offsetX) || !Float.isFinite(offsetY)
+                || !Float.isFinite(scaleX) || !Float.isFinite(scaleY)
+                || scaleX <= 0f || scaleY <= 0f) {
+            return null;
+        }
+        float d = (Float.isFinite(density) && density > 0f) ? density : 1f;
+        float left = offsetX + curX * scaleX;
+        float top = offsetY + curY * scaleY;
+        float w = Math.max(0f, curW) * scaleX;
+        float h = curH > 0 ? curH * scaleY : Math.max(1f, 18f * d);
+        if (!Float.isFinite(left) || !Float.isFinite(top) || !Float.isFinite(w) || !Float.isFinite(h)) {
+            return null;
+        }
+        float bottom = top + Math.max(1f, h);
+        boolean visible = bottom > 0f && top < viewH && (left + Math.max(1f, w)) > 0f && left < viewW;
+
+        float x = left;
+        float outTop = top;
+        float outBottom = bottom;
+        if (visible) {
+            x = Math.max(0f, Math.min((float) viewW, x));
+            outTop = Math.max(0f, Math.min((float) viewH, outTop));
+            outBottom = Math.max(outTop, Math.min((float) viewH, outBottom));
+        }
+        float outH = outBottom - outTop;
+        float baseline = outH >= 2f ? (outBottom - Math.max(1f, outH * 0.15f)) : outBottom;
+        if (baseline < outTop) baseline = outTop;
+        return new CursorAnchorRect(x, outTop, baseline, outBottom, visible);
+    }
+
     /**
      * Returns true when a zwp_text_input_v3 enable commit matches Qt QAbstractItemView
      * (QListView/QTreeView/QTableView) type-ahead search rather than a text editor: no

@@ -3,13 +3,17 @@ package today.honkai.oronix.input;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.Configuration;
+import android.graphics.Matrix;
 import android.graphics.Rect;
+import android.graphics.RectF;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.inputmethod.CursorAnchorInfo;
+import android.view.inputmethod.EditorBoundsInfo;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
@@ -43,6 +47,14 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private int imeHint, imePurpose;
     private boolean hasImeCursor;
     private int imeCurX, imeCurY, imeCurW, imeCurH;
+    private boolean cursorMonitorActive;
+    private boolean hasLastCursorAnchor;
+    private float lastAnchorX, lastAnchorTop, lastAnchorBottom;
+    private int lastAnchorLocX, lastAnchorLocY, lastAnchorSelS, lastAnchorSelE;
+    private boolean lastAnchorVisible;
+    private final float[] cursorTransformBuf = new float[4];
+    private final int[] cursorLocBuf = new int[2];
+    private final Matrix cursorMatrix = new Matrix();
     private int imeSeq, imeReshowToken;
     private int kbdDragSlopSq = 1200;
     private long longPressTimeoutMs = 400L;
@@ -143,9 +155,22 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             imeDeferredRestartPending = target.post(imeDeferredRestartTask);
         }
     }
+    @Override public boolean onRequestCursorUpdates(WaylandInputConnection conn, int cursorUpdateMode) {
+        if (!isHostAlive() || conn != activeIc || !host.supportsCursorAnchorReporting()) {
+            return false;
+        }
+        cursorMonitorActive = ImePolicyLogic.shouldMonitorCursorUpdates(cursorUpdateMode);
+        if (ImePolicyLogic.shouldEmitImmediateCursorUpdate(cursorUpdateMode)) {
+            emitCursorAnchorInfo(true);
+        }
+        return true;
+    }
+
     @Override public void onConnectionClosed(WaylandInputConnection conn) {
         if (activeIc == conn) {
             cancelDeferredRestartInput();
+            cursorMonitorActive = false;
+            hasLastCursorAnchor = false;
             activeIc = null;
         }
     }
@@ -234,6 +259,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     public InputConnection createInputConnection(View target, EditorInfo outAttrs) {
         cancelDeferredRestartInput();
+        cursorMonitorActive = false;
+        hasLastCursorAnchor = false;
         if (!isTextEditor()) return null;
         boolean x11WithSocket = !imeEnabled && WaylandInputConnection.TextRouter.hasX11BridgeSocket(winId());
         WaylandInputConnection.configureEditorInfo(
@@ -449,6 +476,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         imeInputDirty = false;
         hwKbdObserver.clearPendingUnsuppressFlush();
         hasImeCursor = false;
+        cursorMonitorActive = false;
+        hasLastCursorAnchor = false;
         surr.clear();
     }
 
@@ -774,6 +803,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                 imm.restartInput(target);
             } else {
                 imm.updateSelection(target, surr.getCursor(), surr.getAnchor(), -1, -1);
+                if (cursorMonitorActive && hasImeCursor) emitCursorAnchorInfo(false);
             }
         }
     }
@@ -781,6 +811,71 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void onImeCursor(int x, int y, int w, int h) {
         hasImeCursor = true;
         imeCurX = x; imeCurY = y; imeCurW = w; imeCurH = h;
+        if (cursorMonitorActive) emitCursorAnchorInfo(false);
+    }
+
+    /** Re-emits CursorAnchorInfo after the host surface or focused desktop window moves/resizes. */
+    public void notifyCursorAnchorViewportChanged() {
+        if (cursorMonitorActive && hasImeCursor) emitCursorAnchorInfo(false);
+    }
+
+    private void emitCursorAnchorInfo(boolean force) {
+        if (!isHostAlive() || !hasImeCursor || !imeEnabled || !host.supportsCursorAnchorReporting()) {
+            return;
+        }
+        View target = targetView();
+        InputMethodManager imm = getImm();
+        if (target == null || imm == null || !target.isAttachedToWindow()) return;
+        int vw = target.getWidth(), vh = target.getHeight();
+        if (vw <= 0 || vh <= 0) return;
+        cursorTransformBuf[0] = 0f;
+        cursorTransformBuf[1] = 0f;
+        cursorTransformBuf[2] = 1f;
+        cursorTransformBuf[3] = 1f;
+        if (!host.getImeCursorTransform(cursorTransformBuf)) return;
+
+        ImePolicyLogic.CursorAnchorRect rect = ImePolicyLogic.computeCursorAnchorRect(
+            imeCurX, imeCurY, imeCurW, imeCurH,
+            cursorTransformBuf[0], cursorTransformBuf[1], cursorTransformBuf[2], cursorTransformBuf[3],
+            vw, vh, host.getImeCursorDensity());
+        if (rect == null) return;
+
+        target.getLocationOnScreen(cursorLocBuf);
+        int selStart = surr.hasSurrounding() ? Math.min(surr.getCursor(), surr.getAnchor()) : 0;
+        int selEnd = surr.hasSurrounding() ? Math.max(surr.getCursor(), surr.getAnchor()) : 0;
+        if (!force && hasLastCursorAnchor
+                && lastAnchorX == rect.x && lastAnchorTop == rect.top && lastAnchorBottom == rect.bottom
+                && lastAnchorLocX == cursorLocBuf[0] && lastAnchorLocY == cursorLocBuf[1]
+                && lastAnchorSelS == selStart && lastAnchorSelE == selEnd
+                && lastAnchorVisible == rect.visible) {
+            return;
+        }
+        hasLastCursorAnchor = true;
+        lastAnchorX = rect.x;
+        lastAnchorTop = rect.top;
+        lastAnchorBottom = rect.bottom;
+        lastAnchorLocX = cursorLocBuf[0];
+        lastAnchorLocY = cursorLocBuf[1];
+        lastAnchorSelS = selStart;
+        lastAnchorSelE = selEnd;
+        lastAnchorVisible = rect.visible;
+
+        cursorMatrix.setTranslate(cursorLocBuf[0], cursorLocBuf[1]);
+        CursorAnchorInfo.Builder b = new CursorAnchorInfo.Builder();
+        b.setMatrix(cursorMatrix);
+        b.setSelectionRange(selStart, selEnd);
+        int flags = rect.visible
+            ? CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION
+            : CursorAnchorInfo.FLAG_HAS_INVISIBLE_REGION;
+        b.setInsertionMarkerLocation(rect.x, rect.top, rect.baseline, rect.bottom, flags);
+        if (Build.VERSION.SDK_INT >= 33) {
+            RectF bounds = new RectF(0f, 0f, vw, vh);
+            b.setEditorBoundsInfo(new EditorBoundsInfo.Builder()
+                .setEditorBounds(bounds)
+                .setHandwritingBounds(bounds)
+                .build());
+        }
+        imm.updateCursorAnchorInfo(target, b.build());
     }
 
     public void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
@@ -815,8 +910,21 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             if (tok != imeReshowToken || !imeEnabled || imeDisablePending || imeSuppressAuto
                 || !hasWindowFocus() || host.hasOpenPopups()
                 || !canTapReshowIme()) return;
-            boolean near = hasImeCursor && ImePolicyLogic.isTapNearImeCursor(
-                tx, ty, imeCurX, imeCurY, imeCurW, imeCurH, host.getImeCursorDensity());
+            boolean near = false;
+            if (hasImeCursor) {
+                cursorTransformBuf[0] = 0f;
+                cursorTransformBuf[1] = 0f;
+                cursorTransformBuf[2] = 1f;
+                cursorTransformBuf[3] = 1f;
+                if (host.getImeCursorTransform(cursorTransformBuf)) {
+                    int mappedX = Math.round(cursorTransformBuf[0] + imeCurX * cursorTransformBuf[2]);
+                    int mappedY = Math.round(cursorTransformBuf[1] + imeCurY * cursorTransformBuf[3]);
+                    int mappedW = Math.round(imeCurW * cursorTransformBuf[2]);
+                    int mappedH = Math.round(imeCurH * cursorTransformBuf[3]);
+                    near = ImePolicyLogic.isTapNearImeCursor(
+                        tx, ty, mappedX, mappedY, mappedW, mappedH, host.getImeCursorDensity());
+                }
+            }
             if (autoDisabled ? near : (imeSeq != seq || near)) tryAutoReshowIme();
         }, 100L);
     }

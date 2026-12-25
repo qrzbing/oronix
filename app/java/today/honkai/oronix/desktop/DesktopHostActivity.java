@@ -1145,6 +1145,10 @@ public final class DesktopHostActivity extends Activity implements
         return (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
             ? ImePolicyLogic.HW_KBD_IME_WIN_OFF : PrefsStore.getLocalHwKbdImeWindowMode(this);
     }
+    @Override public boolean getImeCursorTransform(float[] outOffsetScale) {
+        int wid = getImeWinId();
+        return wid > 0 && WaylandServer.wmIpcGetWindowTransform(wid, outOffsetScale);
+    }
 
     @Override public Context getHostContext() { return this; }
     @Override public int getActiveWinId() { return sessionHost != null ? sessionHost.focusedWinId : 0; }

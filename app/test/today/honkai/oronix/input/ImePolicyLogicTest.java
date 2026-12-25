@@ -627,6 +627,42 @@ public final class ImePolicyLogicTest {
         ImePolicyLogic.SoftImeAction directComp = ImePolicyLogic.evaluateCommitShortcut("c", "", true, CTRL);
         check(directComp == ImePolicyLogic.SoftImeAction.PASS, "prior composing commitText uses PASS singleton");
 
+        /* 12. CursorAnchorInfo mode flags & coordinate mapping */
+        check(!ImePolicyLogic.shouldEmitImmediateCursorUpdate(0)
+            && !ImePolicyLogic.shouldMonitorCursorUpdates(0), "mode=0 disables immediate & monitor");
+        check(ImePolicyLogic.shouldEmitImmediateCursorUpdate(ImePolicyLogic.CURSOR_UPDATE_IMMEDIATE)
+            && !ImePolicyLogic.shouldMonitorCursorUpdates(ImePolicyLogic.CURSOR_UPDATE_IMMEDIATE),
+            "IMMEDIATE only");
+        check(!ImePolicyLogic.shouldEmitImmediateCursorUpdate(ImePolicyLogic.CURSOR_UPDATE_MONITOR)
+            && ImePolicyLogic.shouldMonitorCursorUpdates(ImePolicyLogic.CURSOR_UPDATE_MONITOR),
+            "MONITOR only");
+        int bothModes = ImePolicyLogic.CURSOR_UPDATE_IMMEDIATE | ImePolicyLogic.CURSOR_UPDATE_MONITOR;
+        check(ImePolicyLogic.shouldEmitImmediateCursorUpdate(bothModes)
+            && ImePolicyLogic.shouldMonitorCursorUpdates(bothModes), "IMMEDIATE | MONITOR");
+
+        check(ImePolicyLogic.computeCursorAnchorRect(10, 20, 0, 0, 0f, 0f, 1f, 1f, 1080, 2400, 2f) == null,
+            "zero-size cursor rect rejected");
+        check(ImePolicyLogic.computeCursorAnchorRect(10, 20, 2, 24, 0f, 0f, 0f, 1f, 1080, 2400, 2f) == null,
+            "zero scaleX rejected");
+        check(ImePolicyLogic.computeCursorAnchorRect(10, 20, 2, 24, Float.NaN, 0f, 1f, 1f, 1080, 2400, 2f) == null,
+            "NaN offset rejected");
+        ImePolicyLogic.CursorAnchorRect r1 = ImePolicyLogic.computeCursorAnchorRect(
+            120, 300, 2, 40, 0f, 0f, 1f, 1f, 1080, 2400, 2f);
+        check(r1 != null && r1.visible && r1.x == 120f && r1.top == 300f && r1.bottom == 340f
+            && r1.baseline > r1.top && r1.baseline < r1.bottom,
+            "rootless cursor rect mapped 1:1");
+        ImePolicyLogic.CursorAnchorRect rDesk = ImePolicyLogic.computeCursorAnchorRect(
+            50, 80, 2, 30, 400f, 120f, 1.5f, 1.5f, 2560, 1600, 2f);
+        check(rDesk != null && rDesk.visible && rDesk.x == 475f && rDesk.top == 240f && rDesk.bottom == 285f,
+            "desktop window offset + scale applied");
+        ImePolicyLogic.CursorAnchorRect rZeroH = ImePolicyLogic.computeCursorAnchorRect(
+            100, 200, 12, 0, 0f, 0f, 1f, 1f, 1080, 2400, 2f);
+        check(rZeroH != null && rZeroH.visible && rZeroH.bottom > rZeroH.top,
+            "width-only cursor rect uses fallback height");
+        ImePolicyLogic.CursorAnchorRect rOff = ImePolicyLogic.computeCursorAnchorRect(
+            100, 200, 2, 30, -500f, 0f, 1f, 1f, 1080, 2400, 2f);
+        check(rOff != null && !rOff.visible, "off-screen desktop window marked invisible");
+
         System.out.println("ImePolicyLogicTest: " + passed + " checks passed");
     }
 }

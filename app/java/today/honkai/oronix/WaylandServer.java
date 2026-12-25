@@ -827,6 +827,11 @@ public final class WaylandServer {
         return started && nativeWmIpcWantsVsync();
     }
 
+    public static boolean wmIpcGetWindowTransform(int winId, float[] outOffsetScale) {
+        return started && winId > 0 && outOffsetScale != null && outOffsetScale.length >= 4
+            && nativeWmIpcGetWindowTransform(winId, outOffsetScale);
+    }
+
     public static void wmIpcSendOutput(int canvasW, int canvasH, int densityDpi, int refreshMhz,
                                        int safeL, int safeT, int safeR, int safeB,
                                        int imeBottom, int flags) {
@@ -1319,6 +1324,7 @@ public final class WaylandServer {
     private static native void nativeWmIpcStop();
     private static native boolean nativeWmIpcIsConnected();
     private static native boolean nativeWmIpcWantsVsync();
+    private static native boolean nativeWmIpcGetWindowTransform(int winId, float[] outOffsetScale);
     private static native void nativeWmIpcSendOutput(
         int canvasW, int canvasH, int densityDpi, int refreshMhz,
         int safeL, int safeT, int safeR, int safeB, int imeBottom, int flags);

@@ -34,6 +34,7 @@ final class WaylandInputConnection extends BaseInputConnection {
         void sendPlainKeys(int evdev, int count);
         void sendManualText(String text);
         void scheduleDeferredRestartInput(WaylandInputConnection conn);
+        boolean onRequestCursorUpdates(WaylandInputConnection conn, int cursorUpdateMode);
         void onConnectionClosed(WaylandInputConnection conn);
     }
 
@@ -592,6 +593,11 @@ final class WaylandInputConnection extends BaseInputConnection {
         flushNow();
         host.sendPlainKey(ImePolicyLogic.EVDEV_ENTER, false);
         return true;
+    }
+
+    @Override
+    public boolean requestCursorUpdates(int cursorUpdateMode) {
+        return host.onRequestCursorUpdates(this, cursorUpdateMode);
     }
 
     @Override

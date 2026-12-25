@@ -894,6 +894,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override public void onImeButtonStateChanged(boolean s, boolean active, boolean en, boolean ad) { imeBtnActive = active; syncKbdButton(); }
     @Override public String getHwKbdMode() { return PrefsStore.getExtHwKbdMode(this); }
     @Override public int getActiveVirtualModMask() { return railLogic != null ? railLogic.getActiveVirtualModMask() : 0; }
+    @Override public boolean supportsCursorAnchorReporting() { return false; }
 
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }

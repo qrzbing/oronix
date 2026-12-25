@@ -55,4 +55,20 @@ public interface WaylandImeHost {
 
     /** Active virtual modifier bitmask (ModifierRailLogic.MOD_*) for soft-IME shortcut routing. */
     default int getActiveVirtualModMask() { return 0; }
+
+    /** Returns false for cross-display controllers (e.g. phone touchpad driving an external monitor). */
+    default boolean supportsCursorAnchorReporting() { return true; }
+
+    /**
+     * Populates {@code outOffsetScale = {offsetX, offsetY, scaleX, scaleY}} mapping window-local
+     * physical cursor coordinates into {@link #getImeTargetView()} coordinates.
+     * Return {@code false} if the focused window is not currently mapped on the target view.
+     */
+    default boolean getImeCursorTransform(float[] outOffsetScale) {
+        outOffsetScale[0] = 0f;
+        outOffsetScale[1] = 0f;
+        outOffsetScale[2] = 1f;
+        outOffsetScale[3] = 1f;
+        return true;
+    }
 }
