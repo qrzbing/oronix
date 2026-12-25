@@ -305,6 +305,7 @@ void wlgpu_vk_lock(void);
 void wlgpu_vk_unlock(void);
 int wlgpu_check_elf_page_align(const char *path, size_t page_size);
 int wlgpu_classify_custom_icd_mode(const char *driver_path, const char *device_name, uint32_t vendor_id);
+int wlgpu_kernel_release_is_pre6(const char *release);
 void slot_free_ahb(struct gpu_slot *s);
 int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h);
 int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h);
@@ -312,6 +313,7 @@ int import_temp_sync_sem(VkSemaphore sem, int fd);
 
 /* wlgpu_present.c */
 void wlgpu_present_reset_sync_cache(void);
+void wlgpu_present_set_sync_state(int state);
 int wlgpu_present_sync_state(void);
 #endif /* !WLGPU_NO_VULKAN && !WLGPU_SC_HOST_TEST */
 

@@ -110,6 +110,7 @@ int wlgpu_init_target(const char *p, int target_mode) {
         g_wl_gpu.available = 0;
         g_wl_gpu.driver_mode = WLGPU_MODE_NONE;
         g_wl_gpu.has_drm_mod = 0;
+        g_wl_gpu.needs_guest_sync = 0;
         return 0;
     }
     g_wl_gpu.available = 1;
@@ -129,6 +130,7 @@ void wlgpu_shutdown(void) {
     g_wl_gpu.available = 0;
     g_wl_gpu.driver_mode = WLGPU_MODE_NONE;
     g_wl_gpu.has_drm_mod = 0;
+    g_wl_gpu.needs_guest_sync = 0;
 }
 int wlgpu_available(void) { return g_wl_gpu.available; }
 int wlgpu_driver_mode(void) { return g_wl_gpu.available ? g_wl_gpu.driver_mode : WLGPU_MODE_NONE; }
@@ -136,6 +138,7 @@ int wlgpu_has_ubwc(void) { return g_wl_gpu.available && g_wl_gpu.has_ubwc; }
 int wlgpu_has_drm_mod(void) { return g_wl_gpu.available && g_wl_gpu.has_drm_mod; }
 int wlgpu_has_afbc(void) { return g_wl_gpu.available && g_wl_gpu.has_afbc; }
 int wlgpu_has_sync_fd(void) { return g_wl_gpu.available ? g_wl_gpu.sync_fd_flags : 0; }
+int wlgpu_needs_guest_present_sync(void) { return g_wl_gpu.available && g_wl_gpu.needs_guest_sync; }
 const char *wlgpu_last_error(void) { return ""; }
 void wlgpu_copy_last_error(char *out, size_t cap) {
     if (out && cap > 0) out[0] = '\0';

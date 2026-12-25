@@ -15,6 +15,11 @@ void wlgpu_present_reset_sync_cache(void) {
     __atomic_store_n(&g_logged_fence_err, 0, __ATOMIC_RELEASE);
 }
 
+void wlgpu_present_set_sync_state(int state) {
+    int norm = state > 0 ? 1 : (state < 0 ? -1 : 0);
+    __atomic_store_n(&g_export_sync_state, norm, __ATOMIC_RELEASE);
+}
+
 int wlgpu_present_sync_state(void) {
     return __atomic_load_n(&g_export_sync_state, __ATOMIC_ACQUIRE);
 }

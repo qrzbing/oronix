@@ -259,7 +259,7 @@ public final class SessionManager {
 
     /* ---------------- Instance Session Lifecycle ---------------- */
 
-    private static void syncDmabufMarker(File rtDir, boolean gpuAvailable) {
+    private static void syncDmabufMarker(File rtDir, boolean gpuAvailable, boolean needsGuestSync) {
         if (rtDir == null || !rtDir.isDirectory()) return;
         File marker = new File(rtDir, GuestConfigLogic.WL_DMABUF_MARKER);
         if (gpuAvailable) {
@@ -272,6 +272,18 @@ public final class SessionManager {
             }
         } else if (marker.exists()) {
             marker.delete();
+        }
+        File nosync = new File(rtDir, GuestConfigLogic.WL_DMABUF_NOSYNC_MARKER);
+        if (gpuAvailable && needsGuestSync) {
+            try {
+                PosixFs.writeTextIfChanged(nosync, "1\n");
+            } catch (Throwable e) {
+                Log.w(TAG, "Failed to write wl-dmabuf-nosync marker in " + rtDir, e);
+                AppLogStore.append("", AppLogStore.CAT_EVENT, "instance",
+                    "Failed to write wl-dmabuf-nosync marker: " + e.getMessage());
+            }
+        } else if (nosync.exists()) {
+            nosync.delete();
         }
     }
 
@@ -379,7 +391,8 @@ public final class SessionManager {
                 XwaylandSupervisor.cleanRuntimeFiles(rtDir);
                 PosixFs.deleteRecursive(new File(rtDir, ".sysv"));
                 PosixFs.deleteRecursive(new File(rtDir, "dnd"));
-                syncDmabufMarker(rtDir, wlOk && WaylandServer.isGpuAvailable());
+                boolean gpuAvail = wlOk && WaylandServer.isGpuAvailable();
+                syncDmabufMarker(rtDir, gpuAvail, gpuAvail && WaylandServer.needsGuestPresentSync());
             }
             String[] binds = buildSessionBinds(ctx, inst, userBinds, wlDir, rtDir, vinputDir, wlOk, paOk, gpRegistered);
             String janux = ctx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
@@ -522,7 +535,7 @@ public final class SessionManager {
                 "Cleaned up " + orphans + " orphan process(es)");
         }
         if (sess.rtDir != null) {
-            syncDmabufMarker(sess.rtDir, false);
+            syncDmabufMarker(sess.rtDir, false, false);
             XwaylandSupervisor.cleanRuntimeFiles(sess.rtDir);
             PosixFs.deleteRecursive(new File(sess.rtDir, ".sysv"));
             PosixFs.deleteRecursive(new File(sess.rtDir, "dnd"));
@@ -540,11 +553,13 @@ public final class SessionManager {
             sessions = new ArrayList<>(SESSIONS.values());
         }
         boolean gpuAvail = WaylandServer.isGpuAvailable();
+        boolean needsGuestSync = gpuAvail && WaylandServer.needsGuestPresentSync();
         List<InstanceSession> toRespawn = new ArrayList<>();
         for (InstanceSession sess : sessions) {
             if (sess.closed) continue;
             if (sess.rtDir != null) {
-                syncDmabufMarker(sess.rtDir, sess.waylandAcquired && gpuAvail);
+                boolean instGpu = sess.waylandAcquired && gpuAvail;
+                syncDmabufMarker(sess.rtDir, instGpu, instGpu && needsGuestSync);
             }
             if (!sess.waylandAcquired || sess.xwayland == null) continue;
             sess.xwayland.markUserStoppedForRestart();
