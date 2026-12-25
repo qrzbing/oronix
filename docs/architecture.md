@@ -2,7 +2,7 @@
 
 # System Architecture
 
-Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) is built in pure Java 11 and C **without Gradle** (~1.3 MB release APK, zero AndroidX, zero bundled third-party GPU drivers). It pairs an in-process Linux syscall runtime (`janux`) with native Android bridges for Wayland/X11, GPU acceleration, audio, input, and desktop portals.
+Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) is built in pure Java 11 and C **without Gradle** (~1.4 MB release APK, zero AndroidX, zero bundled third-party GPU drivers). It pairs an in-process Linux syscall runtime (`janux`) with native Android bridges for Wayland/X11, GPU acceleration, audio, input, and desktop portals.
 
 ---
 
@@ -14,14 +14,14 @@ Android UI (Instances / Store / Sources / Mirrors / Turnip / Config / Logs / Off
         ▼
 LinuxService (foregroundServiceType="specialUse|microphone")
         ├─► TermServer            (local HTTP/WS PTY bridge)
-        ├─► CastServer            (experimental Aquicast v1.2: 1-to-N zero-copy VR/Niri atlas emitter + on-demand Web client)
+        ├─► CastServer            (experimental Aquicast v1.3: numbered multi-workspaces + 1-to-N zero-copy VR/Niri atlas emitter + on-demand Web client)
         ├─► PulseServer           (libpabridge.so: PulseAudio TCP v21 ↔ AAudio playback + opt-in mic capture)
         ├─► GamepadServer         (libgpbridge.so: virtual /dev/input + uevent + FF_RUMBLE)
         ├─► PortalBridge          (per-instance dbus-daemon + xdg-desktop-portal)
         ├─► XwaylandSupervisor    (xwayland-satellite + Xwayland -glamor none -nolisten tcp)
         ├─► WaylandServer         (libwlbridge.so: shared Wayland compositor)
         │       ├─ wl_shm         → ANativeWindow / ASurfaceControl
-        │       └─ linux-dmabuf   → Host Turnip GPU blit → AHardwareBuffer → ASurfaceControl
+        │       └─ linux-dmabuf   → Host Vulkan blit (Turnip / PanVK-kbase / System Vulkan Mode 2A) → AHardwareBuffer → ASurfaceControl
         └─► PtyBridge             (libptybridge.so: PTY/pipe + bind mounts → execv libjanux.so)
                 ▼
         libjanux.so (freestanding static-pie, zero libc)
@@ -81,10 +81,10 @@ Oronix ships a zero-dependency pure-C Wayland compositor (`libwlbridge.so`) shar
 - **`libpabridge.so` (`PulseServer`)**: PulseAudio native TCP v21 (authenticated via 256-byte `0600` cookie) to low-latency Android AAudio playback and opt-in microphone capture (`oronix-source`) bridge with lock-free SPSC ring buffers, a single shared AAudio capture hub fanning out to concurrent recorders, native sample-rate anti-aliased resampling, incremental `peak_detect`, automatic route-change backoff reopen, 3-state `AudioFocus` policies, headphone-unplug soft-ramp muting, and instant kill-switch teardown.
 - **`libgpbridge.so` (`GamepadServer`)**: Rootless virtual gamepad bridge exposing up to 16 Android physical controllers as `/dev/input/event*` + `/sys/class/input` + `NETLINK_KOBJECT_UEVENT` with API 31+ `FF_RUMBLE` haptics (sharing wire contract `janux/include/jx_vinput_proto.h`).
 - **`libptybridge.so` (`PtyBridge`)**: Spawns guest processes over PTYs/pipes with configured bind mounts, detailed `waitpid` exit reporting, and `/proc` child-process counting before `execv` into `libjanux.so`.
-- **`libzinkkopper.so` & `libhardware.so`**: Zero-`DT_NEEDED` guest-side Zink/Kopper preload shim and host-side `libhardware` stub used by dual-side Adreno Turnip acceleration (see [GPU Acceleration](./gpu-acceleration.md)).
+- **`libzinkkopper.so` & `libhardware.so`**: Zero-`DT_NEEDED` guest-side Zink/Kopper preload shim (for Adreno Turnip & Mali PanVK) and host-side `libhardware` stub used by dual-side Vulkan acceleration (see [GPU Acceleration](./gpu-acceleration.md)).
 - **`PortalBridge`**: Per-instance `dbus-daemon` and `xdg-desktop-portal` (`OpenURI`, Linux-native-first `FileChooser`, and light/dark `Settings`) paired with `OronixDocumentsProvider`.
 - **`XwaylandSupervisor`**: On-demand rootless `Xwayland` via `xwayland-satellite`, paired with `X11ImeBridge` (CJK/Unicode input) and `X11DndBridge` (`XDND` v5 drops).
-- **`CastServer`**: Experimental Aquicast v1.2 1-to-N zero-copy multi-browser / VR spatial window streaming over `MediaCodec` with an on-demand Web client (see [Desktop, External Display & Casting](./desktop-and-casting.md)).
+- **`CastServer`**: Experimental Aquicast v1.3 Hyprland-style numbered multi-workspace & 1-to-N zero-copy multi-browser / VR spatial window streaming over `MediaCodec` with an on-demand Web client (see [Desktop, External Display & Casting](./desktop-and-casting.md)).
 
 ### Lightweight i18n Pipeline
 
@@ -97,7 +97,7 @@ Translations live as modular per-domain JSON files under [`app/i18n/`](../app/i1
 | Path | Description |
 | :--- | :--- |
 | [`janux/`](../janux/) | Self-contained, zero-Android freestanding `static-pie` Linux runtime ([README](../janux/README.md)): Unity Build driver `janux.c`, headers `include/jx_*.h` (including `jx_vinput_proto.h`), modular subsystems `src/jx_*.c`, shared `janux.mk`, and standalone `Makefile` |
-| [`app/jni/`](../app/jni/) | Android native bridges organized into 5 subsystems: [`wayland/`](../app/jni/wayland/) (modular Wayland compositor `wlbridge.c`, `wl_*.c`), [`gpu/`](../app/jni/gpu/) (Turnip/`ASurfaceControl` presenter `wlgpu_*.c`, `zinkkopper.c` preload shim, `hwstub.c`), [`audio/`](../app/jni/audio/) (PulseAudio → AAudio bridge `pabridge.c`, `pa_*.c`), [`pty/`](../app/jni/pty/) (`ptybridge.c`), and [`gamepad/`](../app/jni/gamepad/) (`gpbridge.c`, sharing `janux/include/jx_vinput_proto.h`) |
+| [`app/jni/`](../app/jni/) | Android native bridges organized into 5 subsystems: [`wayland/`](../app/jni/wayland/) (modular Wayland compositor `wlbridge.c`, `wl_*.c`), [`gpu/`](../app/jni/gpu/) (multi-backend Host Vulkan/`ASurfaceControl` presenter `wlgpu_*.c`, `zinkkopper.c` preload shim, `hwstub.c`), [`audio/`](../app/jni/audio/) (PulseAudio → AAudio bridge `pabridge.c`, `pa_*.c`), [`pty/`](../app/jni/pty/) (`ptybridge.c`), and [`gamepad/`](../app/jni/gamepad/) (`gpbridge.c`, sharing `janux/include/jx_vinput_proto.h`) |
 | [`app/java/today/honkai/oronix/`](../app/java/today/honkai/oronix/) | Modular Android app layer (pure Java 11, no AndroidX/Compose): root Manifest/JNI/i18n anchors (`OronixApp`, `MainActivity`, `LinuxService`, `WaylandServer`, `PulseServer`, `PtyBridge`, `GamepadServer`, `I18n`, …) plus 11 domain subpackages (`core/`, `distro/`, `store/`, `template/`, `gpu/`, `platform/`, `portal/`, `x11/`, `input/`, `display/`, `ui/`) |
 | [`app/i18n/`](../app/i18n/) | Modular per-language JSON translations (`en/`, `zh-CN/`, each split into `_meta.json` + 9 domain files, and contributor guide [`app/i18n/README.md`](../app/i18n/README.md)) |
 | [`tools/I18nCompiler.java`](../tools/I18nCompiler.java) | Zero-dependency JDK 11 compiler validating translations and emitting `S.java` + compressed `assets/i18n/` tables |

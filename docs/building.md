@@ -2,7 +2,7 @@
 
 # Building from Source & Testing
 
-Oronix builds its ~1.3 MB `arm64-v8a` release APK and all host/native test suites **without Gradle** using a single [`Makefile`](../Makefile).
+Oronix builds its ~1.4 MB `arm64-v8a` release APK and all host/native test suites **without Gradle** using a single [`Makefile`](../Makefile).
 
 ---
 

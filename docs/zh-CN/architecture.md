@@ -2,7 +2,7 @@
 
 # 系统架构
 
-Oronix（包名 `today.honkai.oronix`，`arm64-v8a`，`minSdk=29`，`targetSdk=35`）使用纯 Java 11 与 C 编写并采用**免 Gradle** 构建（正式版 APK 约 1.3 MB，零 AndroidX 依赖，不内置任何第三方 GPU 驱动）。它将进程内 Linux 系统调用运行时引擎（`janux`）与面向 Wayland/X11、GPU 硬件加速、音频、输入及桌面 Portal 的 Android 原生桥接层有机结合。
+Oronix（包名 `today.honkai.oronix`，`arm64-v8a`，`minSdk=29`，`targetSdk=35`）使用纯 Java 11 与 C 编写并采用**免 Gradle** 构建（正式版 APK 约 1.4 MB，零 AndroidX 依赖，不内置任何第三方 GPU 驱动）。它将进程内 Linux 系统调用运行时引擎（`janux`）与面向 Wayland/X11、GPU 硬件加速、音频、输入及桌面 Portal 的 Android 原生桥接层有机结合。
 
 ---
 
@@ -14,14 +14,14 @@ Android UI（实例管理 / 软件商店 / 软件源 / 镜像源 / Turnip / 配�
         ▼
 LinuxService（foregroundServiceType="specialUse|microphone"）
         ├─► TermServer            （本地 HTTP/WS 终端桥）
-        ├─► CastServer            （实验性 Aquicast v1.2：1-to-N 零拷贝 VR/Niri 图集发射端 + 按需外置网页客户端）
+        ├─► CastServer            （实验性 Aquicast v1.3：编号多工作区 + 1-to-N 零拷贝 VR/Niri 图集发射端 + 按需外置网页客户端）
         ├─► PulseServer           （libpabridge.so：PulseAudio TCP v21 ↔ AAudio 播放 + 可选麦克风采集）
         ├─► GamepadServer         （libgpbridge.so：虚拟 /dev/input + uevent + FF_RUMBLE）
         ├─► PortalBridge          （按实例 dbus-daemon + xdg-desktop-portal）
         ├─► XwaylandSupervisor    （xwayland-satellite + Xwayland -glamor none -nolisten tcp）
         ├─► WaylandServer         （libwlbridge.so：多实例共享 Wayland 合成器）
         │       ├─ wl_shm         → ANativeWindow / ASurfaceControl
-        │       └─ linux-dmabuf   → 宿主 Turnip GPU blit → AHardwareBuffer → ASurfaceControl
+        │       └─ linux-dmabuf   → 宿主 Vulkan Blit（Turnip / PanVK-kbase / 系统 Vulkan Mode 2A）→ AHardwareBuffer → ASurfaceControl
         └─► PtyBridge             （libptybridge.so：PTY/管道 + 绑定挂载 → execv libjanux.so）
                 ▼
         libjanux.so（freestanding static-pie，零 libc）
@@ -81,10 +81,10 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 - **`libpabridge.so`（`PulseServer`）**：PulseAudio 原生 TCP v21（256 字节 `0600` Cookie 鉴权）至低延迟 Android AAudio 的播放与可选麦克风采集（`oronix-source`）桥，具备无锁 SPSC 环形缓冲、面向并发录音流的单路共享 AAudio 采集中心、原生采样率抗混叠重采样、增量式 `peak_detect`、路由切换退避自动重开、三态 `AudioFocus` 策略、拔耳机软斜坡静音以及瞬时硬件熔断机制。
 - **`libgpbridge.so`（`GamepadServer`）**：免 Root 虚拟手柄桥，可将最多 16 路 Android 实体手柄映射为 `/dev/input/event*` + `/sys/class/input` + `NETLINK_KOBJECT_UEVENT`，并支持 API 31+ `FF_RUMBLE` 震动回传（共享线协议头文件 `janux/include/jx_vinput_proto.h`）。
 - **`libptybridge.so`（`PtyBridge`）**：负责在 `execv` 拉起 `libjanux.so` 前通过 PTY / 管道创建客体进程、注入配置的绑定挂载，并提供详尽的 `waitpid` 退出状态汇报与 `/proc` 子进程计数。
-- **`libzinkkopper.so` 与 `libhardware.so`**：供双侧高通 Adreno Turnip 硬件加速使用的零 `DT_NEEDED` 客体侧 Zink/Kopper 预加载垫片与宿主侧 `libhardware` 桩库（详见 [GPU 硬件加速](./gpu-acceleration.md)）。
+- **`libzinkkopper.so` 与 `libhardware.so`**：供双侧 Vulkan 硬件加速使用的零 `DT_NEEDED` 客体侧 Zink/Kopper 预加载垫片（兼容 Adreno Turnip 与 Mali PanVK）以及宿主侧 `libhardware` 桩库（详见 [GPU 硬件加速](./gpu-acceleration.md)）。
 - **`PortalBridge`**：按实例启动 `dbus-daemon` 与 `xdg-desktop-portal`（`OpenURI`、Linux 原生优先的 `FileChooser` 及深浅色 `Settings`），并配套 `OronixDocumentsProvider`。
 - **`XwaylandSupervisor`**：按需拉起基于 `xwayland-satellite` 的无根 `Xwayland`，配套 `X11ImeBridge`（中文 / Unicode 输入）与 `X11DndBridge`（`XDND` v5 拖放）。
-- **`CastServer`**：实验性 Aquicast v1.2 1-to-N 零拷贝多浏览器 / VR 空间窗口 `MediaCodec` 串流服务，配套按需拉取的 Web 客户端（详见 [桌面、外接投屏与串流](./desktop-and-casting.md)）。
+- **`CastServer`**：实验性 Aquicast v1.3 Hyprland 风格编号多工作区与 1-to-N 零拷贝多浏览器 / VR 空间窗口 `MediaCodec` 串流服务，配套按需拉取的 Web 客户端（详见 [桌面、外接投屏与串流](./desktop-and-casting.md)）。
 
 ### 轻量级多语言（i18n）管线
 
@@ -97,7 +97,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 | 路径 | 说明 |
 | :--- | :--- |
 | [`janux/`](../../janux/) | 零 Android 依赖的独立 freestanding `static-pie` Linux 运行时（[README](../../janux/README.md)）：Unity Build 入口 `janux.c`、头文件 `include/jx_*.h`（含 `jx_vinput_proto.h`）、模块化子系统 `src/jx_*.c`、共享 `janux.mk` 与独立 `Makefile` |
-| [`app/jni/`](../../app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[`wayland/`](../../app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[`gpu/`](../../app/jni/gpu/)（Turnip / `ASurfaceControl` 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片、`hwstub.c`）、[`audio/`](../../app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[`pty/`](../../app/jni/pty/)（`ptybridge.c`）与 [`gamepad/`](../../app/jni/gamepad/)（`gpbridge.c`，共享 `janux/include/jx_vinput_proto.h`） |
+| [`app/jni/`](../../app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[`wayland/`](../../app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[`gpu/`](../../app/jni/gpu/)（多后端宿主 Vulkan / `ASurfaceControl` 呈现器 `wlgpu_*.c`、`zinkkopper.c` 预加载垫片、`hwstub.c`）、[`audio/`](../../app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[`pty/`](../../app/jni/pty/)（`ptybridge.c`）与 [`gamepad/`](../../app/jni/gamepad/)（`gpbridge.c`，共享 `janux/include/jx_vinput_proto.h`） |
 | [`app/java/today/honkai/oronix/`](../../app/java/today/honkai/oronix/) | 模块化 Android 应用层（纯 Java 11，无 AndroidX / Compose）：根包 Manifest / JNI / i18n 锚点（`OronixApp`、`MainActivity`、`LinuxService`、`WaylandServer`、`PulseServer`、`PtyBridge`、`GamepadServer`、`I18n` 等）以及 11 个业务子包（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`ui/`） |
 | [`app/i18n/`](../../app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，以及贡献指南 [`app/i18n/README.md`](../../app/i18n/README.md)） |
 | [`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验翻译表并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |

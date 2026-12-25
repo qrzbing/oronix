@@ -10,7 +10,7 @@ Oronix lets you run unmodified Linux CLI and GUI applications (Wayland and rootl
 
 - **Supported devices**: Android 10+ (`minSdk=29`, `targetSdk=35`), native **`arm64-v8a`** (uses Android `ASurfaceControl` for software and hardware-accelerated Linux window presentation; `x86_64` devices and ARM-translated `x86_64` emulators are not supported).
 - **Downloads**: Prebuilt APKs are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases), including both tagged releases and rolling `prerelease` builds:
-  - **`release` APK (~1.3 MB)**: Compact, stripped production build for daily use. Ships with zero bundled third-party GPU drivers.
+  - **`release` APK (~1.4 MB)**: Compact, stripped production build for daily use. Ships with zero bundled third-party GPU drivers.
   - **`*-debug.apk`**: Same-signature build containing unstripped native symbols for crash investigation and bug reports (can be installed directly over a release build without losing data).
 - **App language**: Oronix ships with **English** and **Simplified Chinese**. Switch anytime under **Settings → App Language** (`English`, `Simplified Chinese`, or `Follow System`) — this changes only the Android UI and leaves your guest Linux locale (`LANG`) untouched. Community translations are welcome; see [app/i18n/README.md](../app/i18n/README.md).
 
@@ -28,9 +28,9 @@ Official presets are served from [`qrzbing/oronix-packages`](https://github.com/
 
 | Preset | Size | What It Includes |
 | :--- | :--- | :--- |
-| **Starter Desktop (`preset-starter`)** | Light | All-FOSS starter bundle: Kitty GPU terminal, PDF Arranger, GNOME Text Editor, `zenity` native Linux file dialogs, `htop`/`fastfetch`, and a one-tap `vkcube` Vulkan test (Zink enabled). |
+| **Starter Desktop (`preset-starter`)** | Light | All-FOSS starter bundle: Kitty GPU terminal, PDF Arranger, GNOME Text Editor, `zenity` native Linux file dialogs, `htop`/`fastfetch`, Oronix Doctor diagnostics, and a one-tap `vkcube` Vulkan test (Zink enabled). |
 | **KDE File Manager Suite** (KDE Desktop) | Medium | Dolphin file manager, `kdialog` native Linux file dialogs, default MIME associations, thumbnails/KIO plugins, and Breeze icons. |
-| **GPU Benchmark Demo** | Light | `vkmark`, `glmark2`, `mesa-demos`, and `vulkan-tools` with Zink enabled plus one-tap Vulkan/EGL info and 1080p benchmark launchers. |
+| **GPU Benchmark Demo** | Light | `vkmark`, `glmark2`, `mesa-demos`, `vulkan-tools`, and Oronix Doctor with Zink enabled plus one-tap Vulkan/EGL info and 1080p benchmark launchers. |
 | **Blender + Krita Creative Suite** | Large | Blender, Krita, and Breeze icons with Zink enabled plus landscape and manual-IME presets tailored for stylus and touch workflows. |
 | **VSCodium + Zed Dev Workspace** | Large | VSCodium, Zed Editor, Git, `ripgrep`, `fd`, `foot` terminal, and `zenity` native file dialogs with an unprivileged `dev` user, Zink, and browser/Electron sandbox compatibility. |
 | **Local Vulkan AI (`llama-cpp-vulkan`)** | Medium | `llama.cpp` (Vulkan backend), `vulkan-tools`, and `curl` with Zink enabled plus one-tap Vulkan AI device inspector and Llama.cpp WebUI launchers. |
@@ -50,7 +50,7 @@ Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & P
 
 - **Phantom process monitor**: Shows whether Android's 32-process restriction is currently active.
 - **Live & peak child process counter**: Tracks running Linux child processes in real time against the 32-process cap.
-- **`rc=137` root-cause triage**: When a session is killed with exit code `137`, Oronix diagnoses whether the cause was the 32-process phantom limit, low memory (`lmkd` OOM), or OEM background battery termination, and surfaces copyable **API-matched ADB commands**.
+- **`rc=137` root-cause triage**: When a session is killed with exit code `137`, Oronix filters out WebView isolated-process exits and diagnoses whether the cause was the 32-process phantom limit, low memory (`lmkd` OOM), or OEM background battery termination (including Honor MagicOS / Huawei EMUI `iAware`), surfacing targeted survival guidance and copyable **API-matched ADB commands**.
 - **One-tap battery optimization whitelist**: Opens system settings via **Settings → Battery Optimization** (or from inside the restrictions screen) to set Oronix to **Unrestricted**.
 - **Keep CPU awake (`PARTIAL_WAKE_LOCK`)**: Opt-in toggle (off by default) that keeps the CPU running while the screen is off for long AI inference or compilation tasks.
 - **Device health**: Live **free RAM** and **Android 10+ thermal health** indicators to spot memory pressure or throttling early.
@@ -96,17 +96,17 @@ Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & P
 - **Storage breakdown & GC**: View per-instance private storage alongside shared `/nix` store usage in **Settings → Storage & Cache** (and inside each instance), with guided garbage-collection (`nix-collect-garbage -d`) reclaim prompts after uninstalling packages or removing instances.
 - **Shared SSH keys**: Enable the per-instance **Mount shared `~/.ssh`** toggle to share a single host-private SSH key directory across selected instances. This directory is excluded from Android backups and Android Files / SAF sharing.
 - **Offline terminal**: Built-in `xterm.js` terminal runs completely offline over loopback for fast shell access alongside native Linux terminal emulators (`kitty`, `foot`, etc.).
-- **Logs & redacted diagnostics**: View centralized app, Wayland, audio, and runtime logs in **Settings → View All Logs**, or use **one-tap copy / export (`.txt`)** for a redacted diagnostics report that automatically strips passwords, tokens, proxy URLs, and usernames before you attach it to an issue.
+- **Logs & redacted diagnostics**: View centralized app, Wayland (backed by an in-process `OronixWL` native log ring on OEM ROMs that suppress `logcat`), audio, and runtime logs in **Settings → View All Logs**, or use **one-tap copy / export (`.txt`) / upload (`OX-XXXXXX`)** for a redacted diagnostics report (including runtime ABI and GPU variant warnings) that automatically strips passwords, tokens, proxy URLs, and usernames before you attach it to an issue.
 
 ---
 
 ## Companion Repositories
 
-Oronix keeps the APK minimal (~1.3 MB) by sourcing optional presets, drivers, extra packages, and the Aquicast web frontend from companion repositories:
+Oronix keeps the APK minimal (~1.4 MB) by sourcing optional presets, drivers, extra packages, and the Aquicast web frontend from companion repositories:
 
 | Repository | Purpose |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Official one-click instance presets, SHA-256-verified Host/Guest Turnip GPU driver catalog & Flake outputs, curated Store catalog, and zero-compile Oronix glue packages. |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Official one-click instance presets, SHA-256-verified Host/Guest GPU driver catalog (Turnip & PanVK) & Flake outputs, curated Store catalog, and zero-compile Oronix glue packages. |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | Built-in NUR Flake package source (including WPS Office 365) with prebuilt lightweight index and binary cache. |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 protocol specification and on-demand, SHA-256-verified Web client for multi-window and VR browser streaming. |
 
@@ -114,7 +114,7 @@ Oronix keeps the APK minimal (~1.3 MB) by sourcing optional presets, drivers, ex
 
 ## Next Steps
 
-- **Qualcomm Adreno device?** Follow [GPU Acceleration (Turnip + Zink)](./gpu-acceleration.md) to unlock hardware Vulkan 1.4 and OpenGL 4.6 / GLES 3.2.
+- **Qualcomm Adreno or supported Mali device?** Follow [GPU Acceleration (Adreno & Experimental Mali)](./gpu-acceleration.md) to unlock hardware Vulkan 1.4 and OpenGL 4.6 / GLES 3.2.
 - **Explore windowing, stylus, external monitors & VR streaming**: See [Desktop, External Display & Aquicast Streaming](./desktop-and-casting.md).
 - **Review security trade-offs & limits**: Read [Security & Limitations](./security-and-limitations.md).
 - **Compare with `nix-on-droid`, Termux, and AVF**: Read [How Oronix Compares](./comparison.md).

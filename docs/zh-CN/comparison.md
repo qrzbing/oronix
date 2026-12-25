@@ -19,7 +19,7 @@
 | **图形界面与窗口管理** | 内置纯 C Wayland 合成器（`ASurfaceControl`）+ 每实例独立无根 `Xwayland`；支持真分屏多窗、外接显示器投影与实验性 Aquicast 浏览器/VR 串流 | 内置 Rust Smithay 合成器 + 内置 Bionic `Xwayland`（`TAWC-DRI`）；手机单屏弹窗遮罩与零闪烁启动极佳；无分屏并发、无外屏/投屏 | 默认侧重命令行与 SSH；图形界面需搭配外部显示服务应用（如 `Termux:X11` 或 VNC） | 命令行优先；图形界面需借助外部 `Termux:X11`（通常为单一画布 / 完整桌面环境）或 VNC | 内置终端；Linux 图形应用支持起步较晚，具体体验因 Android 版本与设备而异 |
 | **GPU 硬件加速** | 开源 Mesa Turnip（高通 Adreno）与实验性 `PanVK-kbase` / 系统 Vulkan Mode 2A（Mali v6–v14）+ Zink（**Vulkan 1.4、OpenGL 4.6 / GLES 3.2**）；其余自动回退 CPU；零内置驱动 | 魔改 `libhybris` 加载手机原厂驱动（**GLES 3.2 + 原厂 Vulkan，无桌面 OpenGL**）；覆盖 Pixel 10 PowerVR 与 Mali 120 FPS；`gfxstream`/`zink` 仅 Debug 实验 | 默认 CPU 软渲染；硬件加速需自行参考社区方案手动配置 | 社区提供 Turnip/Zink/VirGL 配置方案（在 Adreno 上配合 `Termux:X11` 体验最佳） | 设备 AVF 栈支持时可启用半虚拟化 GPU（`virtio-gpu` / gfxstream），否则回退软件渲染 |
 | **发行版 / Nix 与多实例** | 内置多实例 Nix：全局共享 `/nix` 存储、按实例隔离 profile 与 GC root，配套中文图形商店、精选目录与一键预设 | 原生 Arch ARM / Debian sid（`pacman`/`apt`），激进瘦身并支持 `.tawc.tar.zst` 整机导出/导入；多实例无去重 | 一流的声明式 `nix-on-droid switch`、Home Manager 集成，以及单环境内的原子代次（generation）回滚 | Termux 原生使用 `pkg`/`apt`；通过 `proot-distro` 可并存多个传统发行版（Debian、Arch、Ubuntu 等） | 虚拟机内使用标准 Debian `apt`（可在客体系统内手动安装 Nix） |
-| **音频、外设与远程** | 低延迟 AAudio、16 路震动手柄、`zwp_tablet_v2` 压感笔、X11 中文 IME/拖放、`xdg-desktop-portal`、SAF 文件、Box64+Wine 预设、Aquicast 投屏 | 原生 Termux 多标签终端、内置加密 SSH/SFTP 穿透、`ando` CLI；音频、手柄、压感笔与 x86 转译均未实现 | 命令行 / SSH 优先 | 通过 `Termux:API`、`Termux:Boot` 深度联动 Android 系统 | 内置终端；外设透传随 Android 版本而异 |
+| **音频、外设与远程** | 低延迟 AAudio（播放与可选麦克风）、自定义快捷键与改键、16 路震动手柄、`zwp_tablet_v2` 压感笔、X11 中文 IME/拖放、`xdg-desktop-portal`、SAF 文件、Box64+Wine 预设、Aquicast 投屏 | 原生 Termux 多标签终端、内置加密 SSH/SFTP 穿透、`ando` CLI；音频、手柄、压感笔与 x86 转译均未实现 | 命令行 / SSH 优先 | 通过 `Termux:API`、`Termux:Boot` 深度联动 Android 系统 | 内置终端；外设透传随 Android 版本而异 |
 | **内核特性与沙盒边界** | Android `untrusted_app` 沙盒；用户态支持 `bwrap`/`buildFHSEnv` 与 OverlayFS；**无 `systemd`、Docker 或内核 FUSE**；关闭浏览器嵌套沙盒（[安全说明](./security-and-limitations.md)） | Android `untrusted_app` 沙盒；不支持 `bwrap`/`mount`、`systemd`、Docker 或内核 FUSE；浏览器嵌套沙盒实质关闭 | Android 应用沙盒；不支持 `systemd`、Docker 或内核 FUSE | Android 应用沙盒；不支持 `systemd`、Docker 或内核 FUSE | 具备真正的虚拟机隔离与独立 Linux 内核——原生支持 **`systemd`、Docker/Podman、真实内核 FUSE 与完整浏览器沙盒** |
 | **APK 体积与设备兼容** | 正式版 **约 1.38 MB** 免 Gradle APK；Android 10+（`arm64-v8a`），全量 16 KB 对齐；GPU 加速支持 Adreno 与实验性 Mali v6–v14 | **约 15 MB** Gradle/Rust APK（F-Droid 字节级可复现）；Android 10+（`arm64-v8a`）；ARM64 原厂 GLES 覆盖面广 | 基于 Termux 的 APK，通过 F-Droid 与 GitHub 分发；设备覆盖面广 | F-Droid 与 GitHub 分发主包及可选配套应用；Android 设备兼容性最广 | Android 15/16+ 系统级功能，要求已解锁 **pKVM**（主要限于 Pixel 8/9/10 与部分联发科机型，绝大多数骁龙不可用） |
 
@@ -40,7 +40,7 @@
 **Oronix** 瞄准的是另一类需求：**在普通 Android 设备上高速运行免 Root Linux 图形与命令行应用**：
 
 - 以进程内 `janux`（`seccomp-bpf` + `SIGSYS`）取代 `proot`，消除了跨进程 `ptrace` 往返开销，在文件系统与 `/nix/store` 操作上实现**单核 6–17 倍、多核 12–30 倍**的速度领先（详见 [性能实测](./benchmarks.md)）。
-- 原生整合了按窗口隔离的 Wayland 合成器、Adreno Turnip + Zink `dmabuf` 硬件加速、共享 `/nix` 多实例管理，以及自带一键预设的图形化软件包商店。
+- 原生整合了按窗口隔离的 Wayland 合成器、Turnip/PanVK + Zink `dmabuf` 硬件加速、共享 `/nix` 多实例管理，以及自带一键预设的图形化软件包商店。
 
 ### Oronix 对比 Termux 与 `proot-distro`
 
@@ -61,7 +61,7 @@
 - **设备覆盖**：AVF 需要 Android 15/16+ 且硬件已解锁 `pKVM` 虚拟化监控程序，目前主要限于 Pixel 8/9/10 及少数联发科设备——**绝大多数高通骁龙手机与平板并未开放未锁定 pKVM**。
 - **开销与集成度**：运行完整虚拟机需要独占预留客体内存，并伴随开机耗时与虚拟化 I/O 损耗。
 
-**Oronix** 仅凭 **约 1.3 MB 的 APK** 即可跑在普通未 Root 的 **Android 10+ `arm64-v8a`** 设备上（包括各类骁龙手机、平板与 XR 头显），直接与宿主共享内存、应用即点即开，并支持 Adreno Turnip + Zink 硬件加速。作为取舍，Oronix 运行在 Android `untrusted_app` 沙盒内，不提供 `systemd`、Docker 或内核 FUSE，且出于兼容需要会关闭浏览器/Electron 嵌套沙盒（详见 [安全与已知限制](./security-and-limitations.md)）。
+**Oronix** 仅凭 **约 1.4 MB 的 APK** 即可跑在普通未 Root 的 **Android 10+ `arm64-v8a`** 设备上（包括各类骁龙手机、平板与 XR 头显），直接与宿主共享内存、应用即点即开，并支持 Turnip/PanVK + Zink 硬件加速。作为取舍，Oronix 运行在 Android `untrusted_app` 沙盒内，不提供 `systemd`、Docker 或内核 FUSE，且出于兼容需要会关闭浏览器/Electron 嵌套沙盒（详见 [安全与已知限制](./security-and-limitations.md)）。
 
 ---
 

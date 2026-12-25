@@ -8,7 +8,7 @@ Run unmodified Linux CLI and GUI apps (Wayland & rootless X11) on non-rooted And
 
 English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/oronix/releases) | [Docs](#documentation) | [Sponsor (Afdian)](https://afdian.com/a/qrzbing)
 
-`Android 10+ (arm64-v8a)` · `~1.3 MB Gradle-free APK` · `No bundled GPU drivers` · `GPL-3.0 / Commercial`
+`Android 10+ (arm64-v8a)` · `~1.4 MB Gradle-free APK` · `No bundled GPU drivers` · `GPL-3.0 / Commercial`
 
 </div>
 
@@ -20,8 +20,8 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 - **Native Wayland & rootless X11**: Each app is an Android window, with external display, Graphics Tablet Mode, and experimental Aquicast VR/browser streaming.
 - **Optional GPU acceleration (Adreno & experimental Mali)**: Dual-side Turnip (Qualcomm Adreno) and experimental `PanVK-kbase` / System Vulkan Mode 2A (Mali v6–v14, e.g. MediaTek Dimensity & Xiaomi XRing O1) for Vulkan 1.4 & Zink OpenGL 4.6 over zero-copy `dmabuf`, with automatic CPU fallback elsewhere.
 - **Multi-instance Nix & zero-compile Store**: Shared `/nix`, isolated glibc roots, `--max-jobs 0`, mirrors, and 1-click presets (Dev, Creative, Vulkan AI, Box64+Wine).
-- **Full desktop integration**: Low-latency PulseAudio ↔ AAudio (playback + opt-in mic), rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
-- **Tiny ~1.3 MB Gradle-free APK**: Pure Java 11 and C, zero AndroidX, and zero bundled third-party GPU drivers.
+- **Full desktop integration**: Low-latency PulseAudio ↔ AAudio (playback + opt-in mic), customizable shortcuts & key remapping, rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
+- **Tiny ~1.4 MB Gradle-free APK**: Pure Java 11 and C, zero AndroidX, and zero bundled third-party GPU drivers.
 
 ---
 
@@ -34,9 +34,9 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 | **GUI & GPU** | Built-in Wayland/X11; Turnip + exp. Mali PanVK (GL 4.6 / Vk 1.4) | Built-in Smithay/X11; `libhybris` stock GLES (no Desktop GL) | External `Termux:X11` / VNC | Separate `Termux:X11` | Early display / `virgl` |
 | **Distro / Nix** | Shared `/nix` instances, Store, presets | Stock Arch ARM / Debian (`pacman`/`apt`) | Declarative `nix-on-droid` | `pkg`/`apt`; `proot` distros | Manual Nix in Debian |
 | **Extras / Media** | Audio, rumble gamepad, stylus, external screen, VR cast, Box64+Wine | Native Termux terminal, built-in SSH/SFTP relay, Zstd export | CLI / SSH focus | `Termux:API` / `Termux:Boot` | Real kernel (`systemd`/Docker/FUSE) |
-| **Device & APK** | Android 10+ (`arm64-v8a`); ~1.3 MB | Android 10+ (`arm64-v8a`); ~15 MB (F-Droid) | Android 7+ (`arm64-v8a`) | Android 7+; multi-app | Pixel / select Android 15+ |
+| **Device & APK** | Android 10+ (`arm64-v8a`); ~1.4 MB | Android 10+ (`arm64-v8a`); ~15 MB (F-Droid) | Android 7+ (`arm64-v8a`) | Android 7+; multi-app | Pixel / select Android 15+ |
 
-- **Choose Oronix** for a fast, all-in-one Linux desktop (OpenGL 4.6 / VS Code / Blender / Wine, audio, peripherals, multi-screen / VR cast, shared `/nix`) in a ~1.3 MB APK.
+- **Choose Oronix** for a fast, all-in-one Linux desktop (OpenGL 4.6 / VS Code / Blender / Wine, audio, peripherals, multi-screen / VR cast, shared `/nix`) in a ~1.4 MB APK.
 - **Choose TAWC** for stock Arch/Debian (`pacman`/`apt`), stock-driver GLES on GPUs like Pixel 10 PowerVR, native Termux tabs, built-in SSH relay, and F-Droid reproducible builds.
 - **Choose `nix-on-droid`** for a declarative CLI setup via `nix-on-droid switch` and Home Manager.
 - **Choose Termux** for zero-overhead native Bionic CLI tools, scripting, and `Termux:API`.

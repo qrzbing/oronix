@@ -2,7 +2,7 @@
 
 # 从源码构建与测试
 
-Oronix 通过单个 [`Makefile`](../../Makefile) 实现**免 Gradle** 构建，可打包出约 1.3 MB 的 `arm64-v8a` 正式版 APK 并运行全部宿主机与原生测试套件。
+Oronix 通过单个 [`Makefile`](../../Makefile) 实现**免 Gradle** 构建，可打包出约 1.4 MB 的 `arm64-v8a` 正式版 APK 并运行全部宿主机与原生测试套件。
 
 ---
 

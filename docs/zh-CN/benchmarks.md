@@ -98,4 +98,4 @@ make -C janux bench BENCH_ARGS="--markdown"
 
 ### GPU 快速验证（Nix 实例内）
 
-如需在高通 Adreno 设备上验证 `Turnip · dmabuf` 硬件呈现并测试 OpenGL/Vulkan 吞吐量，请参阅 [GPU 快速冒烟测试](./gpu-acceleration.md#gpu-快速冒烟测试)。
+如需在高通 Adreno 设备上验证 `Turnip · dmabuf` 硬件呈现并测试 OpenGL/Vulkan 吞吐量，请参阅 [GPU 快速冒烟测试与一键诊断上报](./gpu-acceleration.md#gpu-快速冒烟测试与一键诊断上报)。

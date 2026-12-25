@@ -98,4 +98,4 @@ See [`janux/README.md`](../janux/README.md) for compile-time feature flags and b
 
 ### GPU Smoke Test (Inside a Nix Instance)
 
-To verify `Turnip · dmabuf` presentation and benchmark OpenGL/Vulkan throughput on a Qualcomm Adreno device, follow [Quick GPU Smoke Test](./gpu-acceleration.md#quick-gpu-smoke-test).
+To verify `Turnip · dmabuf` presentation and benchmark OpenGL/Vulkan throughput on a Qualcomm Adreno device, follow [Quick GPU Smoke Test & One-Click Diagnostics](./gpu-acceleration.md#quick-gpu-smoke-test--one-click-diagnostics).

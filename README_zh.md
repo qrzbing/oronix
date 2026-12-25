@@ -8,7 +8,7 @@
 
 [English](README.md) | 简体中文 | [Releases](https://github.com/qrzbing/oronix/releases) | [文档](#文档导航) | [爱发电赞助](https://afdian.com/a/qrzbing)
 
-`Android 10+ (arm64-v8a)` · `约 1.3 MB 免 Gradle APK` · `无内置 GPU 驱动` · `GPL-3.0 / 商业授权`
+`Android 10+ (arm64-v8a)` · `约 1.4 MB 免 Gradle APK` · `无内置 GPU 驱动` · `GPL-3.0 / 商业授权`
 
 </div>
 
@@ -20,8 +20,8 @@
 - **原生 Wayland 与无根 X11**：每个 Linux 应用对应独立 Android 窗口，支持外接投屏、数位板模式与实验性 Aquicast VR/浏览器串流。
 - **可选 GPU 硬件加速（Adreno 与实验性 Mali）**：高通 Adreno 支持双侧 Turnip，联发科天玑 / 小米玄戒 O1（Mali v6–v14）提供实验性 `PanVK-kbase` / 系统 Vulkan Mode 2A 加速，均经零拷贝 `dmabuf` 提供 Vulkan 与 Zink OpenGL 加速，不支持的 GPU 自动回退 CPU。
 - **多实例 Nix 与零编译商店**：共享 `/nix`、独立 glibc 实例、`--max-jobs 0`、国内镜像，含开发/创作/AI/Box64+Wine 预设。
-- **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
-- **约 1.3 MB 免 Gradle APK**：纯 Java 11 与 C 构建，零 AndroidX，无内置第三方 GPU 驱动。
+- **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、自定义快捷键与实体改键、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
+- **约 1.4 MB 免 Gradle APK**：纯 Java 11 与 C 构建，零 AndroidX，无内置第三方 GPU 驱动。
 
 ---
 
@@ -34,9 +34,9 @@
 | **GUI 与 GPU** | 内置 Wayland/X11；Turnip + 实验性 Mali PanVK（GL 4.6 / Vk 1.4） | 内置 Smithay/X11；`libhybris` 原厂 GLES（无桌面 GL） | 外接 `Termux:X11`/VNC | 另装 `Termux:X11` | 早期显示与 `virgl` |
 | **发行版与包** | 共享 `/nix` 多实例、商店与预设 | 原生 Arch ARM / Debian（`pacman`/`apt`） | 声明式 `nix-on-droid` | `pkg`/`apt`；多发行版 | Debian 手动装 Nix |
 | **生态与特色** | 音频、震动手柄、压感笔、外接屏、VR 投屏、Box64+Wine | 原生 Termux 终端、内置 SSH/SFTP 穿透、整机导出 | 命令行 / SSH 优先 | `Termux:API` / `Termux:Boot` | 真实内核（`systemd`/Docker/FUSE） |
-| **设备与包体** | Android 10+ (`arm64`)；约 1.3 MB | Android 10+ (`arm64`)；约 15 MB（F-Droid） | Android 7+ (`arm64`) | Android 7+；需配套应用 | Pixel / 部分 Android 15+ |
+| **设备与包体** | Android 10+ (`arm64`)；约 1.4 MB | Android 10+ (`arm64`)；约 15 MB（F-Droid） | Android 7+ (`arm64`) | Android 7+；需配套应用 | Pixel / 部分 Android 15+ |
 
-- **选 Oronix**：约 1.3 MB 开箱即用的全功能 Linux 桌面（OpenGL 4.6 / VS Code / Blender / Wine、音频、手柄/手写笔、分屏/外接屏/VR 投屏、共享 `/nix`）。
+- **选 Oronix**：约 1.4 MB 开箱即用的全功能 Linux 桌面（OpenGL 4.6 / VS Code / Blender / Wine、音频、手柄/手写笔、分屏/外接屏/VR 投屏、共享 `/nix`）。
 - **选 TAWC**：偏好原生 Arch/Debian（`pacman`/`apt`）、Pixel 10 PowerVR 等原厂 GLES 覆盖、原生 Termux 多标签终端、内置 SSH 穿透与 F-Droid 可复现构建。
 - **选 `nix-on-droid`**：偏好 `nix-on-droid switch` 与 Home Manager 驱动的声明式命令行。
 - **选 Termux**：需要零开销原生 Bionic 命令行、脚本与 `Termux:API` 系统联动。

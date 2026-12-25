@@ -2,7 +2,7 @@
 
 # GPU Acceleration (Qualcomm Adreno & Experimental Mali)
 
-Oronix provides optional hardware-accelerated **Vulkan** and **OpenGL 4.6 / GLES 3.2 (Zink)** rendering without bundling any third-party GPU driver binaries inside the ~1.3 MB APK:
+Oronix provides optional hardware-accelerated **Vulkan** and **OpenGL 4.6 / GLES 3.2 (Zink)** rendering without bundling any third-party GPU driver binaries inside the ~1.4 MB APK:
 
 - **Qualcomm Adreno 6xx / 7xx / 8xx (Stable)**: Dual-side Mesa **Turnip** (`/dev/kgsl-3d0`) with UBWC compression and async `sync_fd` fences.
 - **ARM Mali v6–v14 (Experimental, e.g. MediaTek Dimensity 8300–9500, Xiaomi XRing O1, Tensor G1–G4)**: Guest **`PanVK-kbase`** (`/dev/mali0` + `/dev/dma_heap/system`) paired with either Host **PanVK-kbase** or Android's **System Vulkan Mode 2A** (`libvulkan.so` with `VK_EXT_image_drm_format_modifier`, `DRM_FORMAT_MOD_LINEAR`).

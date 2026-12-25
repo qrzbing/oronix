@@ -1,6 +1,6 @@
 # Oronix (`wmdroid`) — Contributor & AI Agent Guide
 
-Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) runs unmodified Linux CLI/GUI (Wayland & rootless X11) applications on non-rooted Android without Termux, `proot`/`ptrace`, or a VM. It is built **without Gradle** (~1.20 MB release APK, pure Java 11 + C, zero AndroidX, zero bundled third-party GPU drivers).
+Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) runs unmodified Linux CLI/GUI (Wayland & rootless X11) applications on non-rooted Android without Termux, `proot`/`ptrace`, or a VM. It is built **without Gradle** (~1.4 MB release APK, pure Java 11 + C, zero AndroidX, zero bundled third-party GPU drivers).
 
 ---
 
@@ -10,7 +10,7 @@ Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) runs un
 Android UI (Java 11, UiKit + FormBuilder, no AndroidX/Compose)
   └─► LinuxService (foregroundServiceType="specialUse|microphone")
         ├─► TermServer         (127.0.0.1 HTTP/WS xterm.js PTY bridge; 128-bit token + Origin check)
-        ├─► CastServer         (experimental Aquicast v1.2: 127.0.0.1 / opt-in LAN HTTP/WS + 1-to-N zero-copy VR/Niri MediaCodec atlas + pointer-lock + on-demand Web client + allowlisted launcher)
+        ├─► CastServer         (experimental Aquicast v1.3: 127.0.0.1 / opt-in LAN HTTP/WS + Hyprland-style numbered multi-workspaces + 1-to-N zero-copy VR/Niri MediaCodec atlas + pointer-lock + on-demand Web client + allowlisted launcher)
         ├─► PulseServer        (libpabridge.so: PulseAudio TCP v21 + 256-byte 0600 cookie ↔ AAudio playback + opt-in mic capture)
         ├─► GamepadServer      (libgpbridge.so: virtual /dev/input/event* + uevent + FF_RUMBLE)
         ├─► PortalBridge       (per-instance dbus-daemon + xdg-desktop-portal: OpenURI/FileChooser/Settings)

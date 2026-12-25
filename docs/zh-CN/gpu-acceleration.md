@@ -2,7 +2,7 @@
 
 # GPU 硬件加速（高通 Adreno 与实验性 Mali）
 
-Oronix 在约 1.3 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制，按需为不同 GPU 提供可选的 **Vulkan** 与 **OpenGL 4.6 / GLES 3.2（Zink）** 硬件加速：
+Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制，按需为不同 GPU 提供可选的 **Vulkan** 与 **OpenGL 4.6 / GLES 3.2（Zink）** 硬件加速：
 
 - **高通 Adreno 6xx / 7xx / 8xx（稳定）**：双侧 Mesa **Turnip**（`/dev/kgsl-3d0`），支持 UBWC 压缩与异步 `sync_fd` 同步栅栏。
 - **ARM Mali v6–v14（实验性，覆盖联发科天玑 8300–9500、小米玄戒 O1、Tensor G1–G4）**：客体侧 **`PanVK-kbase`**（`/dev/mali0` + `/dev/dma_heap/system`），宿主侧支持 **PanVK-kbase** 或 Android **系统 Vulkan Mode 2A**（`libvulkan.so` + `VK_EXT_image_drm_format_modifier`，`DRM_FORMAT_MOD_LINEAR`）。

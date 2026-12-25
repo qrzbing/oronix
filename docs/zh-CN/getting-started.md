@@ -10,7 +10,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 - **支持设备**：Android 10 及以上（`minSdk=29`，`targetSdk=35`），原生 **`arm64-v8a`** 架构（软件与硬件加速 Linux 窗口均基于 Android `ASurfaceControl` 呈现；暂不支持 `x86_64` 设备及基于 ARM 转译层的 `x86_64` 模拟器）。
 - **获取安装包**：预构建 APK 发布于 [GitHub Releases](https://github.com/qrzbing/oronix/releases)，包含正式标签版本与滚动 `prerelease` 构建：
-  - **`release` APK（约 1.3 MB）**：精简、已剥离调试符号的正式版，适合日常使用。安装包内不附带任何第三方 GPU 驱动。
+  - **`release` APK（约 1.4 MB）**：精简、已剥离调试符号的正式版，适合日常使用。安装包内不附带任何第三方 GPU 驱动。
   - **`*-debug.apk`**：同签名版本，保留未剥离的原生调试符号，便于排查崩溃与提交问题反馈（可直接覆盖安装在正式版之上，不丢失数据）。
 - **应用语言**：Oronix 内置**英文**与**简体中文**。随时可在 **设置 → 应用语言** 中切换（`English`、`简体中文` 或 `跟随系统`）——此设置仅更改 Android 应用界面，不会影响 Linux 容器内的语言环境（`LANG`）。欢迎社区贡献更多语言翻译，详见 [app/i18n/README.md](../../app/i18n/README.md)。
 
@@ -28,9 +28,9 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 | 预设 | 体量 | 包含内容 |
 | :--- | :--- | :--- |
-| **桌面入门套件（`preset-starter`）** | 轻量 | 全开源入门套件：Kitty GPU 终端、PDF Arranger、GNOME 文本编辑器、`zenity` 原生 Linux 文件对话框、`htop`/`fastfetch`，以及一键 `vkcube` Vulkan 测试入口（默认开启 Zink）。 |
+| **桌面入门套件（`preset-starter`）** | 轻量 | 全开源入门套件：Kitty GPU 终端、PDF Arranger、GNOME 文本编辑器、`zenity` 原生 Linux 文件对话框、`htop`/`fastfetch`、Oronix 系统体检，以及一键 `vkcube` Vulkan 测试入口（默认开启 Zink）。 |
 | **KDE 文件管理完整套件**（KDE 桌面） | 中等 | Dolphin 文件管理器、`kdialog` 原生 Linux 文件对话框、默认 MIME 应用关联、缩略图/KIO 扩展插件与 Breeze 图标。 |
-| **GPU 性能基准演示** | 轻量 | `vkmark`、`glmark2`、`mesa-demos` 与 `vulkan-tools`（默认开启 Zink），附带 Vulkan/EGL 信息检测与 1080p 基准测试一键启动入口。 |
+| **GPU 性能基准演示** | 轻量 | `vkmark`、`glmark2`、`mesa-demos`、`vulkan-tools` 与 Oronix 系统体检（默认开启 Zink），附带 Vulkan/EGL 信息检测与 1080p 基准测试一键启动入口。 |
 | **Blender + Krita 创意套件** | 大型 | Blender、Krita 与 Breeze 图标（默认开启 Zink），并为手写笔与触控工作流预设横屏与手动唤起软键盘。 |
 | **VSCodium + Zed 开发工作站** | 大型 | VSCodium、Zed 编辑器、Git、`ripgrep`、`fd`、`foot` 终端与 `zenity` 原生文件对话框，预设非特权用户 `dev`、Zink 加速与浏览器/Electron 沙盒兼容。 |
 | **本地 Vulkan AI（`llama-cpp-vulkan`）** | 中等 | `llama.cpp`（Vulkan 后端）、`vulkan-tools` 与 `curl`（默认开启 Zink），附带一键 Vulkan AI 设备检测与 Llama.cpp WebUI 启动入口。 |
@@ -50,7 +50,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 - **幽灵进程监控状态**：实时显示 Android 的 32 进程限制当前是否处于生效状态。
 - **实时与峰值子进程计数**：对照 32 进程上限，实时追踪当前运行及近期峰值的 Linux 子进程数量。
-- **`rc=137` 根因智能诊断**：当会话因退出码 `137` 异常中止时，Oronix 会自动判断原因属于 32 进程幽灵限制、内存不足（`lmkd` OOM）还是厂商后台省电查杀，并给出匹配当前系统 API 版本、可一键复制的 **ADB 修复命令**。
+- **`rc=137` 根因智能诊断**：当会话因退出码 `137` 异常中止时，Oronix 会自动过滤 WebView 隔离进程退出记录，判断原因属于 32 进程幽灵限制、内存不足（`lmkd` OOM）还是厂商后台省电查杀（含荣耀 MagicOS / 华为 EMUI `iAware` 识别），并给出针对性保活指引与匹配当前系统 API 版本、可一键复制的 **ADB 修复命令**。
 - **一键电池优化白名单**：通过 **设置 → 电池优化白名单**（或防杀面板内入口）直达系统设置，将 Oronix 的电池优化策略设为**无限制**。
 - **保持 CPU 唤醒（`PARTIAL_WAKE_LOCK`）**：可选开关（默认关闭），息屏后持续保持 CPU 活跃，适合长时间 AI 推理或编译任务。
 - **设备健康状态**：实时显示**可用内存**与 **Android 10+ 温控状态**，便于提前发现内存压力或过热降频。
@@ -96,17 +96,17 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 - **存储统计与垃圾回收 (GC)**：在 **设置 → 存储与缓存**（及各实例内）分别查看每个实例的私有空间占用与共享 `/nix` 总占用；卸载软件包或删除实例后会自动提示执行垃圾回收（`nix-collect-garbage -d`）以回收空间。
 - **共享 SSH 密钥**：按实例开启**挂载共享 `~/.ssh`** 开关后，选中的实例可共享同一份宿主机私有 SSH 密钥目录。该目录已排除在 Android 云备份与系统「文件」/ SAF 共享之外。
 - **离线内置终端**：内置 `xterm.js` 终端完全经本地回环离线运行，随时提供快捷的 Shell 访问，可与原生 Linux 终端模拟器（`kitty`、`foot` 等）互补使用。
-- **集中日志与脱敏诊断报告**：在 **设置 → 查看全部日志** 中统一查看应用、Wayland、音频与运行时日志；支持**一键复制 / 导出（`.txt`）脱敏诊断报告**，提交 Issue 前会自动抹除密码、令牌、代理地址与用户名等敏感信息。
+- **集中日志与脱敏诊断报告**：在 **设置 → 查看全部日志** 中统一查看应用、Wayland（在屏蔽 `logcat` 的 OEM ROM 上内置 `OronixWL` 进程内原生日志环自动兜底）、音频与运行时日志；支持**一键复制 / 导出（`.txt`）/ 上报（`OX-XXXXXX`）脱敏诊断报告**（含运行时 ABI 与 GPU 变体告警），提交 Issue 前会自动抹除密码、令牌、代理地址与用户名等敏感信息。
 
 ---
 
 ## 配套仓库
 
-为了让主安装包保持精简（约 1.3 MB），Oronix 将可选预设、GPU 驱动、扩展软件源与 Aquicast 网页前端拆分在以下配套仓库中按需获取：
+为了让主安装包保持精简（约 1.4 MB），Oronix 将可选预设、GPU 驱动、扩展软件源与 Aquicast 网页前端拆分在以下配套仓库中按需获取：
 
 | 仓库 | 用途 |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 官方一键实例预设、强制 SHA-256 校验的宿主/客体 Turnip GPU 驱动目录与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 官方一键实例预设、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | 内置 NUR Flake 软件源（含 WPS Office 365），附带预生成轻量索引与二进制缓存。 |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 协议规范，以及按需下载、强制 SHA-256 校验的多窗口与 VR 浏览器串流 Web 客户端。 |
 
@@ -114,7 +114,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 ## 下一步
 
-- **使用高通 Adreno 设备？** 请查阅 [GPU 硬件加速（Turnip + Zink）](./gpu-acceleration.md)，解锁硬件 Vulkan 1.4 与 OpenGL 4.6 / GLES 3.2。
+- **使用高通 Adreno 或受支持的 Mali 设备？** 请查阅 [GPU 硬件加速（Adreno 与实验性 Mali）](./gpu-acceleration.md)，解锁硬件 Vulkan 1.4 与 OpenGL 4.6 / GLES 3.2。
 - **探索窗口管理、手写笔、外接显示器与 VR 串流**：请参阅 [桌面窗口、外接显示器与 Aquicast 串流](./desktop-and-casting.md)。
 - **了解安全权衡与运行边界**：请阅读 [安全与已知限制](./security-and-limitations.md)。
 - **对比 `nix-on-droid`、Termux 与 AVF**：请阅读 [方案对比](./comparison.md)。

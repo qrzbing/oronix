@@ -3,7 +3,7 @@
 # Oronix vs. TAWC (`wmww/tawc`)
 
 > [!NOTE]
-> **Verified snapshot (2026-12-25):** This comparison is audited directly against source code for **Oronix `v0.5.4`** and **TAWC post-`v8` (`commit dbbb002`)**. It strictly separates **shipping release features** from **debug-only / experimental / planned** work. Both projects evolve quickly — check upstream releases for the latest status.
+> **Verified snapshot (2026-12-25):** This comparison is audited directly against source code for **Oronix `v0.5.5`** and **TAWC post-`v8` (`commit dbbb002`)** (runtime benchmarks below were measured on `Oronix v0.5.4`, whose `janux` runtime is identical in `v0.5.5`). It strictly separates **shipping release features** from **debug-only / experimental / planned** work. Both projects evolve quickly — check upstream releases for the latest status.
 
 ---
 
@@ -33,7 +33,7 @@ Their fundamental split comes down to product focus:
 
 ## At a Glance
 
-| Dimension | **Oronix** (`v0.5.4`) | **TAWC** (`v8` / `dbbb002`) |
+| Dimension | **Oronix** (`v0.5.5`) | **TAWC** (`v8` / `dbbb002`) |
 | :--- | :--- | :--- |
 | **Distro & Packages** | Stage-0 Alpine + **shared `/nix`** + 1-click presets + GUI Store + per-package rollback | Stock **Arch ARM / Debian sid** (`pacman`/`apt`) + full Zstd export/import |
 | **GPU Stack (Shipping)** | Open-source **Mesa Turnip (Adreno)** + exp. **PanVK / Mode 2A (Mali v6–v14)** + Zink | Forked **`libhybris`** loading stock Android drivers (`gfxstream`/`zink` are debug-only, excluded from Release) |
@@ -42,7 +42,7 @@ Their fundamental split comes down to product focus:
 | **Runtime & Speed** | `janux`: pure userspace `exec` + path/Nix caches (**1.7–6.9× faster** paths, **1.1–1.3×** spawn/build on Snapdragon 8 Elite); real `bwrap` + OverlayFS | `tawcroot`: kernel re-exec `execveat` (triggers ColorOS 16 kills); rock-solid POSIX signals, hardlinks & SysV IPC |
 | **Windows & Screens** | Independent `ASurfaceControl` layers; **true split-screen, external display, Aquicast multi-workspace VR cast** | Single foreground render (no external display / casting); **excellent single-screen modal scrim & zero-flash launch** |
 | **X11 (XWayland)** | Per-instance Nix `xwayland-satellite` (strong isolation, **X11 IME & DnD**, CPU 2D) | Bundled Bionic `Xwayland` (**zero-copy X11 GLES via `TAWC-DRI`**, solid popups; shared `:0`, no X11 IME/DnD) |
-| **Audio / Gamepad / Stylus / x86** | **All shipping** (AAudio, 16-slot rumble gamepad, `zwp_tablet_v2` + Tablet Mode, Box64+Wine preset) | **Not implemented** (audio & x86 remain in `plans/`; gamepads & tablet protocol explicitly out of scope) |
+| **Audio / Gamepad / Stylus / x86** | **All shipping** (AAudio playback + opt-in mic, 16-slot rumble gamepad, `zwp_tablet_v2` + Tablet Mode, Box64+Wine preset) | **Not implemented** (audio & x86 remain in `plans/`; gamepads & tablet protocol explicitly out of scope) |
 | **Terminal & Remote** | Offline `xterm.js` WebView; **Aquicast graphical/VR streaming** | **Native Termux multi-tab terminal** (`chsh` aware); **built-in SSH/SFTP + encrypted relay** |
 | **Android Integration** | Standard **`xdg-desktop-portal`** (OpenURI/FileChooser/dark mode) + zero-permission **SAF Files provider** + text/image clipboard & DnD | **`ando` CLI bridge** + visual `:ro` bind UI + **zero-Toast lazy text clipboard** |
 | **APK, Build & Distribution** | **~1.38 MB**, Gradle-free, zero AndroidX, full 16 KB alignment; GPL-3.0 / Commercial; EN + ZH | **~15 MB** (unstripped symbols), Gradle + Kotlin + Rust; **F-Droid reproducible builds**; GPL-3.0 APK; English-only |
@@ -112,7 +112,7 @@ The two apps are strikingly complementary in day-to-day polish:
 
 - **Oronix shines as a full multi-screen workstation:**
   - **Multi-window & external screens:** Independent `ASurfaceControl` layers enable simultaneous split-screen / freeform rendering, per-window custom resolution/DPI, dedicated **external monitor projection** (with phone-as-touchpad / Graphics Tablet Mode), and **Aquicast v1.3** (low-latency multi-workspace browser/VR streaming).
-  - **Complete peripherals & media:** Built-in low-latency AAudio output, 16-slot virtual rumble gamepads, pressure/tilt stylus (`zwp_tablet_v2`), screen trackpad, Pointer Lock / relative mouse, bidirectional text + image clipboard, host-to-guest file drag-and-drop, and an **X11 IME bridge** for out-of-the-box CJK soft-keyboard input in X11 apps.
+  - **Complete peripherals & media:** Built-in low-latency AAudio playback & opt-in microphone capture, customizable host shortcuts & physical key remapping, 16-slot virtual rumble gamepads, pressure/tilt stylus (`zwp_tablet_v2`), screen trackpad, Pointer Lock / relative mouse, bidirectional text + image clipboard, host-to-guest file drag-and-drop, and an **X11 IME bridge** for out-of-the-box CJK soft-keyboard input in X11 apps.
   - **Desktop portals & diagnostics:** `xdg-desktop-portal` (open links in Android browser, file choosers, dark-mode sync), zero-permission Android Files provider (SAF), bilingual EN/ZH UI, in-app Android 12+ kill triage, and redacted diagnostics.
 - **TAWC shines in single-screen phone ergonomics, terminal & remote SSH:**
   - **Clean single-screen dialogs & launches:** Child dialogs ("Open File", "Preferences") and X11 popups render centered inside the parent Activity over a translucent scrim — avoiding extra Android Recents cards and task-switch animations. Tapping an app icon opens a `LaunchSplash` placeholder immediately in the final Activity, handing off cleanly to the first frame (or showing crash logs inline).
@@ -151,7 +151,7 @@ The two apps are strikingly complementary in day-to-day polish:
 | :--- | :--- | :--- |
 | **Stack & threading** | ~13.4K LOC pure C11, zero external Wayland/XKB deps; single `poll()` loop + strict non-blocking `g_lock` decoupling | ~13.9K LOC Rust + forked Smithay 0.7 + `libxkbcommon` + `resvg`; `calloop` single-thread Actor + resident `activation` / `tawc-vsync` / parallel `gl-init` |
 | **Presentation path** | `zwp_linux_dmabuf_v1` → 1 async Host Vulkan blit → 4-slot Linear AHB → **per-surface `ASurfaceControl` to HWC (0 Host GLES passes)** | `android_wlegl` client-allocated compressed AHB (0 blit) → `AHardwareBuffer_createFromHandle` → **Smithay `GlesRenderer` GLES2 pass** → `SurfaceView` |
-| **Distinctive protocols** | `linux-dmabuf`, `relative-pointer`, `pointer-constraints`, `pointer-gestures`, `tablet-v2`, `primary-selection`, `xdg-dialog`, Host→Guest DnD | `xdg_wm_base` v6 `Suspended`, `wp_presentation`, `wp_cursor_shape_v1`, `kde-server-decoration`, `xdg-output`, `android_wlegl`, `xwayland_shell_v1` |
+| **Distinctive protocols** | `linux-dmabuf`, `relative-pointer`, `pointer-constraints`, `pointer-gestures`, `tablet-v2`, `primary-selection`, `xdg-dialog`, Host→Guest DnD *(both ship `wp_presentation` v1)* | `xdg_wm_base` v6 `Suspended`, `wp_cursor_shape_v1`, `kde-server-decoration`, `xdg-output`, `android_wlegl`, `xwayland_shell_v1` *(both ship `wp_presentation` v1)* |
 | **XWayland, IME & clipboard** | Per-instance Nix `xwayland-satellite -glamor none` + host `X11ImeBridge`/`X11DndBridge`; Wayland IME batches `done()` + `set_cursor_rectangle`; text + image clipboard | Bundled Bionic `Xwayland 24.1.11` + 11 patches (`TAWC-DRI v0.3` zero-copy X11 GLES) on shared `:0 -ac`; Wayland IME with `setComposingRegion`/`wireCursor`/Qt echo guard; lazy text clipboard + `tty_nr` `data-control` gate |
 
 </details>

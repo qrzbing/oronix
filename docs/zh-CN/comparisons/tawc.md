@@ -3,7 +3,7 @@
 # Oronix 对比 TAWC (`wmww/tawc`)
 
 > [!NOTE]
-> **核对基线（2026-12-25）**：本文基于双方公开源码实证核对——**Oronix `v0.5.4`** 对比 **TAWC `v8` 之后主线（`commit dbbb002`）**。文中严格区分**正式版已落地能力（Shipping）**与**仅 Debug 实验 / 文档规划中（WIP / Plan）**的功能；两个项目都在快速迭代，具体请以最新源码与 Release 为准。
+> **核对基线（2026-12-25）**：本文基于双方公开源码实证核对——**Oronix `v0.5.5`** 对比 **TAWC `v8` 之后主线（`commit dbbb002`）**（下文运行时基准实测于 `Oronix v0.5.4`，其 `janux` 运行时与 `v0.5.5` 完全一致）。文中严格区分**正式版已落地能力（Shipping）**与**仅 Debug 实验 / 文档规划中（WIP / Plan）**的功能；两个项目都在快速迭代，具体请以最新源码与 Release 为准。
 
 ---
 
@@ -33,7 +33,7 @@
 
 ## 一览对比
 
-| 维度 | **Oronix**（`v0.5.4`） | **TAWC**（`v8` / `dbbb002`） |
+| 维度 | **Oronix**（`v0.5.5`） | **TAWC**（`v8` / `dbbb002`） |
 | :--- | :--- | :--- |
 | **发行版与装软件** | Stage-0 Alpine + **共享 `/nix`** + 一键预设 + 中文商店 + 国内镜像 + 按包回滚 | 原生 **Arch ARM / Debian sid**（`pacman`/`apt`）+ 整机 Zstd 导出/导入 |
 | **GPU 驱动路线** | 开源 **Mesa Turnip（Adreno）** + 实验性 **PanVK / Mode 2A（Mali v6–v14）** + Zink | 魔改 **`libhybris`** 加载手机原厂 Android 驱动（`gfxstream`/`zink` 仅 Debug，未进 Release） |
@@ -42,7 +42,7 @@
 | **运行时与速度** | `janux`：纯用户态 `exec` + 路径/Nix 缓存（骁龙 8 Elite 同机路径快 **1.7–6.9×**、进程/编译快 **1.1–1.3×**），支持真 `bwrap`/OverlayFS | `tawcroot`：内核重执行 `execveat`（部分国产 ROM 如 ColorOS 16 易触发杀进程）；POSIX 信号/硬链接/SysV 极严谨 |
 | **多窗口与大屏** | 独立 `ASurfaceControl` 图层；**真分屏并发、外接显示器、Aquicast 多工作区 VR 投屏** | 单前景重绘（无外屏/无投屏）；**手机单屏弹窗留在父页+遮罩与零闪烁启动极佳** |
 | **X11（XWayland）** | 每实例独立 Nix `xwayland-satellite`（强隔离、**支持 X11 中文 IME 与文件拖放**，无 X11 3D） | 内置魔改 Bionic `Xwayland`（**支持 X11 GLES 零拷贝**、弹窗极稳；共享 `:0`，无 X11 IME/拖放） |
-| **音频 / 手柄 / 手写笔 / x86** | **全部可用**（AAudio 音频、16 路震动手柄、压感笔/数位板、Box64+Wine 预设） | **当前均未实现**（音频、x86 仍在 `plans/` 规划，手柄/压感笔明确不在范围内） |
+| **音频 / 手柄 / 手写笔 / x86** | **全部可用**（AAudio 播放与可选麦克风、16 路震动手柄、压感笔/数位板、Box64+Wine 预设） | **当前均未实现**（音频、x86 仍在 `plans/` 规划，手柄/压感笔明确不在范围内） |
 | **终端与远程连接** | 离线 `xterm.js` WebView 终端；**Aquicast 图形/VR 投屏** | **原生 Termux 多标签终端**（支持 `chsh`）；**内置 SSH/SFTP + 加密公网穿透** |
 | **Android 互通** | 标准桌面 **`xdg-desktop-portal`**（点链接/文件框/暗黑模式）+ 零权限 **SAF 文件提供器** + 图文剪贴板/拖放 | **`ando` CLI 命令桥** + 可视化 `:ro` 目录绑定 + **零 Toast 延迟纯文本剪贴板** |
 | **APK 体积与分发** | **~1.38 MB**，免 Gradle/无 AndroidX，全量 16 KB 对齐；GPL-3.0 / 商业双许可；中英双语 | **~15 MB**（保留符号），Gradle + Kotlin + Rust；**F-Droid 可复现构建**；成品 GPL-3.0；纯英文 |
@@ -112,7 +112,7 @@
 
 - **Oronix 强在「完整桌面闭环与多屏扩展」**：
   - **真多窗口与大屏**：基于 `ASurfaceControl` 硬件图层，平板分屏/小窗多窗口可同时活跃渲染，支持逐窗口自定义分辨率与 DPI、独立**外接显示器投影**（手机秒变触控板/数位板）以及 **Aquicast v1.3**（将手机里的 Linux 桌面以多工作区低延迟投屏到 PC/iPad/VR 头显浏览器）；
-  - **外设与媒体全齐**：自带低延迟 AAudio 音频、16 路带双马达震动的虚拟游戏手柄、压感倾角手写笔（`zwp_tablet_v2`）、屏幕相对触控板、Pointer Lock 相对鼠标、双向图片剪贴板与文件拖放，以及开箱支持中文输入的 **X11 IME 桥**；
+  - **外设与媒体全齐**：自带低延迟 AAudio 播放与可选麦克风采集、自定义快捷键与实体改键、16 路带双马达震动的虚拟游戏手柄、压感倾角手写笔（`zwp_tablet_v2`）、屏幕相对触控板、Pointer Lock 相对鼠标、双向图片剪贴板与文件拖放，以及开箱支持中文输入的 **X11 IME 桥**；
   - **桌面集成与中文支持**：支持 `xdg-desktop-portal`（Linux 应用点链接直接拉起手机浏览器、随系统切暗黑模式）、零权限 SAF 文件提供器、中英双语界面、应用内 Android 12+ 防杀分诊与脱敏一键报障。
 - **TAWC 强在「手机单屏手感、终端与远程开发」**：
   - **手机单屏弹窗与启动体验极佳**：所有子对话框（如“打开文件”“设置”）与 X11 菜单都直接居中叠画在父窗口内并压一层半透明遮罩，不会像多 Task 弹窗那样触发切屏动画或弄脏最近任务栏；点击桌面图标瞬间即进入带应用图标的 `LaunchSplash` 占位页，首帧无缝切入、失败直接原地展示日志；
@@ -151,7 +151,7 @@
 | :--- | :--- | :--- |
 | **核心栈与线程模型** | ~13.4K LOC 纯 C11 零外部 Wayland/XKB 依赖；单 `poll()` 线程 + 严格无阻塞 `g_lock` 解耦 | ~13.9K LOC Rust + Forked Smithay 0.7 + `libxkbcommon` + `resvg`；`calloop` 单线程 Actor + 常驻 `activation` / `tawc-vsync` / 并行 `gl-init` |
 | **上屏与合成路径** | `zwp_linux_dmabuf_v1` → Host Vulkan 1 次异步 Blit → 4-slot Linear AHB → **独立 `ASurfaceControl` 直交 HWC（0 Host GLES 合成）** | `android_wlegl` 客户端直分配原厂压缩 AHB（0 Blit）→ `AHardwareBuffer_createFromHandle` → **Smithay `GlesRenderer` 全屏 GLES2 合成** → `SurfaceView` |
-| **特色协议覆盖** | 独有 `linux-dmabuf`、`relative-pointer`、`pointer-constraints`、`pointer-gestures`、`tablet-v2`、`primary-selection`、`xdg-dialog`、Host→Guest DnD | 独有 `xdg_wm_base` v6 `Suspended`、`wp_presentation`、`wp_cursor_shape_v1`、`kde-server-decoration`、`xdg-output`、`android_wlegl`、`xwayland_shell_v1` |
+| **特色协议覆盖** | 独有 `linux-dmabuf`、`relative-pointer`、`pointer-constraints`、`pointer-gestures`、`tablet-v2`、`primary-selection`、`xdg-dialog`、Host→Guest DnD *（双方均支持 `wp_presentation` v1）* | 独有 `xdg_wm_base` v6 `Suspended`、`wp_cursor_shape_v1`、`kde-server-decoration`、`xdg-output`、`android_wlegl`、`xwayland_shell_v1` *（双方均支持 `wp_presentation` v1）* |
 | **XWayland 与剪贴板/IME** | 每实例独立 Nix `xwayland-satellite -glamor none` + 宿主机 `X11ImeBridge`/`X11DndBridge`；Wayland IME 批处理 `done()` + `set_cursor_rectangle`；双向图文剪贴板 | 内置 Bionic `Xwayland 24.1.11` + 11 补丁（`TAWC-DRI v0.3` X11 GLES 零拷贝）共享 `:0 -ac`；Wayland IME 具备 `setComposingRegion`/`wireCursor`/Qt 回声防护；纯文本延迟拉取 + `tty_nr` `data-control` 门控 |
 
 </details>
