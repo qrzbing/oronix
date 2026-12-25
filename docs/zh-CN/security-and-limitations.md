@@ -16,6 +16,7 @@ Oronix 完全运行在 Android 标准的非特权 `untrusted_app` 应用沙盒�
 - **带认证的音频桥**：`PulseServer` 使用 256 字节、`0600` 权限的随机 Cookie 对 PulseAudio TCP 连接进行认证；麦克风采集源（`oronix-source`）**默认关闭**（需手动开启并授予运行时 `RECORD_AUDIO` 权限，且在通知栏展示就绪/录音状态并提供一键「关闭麦克风」熔断）。
 - **防符号链接逃逸的文件共享与 `.ssh` 保护**：`OronixDocumentsProvider` 与 `PortalOpenUri`（`OpenFile`）强制执行 `S_ISREG` 与 `O_NOFOLLOW` 校验，防止符号链接越权并阻止 `.ssh` 暴露。按实例共享的 `~/.ssh` 存放在 `0700` 权限的宿主机私有目录中，且被排除在 Android 云备份与 SAF 访问范围之外。
 - **分级隔离的剪贴板暴露**：`zwp_primary_selection_v1`（Linux 划词中键选择）与 Android 系统剪贴板严格隔离；全局 Wayland 数据控制协议（`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`）默认关闭。
+- **主包零无障碍权限与可选独立 UID 的 KeyBridge 伴生插件**：Oronix 主包不声明 `BIND_ACCESSIBILITY_SERVICE`。若需要在平板上抢回被 OEM 拦截的 `Super/Win` 或 `Alt+Tab`，可按需安装独立的 `< 50 KB` 伴生插件 `today.honkai.oronix.keybridge`：声明**零权限**（无 `INTERNET`）、强制 `canRetrieveWindowContent="false"`、每次 Binder 事务双向校验 UID 与对称 SHA-256 签名证书、由插件自身持有最大作用域上限（默认仅「系统快捷键」）、锁屏/息屏与 27 个系统键永久放行，并在分屏下自动降级「全部实体按键」。
 
 ---
 
@@ -108,9 +109,9 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 - **X11 输入法与模态窗口**：
   - X11 中文 / Unicode 输入需通过手动弹出软键盘或使用外接实体键盘配合 Android 输入法提交时生效（无自动弹出与行内 preedit；采用 15 ms 键位表同步 + 16 ms 逐字节流投递，以兼容 WPS Office 等多进程 XEmbed 应用）。
   - `xwayland-satellite` 当前不转发 `_NET_WM_STATE_MODAL`。
-- **实体键盘 OEM 系统抢键（主包零无障碍权限）**：
+- **实体键盘 OEM 系统抢键（主包零无障碍权限 + 可选 KeyBridge 伴生插件）**：
   - Oronix 主 APK 刻意**不声明 `BIND_ACCESSIBILITY_SERVICE`**，既避免全体用户承受 Android 13+ 侧载「受限设置」与手机管家高危告警，也防止其他应用的全局物理按键流进入与 `--no-sandbox` 浏览器同 UID 的进程。
-  - `onKeyPreIme()` 可零权限拦回被 Android 输入法吞掉的组合键与改键，但在免 Root 条件下，HyperOS、ColorOS、MagicOS、OneUI 等 ROM 在系统 `PhoneWindowManager` 层硬截胡的组合键（如 `Alt+Tab`、`Win/Super`、`Alt+F4`）无法被普通应用接管。建议前往 **设置 → 键盘快捷键与改键** 改用免拦截预设（如 ``Alt+` ``、`Ctrl+Alt+Tab`）或将 `Right Alt` 映射为 `Left Super`、`CapsLock` 映射为 `Esc`。
+  - `onKeyPreIme()` 可零权限拦回被 Android 输入法吞掉的组合键与改键，但在免 Root 条件下，HyperOS、ColorOS、MagicOS、OneUI 等 ROM 在系统 `PhoneWindowManager` 层硬截胡的组合键（如 `Alt+Tab`、`Win/Super`、`Alt+F4`）无法被普通应用接管。你可以前往 **设置 → 键盘快捷键与改键** 改用免拦截预设（如 ``Alt+` ``、`Ctrl+Alt+Tab`）或将 `Right Alt` 映射为 `Left Super`、`CapsLock` 映射为 `Esc`，也可以按需安装独立零网络权限伴生插件 **Oronix KeyBridge**（`today.honkai.oronix.keybridge`，同源同签名、独立 UID、`canRetrieveWindowContent="false"`、插件侧最大范围上限、锁屏与 27 系统键放行）。需注意：早于无障碍分发的硬件键（电源键、固件 `Fn`、部分 ROM 的 `Win+L`）仍无法接管，且部分金融/反作弊应用可能检测任意已启用的第三方无障碍服务。详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)。
 - **Android SELinux 下的 Wayland XKB 键盘映射**：
   - 由于 Android SELinux 拒绝以 `O_RDONLY` 重开 `/proc/self/fd/<memfd>`，且 Linux `< 6.7` 内核会拒绝在带 `F_SEAL_WRITE` 的 `O_RDWR` `memfd` 上执行 `mmap(PROT_READ, MAP_SHARED)`（影响 Electron 43、Chromium 等 `wl_seat < 7` 客户端），`libwlbridge.so` 优先通过 Wayland socket 同级已解链的 `0400` `O_RDONLY` 普通文件分发只读 XKB 键盘映射（必要时回退至 `F_SEAL_FUTURE_WRITE | F_SEAL_SEAL` 封存的 `memfd`）。
 - **`dmabuf` 格式**：

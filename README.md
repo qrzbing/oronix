@@ -89,6 +89,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 | [Comparison](docs/comparison.md) | Oronix vs [TAWC](docs/comparisons/tawc.md), `nix-on-droid`, Termux + `proot-distro`, AVF |
 | [GPU Acceleration](docs/gpu-acceleration.md) | Adreno Turnip & experimental Mali PanVK + Zink, `oronix-gpu-smoke`, Box64+Wine+DXVK |
 | [Desktop & Casting](docs/desktop-and-casting.md) | Wayland/X11, input/IME/DnD, audio/gamepad/portals, external display, Tablet Mode, Aquicast |
+| [Keyboard, IME & KeyBridge](docs/keyboard-and-ime.md) | Soft-keyboard modifier shortcuts, customizable shortcuts & remaps, optional zero-network KeyBridge companion APK |
 | [Benchmarks](docs/benchmarks.md) | Full 10-row CPU table, Adreno 830 GPU results, verified apps |
 | [Security & Limitations](docs/security-and-limitations.md) | Security model, `--no-sandbox` toggles, Aquicast caveats, Known Limitations |
 | [Architecture](docs/architecture.md) | Diagram, subsystems, Wayland protocols, repo layout |
@@ -120,6 +121,7 @@ make i18n          # Validate & compile i18n tables
 make test          # Build host janux & run C + Java tests
 make android-bins  # Build arm64-v8a native libraries
 make apk           # Package & sign build/oronix.apk
+make keybridge-apk # Optional: package & sign zero-network build/oronix-keybridge.apk
 ```
 
 [Full build & standalone janux guide →](docs/building.md)

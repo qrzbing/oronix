@@ -59,7 +59,8 @@ Oronix 共享 Wayland 合成器将每个 Linux 顶层窗口 1:1 映射为独立�
   - 即时自定义 **解锁指针**（默认 `Ctrl+Alt+G`）、**切换外屏窗口**（默认 `Alt+Tab`，支持 `Shift` 反向切换及 ``Alt+` `` / `Ctrl+Alt+Tab` 免拦截预设）与 **开关开始菜单**（默认 `Ctrl+Alt+Space`），修改立即可用于全部已开窗口与外接屏。
   - 支持 5 槽位实体键→Linux evdev 重映射（`CapsLock` → `Esc`/`Left Ctrl`/`Left Super`/禁用、`Right Alt` → `Left Super`/`Right Ctrl`/`Esc`、`Right Ctrl` → `Left Super`/`Right Alt`、`Esc` → `CapsLock`/`` ` ``、`` ` `` → `Esc`），重映射优先于宿主快捷键生效，自动处理大写锁定标志位并分离左右修饰键。
   - 内置组合键录制器可实时探测 OEM 系统抢键并引导一键点选安全预设；同时通过 `onKeyPreIme()` 在不干扰中文拼音组字的前提下，免权限抢回被 Android 输入法误吞的组合键与改键。
-- **悬浮修饰键与中键条**（**设置 → 输入控制**，默认关闭）：可停靠在屏幕左/右边缘的可折叠悬浮药丸，展开提供 `Ctrl`、`Shift`、`Alt`、`MMB`（支持 Blender Continuous Grab 连续拖拽）、`Esc`、`撤销` 与快捷 `触控` 开关（点按单次生效、按住组合、长按或双击锁定）。
+  - **可选 Oronix KeyBridge 伴生插件（`today.honkai.oronix.keybridge`）**：独立 `< 50 KB`、零权限（无 `INTERNET`、`canRetrieveWindowContent="false"`）伴生 APK，在不给 Oronix 主包引入无障碍权限的前提下，按需从系统层抢回 `Super/Win`、`Alt+Tab`、`Alt+F4` 以及可选的裸 `Esc`/`Ctrl+Space`。
+- **悬浮修饰键与中键条 + 软键盘快捷路由**（**设置 → 输入控制**，默认关闭）：可停靠在屏幕左/右边缘的可折叠悬浮药丸，展开提供 `Ctrl`、`Shift`、`Alt`、`MMB`（支持 Blender Continuous Grab 连续拖拽）、`Esc`、`撤销` 与快捷 `触控` 开关（点按单次生效、按住组合、长按或双击锁定）；激活 `Ctrl`/`Alt`/`Super` 时，软键盘字符输入与退格删除（含行首与 Emoji 代理对）也会在 Wayland 与 X11 窗口中自动路由为 Linux 快捷键，且不干扰正常中文拼音与粘贴。完整说明请参阅 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)。
 - **性能浮窗**（**设置 → 性能浮窗 (GPU / FPS)**，默认关闭）：可选的触摸穿透悬浮胶囊，实时展示当前 GPU 渲染路径与帧率。
 - **可配置返回导航**（**设置 → 窗口返回行为**，支持单应用覆盖）：始终优先关闭当前打开的弹出菜单，之后再执行所选动作——**发送 `Esc`（默认）**、`XF86Back`、退回后台、双击关闭窗口或忽略（避免绘画或游戏时边缘滑动误触）。
 

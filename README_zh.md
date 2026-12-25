@@ -89,6 +89,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 | [同类方案对比](docs/zh-CN/comparison.md) | Oronix 与 [TAWC](docs/zh-CN/comparisons/tawc.md)、`nix-on-droid`、Termux + `proot-distro`、AVF |
 | [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md) | Adreno Turnip 与实验性 Mali PanVK + Zink、`oronix-gpu-smoke`、Box64+Wine+DXVK |
 | [桌面、输入与串流](docs/zh-CN/desktop-and-casting.md) | Wayland/X11、输入/IME/拖放、音频/手柄/Portal、投屏、数位板、Aquicast |
+| [键盘、输入法与 KeyBridge](docs/zh-CN/keyboard-and-ime.md) | 软键盘虚拟修饰键快捷路由、快捷键自定义与改键、可选零网络权限 KeyBridge 伴生插件 |
 | [性能基准](docs/zh-CN/benchmarks.md) | 完整 10 项 CPU 对比、Adreno 830 GPU 实测与已验证应用 |
 | [安全与已知限制](docs/zh-CN/security-and-limitations.md) | 安全模型、`--no-sandbox` 开关、Aquicast 注意事项与已知限制 |
 | [架构与目录](docs/zh-CN/architecture.md) | 架构图、子系统、Wayland 协议与仓库目录 |
@@ -120,6 +121,7 @@ make i18n          # 校验并编译多语言资源
 make test          # 编译宿主 janux 并运行 C / Java 测试
 make android-bins  # 编译 arm64-v8a 原生库
 make apk           # 打包并签名 build/oronix.apk
+make keybridge-apk # 可选：打包并签名零网络权限伴生插件 build/oronix-keybridge.apk
 ```
 
 [完整构建与独立 janux 指南 →](docs/zh-CN/building.md)

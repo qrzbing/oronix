@@ -14,7 +14,7 @@ Toolchain requirements depend on which targets you want to build or test:
 | :--- | :--- |
 | **Host `janux` & C bridge tests** (`make -C janux test`, `make test-janux`, `make test-jni`) | `gcc` (with `-static-pie` support), `readelf` (`binutils`), and `make` on an `x86_64` or `aarch64` glibc Linux host — no JDK or Android SDK required |
 | **i18n & full test suite** (`make i18n`, `make test-java`, `make test`) | **JDK 11+** (`javac` / `java`), in addition to the host C toolchain above |
-| **Android APK** (`make android-bins`, `make apk`) | **JDK 21** (or JDK 11+, compiled with `--release 11`), **Android SDK** (`build-tools`: `aapt2`, `d8`, `zipalign`, `apksigner`; `platforms/android-*/android.jar`), **Android NDK Clang** (`aarch64-linux-android29-clang` + `llvm-strip`), and `python3` |
+| **Android APK** (`make android-bins`, `make apk`, `make keybridge-apk`) | **JDK 21** (or JDK 11+, compiled with `--release 11`), **Android SDK** (`build-tools`: `aapt2`, `d8`, `zipalign`, `apksigner`; `platforms/android-*/android.jar`), **Android NDK Clang** (`aarch64-linux-android29-clang` + `llvm-strip`, main APK only), and `python3` |
 
 > [!NOTE]
 > In [`Makefile`](../Makefile), `make test` unconditionally runs `test-janux`, `test-jni`, and `test-java`, so **JDK 11+ is required for `make test`**. To run only the C suites without a JDK, invoke `make test-janux` (or `make -C janux test`) and `make test-jni` directly.
@@ -41,8 +41,15 @@ make apk \
   JAVA_HOME=/path/to/jdk-21 \
   NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
-# 5. Install on device
+# 4b. (Optional) Build and sign zero-network KeyBridge companion APK with the SAME keystore (output: build/oronix-keybridge.apk, < 50 KB)
+make keybridge-apk \
+  KEYSTORE_PROPERTIES=/path/to/keystore.properties \
+  ANDROID_SDK_ROOT=/path/to/android-sdk \
+  JAVA_HOME=/path/to/jdk-21
+
+# 5. Install on device (both APKs must share the same signing certificate for KeyBridge)
 adb install -r build/oronix.apk
+adb install -r build/oronix-keybridge.apk # optional
 
 # 6. Clean build artifacts
 make clean
@@ -88,7 +95,7 @@ Example with bind mounts:
 | `make -C janux test SUITE=<name>` | `gcc`, `readelf`, `make` | Runs a single `janux` suite (equivalent to `./janux/test/run.sh --suite <name>`) |
 | `make bench-janux` / `make -C janux bench` | `gcc`, `readelf`, `make` | Runs the `janux` microbenchmark (`./janux/test/run.sh --bench`, supports `--markdown` / `--json`; see [Benchmarks](./benchmarks.md)) |
 | `make test-jni` | `gcc`, `readelf`, `make` | Builds and runs all 19 host-side C bridge test suites (12 Wayland incl. `wl_log_test`, `wlgpu_sc`, `wlgpu_vk_mode`, `zinkkopper`, `vgbm`, `pabridge_latency`, `ptybridge`, `gpbridge`) and verifies host `libzinkkopper_host.so` & `libvgbm_host.so` have 0 `DT_NEEDED` and 0 Android/RELR relocations |
-| `make test-java` | JDK 11+ | Runs `./tools/check-arch.sh`, compiles i18n tables (`make i18n`), and executes all 34 pure-JVM Java unit tests under `--release 11 -Xlint:deprecation` |
-| `./tools/check-arch.sh` | `bash`, `awk` | Static architecture boundary gate enforcing all 6 package, anchor, isolation, pure-JVM, and zero-AndroidX invariants |
+| `make test-java` | JDK 11+ | Runs `./tools/check-arch.sh`, compiles i18n tables (`make i18n`), and executes all 35 pure-JVM Java unit tests under `--release 11 -Xlint:deprecation` |
+| `./tools/check-arch.sh` | `bash`, `awk`, `python3` | Static architecture boundary gate enforcing all 7 package, anchor, isolation, pure-JVM, zero-AndroidX, and manifest/accessibility hygiene invariants |
 
 Before opening a pull request, see [`CONTRIBUTING.md`](../CONTRIBUTING.md) for contribution guidelines and dual-licensing terms, [`AGENTS.md`](../AGENTS.md) for engineering invariants, and [`app/i18n/README.md`](../app/i18n/README.md) for translation validation.
