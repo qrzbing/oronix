@@ -54,6 +54,12 @@ public final class DiagnosticsLogic {
     private static final Pattern PULSE_COOKIE_VAL = Pattern.compile(
         "(?i)((?:^|[\\s(\\[])pulse[-_]cookie(?:\\s*:\\s*|\\s+))(?:\"[^\"\\r\\n]*\"|'[^'\\r\\n]*'|[0-9a-fA-F]{16,})");
 
+    private static final Pattern NIX_ACCESS_TOKENS = Pattern.compile(
+        "(?i)(\\b(?:extra-)?access-tokens\\s*=\\s*)([^\\r\\n]+)");
+
+    private static final Pattern GITHUB_TOKEN_LITERAL = Pattern.compile(
+        "\\b(?:gh[pousr]_[A-Za-z0-9_]{16,}|github_pat_[A-Za-z0-9_]{16,})\\b");
+
     private static final Pattern HOME_USER_PATH = Pattern.compile(
         "(/home/)([^/\\s\"'<>:,;)\\]]+)");
 
@@ -226,6 +232,7 @@ public final class DiagnosticsLogic {
         public final boolean syncMirrorsEnabled;
         public final boolean customProxyEnabled;
         public final String githubMirrorMode;
+        public final boolean githubTokenConfigured;
         public final boolean extraCachesEnabled;
 
         public final boolean waylandRunning;
@@ -305,6 +312,7 @@ public final class DiagnosticsLogic {
             this.syncMirrorsEnabled = b.syncMirrorsEnabled;
             this.customProxyEnabled = b.customProxyEnabled;
             this.githubMirrorMode = sanitizeGithubMode(b.githubMirrorMode);
+            this.githubTokenConfigured = b.githubTokenConfigured;
             this.extraCachesEnabled = b.extraCachesEnabled;
             this.waylandRunning = b.waylandRunning;
             this.pulseRunning = b.pulseRunning;
@@ -387,6 +395,7 @@ public final class DiagnosticsLogic {
             private boolean syncMirrorsEnabled;
             private boolean customProxyEnabled;
             private String githubMirrorMode = "";
+            private boolean githubTokenConfigured;
             private boolean extraCachesEnabled;
             private boolean waylandRunning;
             private boolean pulseRunning;
@@ -463,6 +472,7 @@ public final class DiagnosticsLogic {
             public Builder syncMirrorsEnabled(boolean v) { this.syncMirrorsEnabled = v; return this; }
             public Builder customProxyEnabled(boolean v) { this.customProxyEnabled = v; return this; }
             public Builder githubMirrorMode(String v) { this.githubMirrorMode = v; return this; }
+            public Builder githubTokenConfigured(boolean v) { this.githubTokenConfigured = v; return this; }
             public Builder extraCachesEnabled(boolean v) { this.extraCachesEnabled = v; return this; }
             public Builder waylandRunning(boolean v) { this.waylandRunning = v; return this; }
             public Builder pulseRunning(boolean v) { this.pulseRunning = v; return this; }
@@ -511,6 +521,8 @@ public final class DiagnosticsLogic {
         out = SECRET_COLON.matcher(out).replaceAll("$1" + REDACTED);
         out = PULSE_COOKIE_EQ.matcher(out).replaceAll("$1" + REDACTED);
         out = PULSE_COOKIE_VAL.matcher(out).replaceAll("$1" + REDACTED);
+        out = NIX_ACCESS_TOKENS.matcher(out).replaceAll("$1" + REDACTED);
+        out = GITHUB_TOKEN_LITERAL.matcher(out).replaceAll(REDACTED);
         out = HOME_USER_PATH.matcher(out).replaceAll("$1" + REDACTED);
         out = STORAGE_EMULATED_PATH.matcher(out).replaceAll("$1" + REDACTED);
         out = STORAGE_SD_UUID_PATH.matcher(out).replaceAll("$1" + REDACTED);
@@ -776,6 +788,7 @@ public final class DiagnosticsLogic {
             .append(" · Sync Mirrors: ").append(snap.syncMirrorsEnabled ? "on" : "off").append('\n');
         sb.append("HTTP Proxy: ").append(snap.customProxyEnabled ? "custom (redacted)" : "system/none").append('\n');
         sb.append("GitHub Mirror Mode: ").append(snap.githubMirrorMode)
+            .append(" · GitHub Auth: ").append(snap.githubTokenConfigured ? "PAT configured" : "none")
             .append(" · Extra Binary Caches: ").append(snap.extraCachesEnabled ? "enabled" : "disabled").append('\n');
 
         sb.append("\n[Runtime & Instances]\n");

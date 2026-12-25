@@ -364,6 +364,7 @@ public final class CastWebStore {
         }
         String ua = PrefsStore.effectiveUserAgent(app);
         String cleanEtag = MirrorLogic.sanitizeHeaderValue(ifNoneMatch);
+        String ghToken = app != null ? PrefsStore.getGithubToken(app) : "";
         boolean allow304 = !cleanEtag.isEmpty();
         int connTimeout = connectTimeoutMs > 0 ? connectTimeoutMs : 15000;
         for (int hops = 0; hops <= CastWebLogic.MAX_REDIRECT_HOPS; hops++) {
@@ -383,6 +384,10 @@ public final class CastWebStore {
             conn.setUseCaches(false);
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", accept);
+            boolean attachToken = !ghToken.isEmpty() && GithubMirrorPolicy.shouldAttachGithubToken(cur);
+            if (attachToken) {
+                conn.setRequestProperty("Authorization", "Bearer " + ghToken);
+            }
             if (!cleanEtag.isEmpty() && hops == 0) conn.setRequestProperty("If-None-Match", cleanEtag);
             if (cancel != null) {
                 cancel.conn.set(conn);
@@ -429,8 +434,22 @@ public final class CastWebStore {
                 return conn;
             }
             if (code != 200) {
+                String rateRem = conn.getHeaderField("X-RateLimit-Remaining");
+                String rateReset = conn.getHeaderField("X-RateLimit-Reset");
+                String retryAfter = conn.getHeaderField("Retry-After");
                 conn.disconnect();
                 if (cancel != null) cancel.conn.compareAndSet(conn, null);
+                if (GithubMirrorPolicy.isRateLimitedResponse(code, rateRem, retryAfter)) {
+                    long waitSec = GithubMirrorPolicy.parseRateLimitWaitSeconds(
+                        retryAfter, rateReset, System.currentTimeMillis() / 1000L);
+                    String waitPart = waitSec > 0L
+                        ? I18n.t(S.distro_err_rate_limit_wait, GithubMirrorPolicy.formatWaitDuration(waitSec))
+                        : "";
+                    throw new IOException(I18n.t(S.distro_err_github_rate_limit, code, waitPart));
+                }
+                if (code == 401 && attachToken) {
+                    throw new IOException(I18n.t(S.distro_err_github_token_401));
+                }
                 if (code == 403) {
                     throw new IOException(I18n.t(S.distro_err_mirror_403, cur));
                 }

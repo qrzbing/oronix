@@ -32,6 +32,7 @@ public final class MirrorLogic {
 
     static final String NIX_CONF_PATH = "/etc/nix/nix.conf";
     public static final String NIX_LOCAL_CONF_PATH = "/etc/nix/nix.local.conf";
+    public static final String NIX_ACCESS_TOKENS_CONF_PATH = "/etc/nix/oronix-access-tokens.conf";
     public static final String FLAKE_DIR_PATH = "/etc/oronix/flake";
     public static final String FLAKE_NIX_PATH = FLAKE_DIR_PATH + "/flake.nix";
     public static final String FLAKE_LOCAL_NIX_PATH = FLAKE_DIR_PATH + "/local.nix";
@@ -617,7 +618,21 @@ public final class MirrorLogic {
             if (keys.length() > 0) sb.append("extra-trusted-public-keys = ").append(keys).append('\n');
         }
         sb.append("!include ").append(NIX_LOCAL_CONF_PATH).append('\n');
+        sb.append("!include ").append(NIX_ACCESS_TOKENS_CONF_PATH).append('\n');
         return sb.toString();
+    }
+
+    /**
+     * Generates {@code /etc/nix/oronix-access-tokens.conf} for Nix's {@code !include}.
+     * Uses {@code extra-access-tokens} after {@code nix.local.conf} so per-instance GitHub overrides
+     * and non-GitHub hosts (e.g. gitlab.com) in {@code nix.local.conf} are preserved.
+     * Returns {@code ""} when no valid GitHub token is configured.
+     */
+    public static String buildNixAccessTokensConf(String rawGithubToken) {
+        String clean = GithubMirrorPolicy.normalizeGithubToken(rawGithubToken);
+        if (clean.isEmpty()) return "";
+        return "# Managed by Oronix (GitHub Access Token)\n"
+            + "extra-access-tokens = github.com=" + clean + "\n";
     }
 
     /** Minimal pre-runtime fallback /etc/fonts/oronix-fonts.conf (initialized instances use flake.nix#fonts-conf). */

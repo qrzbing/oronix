@@ -115,6 +115,18 @@ public final class DiagnosticsLogicTest {
         check(!paRedacted.contains("deadbeef0123456789abcdef"), "pulse-cookie= redacted");
         check(!paRedacted.contains("0123456789abcdef0123456789abcdef"), "pulse-cookie: hex redacted");
 
+        /* Nix access-tokens and raw GitHub PAT literals */
+        String ghSecrets = "extra-access-tokens = github.com=ghp_0123456789abcdef0123456789abcdef0123 gitlab.com=glpat-secret999\n"
+            + "access-tokens = github.com=github_pat_11ABCDEF0123456789_secretpayloadXYZ\n"
+            + "raw leak ghp_abcdef0123456789abcdef0123456789abcd and github_pat_11XYZ9876543210_tokenvalue1234";
+        String ghRedacted = DiagnosticsLogic.redact(ghSecrets);
+        check(!ghRedacted.contains("ghp_0123456789abcdef"), "extra-access-tokens github token redacted");
+        check(!ghRedacted.contains("glpat-secret999"), "extra-access-tokens gitlab token redacted");
+        check(!ghRedacted.contains("github_pat_11ABCDEF"), "access-tokens github_pat redacted");
+        check(!ghRedacted.contains("ghp_abcdef0123456789"), "standalone ghp_ token redacted");
+        check(!ghRedacted.contains("github_pat_11XYZ9876"), "standalone github_pat_ token redacted");
+        checkEq(ghRedacted, DiagnosticsLogic.redact(ghRedacted), "GitHub token redaction is idempotent");
+
         /* Benign PulseAudio logs must remain intact */
         String benignPa = "W OronixPA: Rejected client with invalid PulseAudio cookie (EACCES)";
         checkEq(benignPa, DiagnosticsLogic.redact(benignPa), "benign PA log preserved");
@@ -208,6 +220,7 @@ public final class DiagnosticsLogicTest {
             .syncMirrorsEnabled(true)
             .customProxyEnabled(true)
             .githubMirrorMode("auto")
+            .githubTokenConfigured(true)
             .extraCachesEnabled(true)
             .waylandRunning(true)
             .pulseRunning(true)
@@ -246,6 +259,8 @@ public final class DiagnosticsLogicTest {
         check(!report.contains("(Android cap: 32)"), "disabled phantom monitor report has no 32-proc cap suffix");
         check(report.contains("Mirror Preset: custom"), "custom mirror sanitized");
         check(report.contains("HTTP Proxy: custom (redacted)"), "proxy summary sanitized");
+        check(report.contains("GitHub Mirror Mode: auto · GitHub Auth: PAT configured · Extra Binary Caches: enabled\n"),
+            "GitHub token configured flag sanitized in report");
         check(report.contains("LOW_MEMORY (reason=3, status=0)"), "ApplicationExitInfo present");
         check(report.contains("Services: Wayland=running · PulseAudio=running · Gamepad=running (2 connected) · Portal=1 active"),
             "services summary includes Gamepad & Portal live state");
@@ -269,6 +284,8 @@ public final class DiagnosticsLogicTest {
         checkEq(0, idle.connectedGamepadCount, "negative gamepad count clamped to 0");
         checkEq(0, idle.activePortalCount, "negative portal count clamped to 0");
         String idleReport = DiagnosticsLogic.buildReport(idle);
+        check(idleReport.contains("GitHub Mirror Mode: auto · GitHub Auth: none · Extra Binary Caches: disabled\n"),
+            "default GitHub token reported as none");
         check(idleReport.contains("Services: Wayland=stopped · PulseAudio=stopped · Gamepad=stopped (0 connected) · Portal=0 active"),
             "stopped services report formats Gamepad & Portal cleanly");
 

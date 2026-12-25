@@ -379,6 +379,15 @@ public final class MirrorLogicTest {
         check(offConf.contains("substituters = https://cache.nixos.org?priority=40\n"),
             "official mirror keeps single cache.nixos.org substituter");
         check(conf.contains("!include /etc/nix/nix.local.conf\n"), "includes nix.local.conf");
+        check(conf.contains("!include /etc/nix/oronix-access-tokens.conf\n"), "includes oronix-access-tokens.conf");
+        check(conf.indexOf("!include /etc/nix/nix.local.conf\n") < conf.indexOf("!include /etc/nix/oronix-access-tokens.conf\n"),
+            "includes nix.local.conf before oronix-access-tokens.conf so local github.com overrides win");
+        String tokConf = MirrorLogic.buildNixAccessTokensConf("Bearer ghp_testToken1234567890");
+        check(tokConf.contains("extra-access-tokens = github.com=ghp_testToken1234567890\n"),
+            "buildNixAccessTokensConf writes extra-access-tokens for github.com");
+        check(MirrorLogic.buildNixAccessTokensConf("").isEmpty(), "empty token builds empty conf");
+        check(MirrorLogic.buildNixAccessTokensConf("ghp_bad\nextra=1").isEmpty(), "newline injection builds empty conf");
+        check(MirrorLogic.buildNixAccessTokensConf("ghp_bad#comment").isEmpty(), "comment injection builds empty conf");
 
         String dbusIn = "<busconfig>\n  <type>session</type>\n  <include ignore_missing=\"yes\">/etc/dbus-1/session.conf</include>\n</busconfig>\n";
         String dbusOut = MirrorLogic.stripDbusSelfInclude(dbusIn);

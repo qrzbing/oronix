@@ -17,6 +17,9 @@ public final class GithubMirrorPolicyTest {
         testCandidateUrls();
         testMirrorCooldown();
         testRateLimitHeaders();
+        testGithubTokenNormalizationAndMasking();
+        testShouldAttachGithubToken();
+        testParseRateLimitStatus();
         System.out.println("GithubMirrorPolicyTest: " + passed + " checks passed");
     }
 
@@ -200,5 +203,115 @@ public final class GithubMirrorPolicyTest {
         check("45s".equals(GithubMirrorPolicy.formatWaitDuration(45L)), "formats seconds");
         check("10m".equals(GithubMirrorPolicy.formatWaitDuration(600L)), "formats minutes");
         check(GithubMirrorPolicy.formatWaitDuration(0L).isEmpty(), "0s formats empty");
+    }
+
+    private static void testGithubTokenNormalizationAndMasking() {
+        String classic = "ghp_1234567890abcdef1234567890ABCDEF1234";
+        String fine = "github_pat_11AAAAAAA0123456789_abcdefghijklmnopQRSTUVWX1234";
+        check(classic.equals(GithubMirrorPolicy.normalizeGithubToken(classic)), "accepts classic PAT");
+        check(fine.equals(GithubMirrorPolicy.normalizeGithubToken("  " + fine + "\n")), "accepts fine-grained PAT with whitespace");
+        check(classic.equals(GithubMirrorPolicy.normalizeGithubToken("github.com=" + classic)), "strips github.com= prefix");
+        check(classic.equals(GithubMirrorPolicy.normalizeGithubToken("Bearer " + classic)), "strips Bearer prefix");
+        check(classic.equals(GithubMirrorPolicy.normalizeGithubToken("token " + classic)), "strips token prefix");
+        check("0123456789abcdef0123456789abcdef01234567".equals(
+            GithubMirrorPolicy.normalizeGithubToken("0123456789abcdef0123456789abcdef01234567")),
+            "accepts legacy 40-hex token");
+
+        /* Reject invalid / unsafe tokens */
+        check(GithubMirrorPolicy.normalizeGithubToken(null).isEmpty(), "null rejected");
+        check(GithubMirrorPolicy.normalizeGithubToken("").isEmpty(), "empty rejected");
+        check(GithubMirrorPolicy.normalizeGithubToken("short").isEmpty(), "too short rejected");
+        check(GithubMirrorPolicy.normalizeGithubToken("ghp_abc def12345").isEmpty(), "embedded space rejected");
+        check(GithubMirrorPolicy.normalizeGithubToken("ghp_abc\ndef12345").isEmpty(), "newline injection rejected");
+        check(GithubMirrorPolicy.normalizeGithubToken("ghp_abc#comment123").isEmpty(), "nix comment # rejected");
+        check(GithubMirrorPolicy.normalizeGithubToken("ghp_abc=def12345").isEmpty(), "extra = rejected");
+        check(GithubMirrorPolicy.normalizeGithubToken("ghp_abc\"def12345").isEmpty(), "quote rejected");
+        check(GithubMirrorPolicy.normalizeGithubToken("ghp_abc/def12345").isEmpty(), "slash rejected");
+        StringBuilder tooLong = new StringBuilder();
+        for (int i = 0; i < 513; i++) tooLong.append('a');
+        check(GithubMirrorPolicy.normalizeGithubToken(tooLong.toString()).isEmpty(), "over 512 chars rejected");
+
+        /* Masking for UI subtitles */
+        check("ghp_\u2022\u2022\u2022\u20221234".equals(GithubMirrorPolicy.maskGithubToken(classic)), "masks classic PAT");
+        check("github_pat_\u2022\u2022\u2022\u20221234".equals(GithubMirrorPolicy.maskGithubToken(fine)), "masks fine-grained PAT");
+        check("0123\u2022\u2022\u2022\u20224567".equals(
+            GithubMirrorPolicy.maskGithubToken("0123456789abcdef0123456789abcdef01234567")),
+            "masks generic long token");
+        check("\u2022\u2022\u2022\u20225678".equals(GithubMirrorPolicy.maskGithubToken("12345678")),
+            "masks 8-char token");
+        check(GithubMirrorPolicy.maskGithubToken("bad token").isEmpty(), "invalid token masks to empty");
+    }
+
+    private static void testShouldAttachGithubToken() {
+        /* Allowed: direct HTTPS first-party GitHub hosts on default port */
+        check(GithubMirrorPolicy.shouldAttachGithubToken("https://api.github.com/repos/qrzbing/oronix/releases"),
+            "allows api.github.com");
+        check(GithubMirrorPolicy.shouldAttachGithubToken("https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz"),
+            "allows github.com");
+        check(GithubMirrorPolicy.shouldAttachGithubToken("https://codeload.github.com/qrzbing/oronix-packages/tar.gz/master"),
+            "allows codeload.github.com");
+        check(GithubMirrorPolicy.shouldAttachGithubToken("https://raw.githubusercontent.com/qrzbing/oronix-packages/master/drivers/drivers.json"),
+            "allows raw.githubusercontent.com");
+        check(GithubMirrorPolicy.shouldAttachGithubToken("https://gist.githubusercontent.com/user/id/raw/file"),
+            "allows gist.githubusercontent.com");
+        check(GithubMirrorPolicy.shouldAttachGithubToken("https://api.github.com:443/rate_limit"),
+            "allows explicit :443");
+
+        /* Rejected: mirrors, HTTP downgrade, object storage CDNs, spoofed hosts, userinfo, non-443 ports */
+        check(!GithubMirrorPolicy.shouldAttachGithubToken(
+            "https://gh-proxy.com/https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz"),
+            "never attaches token to public mirror gh-proxy.com");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken(
+            "https://ghfast.top/https://raw.githubusercontent.com/qrzbing/oronix-packages/master/drivers/drivers.json"),
+            "never attaches token to public mirror ghfast.top");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken(
+            "https://mirror.example.com/https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz"),
+            "never attaches token to custom mirror");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken("http://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz"),
+            "never attaches token over cleartext http");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken("https://objects.githubusercontent.com/github-production-release-asset/123?sig=abc"),
+            "never attaches token to presigned objects.githubusercontent.com");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken("https://release-assets.githubusercontent.com/file.zip?sig=abc"),
+            "never attaches token to presigned release-assets.githubusercontent.com");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken("https://evil-github.com/repo"),
+            "rejects suffix-spoofed host");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken("https://github.com.evil.org/repo"),
+            "rejects prefix-spoofed host");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken("https://user@github.com/qrzbing/oronix"),
+            "rejects URL with userinfo");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken("https://github.com:8443/qrzbing/oronix"),
+            "rejects non-443 port");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken("https://cache.nixos.org/abc.narinfo"),
+            "rejects non-github host");
+        check(!GithubMirrorPolicy.shouldAttachGithubToken(""), "rejects empty url");
+    }
+
+    private static void testParseRateLimitStatus() {
+        GithubMirrorPolicy.RateLimitStatus okHdr = GithubMirrorPolicy.parseRateLimitStatus(
+            200, "5000", "4998", "2800", null, null, 1000L);
+        check(okHdr.isValid() && !okHdr.isUnauthorized() && !okHdr.isRateLimited()
+            && okHdr.limit == 5000 && okHdr.remaining == 4998 && okHdr.resetWaitSec == 1800L,
+            "parses 200 rate-limit headers");
+
+        String body = "{\"resources\":{\"core\":{\"limit\":5000,\"remaining\":4321,\"reset\":2200}}}";
+        GithubMirrorPolicy.RateLimitStatus okBody = GithubMirrorPolicy.parseRateLimitStatus(
+            200, null, null, null, null, body, 1000L);
+        check(okBody.isValid() && okBody.limit == 5000 && okBody.remaining == 4321 && okBody.resetWaitSec == 1200L,
+            "falls back to JSON resources.core when headers absent");
+
+        GithubMirrorPolicy.RateLimitStatus unauth = GithubMirrorPolicy.parseRateLimitStatus(
+            401, null, null, null, null, null, 1000L);
+        check(!unauth.isValid() && unauth.isUnauthorized() && !unauth.isRateLimited(),
+            "classifies 401 unauthorized");
+
+        GithubMirrorPolicy.RateLimitStatus lim403 = GithubMirrorPolicy.parseRateLimitStatus(
+            403, "5000", "0", "1900", null, null, 1000L);
+        check(!lim403.isValid() && lim403.isRateLimited() && lim403.resetWaitSec == 900L,
+            "classifies 403 remaining=0 as rate-limited");
+
+        GithubMirrorPolicy.RateLimitStatus lim429 = GithubMirrorPolicy.parseRateLimitStatus(
+            429, null, null, null, "120", null, 1000L);
+        check(lim429.isRateLimited() && lim429.resetWaitSec == 120L,
+            "classifies 429 with Retry-After as rate-limited");
     }
 }

@@ -20,6 +20,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.io.InputStream;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
@@ -36,6 +37,7 @@ import today.honkai.oronix.core.GithubMirrorPolicy;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.NixCommonLogic;
+import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
@@ -161,7 +163,9 @@ public final class TurnipActivity extends OronixActivity {
     private String currentNetSig() {
         Instance inst = currentInstance();
         String effProxy = inst != null ? inst.effectiveProxy(this) : PrefsStore.getProxy(this);
-        return effProxy + "|" + PrefsStore.getGithubMirrorMode(this) + "|" + PrefsStore.getGithubCustomMirror(this);
+        String tok = PrefsStore.getGithubToken(this);
+        String tokFp = tok.isEmpty() ? "" : PosixFs.sha256Hex(tok.getBytes(StandardCharsets.UTF_8));
+        return effProxy + "|" + PrefsStore.getGithubMirrorMode(this) + "|" + PrefsStore.getGithubCustomMirror(this) + "|" + tokFp;
     }
     private void openNetworkSettings() {
         startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK));

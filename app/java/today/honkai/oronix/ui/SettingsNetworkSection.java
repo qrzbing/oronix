@@ -1,13 +1,16 @@
 package today.honkai.oronix.ui;
 
 import android.app.Activity;
+import android.content.Context;
 import android.text.InputType;
 import android.widget.Toast;
+import java.net.Proxy;
 import java.util.Locale;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.GithubMirrorPolicy;
 import today.honkai.oronix.core.GuestConfigLogic;
+import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.InstanceProvisioner;
@@ -23,6 +26,8 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
     private String proxyDraft = "";
     private String mirrorModeDraft = GithubMirrorPolicy.GH_MIRROR_MODE_AUTO;
     private String mirrorDraft = "";
+    private boolean tokenCustomMode;
+    private String tokenDraft = "";
     private boolean langCustomMode;
     private String langDraft = "";
     private boolean vkCustomMode;
@@ -40,6 +45,8 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         proxyDraft = proxy;
         mirrorModeDraft = PrefsStore.getGithubMirrorMode(act);
         mirrorDraft = PrefsStore.getGithubCustomMirror(act);
+        tokenCustomMode = PrefsStore.hasGithubToken(act);
+        tokenDraft = "";
 
         String lang = PrefsStore.getLang(act);
         langCustomMode = isCustomLangValue(lang);
@@ -48,6 +55,11 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
         String vk = PrefsStore.getVkIcd(act);
         vkCustomMode = !vk.isEmpty();
         vkDraft = vk;
+    }
+
+    @Override
+    public void onDestroy(String section) {
+        tokenDraft = "";
     }
 
     @Override
@@ -210,7 +222,125 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                 }));
         }
 
+        /* GitHub Access Token (PAT) */
+        String savedToken = PrefsStore.getGithubToken(act);
+        boolean hasSavedToken = !savedToken.isEmpty();
+        String maskedToken = hasSavedToken ? GithubMirrorPolicy.maskGithubToken(savedToken) : "";
+        form.section(I18n.t(S.setsec_net_sec_gh_token), card -> {
+            card.option(I18n.t(S.setsec_net_gh_token_none_title),
+                    I18n.t(S.setsec_net_gh_token_none_sub), !tokenCustomMode, () -> {
+                        if (tokenCustomMode || PrefsStore.hasGithubToken(act)) {
+                            clearGithubToken();
+                        }
+                    })
+                .option(I18n.t(S.setsec_net_gh_token_custom_title),
+                    hasSavedToken ? I18n.t(S.setsec_net_gh_token_active, maskedToken)
+                        : I18n.t(S.setsec_net_gh_token_custom_sub),
+                    tokenCustomMode, () -> {
+                        if (!tokenCustomMode) {
+                            tokenCustomMode = true;
+                            host.render();
+                        }
+                    });
+            if (hasSavedToken) {
+                card.nav(I18n.t(S.setsec_net_gh_token_test_title),
+                    I18n.t(S.setsec_net_gh_token_test_sub),
+                    this::testSavedGithubToken);
+            }
+        });
+
+        if (tokenCustomMode) {
+            form.inlineCustomForm(f -> f
+                .label(I18n.t(S.setsec_net_gh_token_label))
+                .hint(hasSavedToken
+                    ? I18n.t(S.setsec_net_gh_token_hint_replace, maskedToken)
+                    : I18n.t(S.setsec_net_gh_token_hint))
+                .value(tokenDraft)
+                .inputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD
+                    | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+                .monospace()
+                .tip(I18n.t(S.setsec_net_gh_token_tip))
+                .onDraftChanged(v -> tokenDraft = v)
+                .primary(I18n.t(S.setsec_net_gh_token_save), raw -> {
+                    if (raw.isEmpty()) {
+                        return I18n.t(S.setsec_net_gh_token_err_empty);
+                    }
+                    String norm = GithubMirrorPolicy.normalizeGithubToken(raw);
+                    if (norm.isEmpty()) {
+                        return I18n.t(S.setsec_net_gh_token_err_fmt);
+                    }
+                    tokenDraft = "";
+                    tokenCustomMode = true;
+                    PrefsStore.setGithubToken(act, norm);
+                    host.syncAllAsync();
+                    Toast.makeText(act,
+                        I18n.t(S.setsec_net_gh_token_saved, GithubMirrorPolicy.maskGithubToken(norm)),
+                        Toast.LENGTH_SHORT).show();
+                    host.render();
+                    return null;
+                })
+                .secondary(I18n.t(S.common_clear), this::clearGithubToken));
+        }
+
         form.footer(I18n.t(S.setsec_net_footer));
+    }
+
+    private void clearGithubToken() {
+        Activity act = host.activity();
+        boolean hadSaved = PrefsStore.hasGithubToken(act);
+        tokenDraft = "";
+        tokenCustomMode = false;
+        if (hadSaved) {
+            PrefsStore.setGithubToken(act, "");
+            host.syncAllAsync();
+            Toast.makeText(act, I18n.t(S.setsec_net_gh_token_cleared), Toast.LENGTH_SHORT).show();
+        }
+        host.render();
+    }
+
+    private void testSavedGithubToken() {
+        Activity act = host.activity();
+        String saved = PrefsStore.getGithubToken(act);
+        if (saved.isEmpty()) return;
+        Context app = act.getApplicationContext();
+        AsyncActionRunner.runWithProgress(act, host.palette(),
+            I18n.t(S.setsec_net_gh_token_test_title),
+            I18n.t(S.setsec_net_gh_token_testing),
+            true, I18n.t(S.setsec_net_gh_token_test_title),
+            (cancel, progress) -> {
+                Proxy proxy = HttpClient.parseProxy(PrefsStore.getProxy(app));
+                return HttpClient.probeGithubRateLimit(app, saved, proxy, cancel);
+            },
+            status -> {
+                if (!host.isAlive() || status == null) return;
+                String msg;
+                if (status.isValid()) {
+                    if (status.limit > 0 && status.remaining >= 0) {
+                        String resetPart = status.resetWaitSec > 0L
+                            ? I18n.t(S.setsec_net_gh_token_test_reset,
+                                GithubMirrorPolicy.formatWaitDuration(status.resetWaitSec))
+                            : "";
+                        msg = I18n.t(S.setsec_net_gh_token_test_ok_quota,
+                            status.remaining, status.limit, resetPart);
+                    } else {
+                        msg = I18n.t(S.setsec_net_gh_token_test_ok);
+                    }
+                } else if (status.isUnauthorized()) {
+                    msg = I18n.t(S.setsec_net_gh_token_test_invalid);
+                } else if (status.isRateLimited()) {
+                    String waitPart = status.resetWaitSec > 0L
+                        ? I18n.t(S.distro_err_rate_limit_wait,
+                            GithubMirrorPolicy.formatWaitDuration(status.resetWaitSec))
+                        : "";
+                    msg = I18n.t(S.setsec_net_gh_token_test_limited, status.httpCode, waitPart);
+                } else {
+                    msg = I18n.t(S.setsec_net_gh_token_test_http, status.httpCode);
+                }
+                UiKit.styledConfirmDialog(act, host.palette(),
+                    I18n.t(S.setsec_net_gh_token_test_title),
+                    msg, I18n.t(S.common_ok), false, null);
+            },
+            null, null);
     }
 
     /* ======================== LOCALE (LANG) ======================== */

@@ -695,12 +695,32 @@ public final class GuestFsSync {
                 nixDir.mkdirs();
                 PosixFs.writeTextIfChanged(new File(nixDir, "nix.conf"), MirrorLogic.buildNixConf(m, PrefsStore.getExtraCaches(ctx)));
             }
+            syncGuestGithubToken(ctx, rootfs);
             File profDir = new File(rootfs, "etc/profile.d");
             profDir.mkdirs();
             PosixFs.writeTextIfChanged(new File(profDir, "zz-oronix-nix.sh"), NIX_PROFILE_SH);
             File bashrc = new File(rootfs, "root/.bashrc");
             if (!bashrc.exists()) {
                 PosixFs.writeTextIfChanged(bashrc, "[ -f /etc/profile ] && . /etc/profile\nexport PS1='[nix:\\w]# '\n");
+            }
+        } catch (Throwable ignored) {}
+    }
+
+    private static void syncGuestGithubToken(Context ctx, File rootfs) {
+        if (ctx == null || rootfs == null || !rootfs.isDirectory()) return;
+        try {
+            File etc = new File(rootfs, "etc");
+            if (PosixFs.isSymlink(etc) || (etc.exists() && !etc.isDirectory())) return;
+            File nixDir = new File(etc, "nix");
+            if (PosixFs.isSymlink(nixDir) || (nixDir.exists() && !nixDir.isDirectory())) return;
+            File tokFile = new File(nixDir, "oronix-access-tokens.conf");
+            String body = MirrorLogic.buildNixAccessTokensConf(PrefsStore.getGithubToken(ctx));
+            if (body.isEmpty()) {
+                PosixFs.removeIfFileOrSymlink(tokFile);
+            } else {
+                if (!etc.exists()) etc.mkdirs();
+                if (!nixDir.exists()) nixDir.mkdirs();
+                PosixFs.writePrivateTextIfChanged(tokFile, body, 0600);
             }
         } catch (Throwable ignored) {}
     }

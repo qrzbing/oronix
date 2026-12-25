@@ -32,6 +32,8 @@ import today.honkai.oronix.platform.DiagnosticsLogic;
  */
 public final class PrefsStore {
     static final String PREFS = "oronix_prefs";
+    private static final String SECRET_PREFS = "oronix_secrets";
+    private static final String KEY_GITHUB_TOKEN = "github_token";
 
     /* --- General / Theme / Language / Storage & Reliability Hints --- */
     static final String KEY_BINDS = "binds";
@@ -149,6 +151,10 @@ public final class PrefsStore {
 
     public static SharedPreferences prefs(Context ctx) {
         return ctx.getApplicationContext().getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    private static SharedPreferences secretPrefs(Context ctx) {
+        return ctx.getApplicationContext().getSharedPreferences(SECRET_PREFS, Context.MODE_PRIVATE);
     }
 
     /* ======================== GENERAL / THEME / LANG / BINDS ======================== */
@@ -286,13 +292,33 @@ public final class PrefsStore {
             GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
     }
 
+    public static String getGithubToken(Context ctx) {
+        if (ctx == null) return "";
+        return GithubMirrorPolicy.normalizeGithubToken(secretPrefs(ctx).getString(KEY_GITHUB_TOKEN, ""));
+    }
+
+    public static boolean hasGithubToken(Context ctx) {
+        return !getGithubToken(ctx).isEmpty();
+    }
+
+    public static void setGithubToken(Context ctx, String rawToken) {
+        if (ctx == null) return;
+        String clean = GithubMirrorPolicy.normalizeGithubToken(rawToken);
+        SharedPreferences.Editor ed = secretPrefs(ctx).edit();
+        if (clean.isEmpty()) ed.remove(KEY_GITHUB_TOKEN);
+        else ed.putString(KEY_GITHUB_TOKEN, clean);
+        ed.apply();
+    }
+
     public static String githubMirrorSummaryLabel(Context ctx, String effectiveProxy) {
         String mode = getGithubMirrorMode(ctx);
-        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mode)) return I18n.t(S.main_net_mirrored);
-        if (GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(mode)) return I18n.t(S.main_net_direct);
-        return GithubMirrorPolicy.shouldPreferCnMirror(mode, I18n.isChinese(), effectiveProxy)
+        String base;
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mode)) base = I18n.t(S.main_net_mirrored);
+        else if (GithubMirrorPolicy.GH_MIRROR_MODE_DIRECT.equals(mode)) base = I18n.t(S.main_net_direct);
+        else base = GithubMirrorPolicy.shouldPreferCnMirror(mode, I18n.isChinese(), effectiveProxy)
             ? I18n.t(S.main_net_auto_mirror)
             : I18n.t(S.main_net_auto_direct);
+        return hasGithubToken(ctx) ? I18n.t(S.main_net_with_token, base) : base;
     }
 
     public static void setGithubMirrorConfig(Context ctx, String mode, String customUrl) {

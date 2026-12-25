@@ -145,6 +145,7 @@ public final class HttpClient {
         String lang = MirrorLogic.buildAcceptLanguage(I18n.currentLocale());
         String cleanEtag = MirrorLogic.sanitizeHeaderValue(ifNoneMatch);
         String cleanMod = MirrorLogic.sanitizeHeaderValue(ifModifiedSince);
+        String ghToken = ctx != null ? PrefsStore.getGithubToken(ctx) : "";
         boolean allow304 = !cleanEtag.isEmpty() || !cleanMod.isEmpty();
         int connTimeout = connectTimeoutMs > 0 ? connectTimeoutMs : 15000;
         for (int hops = 0; hops < 8; hops++) {
@@ -158,6 +159,10 @@ public final class HttpClient {
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", accept);
             conn.setRequestProperty("Accept-Language", lang);
+            boolean attachToken = !ghToken.isEmpty() && GithubMirrorPolicy.shouldAttachGithubToken(cur);
+            if (attachToken) {
+                conn.setRequestProperty("Authorization", "Bearer " + ghToken);
+            }
             if (!cleanEtag.isEmpty()) conn.setRequestProperty("If-None-Match", cleanEtag);
             if (!cleanMod.isEmpty()) conn.setRequestProperty("If-Modified-Since", cleanMod);
             if (cancel != null) {
@@ -214,6 +219,9 @@ public final class HttpClient {
                         : "";
                     throw new RateLimitException(code, waitSec,
                         I18n.t(S.distro_err_github_rate_limit, code, waitPart));
+                }
+                if (code == 401 && attachToken) {
+                    throw new IOException(I18n.t(S.distro_err_github_token_401));
                 }
                 if (code == 403) {
                     throw new IOException(I18n.t(S.distro_err_mirror_403, cur));
@@ -321,6 +329,71 @@ public final class HttpClient {
                 if (cancel != null) cancel.check();
                 return new FetchTextResult(false, bos.toString(StandardCharsets.UTF_8.name()), etag);
             }
+        } catch (IOException e) {
+            if (cancel != null && cancel.isCancelled()) throw cancel.newCancelledException();
+            throw e;
+        } finally {
+            if (cancel != null) cancel.conn.compareAndSet(conn, null);
+            conn.disconnect();
+        }
+    }
+
+    /**
+     * Probes {@code https://api.github.com/rate_limit} directly (never via mirrors, no redirects)
+     * to verify a custom GitHub token and read its current API quota without consuming quota.
+     */
+    public static GithubMirrorPolicy.RateLimitStatus probeGithubRateLimit(
+            Context ctx, String rawToken, Proxy proxy, CancelToken cancel) throws IOException {
+        if (cancel != null) cancel.check();
+        String clean = GithubMirrorPolicy.normalizeGithubToken(rawToken);
+        if (clean.isEmpty()) throw new IOException("Invalid GitHub token");
+        URL u = new URL(GithubMirrorPolicy.GITHUB_RATE_LIMIT_URL);
+        HttpURLConnection conn = (HttpURLConnection) (proxy != null ? u.openConnection(proxy) : u.openConnection());
+        conn.setConnectTimeout(15000);
+        conn.setReadTimeout(15000);
+        conn.setInstanceFollowRedirects(false);
+        conn.setUseCaches(false);
+        conn.setRequestProperty("User-Agent", PrefsStore.effectiveUserAgent(ctx));
+        conn.setRequestProperty("Accept", "application/vnd.github+json");
+        conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28");
+        conn.setRequestProperty("Authorization", "Bearer " + clean);
+        if (cancel != null) {
+            cancel.conn.set(conn);
+            if (cancel.isCancelled()) {
+                cancel.conn.compareAndSet(conn, null);
+                conn.disconnect();
+                throw cancel.newCancelledException();
+            }
+        }
+        try {
+            int code;
+            try {
+                code = conn.getResponseCode();
+            } catch (UnknownHostException e) {
+                String hostMsg = (e.getMessage() != null && !e.getMessage().isEmpty()) ? e.getMessage() : u.getHost();
+                throw new IOException(I18n.t(S.distro_err_dns, hostMsg), e);
+            }
+            String lim = conn.getHeaderField("X-RateLimit-Limit");
+            String rem = conn.getHeaderField("X-RateLimit-Remaining");
+            String rst = conn.getHeaderField("X-RateLimit-Reset");
+            String ra = conn.getHeaderField("Retry-After");
+            String body = "";
+            if (code == 200 && (lim == null || lim.trim().isEmpty() || rem == null || rem.trim().isEmpty())) {
+                try (InputStream in = conn.getInputStream()) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream(1024);
+                    byte[] buf = new byte[2048];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        if (cancel != null) cancel.check();
+                        int take = Math.min(n, 16384 - bos.size());
+                        if (take > 0) bos.write(buf, 0, take);
+                        if (bos.size() >= 16384) break;
+                    }
+                    body = bos.toString(StandardCharsets.UTF_8.name());
+                } catch (IOException ignored) {}
+            }
+            return GithubMirrorPolicy.parseRateLimitStatus(
+                code, lim, rem, rst, ra, body, System.currentTimeMillis() / 1000L);
         } catch (IOException e) {
             if (cancel != null && cancel.isCancelled()) throw cancel.newCancelledException();
             throw e;

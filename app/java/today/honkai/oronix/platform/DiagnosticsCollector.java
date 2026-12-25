@@ -350,6 +350,7 @@ public final class DiagnosticsCollector {
             .syncMirrorsEnabled(PrefsStore.isSyncMirrorsEnabled(app))
             .customProxyEnabled(!PrefsStore.getProxy(app).isEmpty())
             .githubMirrorMode(PrefsStore.getGithubMirrorMode(app))
+            .githubTokenConfigured(PrefsStore.hasGithubToken(app))
             .extraCachesEnabled(PrefsStore.hasEnabledExtraCache(app));
 
         /* Runtime & sanitized instances (NO raw usernames, names, or custom paths!) */

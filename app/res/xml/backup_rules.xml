@@ -3,4 +3,5 @@
     <exclude domain="file" path="shared_ssh" />
     <exclude domain="file" path="ssh_keys" />
     <exclude domain="file" path="instances" />
+    <exclude domain="sharedpref" path="oronix_secrets.xml" />
 </full-backup-content>

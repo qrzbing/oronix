@@ -9,10 +9,12 @@ import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -356,6 +358,62 @@ public final class PosixFs {
             committed = true;
         } finally {
             if (!committed) tmp.delete();
+        }
+    }
+
+    /**
+     * Atomically writes UTF-8 text to {@code f} with restrictive permissions (e.g. {@code 0600})
+     * using {@code O_CREAT | O_EXCL | O_NOFOLLOW} on a sibling temp file, never following symlinks.
+     */
+    public static void writePrivateTextIfChanged(File f, String content, int mode) throws IOException {
+        byte[] bytes = content.getBytes(StandardCharsets.UTF_8);
+        try {
+            StructStat st = Os.lstat(f.getPath());
+            if (OsConstants.S_ISREG(st.st_mode) && st.st_size == bytes.length) {
+                byte[] cur = Files.readAllBytes(f.toPath());
+                if (Arrays.equals(cur, bytes)) {
+                    if ((st.st_mode & 0777) != mode) {
+                        Os.chmod(f.getPath(), mode);
+                    }
+                    return;
+                }
+            } else if (OsConstants.S_ISLNK(st.st_mode)) {
+                Os.remove(f.getPath());
+            } else if (OsConstants.S_ISDIR(st.st_mode)) {
+                throw new IOException("Refusing to overwrite directory: " + f.getPath());
+            }
+        } catch (ErrnoException e) {
+            if (e.errno != OsConstants.ENOENT) {
+                throw new IOException("lstat failed for " + f.getPath() + ": " + e.getMessage(), e);
+            }
+        }
+        File parent = f.getParentFile();
+        if (parent != null && !parent.isDirectory()) parent.mkdirs();
+        File tmp = new File(parent, "." + f.getName() + "." + TMP_SEQ.incrementAndGet() + "." + System.nanoTime() + ".tmp");
+        FileDescriptor fd = null;
+        boolean committed = false;
+        try {
+            fd = Os.open(tmp.getPath(),
+                OsConstants.O_WRONLY | OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_NOFOLLOW, mode);
+            int off = 0;
+            while (off < bytes.length) {
+                int w = Os.write(fd, bytes, off, bytes.length - off);
+                if (w <= 0) throw new IOException("Short write for " + f.getPath());
+                off += w;
+            }
+            Os.fsync(fd);
+            Os.close(fd);
+            fd = null;
+            Os.chmod(tmp.getPath(), mode);
+            Os.rename(tmp.getPath(), f.getPath());
+            committed = true;
+        } catch (ErrnoException | InterruptedIOException e) {
+            throw new IOException("Atomic private write failed for " + f.getPath() + ": " + e.getMessage(), e);
+        } finally {
+            if (fd != null) {
+                try { Os.close(fd); } catch (Throwable ignored) {}
+            }
+            if (!committed) removeIfFileOrSymlink(tmp);
         }
     }
 }

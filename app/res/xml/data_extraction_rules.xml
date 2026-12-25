@@ -4,10 +4,12 @@
         <exclude domain="file" path="shared_ssh" />
         <exclude domain="file" path="ssh_keys" />
         <exclude domain="file" path="instances" />
+        <exclude domain="sharedpref" path="oronix_secrets.xml" />
     </cloud-backup>
     <device-transfer>
         <exclude domain="file" path="shared_ssh" />
         <exclude domain="file" path="ssh_keys" />
         <exclude domain="file" path="instances" />
+        <exclude domain="sharedpref" path="oronix_secrets.xml" />
     </device-transfer>
 </data-extraction-rules>

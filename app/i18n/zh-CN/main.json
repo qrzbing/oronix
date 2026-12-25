@@ -70,6 +70,7 @@
   "main.net_auto_mirror": "自动（国内加速）",
   "main.net_direct": "直连",
   "main.net_mirrored": "已设镜像",
+  "main.net_with_token": "%s + Token",
   "main.not_granted": "未授权",
   "main.not_installed": "未安装",
   "main.not_now": "暂不",

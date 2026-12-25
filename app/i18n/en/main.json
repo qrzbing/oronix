@@ -70,6 +70,7 @@
   "main.net_auto_mirror": "Auto (CN mirror)",
   "main.net_direct": "Direct",
   "main.net_mirrored": "Mirror set",
+  "main.net_with_token": "%s + Token",
   "main.not_granted": "Not granted",
   "main.not_installed": "Not installed",
   "main.not_now": "Not Now",
