@@ -16,7 +16,7 @@ import today.honkai.oronix.core.HttpClient;
  * tracking, SubPage horizontal padding refresh, and leak-free progress/cancel teardown.
  */
 public abstract class OronixActivity extends Activity {
-    private static final String FALLBACK_VERSION = "0.5.5";
+    private static final String FALLBACK_VERSION = "0.5.6";
 
     protected UiKit.Palette p;
     protected int i18nVer;
