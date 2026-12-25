@@ -93,6 +93,10 @@ public final class DesktopSessionHost implements
 
     int focusedWinId = 0;
     private int imeTargetWinId = 0;
+    private int emuTouchWinId = 0;
+    private int emuTouchPopupId = 0;
+    private int emuTouchPid = -1;
+    private float emuTouchLastX = 0f, emuTouchLastY = 0f;
     private boolean paused = true;
     volatile boolean sinkSuspended = false;
     private boolean destroyed = false;
@@ -333,6 +337,9 @@ public final class DesktopSessionHost implements
         int prevFocus = focusedWinId;
         focusedWinId = 0;
         imeTargetWinId = 0;
+        emuTouchWinId = 0;
+        emuTouchPopupId = 0;
+        emuTouchPid = -1;
         if (prevFocus > 0) act.onFocusedWinChanged(prevFocus, 0);
     }
 
@@ -505,7 +512,37 @@ public final class DesktopSessionHost implements
     }
     @Override public void unlockPointer(int winId) { if (!destroyed && winId > 0) WaylandServer.unlockPointer(winId); }
     @Override public void routeTouch(int winId, int popupId, int kind, int timeMs, int pointerId, float localX, float localY) {
-        if (!destroyed && winId > 0) WaylandServer.touch(winId, Math.max(0, popupId), kind, timeMs, pointerId, localX, localY);
+        if (destroyed || winId <= 0) return;
+        int pidPopup = Math.max(0, popupId);
+        if (WaylandServer.hasTouch(winId) && emuTouchWinId != winId) {
+            WaylandServer.touch(winId, pidPopup, kind, timeMs, pointerId, localX, localY);
+            return;
+        }
+        /* Emulate primary-finger pointer click/drag for pointer-only clients (e.g., Xwayland/Wine). */
+        if (kind == 0) {
+            if (emuTouchWinId == 0) {
+                emuTouchWinId = winId;
+                emuTouchPopupId = pidPopup;
+                emuTouchPid = pointerId;
+                emuTouchLastX = localX;
+                emuTouchLastY = localY;
+                WaylandServer.pointer(winId, pidPopup, 0, timeMs, localX, localY, 0);
+                WaylandServer.pointer(winId, pidPopup, 1, timeMs, localX, localY, 0x110);
+            }
+        } else if (kind == 1) {
+            if (emuTouchWinId == winId && emuTouchPid == pointerId) {
+                emuTouchLastX = localX;
+                emuTouchLastY = localY;
+                WaylandServer.pointer(winId, emuTouchPopupId, 0, timeMs, localX, localY, 0);
+            }
+        } else if (kind == 2 || kind == 4) {
+            if (emuTouchWinId == winId && (kind == 4 || emuTouchPid == pointerId)) {
+                WaylandServer.pointer(winId, emuTouchPopupId, 2, timeMs, emuTouchLastX, emuTouchLastY, 0x110);
+                emuTouchWinId = 0;
+                emuTouchPopupId = 0;
+                emuTouchPid = -1;
+            }
+        }
     }
     @Override public void routeStylus(
             int winId, int popupId, int kind, int toolKind, int timeMs,
@@ -864,6 +901,7 @@ public final class DesktopSessionHost implements
             if (popupToWin.valueAt(i) == winId) popupToWin.removeAt(i);
         }
         removeConfiguredWindow(winId);
+        if (emuTouchWinId == winId) { emuTouchWinId = 0; emuTouchPopupId = 0; emuTouchPid = -1; }
         if (focusedWinId == winId) { focusedWinId = 0; act.onFocusedWinChanged(winId, 0); }
         if (imeTargetWinId == winId) {
             imeTargetWinId = 0;

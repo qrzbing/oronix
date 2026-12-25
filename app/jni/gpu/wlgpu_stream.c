@@ -147,7 +147,7 @@ struct desk_prog_solid {
 
 struct desk_prog_win {
     GLuint prog;
-    GLint u_tex, u_half_size, u_radius, u_border_width, u_alpha;
+    GLint u_tex, u_half_size, u_radii, u_border_width, u_alpha;
     GLint u_force_opaque, u_premult, u_border_color;
 };
 
@@ -559,7 +559,7 @@ static int build_desktop_programs_locked(struct wlgpu_sink_ctx *sk) {
         "varying vec2 vUv;\n"
         "varying vec2 vLocal;\n"
         "uniform vec2 uHalfSize;\n"
-        "uniform float uRadius;\n"
+        "uniform vec2 uRadii;\n"
         "uniform float uBorderWidth;\n"
         "uniform float uAlpha;\n"
         "uniform float uForceOpaque;\n"
@@ -572,8 +572,10 @@ static int build_desktop_programs_locked(struct wlgpu_sink_ctx *sk) {
         "void main() {\n"
         "  float outerCov = 1.0;\n"
         "  float d = -1000.0;\n"
-        "  if (uRadius > 0.001 || uBorderWidth > 0.001) {\n"
-        "    float r = min(uRadius, min(uHalfSize.x, uHalfSize.y));\n"
+        "  float maxR = max(uRadii.x, uRadii.y);\n"
+        "  if (maxR > 0.001 || uBorderWidth > 0.001) {\n"
+        "    float rawR = (vLocal.y < 0.0) ? uRadii.x : uRadii.y;\n"
+        "    float r = min(rawR, min(uHalfSize.x, uHalfSize.y));\n"
         "    d = sdRoundBox(vLocal, uHalfSize, r);\n"
         "    outerCov = clamp(0.5 - d, 0.0, 1.0);\n"
         "    if (outerCov <= 0.001) discard;\n"
@@ -686,7 +688,7 @@ static int build_desktop_programs_locked(struct wlgpu_sink_ctx *sk) {
 
     sk->p_win.u_tex          = g_egl.glGetUniformLocation(sk->p_win.prog, "uTex");
     sk->p_win.u_half_size    = g_egl.glGetUniformLocation(sk->p_win.prog, "uHalfSize");
-    sk->p_win.u_radius       = g_egl.glGetUniformLocation(sk->p_win.prog, "uRadius");
+    sk->p_win.u_radii        = g_egl.glGetUniformLocation(sk->p_win.prog, "uRadii");
     sk->p_win.u_border_width = g_egl.glGetUniformLocation(sk->p_win.prog, "uBorderWidth");
     sk->p_win.u_alpha        = g_egl.glGetUniformLocation(sk->p_win.prog, "uAlpha");
     sk->p_win.u_force_opaque = g_egl.glGetUniformLocation(sk->p_win.prog, "uForceOpaque");
@@ -1357,10 +1359,12 @@ static void desktop_composite_layers(struct wlgpu_sink_ctx *sk,
                 }
             }
 
+            float top_r = (L->border_width > 0.0f && !(L->flags & WLGPU_LAYER_FLAG_CSD_CROP))
+                              ? 0.0f : L->corner_radius;
             g_egl.glUseProgram(sk->p_win.prog);
             g_egl.glUniform1i(sk->p_win.u_tex, 0);
             g_egl.glUniform2f(sk->p_win.u_half_size, L->dst_w * 0.5f, L->dst_h * 0.5f);
-            g_egl.glUniform1f(sk->p_win.u_radius, L->corner_radius);
+            g_egl.glUniform2f(sk->p_win.u_radii, top_r, L->corner_radius);
             g_egl.glUniform1f(sk->p_win.u_border_width, L->border_width);
             g_egl.glUniform1f(sk->p_win.u_alpha, L->alpha);
             g_egl.glUniform1f(sk->p_win.u_force_opaque, slot_opaque ? 1.0f : 0.0f);
