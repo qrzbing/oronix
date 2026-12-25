@@ -206,6 +206,19 @@ public final class KeybindingLogic {
                 KeyChord.of(MOD_CTRL | MOD_ALT, 50),
                 KeyChord.of(MOD_ALT, EVDEV_SPACE)
             }
+        ),
+        TOGGLE_IME(
+            "toggle_ime",
+            Scope.GLOBAL_WAYLAND,
+            false,
+            false,
+            false,
+            KeyChord.DISABLED,
+            new KeyChord[] {
+                KeyChord.of(MOD_CTRL | MOD_ALT, 37),
+                KeyChord.of(MOD_CTRL | MOD_ALT, 23),
+                KeyChord.of(MOD_CTRL | MOD_ALT, 24)
+            }
         );
 
         public final String id;

@@ -50,6 +50,9 @@ public interface WaylandImeHost {
     /** Host hook for physical-keyboard IME suppression policy ("direct" or "android_ime"). */
     default String getHwKbdMode() { return ExternalDisplayLogic.HW_KBD_ANDROID_IME; }
 
+    /** Host hook for single-screen physical-keyboard IME window policy ("off", "manual", or "auto"). */
+    default String getHwKbdImeWindowMode() { return ImePolicyLogic.HW_KBD_IME_WIN_OFF; }
+
     /** Active virtual modifier bitmask (ModifierRailLogic.MOD_*) for soft-IME shortcut routing. */
     default int getActiveVirtualModMask() { return 0; }
 }

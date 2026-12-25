@@ -396,6 +396,10 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_ime_hw_kbd_direct_title),
             "physical hardware keyboard local direct passthrough android ime bridge xr desktop 本机 实体键盘 物理键盘 直通 输入法桥接"));
         entries.add(new Entry(
+            TARGET_KEYBINDINGS, grpKbd, I18n.t(S.setsec_ime_sec_hw_win),
+            I18n.t(S.setsec_ime_hw_win_auto_title),
+            "hardware physical keyboard ime window candidate bar floating button xime gboard toggle ime 实体键盘 候选条 候选项 输入法窗口 悬浮键盘 唤起 输入法"));
+        entries.add(new Entry(
             TARGET_KEYBINDINGS, grpKbd, I18n.t(S.setsec_kbd_sec_remap),
             I18n.t(S.setsec_kbd_remap_caps_sub),
             "remap capslock esc grave backtick right alt ctrl super win vim 改键 重映射 大写锁定 反引号"));

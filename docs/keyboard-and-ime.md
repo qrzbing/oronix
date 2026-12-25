@@ -13,7 +13,7 @@ Oronix supports touch soft keyboards (Gboard, Sogou, Baidu, Samsung, etc.), phys
 | **Soft Keyboard + Modifier Rail** | None | Phones, tablets without a physical keyboard, external-display touchpad | Wayland `zwp_text_input_v3` & X11 CJK/Unicode IME, plus `Ctrl`/`Alt`/`Super` + soft-keyboard shortcuts (`Ctrl+A/C/V/Z/Backspace`) |
 | **Physical Keyboard (`Android IME` + `onKeyPreIme`)** | None | Everyday physical keyboard with Android CJK IME | Normal typing & Android CJK composition, while `onKeyPreIme()` recovers chords and remapped keys from IMEs |
 | **Physical Keyboard (`Direct Passthrough`)** | None | Games, terminals, Linux `fcitx5`, Desktop/XR | Suppresses Android `InputConnection` binding so hardware keys go directly to Linux without popping phone IME bars |
-| **Host Shortcuts & Physical Key Remapping** | None | All devices (especially OEM tablets without installing plugins) | Customizing `Unlock Pointer`, `Cycle External Windows`, `Toggle Start Menu`, and remapping 5 physical keys (`CapsLock`, `Right Alt`, `Right Ctrl`, `Esc`, `` ` ``) |
+| **Host Shortcuts & Physical Key Remapping** | None | All devices (especially OEM tablets without installing plugins) | Customizing `Unlock Pointer`, `Cycle External Windows`, `Toggle Start Menu`, `Toggle Android IME`, and remapping 5 physical keys (`CapsLock`, `Right Alt`, `Right Ctrl`, `Esc`, `` ` ``) |
 | **Oronix KeyBridge Companion APK** *(Optional)* | **None** *(separate `~50 KB` release, 0-permission APK)* | HyperOS / ColorOS / MagicOS / OneUI tablets with physical keyboards | Reclaims OS-hijacked `Super/Win`, `Super+*`, `Alt+Tab`, `Alt+F4`, `Alt+Space`, `Alt+Esc` (and opt-in `Esc`, `Ctrl+Space`, `F1–F12`, or fullscreen all-keys) |
 
 ---
@@ -49,7 +49,7 @@ Modern Android soft keyboards (Gboard, Sogou, Baidu, Samsung) send text edits (`
 
 ## Hardware Keyboard Mode, Host Shortcuts & Physical Key Remapping
 
-Configure under **Settings → Hardware Keyboard & Shortcuts** (also reachable from **Settings → External Display**). This screen places **Physical Keyboard Input (Local / Desktop / XR)** (**Android IME Bridge (Default)** vs. **Direct Passthrough (Desktop / XR)**) at the top, followed by host shortcuts, key remapping, and KeyBridge. Changes apply live across all open windows and external displays with **zero extra permissions**.
+Configure under **Settings → Hardware Keyboard & Shortcuts** (also reachable from **Settings → External Display**). This screen places **Physical Keyboard Input (Local / Desktop / XR)** (**Android IME Bridge (Default)** vs. **Direct Passthrough (Desktop / XR)**) at the top, followed by single-screen **Android IME Window with Physical Keyboard** (**Hidden (Default)** / **Floating Button (Manual On-Demand)** / **Auto-Follow Text Input (Candidate Bar)**, shown under **Android IME Bridge** so IMEs with compact hardware candidate bars like Xime or Gboard can display candidates instead of blind typing — pair with **Floating Overlay** in **On-Screen Keyboard** to avoid resizing), host shortcuts, key remapping, and KeyBridge. Changes apply live across all open windows and external displays with **zero extra permissions**.
 
 ### Host Shortcuts
 
@@ -58,6 +58,7 @@ Configure under **Settings → Hardware Keyboard & Shortcuts** (also reachable f
 | **Unlock Pointer** | While pointer is captured/locked | `Ctrl+Alt+G` | `Ctrl+Alt+G`, `Ctrl+Alt+U`, `Ctrl+Alt+Backspace` (or disabled with caution warning) |
 | **Cycle External Windows** | External Display projection | `Alt+Tab` | ``Alt+` ``, `Ctrl+Alt+Tab`, `Alt+Tab`; supports `Shift` reverse cycling and virtual modifiers |
 | **Toggle Start Menu** | External Display projection | `Ctrl+Alt+Space` | `Ctrl+Alt+Space`, `Ctrl+Alt+M`, `Alt+Space`; works even with 0 open windows |
+| **Toggle Android IME** | Global Wayland (local & external) | `Disabled` | `Ctrl+Alt+K`, `Ctrl+Alt+I`, `Ctrl+Alt+O`; summons or hides the Android IME window / candidate bar without touching the screen |
 
 - **Chord Recorder (`KeyRecorderDialog`)**: Shows live held modifiers, detects OEM system shortcut hijacking in real time (via focus loss, canceled events, or bare modifier release), offers one-tap safe preset chips, and checks for conflicts or self-lockout.
 - **External Start Menu Direct Typing**: When a physical keyboard is attached, opening the Start Menu pre-focuses the search field without popping the phone soft keyboard (so CJK IMEs compose from the very first keystroke), highlights the top match for `Enter`-to-launch, and dismisses cleanly on `Esc` (including remapped `Esc`).

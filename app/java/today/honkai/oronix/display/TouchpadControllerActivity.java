@@ -918,6 +918,11 @@ public final class TouchpadControllerActivity extends Activity
         }
         return false;
     }
+    @Override public boolean onToggleIme() {
+        if (activeWinId <= 0 || ime == null) return false;
+        ime.toggleManualIme();
+        return true;
+    }
     @Override public boolean isKeyHostActive() {
         return resumed && hasWindowFocus() && !isStartMenuOpen() && isAlive();
     }

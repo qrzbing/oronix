@@ -180,6 +180,7 @@ public final class ConfigBundleLogicTest {
         d.extDockPos = "left";
         d.extHwKbdMode = "direct";
         d.localHwKbdMode = "direct";
+        d.localHwKbdImeWindow = "auto";
         d.fileDialogMode = "android_saf";
         d.castCodec = "hevc";
         d.castResCap = "4k";
@@ -268,7 +269,8 @@ public final class ConfigBundleLogicTest {
             && Boolean.TRUE.equals(pd.extAutoProject) && "1080p_fit".equals(pd.extResolution)
             && Boolean.TRUE.equals(pd.extOledDim) && Boolean.TRUE.equals(pd.extModBarRight)
             && "left".equals(pd.extDockPos) && "direct".equals(pd.extHwKbdMode)
-            && "direct".equals(pd.localHwKbdMode) && "android_saf".equals(pd.fileDialogMode)
+            && "direct".equals(pd.localHwKbdMode) && "auto".equals(pd.localHwKbdImeWindow)
+            && "android_saf".equals(pd.fileDialogMode)
             && "hevc".equals(pd.castCodec) && "4k".equals(pd.castResCap)
             && "trackpad".equals(pd.touchMode) && Math.abs(pd.trackpadSensitivity - 1.75f) < 0.01f
             && Boolean.FALSE.equals(pd.trackpadNaturalScroll) && Boolean.TRUE.equals(pd.trackpadTapClick)

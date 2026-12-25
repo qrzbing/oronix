@@ -107,6 +107,11 @@ public final class WaylandInputController {
         @Override public int getKeyContextFlags() {
             return pointer.isPointerLockedOrCaptured() ? KeybindingLogic.CTX_POINTER_LOCKED : 0;
         }
+        @Override public boolean onToggleIme() {
+            if (act.winId <= 0 || act.ime == null) return false;
+            act.ime.toggleManualIme();
+            return true;
+        }
         @Override public boolean isKeyHostActive() {
             return act.isKeyBridgeActive();
         }
