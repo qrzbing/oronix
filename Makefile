@@ -10,6 +10,7 @@ JAVA_HOME ?= $(shell ls -d /nix/store/*-openjdk-21*/bin/javac 2>/dev/null | grep
 NDK_DIR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/ndk/* $(ANDROID_SDK_ROOT)/ndk-bundle 2>/dev/null | sort -V | tail -n 1)
 NDK_BIN ?= $(NDK_DIR)/toolchains/llvm/prebuilt/linux-x86_64/bin
 BUILD_TOOLS ?= $(shell ls -d $(ANDROID_SDK_ROOT)/build-tools/* 2>/dev/null | sort -V | tail -n 1)
+D8_JAR ?= $(if $(wildcard $(BUILD_TOOLS)/lib/d8.jar),$(BUILD_TOOLS)/lib/d8.jar,$(BUILD_TOOLS)/d8.jar)
 ANDROID_JAR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
 KEYSTORE_PROPERTIES ?=
 KEYSTORE ?=
@@ -17,10 +18,14 @@ KEY_ALIAS ?=
 KEYSTORE_PASS ?=
 KEY_PASS ?=
 BUILD_TYPE ?= release
+USE_R8 ?= $(if $(filter release,$(BUILD_TYPE)),1,0)
 export KEYSTORE_PASS KEY_PASS
 
 ifeq ($(filter $(BUILD_TYPE),release debug),)
 $(error BUILD_TYPE must be 'release' or 'debug' (got '$(BUILD_TYPE)'))
+endif
+ifeq ($(filter $(USE_R8),0 1),)
+$(error USE_R8 must be '0' or '1' (got '$(USE_R8)'))
 endif
 
 ifeq ($(BUILD_TYPE),release)
@@ -508,19 +513,28 @@ endif
 	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins
-	@rm -rf build/pkg/lib build/classes build/dex build/gen build/i18n-assets build/res.zip build/base.apk build/aligned.apk
+	@rm -rf build/pkg/lib build/classes build/dex build/gen build/i18n-assets build/res.zip build/base.apk build/aligned.apk build/aapt-rules.pro build/mapping.txt
 	@mkdir -p build/classes build/dex build/gen build/i18n-assets build/pkg/lib/arm64-v8a
 	"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets
 	cp build/jni/arm64-v8a/*.so build/pkg/lib/arm64-v8a/
 	"$(BUILD_TOOLS)/aapt2" compile --dir app/res -o build/res.zip
 	"$(BUILD_TOOLS)/aapt2" link -o build/base.apk -I "$(ANDROID_JAR)" \
-		--manifest app/AndroidManifest.xml -A app/assets -A build/i18n-assets --java build/gen build/res.zip
+		--manifest app/AndroidManifest.xml -A app/assets -A build/i18n-assets --java build/gen --proguard build/aapt-rules.pro build/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/classes \
 		$$(find app/java -name '*.java' | sort) build/gen/today/honkai/oronix/R.java build/gen/today/honkai/oronix/S.java
 	@rm -f build/classes/today/honkai/oronix/S.class
+ifeq ($(USE_R8),1)
+	"$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)" -Xmx2G -cp "$(D8_JAR)" com.android.tools.r8.R8 \
+		$(D8_MODE_FLAGS) --min-api 29 --lib "$(ANDROID_JAR)" \
+		--pg-conf build/aapt-rules.pro --pg-conf app/proguard-rules.pro \
+		--pg-map-output build/mapping.txt \
+		--output build/dex $$(find build/classes -name '*.class' | sort)
+else
 	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" $(D8_MODE_FLAGS) --min-api 29 \
 		--lib "$(ANDROID_JAR)" --output build/dex $$(find build/classes -name '*.class' | sort)
+endif
+	python3 tools/verify-dex-contracts.py app "$(BUILD_TOOLS)/dexdump" build/dex/classes.dex
 	python3 -c 'import os, sys, zipfile; \
 		base, dex, libdir, mode = sys.argv[1:5]; \
 		lib_ct = zipfile.ZIP_DEFLATED if mode == "deflate" else zipfile.ZIP_STORED; \
@@ -553,7 +567,7 @@ keybridge-apk:
 	@mkdir -p build/keybridge/classes build/keybridge/dex build/keybridge/gen
 	"$(BUILD_TOOLS)/aapt2" compile --dir keybridge/res -o build/keybridge/res.zip
 	"$(BUILD_TOOLS)/aapt2" link -o build/keybridge/base.apk -I "$(ANDROID_JAR)" \
-		--manifest keybridge/AndroidManifest.xml --java build/keybridge/gen build/keybridge/res.zip
+		--manifest keybridge/AndroidManifest.xml --java build/keybridge/gen --proguard build/keybridge/aapt-rules.pro build/keybridge/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/keybridge/classes \
 		app/java/today/honkai/oronix/core/CompanionPackageVerifier.java \
@@ -563,8 +577,17 @@ keybridge-apk:
 		$$(find keybridge/java -name '*.java' | sort) \
 		build/keybridge/gen/today/honkai/oronix/keybridge/R.java
 	@rm -f build/keybridge/classes/today/honkai/oronix/keybridge/R.class build/keybridge/classes/today/honkai/oronix/keybridge/R\$$*.class
+ifeq ($(USE_R8),1)
+	"$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)" -Xmx1G -cp "$(D8_JAR)" com.android.tools.r8.R8 \
+		$(D8_MODE_FLAGS) --min-api 29 --lib "$(ANDROID_JAR)" \
+		--pg-conf build/keybridge/aapt-rules.pro --pg-conf keybridge/proguard-rules.pro \
+		--pg-map-output build/keybridge/mapping.txt \
+		--output build/keybridge/dex $$(find build/keybridge/classes -name '*.class' | sort)
+else
 	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" $(D8_MODE_FLAGS) --min-api 29 \
 		--lib "$(ANDROID_JAR)" --output build/keybridge/dex $$(find build/keybridge/classes -name '*.class' | sort)
+endif
+	python3 tools/verify-dex-contracts.py keybridge "$(BUILD_TOOLS)/dexdump" build/keybridge/dex/classes.dex
 	python3 -c 'import os, sys, zipfile; \
 		base, dex = sys.argv[1:3]; \
 		tmp = base + ".tmp"; \

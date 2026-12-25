@@ -14,7 +14,7 @@ Oronix 通过单个 [`Makefile`](../../Makefile) 实现**免 Gradle** 构建，�
 | :--- | :--- |
 | **宿主机 `janux` 与 C 桥接测试**（`make -C janux test`、`make test-janux`、`make test-jni`） | `x86_64` 或 `aarch64` glibc Linux 宿主机上的 `gcc`（支持 `-static-pie`）、`readelf`（`binutils`）与 `make`——无需 JDK 或 Android SDK |
 | **多语言编译与完整测试套件**（`make i18n`、`make test-java`、`make test`） | 除上述宿主机 C 工具链外，还需 **JDK 11+**（`javac` / `java`） |
-| **Android APK**（`make android-bins`、`make apk`、`make keybridge-apk`） | **JDK 21**（或 JDK 11+，以 `--release 11` 目标编译）、**Android SDK**（`build-tools`：`aapt2`、`d8`、`zipalign`、`apksigner`；`platforms/android-*/android.jar`）、**Android NDK Clang**（`aarch64-linux-android29-clang` + `llvm-strip`，仅主包需要）以及 `python3` |
+| **Android APK**（`make android-bins`、`make apk`、`make keybridge-apk`） | **JDK 21**（或 JDK 11+，以 `--release 11` 目标编译）、**Android SDK**（`build-tools`：`aapt2`、`d8`/`R8`（内置于 `d8.jar`）、`dexdump`、`zipalign`、`apksigner`；`platforms/android-*/android.jar`）、**Android NDK Clang**（`aarch64-linux-android29-clang` + `llvm-strip`，仅主包需要）以及 `python3` |
 
 > [!NOTE]
 > 在 [`Makefile`](../../Makefile) 中，`make test` 会无条件依次执行 `test-janux`、`test-jni` 与 `test-java`，因此**运行 `make test` 需要 JDK 11+**。如需在没有 JDK 的环境中仅运行 C 测试套件，请直接执行 `make test-janux`（或 `make -C janux test`）与 `make test-jni`。
@@ -59,7 +59,8 @@ make clean
 
 | 变量 | 默认值 / 行为 |
 | :--- | :--- |
-| `BUILD_TYPE` | `release`（剥离符号的 `.so`、压缩原生库、`d8 --release`）或 `debug`（保留未剥离符号、不压缩 `.so`、`d8 --debug`） |
+| `BUILD_TYPE` | `release`（剥离符号的 `.so`、压缩原生库、`R8 --release` 裁剪混淆并输出 `build/mapping.txt`、Zopfli）或 `debug`（保留未剥离符号、不压缩 `.so`、`d8 --debug`） |
+| `USE_R8` | `BUILD_TYPE=release` 默认 `1`、`BUILD_TYPE=debug` 默认 `0`；传 `USE_R8=0` 可退回 `d8 --release` 对比或排障 |
 | `BUILD_TOOLS` | 自动探测最新版本的 `$(ANDROID_SDK_ROOT)/build-tools/*` |
 | `ANDROID_JAR` | 自动探测最新版本的 `$(ANDROID_SDK_ROOT)/platforms/android-*/android.jar` |
 | `KEYSTORE_PROPERTIES` | 指向 `keystore.properties` 文件的路径（含 `storeFile`、`keyAlias`、`storePassword`、`keyPassword`） |

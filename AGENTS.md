@@ -38,7 +38,7 @@ Android UI (Java 11, UiKit + FormBuilder, no AndroidX/Compose)
 | `app/assets/` | `compat/app-recipes.json` (offline bundled app compatibility rules), `term/` (offline `xterm.js`), `presets-index.json` (9 official presets), and `store-featured.json` (offline curated catalog seeds). Aquicast Web Client is NOT bundled in APK (fetched on demand from `qrzbing/aquicast`). |
 | `app/test/` | 19 host-side C test suites (`wl_*_test.c` incl. `wl_primary_selection_test.c`, `wl_stream_test.c` & `wl_log_test.c`, `wlgpu_sc_test.c`, `wlgpu_vk_mode_test.c`, `zinkkopper_test.c`, `vgbm_test.c`, `pabridge_latency_test.c`, `ptybridge_test.c`, `gpbridge_test.c`, shared `wl_test_harness.{c,h}` + `stubs/`) and 41 pure-JVM Java unit tests (incl. `UpdateManifestLogicTest`, `ComponentHubLogicTest`, `SettingsSearchLogicTest`) under `app/test/today/honkai/oronix/`. |
 | `janux/test/` | Modular `x86_64`/`aarch64` C regression tests & microbenchmark (`run.sh`). |
-| `tools/` | `check-arch.sh` (static architecture gate), `I18nCompiler.java`, `sign-apk.sh`. |
+| `tools/` | `check-arch.sh` (static architecture gate), `verify-dex-contracts.py` (post-DEX Manifest & JNI callback/native contract gate), `I18nCompiler.java`, `sign-apk.sh`. |
 
 ### Java Package Map (`app/java/today/honkai/oronix/`)
 
@@ -156,8 +156,9 @@ make -C janux test SUITE=fs
 make test
 
 # Build arm64-v8a Android native .so libraries & sign APK (output: build/oronix.apk)
-# BUILD_TYPE defaults to 'release' (stripped .so, compressed native libs, d8 --release, Zopfli);
-# pass BUILD_TYPE=debug for unstripped symbols and debug DEX.
+# BUILD_TYPE defaults to 'release' (stripped .so, compressed native libs, R8 --release via d8.jar
+# with app/proguard-rules.pro + aapt2 --proguard + build/mapping.txt + DEX contract check, Zopfli);
+# pass BUILD_TYPE=debug for unstripped symbols and debug DEX (or USE_R8=0 to force d8 --release).
 make android-bins
 make apk
 make keybridge-apk

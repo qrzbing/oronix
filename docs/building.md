@@ -14,7 +14,7 @@ Toolchain requirements depend on which targets you want to build or test:
 | :--- | :--- |
 | **Host `janux` & C bridge tests** (`make -C janux test`, `make test-janux`, `make test-jni`) | `gcc` (with `-static-pie` support), `readelf` (`binutils`), and `make` on an `x86_64` or `aarch64` glibc Linux host — no JDK or Android SDK required |
 | **i18n & full test suite** (`make i18n`, `make test-java`, `make test`) | **JDK 11+** (`javac` / `java`), in addition to the host C toolchain above |
-| **Android APK** (`make android-bins`, `make apk`, `make keybridge-apk`) | **JDK 21** (or JDK 11+, compiled with `--release 11`), **Android SDK** (`build-tools`: `aapt2`, `d8`, `zipalign`, `apksigner`; `platforms/android-*/android.jar`), **Android NDK Clang** (`aarch64-linux-android29-clang` + `llvm-strip`, main APK only), and `python3` |
+| **Android APK** (`make android-bins`, `make apk`, `make keybridge-apk`) | **JDK 21** (or JDK 11+, compiled with `--release 11`), **Android SDK** (`build-tools`: `aapt2`, `d8`/`R8` via `d8.jar`, `dexdump`, `zipalign`, `apksigner`; `platforms/android-*/android.jar`), **Android NDK Clang** (`aarch64-linux-android29-clang` + `llvm-strip`, main APK only), and `python3` |
 
 > [!NOTE]
 > In [`Makefile`](../Makefile), `make test` unconditionally runs `test-janux`, `test-jni`, and `test-java`, so **JDK 11+ is required for `make test`**. To run only the C suites without a JDK, invoke `make test-janux` (or `make -C janux test`) and `make test-jni` directly.
@@ -59,7 +59,8 @@ make clean
 
 | Variable | Default / Behavior |
 | :--- | :--- |
-| `BUILD_TYPE` | `release` (stripped `.so`, compressed native libs, `d8 --release`) or `debug` (unstripped symbols, uncompressed `.so`, `d8 --debug`) |
+| `BUILD_TYPE` | `release` (stripped `.so`, compressed native libs, `R8 --release` shrinking/obfuscation with `build/mapping.txt`, Zopfli) or `debug` (unstripped symbols, uncompressed `.so`, `d8 --debug`) |
+| `USE_R8` | Defaults to `1` for `BUILD_TYPE=release` and `0` for `BUILD_TYPE=debug`; set `USE_R8=0` to build a non-R8 release APK via `d8 --release` |
 | `BUILD_TOOLS` | Auto-detected latest `$(ANDROID_SDK_ROOT)/build-tools/*` |
 | `ANDROID_JAR` | Auto-detected latest `$(ANDROID_SDK_ROOT)/platforms/android-*/android.jar` |
 | `KEYSTORE_PROPERTIES` | Path to a `keystore.properties` file (`storeFile`, `keyAlias`, `storePassword`, `keyPassword`) |

@@ -33,6 +33,8 @@ runs:
         test -x "$NDK_BIN/llvm-strip"
         test -x "$BUILD_TOOLS/aapt2"
         test -x "$BUILD_TOOLS/apksigner"
+        test -x "$BUILD_TOOLS/dexdump"
+        test -f "$BUILD_TOOLS/lib/d8.jar" || test -f "$BUILD_TOOLS/d8.jar"
         test -f "$ANDROID_JAR"
 
         {
