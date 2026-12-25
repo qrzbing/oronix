@@ -34,6 +34,7 @@ public final class GuestConfigLogic {
     public static final String BASE_PROFILE_CLI = "cli";
     public static final String INSTANCE_ENV_PATH = "/etc/oronix/instance-env.sh";
     public static final String USER_PROFILE_REL_PATH = ".config/oronix/profile.sh";
+    public static final String LVP_VK_ICD = "/run/opengl-driver/share/vulkan/icd.d/lvp_icd.aarch64.json";
     static final String EGL_MESA_VENDOR = "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json";
     static final String DRI_DRIVERS_DIR = "/run/opengl-driver/lib/dri";
     public static final String MANAGED_SH_MARKER = "# Managed by Oronix";
@@ -268,30 +269,54 @@ public final class GuestConfigLogic {
     }
 
     public static String buildGpuProfile(String icd, boolean zink, boolean hasEglVendor, boolean hasDriDir) {
+        return buildGpuProfile(icd, zink, hasEglVendor, hasDriDir, false);
+    }
+
+    public static String buildGpuProfile(String icd, boolean zink, boolean hasEglVendor, boolean hasDriDir,
+                                         boolean customIcd) {
         String clean = icd != null ? icd.trim() : "";
         if (clean.isEmpty()) return "";
         String quoted = shQuote(clean);
+        boolean isPanvk = isPanvkIcdSpec(clean);
         StringBuilder sb = new StringBuilder();
-        sb.append("export VK_DRIVER_FILES=").append(quoted).append('\n');
-        sb.append("export VK_ICD_FILENAMES=").append(quoted).append('\n');
-        if (isPanvkIcdSpec(clean)) {
-            sb.append("if [ -e /run/user/0/").append(WL_DMABUF_MARKER).append(" ]; then\n")
-                .append("  export PANVK_KBASE_DRI3=\"${PANVK_KBASE_DRI3:-1}\"\n")
-                .append("else\n")
-                .append("  unset PANVK_KBASE_DRI3\n")
-                .append("fi\n");
+        if (customIcd) {
+            /* Explicit user custom VK_DRIVER_FILES stays exported even without wl-dmabuf
+             * (e.g. headless Vulkan compute or custom ICD testing). */
+            sb.append("export VK_DRIVER_FILES=").append(quoted).append('\n');
+            sb.append("export VK_ICD_FILENAMES=").append(quoted).append('\n');
         }
-        if (zink) {
-            if (hasEglVendor) {
-                sb.append("export __EGL_VENDOR_LIBRARY_FILENAMES=\"${__EGL_VENDOR_LIBRARY_FILENAMES:-")
-                    .append(EGL_MESA_VENDOR).append("}\"\n");
+        if (!customIcd || isPanvk || zink) {
+            sb.append("if [ -e /run/user/0/").append(WL_DMABUF_MARKER).append(" ]; then\n");
+            if (!customIcd) {
+                sb.append("  export VK_DRIVER_FILES=").append(quoted).append('\n');
+                sb.append("  export VK_ICD_FILENAMES=").append(quoted).append('\n');
             }
-            if (hasDriDir) {
-                sb.append("export LIBGL_DRIVERS_PATH=\"${LIBGL_DRIVERS_PATH:-")
-                    .append(DRI_DRIVERS_DIR).append("}\"\n");
+            if (isPanvk) {
+                sb.append("  export PANVK_KBASE_DRI3=\"${PANVK_KBASE_DRI3:-1}\"\n");
             }
-            sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
-            sb.append("export GALLIUM_DRIVER=zink\n");
+            if (zink) {
+                if (hasEglVendor) {
+                    sb.append("  export __EGL_VENDOR_LIBRARY_FILENAMES=\"${__EGL_VENDOR_LIBRARY_FILENAMES:-")
+                        .append(EGL_MESA_VENDOR).append("}\"\n");
+                }
+                if (hasDriDir) {
+                    sb.append("  export LIBGL_DRIVERS_PATH=\"${LIBGL_DRIVERS_PATH:-")
+                        .append(DRI_DRIVERS_DIR).append("}\"\n");
+                }
+                sb.append("  export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
+                sb.append("  export GALLIUM_DRIVER=zink\n");
+            }
+            sb.append("else\n");
+            if (!customIcd) {
+                sb.append("  unset VK_DRIVER_FILES VK_ICD_FILENAMES\n");
+            }
+            if (isPanvk) {
+                sb.append("  unset PANVK_KBASE_DRI3\n");
+            }
+            if (zink) {
+                sb.append("  unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");
+            }
+            sb.append("fi\n");
         }
         /* Layer 1 defense: strip libvgbm.so if inherited from a parent Electron/VS Code process into
          * an integrated login shell (never add libvgbm.so globally here), tokenizing on both ':' and

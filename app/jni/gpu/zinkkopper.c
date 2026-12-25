@@ -6,8 +6,9 @@
  *
  * 1. Mesa's eglInitialize() clears disp->Options.Zink after DRM init fails, dropping
  *    back to wl_shm CPU readback instead of Kopper Vulkan WSI. Returning "1" for
- *    LIBGL_ALWAYS_SOFTWARE only when queried from libEGL_mesa routes straight into
- *    the swrast+Zink (Kopper -> zwp_linux_dmabuf_v1) path without forcing a CPU GPU.
+ *    LIBGL_ALWAYS_SOFTWARE only when queried from libEGL_mesa while /run/user/0/wl-dmabuf
+ *    is present routes straight into the swrast+Zink (Kopper -> zwp_linux_dmabuf_v1) path
+ *    without forcing a CPU GPU or breaking software fallback when Host GPU is unavailable.
  * 2. When the main binary exports its own getenv (e.g. Firefox mozglue), it shadows
  *    LD_PRELOAD in libEGL_mesa's R_*_GLOB_DAT slot; rebind that slot before
  *    eglInitialize() while keeping the binary's getenv as the underlying lookup.
@@ -326,7 +327,9 @@ static char *(*get_real_getenv(void))(const char *) {
 static int zink_active(char *(*fn)(const char *)) {
     const char *drv = fn("MESA_LOADER_DRIVER_OVERRIDE");
     const char *wl = fn("WAYLAND_DISPLAY");
-    return drv && streq(drv, "zink") && wl && wl[0] && access("/dev/dri/renderD128", 4) != 0;
+    return drv && streq(drv, "zink") && wl && wl[0] &&
+           access("/run/user/0/wl-dmabuf", 0) == 0 &&
+           access("/dev/dri/renderD128", 4) != 0;
 }
 
 static int hide_sw_enabled(char *(*fn)(const char *)) {

@@ -482,8 +482,24 @@ public final class DesktopEntryLogic {
         }
         if (recipe == RECIPE_X11 || electronX11 || isForcedX11Env(appDefaults, extraEnv)) {
             /* Unset Wayland-only Zink overrides for X11 apps on shm Xwayland; keep LD_PRELOAD so
-             * zinkkopper's KGSL VK_KHR_display filter stays active while EGL hooks go inert. */
+             * zinkkopper's KGSL VK_KHR_display filter stays active while EGL hooks go inert.
+             * Also append Mesa Lavapipe fallback when VK_DRIVER_FILES/VK_ICD_FILENAMES pins a
+             * hardware ICD, since xwayland-satellite -glamor none lacks DRI3 for hardware WSI. */
             sb.append("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");
+            sb.append("if [ -r ").append(GuestConfigLogic.LVP_VK_ICD).append(" ]; then\n")
+                .append("  if [ -n \"${VK_DRIVER_FILES:-}\" ]; then\n")
+                .append("    case \":${VK_DRIVER_FILES}:\" in\n")
+                .append("      *:").append(GuestConfigLogic.LVP_VK_ICD).append(":*) ;;\n")
+                .append("      *) export VK_DRIVER_FILES=\"${VK_DRIVER_FILES}:").append(GuestConfigLogic.LVP_VK_ICD).append("\" ;;\n")
+                .append("    esac\n")
+                .append("  fi\n")
+                .append("  if [ -n \"${VK_ICD_FILENAMES:-}\" ]; then\n")
+                .append("    case \":${VK_ICD_FILENAMES}:\" in\n")
+                .append("      *:").append(GuestConfigLogic.LVP_VK_ICD).append(":*) ;;\n")
+                .append("      *) export VK_ICD_FILENAMES=\"${VK_ICD_FILENAMES}:").append(GuestConfigLogic.LVP_VK_ICD).append("\" ;;\n")
+                .append("    esac\n")
+                .append("  fi\n")
+                .append("fi\n");
         }
 
         if (extraEnv != null && !extraEnv.trim().isEmpty()) {

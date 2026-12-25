@@ -148,6 +148,9 @@ public final class AppCompatLogic {
         LinkedHashMap<String, String> mscore = new LinkedHashMap<>();
         mscore.put("MU_QT_QPA_PLATFORM", "wayland;xcb");
         envDefaults.put("mscore", mscore);
+        LinkedHashMap<String, String> wordcraft = new LinkedHashMap<>();
+        wordcraft.put("WORDCRAFT_WAYLAND", "1");
+        envDefaults.put("wordcraft", wordcraft);
         return new Rules(firefox, electron, vscode, zed, x11, wine, paseo, envDefaults);
     }
 

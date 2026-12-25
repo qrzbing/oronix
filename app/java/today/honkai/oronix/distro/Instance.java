@@ -162,19 +162,33 @@ public final class Instance {
         return GuestConfigLogic.sanitizeLang(raw);
     }
 
-    String effectiveVkIcd(Context ctx) {
+    static final class EffectiveVkIcd {
+        final String path;
+        final boolean custom;
+
+        EffectiveVkIcd(String path, boolean custom) {
+            this.path = path != null ? path : "";
+            this.custom = custom;
+        }
+    }
+
+    EffectiveVkIcd resolveEffectiveVkIcd(Context ctx) {
         String custom = (vkIcd != null ? vkIcd : PrefsStore.getVkIcd(ctx)).trim();
-        if (!custom.isEmpty()) return custom;
+        if (!custom.isEmpty()) return new EffectiveVkIcd(custom, true);
         File rf = rootfsDir();
-        if (!rf.isDirectory()) return "";
+        if (!rf.isDirectory()) return new EffectiveVkIcd("", false);
         TurnipLogic.ResolvedGuestIcd builtIn = TurnipStore.resolveBuiltInGuestIcd(ctx, rf);
-        if (builtIn != null && !builtIn.guestPath.isEmpty()) return builtIn.guestPath;
+        if (builtIn != null && !builtIn.guestPath.isEmpty()) return new EffectiveVkIcd(builtIn.guestPath, false);
         SharedNixStore.sharedNixDir(ctx);
         File fb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_VK_ICD);
-        if (fb != null && fb.isFile()) return InstanceProvisioner.FALLBACK_VK_ICD;
+        if (fb != null && fb.isFile()) return new EffectiveVkIcd(InstanceProvisioner.FALLBACK_VK_ICD, false);
         File panFb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_PANVK_ICD);
-        if (panFb != null && panFb.isFile()) return InstanceProvisioner.FALLBACK_PANVK_ICD;
-        return "";
+        if (panFb != null && panFb.isFile()) return new EffectiveVkIcd(InstanceProvisioner.FALLBACK_PANVK_ICD, false);
+        return new EffectiveVkIcd("", false);
+    }
+
+    String effectiveVkIcd(Context ctx) {
+        return resolveEffectiveVkIcd(ctx).path;
     }
 
     public boolean effectiveZink(Context ctx) {

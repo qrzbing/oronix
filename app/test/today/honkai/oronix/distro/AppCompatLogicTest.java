@@ -48,6 +48,12 @@ public final class AppCompatLogicTest {
         Map<String, String> mscoreEnv = bundled.resolveAppEnvDefaults("mscore", "org.musescore.MuseScore.desktop");
         check("wayland;xcb".equals(mscoreEnv.get("MU_QT_QPA_PLATFORM")),
             "bundled mscore appEnvDefaults");
+        Map<String, String> wcEnv = bundled.resolveAppEnvDefaults("wordcraft", "com.example.WordCraft.desktop");
+        check("1".equals(wcEnv.get("WORDCRAFT_WAYLAND")),
+            "bundled wordcraft appEnvDefaults sets WORDCRAFT_WAYLAND=1");
+        Map<String, String> wcDefEnv = AppCompatLogic.defaultRules().resolveAppEnvDefaults("wordcraft", "wordcraft.desktop");
+        check("1".equals(wcDefEnv.get("WORDCRAFT_WAYLAND")),
+            "built-in defaultRules mirrors wordcraft WORDCRAFT_WAYLAND=1");
 
         /* 2. Case normalization, whitespace trimming, and desktop key resolution */
         String customJson = "{\n"

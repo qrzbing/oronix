@@ -326,32 +326,52 @@ public final class GuestConfigLogicTest {
         /* 9. GPU environment parity builders (profile.d, sshd_config.d, /etc/environment) */
         String sampleIcd = "/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json";
         check(GuestConfigLogic.buildGpuProfile("", true, true, true).isEmpty()
-            && GuestConfigLogic.buildGpuProfile(null, true, true, true).isEmpty(), "empty icd -> empty gpu profile");
+            && GuestConfigLogic.buildGpuProfile(null, true, true, true).isEmpty()
+            && GuestConfigLogic.buildGpuProfile("", true, true, true, true).isEmpty(),
+            "empty icd -> empty gpu profile");
         String gpFull = GuestConfigLogic.buildGpuProfile(sampleIcd, true, true, true);
-        check(gpFull.contains("export VK_DRIVER_FILES='" + sampleIcd + "'\n")
+        check(gpFull.contains("if [ -e /run/user/0/" + GuestConfigLogic.WL_DMABUF_MARKER + " ]; then\n")
+            && gpFull.contains("export VK_DRIVER_FILES='" + sampleIcd + "'\n")
             && gpFull.contains("export VK_ICD_FILENAMES='" + sampleIcd + "'\n")
+            && gpFull.contains("unset VK_DRIVER_FILES VK_ICD_FILENAMES\n")
             && gpFull.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
             && gpFull.contains("LIBGL_DRIVERS_PATH")
             && gpFull.contains("export MESA_LOADER_DRIVER_OVERRIDE=zink\n")
             && gpFull.contains("export GALLIUM_DRIVER=zink\n")
+            && gpFull.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n")
             && gpFull.contains("if [ -r " + GuestConfigLogic.ZINK_SHIM_GUEST + " ]; then")
             && gpFull.contains("export LD_PRELOAD=\"" + GuestConfigLogic.ZINK_SHIM_GUEST),
-            "buildGpuProfile full zink + both VK vars + gated LD_PRELOAD");
+            "buildGpuProfile managed zink gates VK vars and zink on wl-dmabuf + gated LD_PRELOAD");
         String gpNoZink = GuestConfigLogic.buildGpuProfile(sampleIcd, false, true, true);
-        check(gpNoZink.contains("export VK_DRIVER_FILES='" + sampleIcd + "'\n")
+        check(gpNoZink.contains("if [ -e /run/user/0/" + GuestConfigLogic.WL_DMABUF_MARKER + " ]; then\n")
+            && gpNoZink.contains("export VK_DRIVER_FILES='" + sampleIcd + "'\n")
             && gpNoZink.contains("export VK_ICD_FILENAMES='" + sampleIcd + "'\n")
+            && gpNoZink.contains("unset VK_DRIVER_FILES VK_ICD_FILENAMES\n")
             && !gpNoZink.contains("MESA_LOADER_DRIVER_OVERRIDE")
             && !gpNoZink.contains("GALLIUM_DRIVER")
             && !gpNoZink.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
             && !gpNoZink.contains("LIBGL_DRIVERS_PATH")
             && gpNoZink.contains("if [ -r " + GuestConfigLogic.ZINK_SHIM_GUEST + " ]; then"),
-            "buildGpuProfile zink=false omits zink/EGL/DRI while keeping VK vars and LD_PRELOAD guard");
+            "buildGpuProfile zink=false omits zink/EGL/DRI while gating managed VK vars on wl-dmabuf");
         String gpZinkNoDirs = GuestConfigLogic.buildGpuProfile(sampleIcd, true, false, false);
         check(!gpZinkNoDirs.contains("__EGL_VENDOR_LIBRARY_FILENAMES")
             && !gpZinkNoDirs.contains("LIBGL_DRIVERS_PATH")
             && gpZinkNoDirs.contains("export MESA_LOADER_DRIVER_OVERRIDE=zink\n")
             && !gpZinkNoDirs.contains("PANVK_KBASE_DRI3"),
             "buildGpuProfile gates EGL/DRI exports on existence flags and omits PANVK_KBASE_DRI3 for Turnip");
+        String gpCustomZink = GuestConfigLogic.buildGpuProfile("/opt/custom/icd.json", true, true, true, true);
+        check(gpCustomZink.indexOf("export VK_DRIVER_FILES='/opt/custom/icd.json'\n") >= 0
+            && gpCustomZink.indexOf("export VK_DRIVER_FILES='/opt/custom/icd.json'\n")
+                < gpCustomZink.indexOf("if [ -e /run/user/0/" + GuestConfigLogic.WL_DMABUF_MARKER + " ]; then\n")
+            && !gpCustomZink.contains("unset VK_DRIVER_FILES")
+            && gpCustomZink.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n"),
+            "buildGpuProfile customIcd keeps VK vars unconditional while gating zink on wl-dmabuf");
+        String gpCustomNoZink = GuestConfigLogic.buildGpuProfile("/opt/custom/icd.json", false, true, true, true);
+        check(gpCustomNoZink.contains("export VK_DRIVER_FILES='/opt/custom/icd.json'\n")
+            && gpCustomNoZink.contains("export VK_ICD_FILENAMES='/opt/custom/icd.json'\n")
+            && !gpCustomNoZink.contains(GuestConfigLogic.WL_DMABUF_MARKER)
+            && !gpCustomNoZink.contains("MESA_LOADER_DRIVER_OVERRIDE"),
+            "buildGpuProfile customIcd non-PanVK zink=false needs no wl-dmabuf gate");
 
         /* 9b. Host GPU mode normalization, PanVK dynamic wl-dmabuf, vGBM profile stripping & CLI wrapper */
         check("wl-dmabuf".equals(GuestConfigLogic.WL_DMABUF_MARKER)
@@ -524,24 +544,46 @@ public final class GuestConfigLogicTest {
         if (new File("/bin/sh").canExecute()) {
             File tmpRt = java.nio.file.Files.createTempDirectory("oronix-panvk-prof-").toFile();
             try {
-                String rewritten = gpPanvk.replace("/run/user/0", tmpRt.getAbsolutePath());
-                ProcessBuilder pbOff = new ProcessBuilder("/bin/sh", "-c",
-                    rewritten + "printf 'DRI3=%s' \"${PANVK_KBASE_DRI3:-unset}\"");
-                pbOff.environment().put("PANVK_KBASE_DRI3", "1");
-                Process pOff = pbOff.start();
-                String outOff = new String(pOff.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                check(pOff.waitFor() == 0 && "DRI3=unset".equals(outOff),
-                    "F3: absent wl-dmabuf marker unsets PANVK_KBASE_DRI3: " + outOff);
+                String rwPanvk = gpPanvk.replace("/run/user/0", tmpRt.getAbsolutePath());
+                String rwManaged = gpFull.replace("/run/user/0", tmpRt.getAbsolutePath());
+                String rwManagedNoZink = gpNoZink.replace("/run/user/0", tmpRt.getAbsolutePath());
+                String rwCustomZink = gpCustomZink.replace("/run/user/0", tmpRt.getAbsolutePath());
+                String rwCustomPanvkNoZink = GuestConfigLogic.buildGpuProfile(panvkIcd, false, true, true, true)
+                    .replace("/run/user/0", tmpRt.getAbsolutePath());
 
+                /* Absent wl-dmabuf marker: managed ICD + Zink + PANVK_KBASE_DRI3 are all unset */
+                check("VK=unset|ICD=unset|DRI3=unset|MESA=unset|GAL=unset".equals(evalGpuEnv(rwPanvk)),
+                    "absent wl-dmabuf unsets managed PanVK VK/DRI3/Zink vars: " + evalGpuEnv(rwPanvk));
+                check("VK=unset|ICD=unset|DRI3=stale|MESA=unset|GAL=unset".equals(evalGpuEnv(rwManaged)),
+                    "absent wl-dmabuf unsets managed Turnip VK and Zink vars: " + evalGpuEnv(rwManaged));
+                check("VK=unset|ICD=unset|DRI3=stale|MESA=stale|GAL=stale".equals(evalGpuEnv(rwManagedNoZink)),
+                    "absent wl-dmabuf unsets managed VK vars when zink=false without touching MESA/GALLIUM: "
+                        + evalGpuEnv(rwManagedNoZink));
+                /* Explicit custom ICD: VK vars stay exported without wl-dmabuf while Zink & PANVK_KBASE_DRI3 unset */
+                check("VK=/opt/custom/icd.json|ICD=/opt/custom/icd.json|DRI3=stale|MESA=unset|GAL=unset".equals(
+                        evalGpuEnv(rwCustomZink)),
+                    "absent wl-dmabuf preserves custom vkIcd while unsetting Zink: " + evalGpuEnv(rwCustomZink));
+                check(("VK=" + panvkIcd + "|ICD=" + panvkIcd + "|DRI3=unset|MESA=stale|GAL=stale").equals(
+                        evalGpuEnv(rwCustomPanvkNoZink)),
+                    "absent wl-dmabuf preserves custom PanVK vkIcd while unsetting PANVK_KBASE_DRI3: "
+                        + evalGpuEnv(rwCustomPanvkNoZink));
+
+                /* Present wl-dmabuf marker: managed ICD + Zink + PANVK_KBASE_DRI3 all export cleanly */
                 java.nio.file.Files.write(new File(tmpRt, GuestConfigLogic.WL_DMABUF_MARKER).toPath(),
                     "1\n".getBytes(StandardCharsets.UTF_8));
-                ProcessBuilder pbOn = new ProcessBuilder("/bin/sh", "-c",
-                    rewritten + "printf 'DRI3=%s' \"${PANVK_KBASE_DRI3:-unset}\"");
-                pbOn.environment().remove("PANVK_KBASE_DRI3");
-                Process pOn = pbOn.start();
-                String outOn = new String(pOn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-                check(pOn.waitFor() == 0 && "DRI3=1".equals(outOn),
-                    "F3: present wl-dmabuf marker exports PANVK_KBASE_DRI3=1: " + outOn);
+                check(("VK=" + panvkIcd + "|ICD=" + panvkIcd + "|DRI3=1|MESA=zink|GAL=zink").equals(
+                        evalGpuEnv(rwPanvk, false)),
+                    "present wl-dmabuf exports managed PanVK VK/DRI3/Zink vars: " + evalGpuEnv(rwPanvk, false));
+                check(("VK=" + sampleIcd + "|ICD=" + sampleIcd + "|DRI3=unset|MESA=zink|GAL=zink").equals(
+                        evalGpuEnv(rwManaged, false)),
+                    "present wl-dmabuf exports managed Turnip VK/Zink vars: " + evalGpuEnv(rwManaged, false));
+                check(("VK=" + sampleIcd + "|ICD=" + sampleIcd + "|DRI3=unset|MESA=unset|GAL=unset").equals(
+                        evalGpuEnv(rwManagedNoZink, false)),
+                    "present wl-dmabuf exports managed Turnip VK vars only when zink=false: "
+                        + evalGpuEnv(rwManagedNoZink, false));
+                check("VK=/opt/custom/icd.json|ICD=/opt/custom/icd.json|DRI3=unset|MESA=zink|GAL=zink".equals(
+                        evalGpuEnv(rwCustomZink, false)),
+                    "present wl-dmabuf exports custom vkIcd and Zink vars: " + evalGpuEnv(rwCustomZink, false));
             } finally {
                 deleteRec(tmpRt);
             }
@@ -792,6 +834,40 @@ public final class GuestConfigLogicTest {
             for (File k : kids) deleteRec(k);
         }
         f.delete();
+    }
+
+    private static String evalGpuEnv(String snippet) {
+        return evalGpuEnv(snippet, true);
+    }
+
+    private static String evalGpuEnv(String snippet, boolean seedStale) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c",
+                snippet + "printf 'VK=%s|ICD=%s|DRI3=%s|MESA=%s|GAL=%s' "
+                    + "\"${VK_DRIVER_FILES:-unset}\" \"${VK_ICD_FILENAMES:-unset}\" "
+                    + "\"${PANVK_KBASE_DRI3:-unset}\" \"${MESA_LOADER_DRIVER_OVERRIDE:-unset}\" "
+                    + "\"${GALLIUM_DRIVER:-unset}\"");
+            if (seedStale) {
+                pb.environment().put("VK_DRIVER_FILES", "/stale/icd.json");
+                pb.environment().put("VK_ICD_FILENAMES", "/stale/icd.json");
+                pb.environment().put("PANVK_KBASE_DRI3", "stale");
+                pb.environment().put("MESA_LOADER_DRIVER_OVERRIDE", "stale");
+                pb.environment().put("GALLIUM_DRIVER", "stale");
+            } else {
+                pb.environment().remove("VK_DRIVER_FILES");
+                pb.environment().remove("VK_ICD_FILENAMES");
+                pb.environment().remove("PANVK_KBASE_DRI3");
+                pb.environment().remove("MESA_LOADER_DRIVER_OVERRIDE");
+                pb.environment().remove("GALLIUM_DRIVER");
+            }
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "gpu env sh exit " + rc);
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("gpu env sh eval failed: " + e.getMessage(), e);
+        }
     }
 
     private static String evalGpuProfilePreload(String initialPreload, String snippet) {

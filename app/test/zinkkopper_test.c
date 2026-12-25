@@ -113,6 +113,39 @@ void mock_get_raw_ptrs(void **out_gdpa, void **out_qpresent) {
     if (out_qpresent) *out_qpresent = (void *)mock_queue_present;
 }
 
+__attribute__((visibility("default"), noinline))
+char *mock_egl_query_env(const char *name) {
+    char *v = getenv(name);
+    __asm__ volatile("" : "+r"(v));
+    return v;
+}
+
+__attribute__((visibility("default")))
+const char *eglQueryDeviceStringEXT(void *dev, int name) {
+    (void)name;
+    if (dev == (void *)0x101) return "EGL_MESA_device_software EGL_EXT_device_base";
+    if (dev == (void *)0x102) return "EGL_EXT_device_drm EGL_EXT_device_base";
+    return "";
+}
+
+__attribute__((visibility("default")))
+unsigned int eglQueryDevicesEXT(int max_devs, void **devs, int *num_devs) {
+    void *all[2] = { (void *)0x101, (void *)0x102 };
+    if (!devs || max_devs <= 0) {
+        if (num_devs) *num_devs = 2;
+        return 1U;
+    }
+    int n = max_devs < 2 ? max_devs : 2;
+    for (int i = 0; i < n; i++) devs[i] = all[i];
+    if (num_devs) *num_devs = n;
+    return 1U;
+}
+
+__attribute__((visibility("default")))
+void *mock_egl_get_raw_qd(void) {
+    return (void *)eglQueryDevicesEXT;
+}
+
 __attribute__((visibility("default")))
 void *vk_icdGetInstanceProcAddr(void *inst, const char *name) {
     if (!name) return NULL;
@@ -248,6 +281,7 @@ static int g_fake_kgsl = 0;
 static int g_fake_mali = 0;
 static int g_fake_dmabuf = 0;
 static int g_fake_nosync = 0;
+static int g_fake_render_d128 = 0;
 
 /* Exported with -rdynamic so LD_PRELOADed libzinkkopper_host.so resolves access() here. */
 int access(const char *path, int mode) {
@@ -268,6 +302,11 @@ int access(const char *path, int mode) {
     }
     if (strcmp(path, "/run/user/0/wl-dmabuf-nosync") == 0) {
         if (g_fake_nosync) return 0;
+        errno = ENOENT;
+        return -1;
+    }
+    if (strcmp(path, "/dev/dri/renderD128") == 0) {
+        if (g_fake_render_d128) return 0;
         errno = ENOENT;
         return -1;
     }
@@ -675,6 +714,75 @@ int main(int argc, char **argv) {
         int status = 0;
         assert(waitpid(pid, &status, 0) == pid);
         assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    /* Case 11: zink_active() requires /run/user/0/wl-dmabuf (EGL LIBGL_ALWAYS_SOFTWARE & hide-sw-device gating) */
+    {
+        char so_egl_mesa[256];
+        snprintf(so_egl_mesa, sizeof(so_egl_mesa), "%s/libEGL_mesa_test.so", tmp_dir);
+        copy_so(src, so_egl_mesa);
+
+        void *h_egl = dlopen(so_egl_mesa, RTLD_NOW | RTLD_LOCAL);
+        assert(h_egl != NULL);
+        char *(*query_env)(const char *) = (char *(*)(const char *))dlsym(h_egl, "mock_egl_query_env");
+        void *(*get_raw_qd)(void) = (void *(*)(void))dlsym(h_egl, "mock_egl_get_raw_qd");
+        assert(query_env != NULL && get_raw_qd != NULL);
+        void *raw_qd = get_raw_qd();
+        assert(raw_qd != NULL);
+
+        unsetenv("LIBGL_ALWAYS_SOFTWARE");
+        assert(setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 1) == 0);
+        assert(setenv("WAYLAND_DISPLAY", "wayland-0", 1) == 0);
+        assert(setenv("ORONIX_EGL_HIDE_SW_DEVICE", "1", 1) == 0);
+        g_fake_render_d128 = 0;
+
+        /* Marker present -> LIBGL_ALWAYS_SOFTWARE="1" for libEGL_mesa, and eglQueryDevicesEXT hides sw device */
+        g_fake_dmabuf = 1;
+        const char *v = query_env("LIBGL_ALWAYS_SOFTWARE");
+        assert(v != NULL && strcmp(v, "1") == 0);
+        /* Direct call from main binary (not libEGL_mesa) never gets synthetic "1" */
+        assert(getenv("LIBGL_ALWAYS_SOFTWARE") == NULL);
+
+        /* Prime eglQueryDeviceStringEXT cache, then resolve eglQueryDevicesEXT while active */
+        assert(dlsym(h_egl, "eglQueryDeviceStringEXT") != NULL);
+        unsigned int (*qd_wrapped)(int, void **, int *) =
+            (unsigned int (*)(int, void **, int *))dlsym(h_egl, "eglQueryDevicesEXT");
+        assert(qd_wrapped != NULL && (void *)qd_wrapped != raw_qd);
+        void *devs[4] = {0};
+        int ndevs = 0;
+        assert(qd_wrapped(4, devs, &ndevs) == 1U && ndevs == 1 && devs[0] == (void *)0x102);
+
+        /* Marker absent -> LIBGL_ALWAYS_SOFTWARE=NULL, wrapped qd passes through, fresh dlsym is unwrapped */
+        g_fake_dmabuf = 0;
+        assert(query_env("LIBGL_ALWAYS_SOFTWARE") == NULL);
+        ndevs = 0;
+        assert(qd_wrapped(4, devs, &ndevs) == 1U && ndevs == 2 && devs[0] == (void *)0x101);
+        void *qd_unwrapped = dlsym(h_egl, "eglQueryDevicesEXT");
+        assert(qd_unwrapped == raw_qd);
+
+        /* renderD128 present, missing MESA_LOADER_DRIVER_OVERRIDE, or missing WAYLAND_DISPLAY -> inactive */
+        g_fake_dmabuf = 1;
+        g_fake_render_d128 = 1;
+        assert(query_env("LIBGL_ALWAYS_SOFTWARE") == NULL);
+        g_fake_render_d128 = 0;
+        unsetenv("MESA_LOADER_DRIVER_OVERRIDE");
+        assert(query_env("LIBGL_ALWAYS_SOFTWARE") == NULL);
+        assert(setenv("MESA_LOADER_DRIVER_OVERRIDE", "zink", 1) == 0);
+        unsetenv("WAYLAND_DISPLAY");
+        assert(query_env("LIBGL_ALWAYS_SOFTWARE") == NULL);
+        assert(setenv("WAYLAND_DISPLAY", "wayland-0", 1) == 0);
+
+        /* Explicit LIBGL_ALWAYS_SOFTWARE=0 in env is preserved even when zink_active() is true */
+        assert(setenv("LIBGL_ALWAYS_SOFTWARE", "0", 1) == 0);
+        v = query_env("LIBGL_ALWAYS_SOFTWARE");
+        assert(v != NULL && strcmp(v, "0") == 0);
+        unsetenv("LIBGL_ALWAYS_SOFTWARE");
+        unsetenv("MESA_LOADER_DRIVER_OVERRIDE");
+        unsetenv("WAYLAND_DISPLAY");
+        unsetenv("ORONIX_EGL_HIDE_SW_DEVICE");
+
+        dlclose(h_egl);
+        unlink(so_egl_mesa);
     }
 
     unlink(so_freedreno); unlink(so_turnip); unlink(so_panfrost);

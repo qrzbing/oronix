@@ -26,8 +26,11 @@ struct child_env;
 void pty_test_set_pulse_port(int port);
 void pty_test_format_pulse_server(char out[32], char **binds, int nbinds);
 int pty_test_has_session_bus(char **binds, int nbinds);
+int pty_test_has_wl_dmabuf(char **binds, int nbinds);
 void pty_test_read_xwayland_display(char out[16], char **binds, int nbinds);
 void pty_test_read_vk_icd(char out[1024], const char *rootfs);
+int pty_test_has_custom_vk_icd_marker(const char *rootfs);
+void pty_test_resolve_spawn_vk_icd(char out[1024], const char *rootfs, char **binds, int nbinds);
 struct child_env *pty_test_env_new(void);
 int pty_test_env_set(struct child_env *e, const char *key, const char *val, int overwrite);
 void pty_test_env_unset(struct child_env *e, const char *key);
@@ -183,6 +186,81 @@ static void test_read_vk_icd(const char *tmp) {
     pty_test_read_vk_icd(out, rootfs);
     assert(out[0] == '\0');
     rmdir(file);
+
+    /* Dynamic wl-dmabuf gating & explicit vk-icd-custom marker in resolve_spawn_vk_icd() */
+    char rtdir[PATH_MAX], dmabuf[PATH_MAX], dmabuf_target[PATH_MAX], custom_marker[PATH_MAX], bind_str[PATH_MAX + 32];
+    fmt_str(rtdir, sizeof(rtdir), tmp, "/rt_vk");
+    fmt_str(dmabuf, sizeof(dmabuf), rtdir, "/wl-dmabuf");
+    fmt_str(dmabuf_target, sizeof(dmabuf_target), rtdir, "/wl-dmabuf-target");
+    fmt_str(custom_marker, sizeof(custom_marker), dir, "/vk-icd-custom");
+    mkdir_p(rtdir);
+    fmt_str(bind_str, sizeof(bind_str), rtdir, ":/run/user/0");
+    char *binds_with_rt[2] = { "/tmp/other:/mnt/other", bind_str };
+    char *binds_no_rt[1] = { "/tmp/other:/mnt/other" };
+
+    snprintf(buf, sizeof(buf), "%s\n", valid);
+    write_file_bytes(file, buf, strlen(buf));
+
+    /* Managed ICD (no vk-icd-custom) + no wl-dmabuf -> suppressed */
+    assert(pty_test_has_wl_dmabuf(binds_with_rt, 2) == 0);
+    assert(pty_test_has_wl_dmabuf(binds_no_rt, 1) == 0);
+    assert(pty_test_has_custom_vk_icd_marker(rootfs) == 0);
+    assert(pty_test_has_custom_vk_icd_marker(NULL) == 0);
+    assert(pty_test_has_custom_vk_icd_marker("relative/rootfs") == 0);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(out[0] == '\0');
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_no_rt, 1);
+    assert(out[0] == '\0');
+
+    /* Managed ICD + symlink/dir wl-dmabuf -> rejected */
+    write_file_bytes(dmabuf_target, "1\n", 2);
+    assert(symlink(dmabuf_target, dmabuf) == 0);
+    assert(pty_test_has_wl_dmabuf(binds_with_rt, 2) == 0);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(out[0] == '\0');
+    unlink(dmabuf);
+    unlink(dmabuf_target);
+    assert(mkdir(dmabuf, 0700) == 0);
+    assert(pty_test_has_wl_dmabuf(binds_with_rt, 2) == 0);
+    rmdir(dmabuf);
+
+    /* Managed ICD + regular wl-dmabuf -> exported */
+    write_file_bytes(dmabuf, "1\n", 2);
+    assert(pty_test_has_wl_dmabuf(binds_with_rt, 2) == 1);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(strcmp(out, valid) == 0);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_no_rt, 1);
+    assert(out[0] == '\0');
+    unlink(dmabuf);
+
+    /* Explicit custom ICD (vk-icd-custom regular file) -> exported even without wl-dmabuf or rt bind */
+    write_file_bytes(custom_marker, "1\n", 2);
+    assert(pty_test_has_custom_vk_icd_marker(rootfs) == 1);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(strcmp(out, valid) == 0);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_no_rt, 1);
+    assert(strcmp(out, valid) == 0);
+
+    /* Custom marker symlink or dir rejected when wl-dmabuf absent */
+    unlink(custom_marker);
+    assert(symlink(file, custom_marker) == 0);
+    assert(pty_test_has_custom_vk_icd_marker(rootfs) == 0);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(out[0] == '\0');
+    unlink(custom_marker);
+    assert(mkdir(custom_marker, 0700) == 0);
+    assert(pty_test_has_custom_vk_icd_marker(rootfs) == 0);
+    rmdir(custom_marker);
+
+    /* Custom marker + malformed vk-icd -> still rejected by read_vk_icd validation */
+    write_file_bytes(custom_marker, "1\n", 2);
+    write_file_bytes(file, "relative.json\n", 14);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(out[0] == '\0');
+
+    unlink(custom_marker);
+    unlink(file);
+    rmdir(rtdir);
 }
 
 /* ---- Test 2: read_xwayland_display(), format_pulse_server(), has_session_bus() ---- */

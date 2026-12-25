@@ -299,7 +299,8 @@ public final class GuestFsSync {
         syncGuestProxy(inst.effectiveProxy(ctx), rootfs);
         syncGuestLocale(inst.effectiveLang(ctx), rootfs);
         syncGuestTimezone(ctx, rootfs);
-        syncGuestGpu(inst.effectiveVkIcd(ctx), inst.effectiveZink(ctx), inst, rootfs);
+        Instance.EffectiveVkIcd vk = inst.resolveEffectiveVkIcd(ctx);
+        syncGuestGpu(vk.path, vk.custom, inst.effectiveZink(ctx), inst, rootfs);
         syncGuestCompat(inst.effectiveCompatGlycin(ctx), inst.effectiveCompatSandbox(ctx), rootfs);
         syncInstanceEnv(inst.extraEnv, rootfs);
         for (String spec : inst.effectiveBinds(ctx)) {
@@ -890,7 +891,7 @@ public final class GuestFsSync {
         } catch (Throwable ignored) {}
     }
 
-    private static void syncGuestGpu(String rawIcd, boolean zink, Instance inst, File rootfs) {
+    private static void syncGuestGpu(String rawIcd, boolean customIcd, boolean zink, Instance inst, File rootfs) {
         String normIcd = GuestConfigLogic.normalizeVkIcdSpec(rawIcd);
         String icd = normIcd != null ? normIcd : "";
 
@@ -910,7 +911,7 @@ public final class GuestFsSync {
                     File driDir = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DRI_DRIVERS_DIR);
                     hasDriDir = driDir != null && driDir.isDirectory();
                 }
-                String body = GuestConfigLogic.buildGpuProfile(icd, zink, hasEglVendor, hasDriDir);
+                String body = GuestConfigLogic.buildGpuProfile(icd, zink, hasEglVendor, hasDriDir, customIcd);
                 if (!body.isEmpty()) {
                     PosixFs.writeTextIfChanged(pf, body);
                     try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
@@ -920,20 +921,33 @@ public final class GuestFsSync {
             }
         } catch (Throwable ignored) {}
 
-        /* 2. Host-side spawn hint (<rootfs>/etc/oronix/vk-icd) read by ptybridge before fork(). */
+        /* 2. Host-side spawn hint (<rootfs>/etc/oronix/vk-icd + optional vk-icd-custom marker)
+         * read by ptybridge before fork(). Managed ICDs are gated on <rtDir>/wl-dmabuf; custom
+         * user vkIcd overrides remain active even without wl-dmabuf. */
         try {
             File oronixDir = new File(rootfs, "etc/oronix");
-            File vkIcdFile = new File(oronixDir, "vk-icd");
-            if (icd.isEmpty()) {
-                PosixFs.removeIfFileOrSymlink(vkIcdFile);
-            } else if (!PosixFs.isSymlink(oronixDir) && (!oronixDir.exists() || oronixDir.isDirectory())) {
-                if (!oronixDir.exists()) {
-                    oronixDir.mkdirs();
-                    try { Os.chmod(oronixDir.getPath(), 0755); } catch (Throwable ignored) {}
+            if (!PosixFs.isSymlink(oronixDir) && (!oronixDir.exists() || oronixDir.isDirectory())) {
+                File vkIcdFile = new File(oronixDir, "vk-icd");
+                File vkIcdCustomFile = new File(oronixDir, "vk-icd-custom");
+                if (icd.isEmpty()) {
+                    PosixFs.removeIfFileOrSymlink(vkIcdFile);
+                    PosixFs.removeIfFileOrSymlink(vkIcdCustomFile);
+                } else {
+                    if (!oronixDir.exists()) {
+                        oronixDir.mkdirs();
+                        try { Os.chmod(oronixDir.getPath(), 0755); } catch (Throwable ignored) {}
+                    }
+                    if (PosixFs.isSymlink(vkIcdFile)) PosixFs.removeIfFileOrSymlink(vkIcdFile);
+                    PosixFs.writeTextIfChanged(vkIcdFile, icd + "\n");
+                    try { Os.chmod(vkIcdFile.getPath(), 0644); } catch (Throwable ignored) {}
+                    if (customIcd) {
+                        if (PosixFs.isSymlink(vkIcdCustomFile)) PosixFs.removeIfFileOrSymlink(vkIcdCustomFile);
+                        PosixFs.writeTextIfChanged(vkIcdCustomFile, "1\n");
+                        try { Os.chmod(vkIcdCustomFile.getPath(), 0644); } catch (Throwable ignored) {}
+                    } else {
+                        PosixFs.removeIfFileOrSymlink(vkIcdCustomFile);
+                    }
                 }
-                if (PosixFs.isSymlink(vkIcdFile)) PosixFs.removeIfFileOrSymlink(vkIcdFile);
-                PosixFs.writeTextIfChanged(vkIcdFile, icd + "\n");
-                try { Os.chmod(vkIcdFile.getPath(), 0644); } catch (Throwable ignored) {}
             }
         } catch (Throwable ignored) {}
 

@@ -166,6 +166,15 @@ static int has_session_bus(char *binds[MAX_BINDS], int nbinds) {
     return lstat(path, &st) == 0 && S_ISSOCK(st.st_mode);
 }
 
+static int has_wl_dmabuf(char *binds[MAX_BINDS], int nbinds) {
+    char path[4096];
+    size_t hlen = 0;
+    if (!find_runtime_dir(binds, nbinds, path, &hlen)) return 0;
+    memcpy(path + hlen, "/wl-dmabuf", 11);
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
 static void read_xwayland_display(char out[16], char *binds[MAX_BINDS], int nbinds) {
     out[0] = '\0';
     char path[4096];
@@ -215,6 +224,22 @@ static void read_vk_icd(char out[1024], const char *rootfs) {
     }
     memcpy(out, buf, (size_t)n);
     out[n] = '\0';
+}
+
+static int has_custom_vk_icd_marker(const char *rootfs) {
+    if (!rootfs || rootfs[0] != '/') return 0;
+    char path[PATH_MAX];
+    int plen = snprintf(path, sizeof(path), "%s/etc/oronix/vk-icd-custom", rootfs);
+    if (plen <= 0 || (size_t)plen >= sizeof(path)) return 0;
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static void resolve_spawn_vk_icd(char out[1024], const char *rootfs,
+                                 char *binds[MAX_BINDS], int nbinds) {
+    out[0] = '\0';
+    if (!has_custom_vk_icd_marker(rootfs) && !has_wl_dmabuf(binds, nbinds)) return;
+    read_vk_icd(out, rootfs);
 }
 
 struct child_env {
@@ -543,7 +568,7 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
     char xdisplay[16];
     read_xwayland_display(xdisplay, binds, nbinds);
     char vk_icd[1024];
-    read_vk_icd(vk_icd, rootfs);
+    resolve_spawn_vk_icd(vk_icd, rootfs, binds, nbinds);
     char **child_envp = build_child_envp(pulse_srv, has_bus, xdisplay, vk_icd);
     if (!child_envp) {
         close(master);
@@ -619,7 +644,7 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
     char xdisplay[16];
     read_xwayland_display(xdisplay, binds, nbinds);
     char vk_icd[1024];
-    read_vk_icd(vk_icd, rootfs);
+    resolve_spawn_vk_icd(vk_icd, rootfs, binds, nbinds);
     char **child_envp = build_child_envp(pulse_srv, has_bus, xdisplay, vk_icd);
     if (!child_envp) {
         close(pfd[0]);
@@ -1085,12 +1110,24 @@ int pty_test_has_session_bus(char **binds, int nbinds) {
     return has_session_bus(binds, nbinds);
 }
 
+int pty_test_has_wl_dmabuf(char **binds, int nbinds) {
+    return has_wl_dmabuf(binds, nbinds);
+}
+
 void pty_test_read_xwayland_display(char out[16], char **binds, int nbinds) {
     read_xwayland_display(out, binds, nbinds);
 }
 
 void pty_test_read_vk_icd(char out[1024], const char *rootfs) {
     read_vk_icd(out, rootfs);
+}
+
+int pty_test_has_custom_vk_icd_marker(const char *rootfs) {
+    return has_custom_vk_icd_marker(rootfs);
+}
+
+void pty_test_resolve_spawn_vk_icd(char out[1024], const char *rootfs, char **binds, int nbinds) {
+    resolve_spawn_vk_icd(out, rootfs, binds, nbinds);
 }
 
 struct child_env *pty_test_env_new(void) {

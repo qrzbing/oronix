@@ -73,11 +73,29 @@ public final class DesktopEntryLogicTest {
         check(ffOff.contains("WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS") && !ffOff.contains("export WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS"), "webkit unset override");
         check(ffOff.contains("ORONIX_NO_SANDBOX") && !ffOff.contains("export ORONIX_NO_SANDBOX"), "oronix no-sandbox unset override");
 
-        /* MuseScore MU_QT_QPA_PLATFORM */
+        /* MuseScore MU_QT_QPA_PLATFORM and WordCraft WORDCRAFT_WAYLAND */
         String msScript = DesktopEntryLogic.buildLaunchScript("mscore", "mscore", "MuseScore4",
             "org.musescore.MuseScore.desktop", "", true, true, true, "", "");
         check(msScript.contains("MU_QT_QPA_PLATFORM=\"${MU_QT_QPA_PLATFORM:-wayland;xcb}\""),
             "exports MU_QT_QPA_PLATFORM for MuseScore");
+        String wcScript = DesktopEntryLogic.buildLaunchScript("wordcraft", "wordcraft", "WordCraft",
+            "wordcraft.desktop", "", true, true, true, "", "");
+        check(wcScript.contains("[ -n \"${WORDCRAFT_WAYLAND+x}\" ] || export WORDCRAFT_WAYLAND='1'\n")
+            && !wcScript.contains("unset MESA_LOADER_DRIVER_OVERRIDE")
+            && !wcScript.contains(GuestConfigLogic.LVP_VK_ICD),
+            "exports WORDCRAFT_WAYLAND=1 for WordCraft and keeps Wayland GPU path intact");
+        if (new File("/bin/sh").canExecute()) {
+            String wcProbe = wcScript.replace("exec wordcraft", "printf '%s' \"${WORDCRAFT_WAYLAND-UNSET}\"");
+            check("1".equals(evalEnvLaunchScript("WORDCRAFT_WAYLAND", null, wcProbe)),
+                "wordcraft default sets WORDCRAFT_WAYLAND=1 when unset");
+            check("0".equals(evalEnvLaunchScript("WORDCRAFT_WAYLAND", "0", wcProbe)),
+                "wordcraft default preserves inherited WORDCRAFT_WAYLAND=0");
+            String wcOv = DesktopEntryLogic.buildLaunchScript("wordcraft", "wordcraft", "WordCraft",
+                "wordcraft.desktop", "", true, true, true, "", "WORDCRAFT_WAYLAND=0\n")
+                .replace("exec wordcraft", "printf '%s' \"${WORDCRAFT_WAYLAND-UNSET}\"");
+            check("0".equals(evalEnvLaunchScript("WORDCRAFT_WAYLAND", "1", wcOv)),
+                "wordcraft per-app extraEnv overrides WORDCRAFT_WAYLAND");
+        }
 
         /* 4. VS Code / Electron recipe + quoted %F + env prefix + quote-safe stripFieldCodes */
         String stripped = DesktopEntryLogic.stripFieldCodes("env FOO=1 \"/opt/code/code\" \"%F\" %%");
@@ -183,22 +201,31 @@ public final class DesktopEntryLogicTest {
         check(zedUser.contains("QT_QPA_PLATFORM=\"${QT_QPA_PLATFORM:-wayland;xcb}\""), "qt wayland;xcb fallback");
         check(!zedUser.contains("unset MESA_LOADER_DRIVER_OVERRIDE"), "wayland app keeps zink");
 
-        /* 4c. Pure X11 recipe (WPS) and explicit X11 extraEnv unset Zink while keeping LD_PRELOAD intact */
+        /* 4c. Pure X11 recipe (WPS) and explicit X11 extraEnv unset Zink, append Lavapipe ICD fallback, and keep LD_PRELOAD */
         check(DesktopEntryLogic.matchRecipe("wps", "wpsoffice", "wps-office-prometheus.desktop") == DesktopEntryLogic.RECIPE_X11, "wps recipe");
         check(DesktopEntryLogic.matchRecipe("et", "et", "wps-office-et.desktop") == DesktopEntryLogic.RECIPE_X11, "et recipe");
         String wpsScript = DesktopEntryLogic.buildLaunchScript(
             "/usr/bin/wps", "wps", "wpsoffice", "wps-office-prometheus.desktop", "", true, true, true, "", "");
         check(wpsScript.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"), "wps unsets zink");
+        check(wpsScript.contains(GuestConfigLogic.LVP_VK_ICD), "wps X11 recipe appends Lavapipe Vulkan fallback");
         check(!wpsScript.contains("LD_PRELOAD") && !wpsScript.contains(GuestConfigLogic.ZINK_SHIM_GUEST),
             "wps keeps LD_PRELOAD intact for KGSL VK_KHR_display filter");
         String x11Override = DesktopEntryLogic.buildLaunchScript(
             "/usr/bin/ristretto", "ristretto", "Ristretto", "org.xfce.ristretto.desktop",
             "", true, true, true, "", "GDK_BACKEND=x11\nMESA_LOADER_DRIVER_OVERRIDE=llvmpipe\n");
         check(x11Override.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"), "forced x11 unsets zink");
+        check(x11Override.contains(GuestConfigLogic.LVP_VK_ICD), "forced x11 appends Lavapipe Vulkan fallback");
         check(!x11Override.contains("LD_PRELOAD") && !x11Override.contains(GuestConfigLogic.ZINK_SHIM_GUEST),
             "forced x11 keeps LD_PRELOAD intact");
         check(x11Override.indexOf("unset MESA_LOADER_DRIVER_OVERRIDE") < x11Override.indexOf("export MESA_LOADER_DRIVER_OVERRIDE='llvmpipe'"),
             "extraEnv overrides zink unset");
+        if (new File("/bin/sh").canExecute()) {
+            try {
+                testX11LavapipeFallbackInShell();
+            } catch (Exception ex) {
+                throw new AssertionError("X11 lavapipe shell tests failed: " + ex.getMessage(), ex);
+            }
+        }
 
         /* 5. Per-app recipe override */
         check("none".equals(DesktopEntryLogic.normalizeRecipeOverride("none"))
@@ -590,6 +617,88 @@ public final class DesktopEntryLogicTest {
             for (File k : kids) deleteRec(k);
         }
         f.delete();
+    }
+
+    private static void testX11LavapipeFallbackInShell() throws Exception {
+        File tmp = java.nio.file.Files.createTempDirectory("oronix-x11-lvp-").toFile();
+        try {
+            File fakeLvp = new File(tmp, "lvp_icd.aarch64.json");
+            String lvpPath = fakeLvp.getAbsolutePath();
+            String hwIcd = "/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+
+            String x11Raw = DesktopEntryLogic.buildLaunchScript(
+                "demo", "demo", "Demo", "demo.desktop", DesktopEntryLogic.RECIPE_X11,
+                "", false, true, true, "", "");
+            String x11Probe = x11Raw.replace(GuestConfigLogic.LVP_VK_ICD, lvpPath)
+                .replace("exec demo", "printf 'DF=%s|IF=%s' \"${VK_DRIVER_FILES-UNSET}\" \"${VK_ICD_FILENAMES-UNSET}\"");
+
+            /* Missing lvp_icd.aarch64.json -> safe no-op */
+            check(("DF=" + hwIcd + "|IF=" + hwIcd).equals(evalVkLaunchScript(hwIcd, hwIcd, x11Probe)),
+                "X11 lavapipe fallback stays no-op when lvp_icd file is missing");
+
+            /* Present lvp_icd.aarch64.json -> appended when VK vars are set */
+            java.nio.file.Files.write(fakeLvp.toPath(), "{}\n".getBytes(StandardCharsets.UTF_8));
+            check(("DF=" + hwIcd + ":" + lvpPath + "|IF=" + hwIcd + ":" + lvpPath).equals(
+                    evalVkLaunchScript(hwIcd, hwIcd, x11Probe)),
+                "X11 lavapipe fallback appends lvp_icd to both VK_DRIVER_FILES and VK_ICD_FILENAMES");
+
+            /* Already contains lvp_icd -> not duplicated */
+            check(("DF=" + hwIcd + ":" + lvpPath + "|IF=" + lvpPath).equals(
+                    evalVkLaunchScript(hwIcd + ":" + lvpPath, lvpPath, x11Probe)),
+                "X11 lavapipe fallback deduplicates existing lvp_icd");
+
+            /* Unset VK vars -> stay unset */
+            check("DF=UNSET|IF=UNSET".equals(evalVkLaunchScript(null, null, x11Probe)),
+                "X11 lavapipe fallback leaves unset VK vars unset");
+
+            /* Per-app extraEnv overrides X11 lavapipe fallback */
+            String x11Override = DesktopEntryLogic.buildLaunchScript(
+                "demo", "demo", "Demo", "demo.desktop", DesktopEntryLogic.RECIPE_X11,
+                "", false, true, true, "", "VK_DRIVER_FILES=/custom/only.json\n!VK_ICD_FILENAMES\n")
+                .replace(GuestConfigLogic.LVP_VK_ICD, lvpPath)
+                .replace("exec demo", "printf 'DF=%s|IF=%s' \"${VK_DRIVER_FILES-UNSET}\" \"${VK_ICD_FILENAMES-UNSET}\"");
+            check("DF=/custom/only.json|IF=UNSET".equals(evalVkLaunchScript(hwIcd, hwIcd, x11Override)),
+                "per-app extraEnv overrides X11 lavapipe fallback");
+
+            /* Wayland app keeps VK_DRIVER_FILES untouched */
+            String wlProbe = DesktopEntryLogic.buildLaunchScript(
+                "demo", "demo", "Demo", "demo.desktop", DesktopEntryLogic.RECIPE_NONE,
+                "", false, true, true, "", "")
+                .replace(GuestConfigLogic.LVP_VK_ICD, lvpPath)
+                .replace("exec demo", "printf 'DF=%s|IF=%s' \"${VK_DRIVER_FILES-UNSET}\" \"${VK_ICD_FILENAMES-UNSET}\"");
+            check(("DF=" + hwIcd + "|IF=" + hwIcd).equals(evalVkLaunchScript(hwIcd, hwIcd, wlProbe)),
+                "Wayland app does not append lvp_icd to VK_DRIVER_FILES");
+        } finally {
+            deleteRec(tmp);
+        }
+    }
+
+    private static String evalVkLaunchScript(String vkDriverFiles, String vkIcdFilenames, String script) throws Exception {
+        ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
+        if (vkDriverFiles == null) pb.environment().remove("VK_DRIVER_FILES");
+        else pb.environment().put("VK_DRIVER_FILES", vkDriverFiles);
+        if (vkIcdFilenames == null) pb.environment().remove("VK_ICD_FILENAMES");
+        else pb.environment().put("VK_ICD_FILENAMES", vkIcdFilenames);
+        Process p = pb.start();
+        byte[] out = p.getInputStream().readAllBytes();
+        int rc = p.waitFor();
+        check(rc == 0, "vk sh exit " + rc);
+        return new String(out, StandardCharsets.UTF_8);
+    }
+
+    private static String evalEnvLaunchScript(String key, String initialVal, String script) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
+            if (initialVal == null) pb.environment().remove(key);
+            else pb.environment().put(key, initialVal);
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "env sh exit " + rc);
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("env sh eval failed: " + e.getMessage(), e);
+        }
     }
 
     private static String evalLaunchScript(String initialAppImageEnv, String script) {
