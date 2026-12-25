@@ -46,12 +46,14 @@ WLBRIDGE_CORE_SRCS = \
 	app/jni/wayland/wl_seat.c app/jni/wayland/wl_pointer.c \
 	app/jni/wayland/wl_cursor.c app/jni/wayland/wl_cursor_raster.c app/jni/wayland/wl_data.c \
 	app/jni/wayland/wl_dispatch.c app/jni/wayland/wl_dispatch_surface.c app/jni/wayland/wl_dispatch_input.c \
-	app/jni/wayland/wl_jni.c app/jni/wayland/wl_jni_input.c app/jni/wayland/wl_jni_data.c
+	app/jni/wayland/wl_jni.c app/jni/wayland/wl_jni_input.c app/jni/wayland/wl_jni_data.c \
+	app/jni/wayland/wl_wm_ipc.c
 WLBRIDGE_GPU_SRCS = app/jni/gpu/wlgpu_vk.c app/jni/gpu/wlgpu_probe.c app/jni/gpu/wlgpu_sc.c app/jni/gpu/wlgpu_present.c app/jni/gpu/wlgpu_stream.c
 WLBRIDGE_SRCS = $(WLBRIDGE_CORE_SRCS) $(WLBRIDGE_GPU_SRCS)
 WLBRIDGE_HDRS = \
 	app/jni/wayland/wl_log.h app/jni/wayland/wlbridge_priv.h app/jni/wayland/wl_types.h app/jni/wayland/wl_wire.h \
 	app/jni/wayland/wl_shell.h app/jni/wayland/wl_seat.h \
+	app/jni/wayland/oronix_wm_proto.h app/jni/wayland/wl_wm_ipc.h \
 	app/jni/gpu/wlgpu.h app/jni/gpu/wlgpu_priv.h
 PABRIDGE_SRCS = app/jni/audio/pabridge.c app/jni/audio/pa_proto.c app/jni/audio/pa_aaudio.c app/jni/audio/pa_dsp.c app/jni/audio/pa_cmd.c
 PABRIDGE_HDRS = app/jni/audio/pabridge_priv.h
@@ -84,7 +86,8 @@ WL_TESTS := \
 	wl_stream_test \
 	wl_log_test \
 	wl_desktop_proto_test \
-	wl_desktop_sink_test
+	wl_desktop_sink_test \
+	wl_wm_ipc_test
 WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
 WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
 

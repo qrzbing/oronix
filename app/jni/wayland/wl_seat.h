@@ -113,12 +113,20 @@ void dispatch_text_input(struct wl_client *c, uint32_t oid, struct wl_obj *o, ui
 void dispatch_activation(struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r);
 void dispatch_input_ext(struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r);
 
-/* wl_jni_input.c helpers shared with wl_jni_data.c / host tests */
+/* wl_jni_input.c helpers shared with wl_jni_data.c / wl_wm_ipc.c / host tests */
 int32_t to_fixed(jfloat px, int32_t scale120);
 int32_t to_fixed_raw(double v);
 void surf_local_fixed(struct wl_client *c, struct wl_win *win, int popupId,
                       uint32_t surf_id, float x, float y, int32_t eff_s120,
                       int32_t *out_fx, int32_t *out_fy);
+void wl_input_route_touch_logical_c(int win_id, int popup_id, int orwm_action,
+                                    uint32_t time_ms, int32_t pid,
+                                    float local_x, float local_y);
+void wl_input_route_pointer_logical_c(int win_id, int popup_id, int orwm_kind,
+                                      uint32_t time_ms, float local_x, float local_y,
+                                      int32_t arg);
+void wl_input_route_key_c(int win_id, uint32_t time_ms, int evdev_key, int state,
+                          int mods_depressed, int mods_locked);
 
 /* wl_cursor.c fast-move snapshot (symmetric lock protocol: prepare under g_lock, exec after unlock) */
 struct cursor_fast_move_snap {

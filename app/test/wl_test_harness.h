@@ -160,9 +160,17 @@ struct wl_test_gpu_state {
     uint32_t desk_last_clear_argb;
     uint32_t desk_last_epoch;
     struct wlgpu_comp_layer desk_last_layers[WLGPU_STREAM_MAX_LAYERS];
+    int desk_submit_count;
+    int desk_last_submit_ncmds;
+    uint32_t desk_last_submit_clear_argb;
+    uint32_t desk_last_submit_epoch;
+    int32_t desk_last_submit_ints[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_INT_STRIDE];
+    float   desk_last_submit_floats[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_FLOAT_STRIDE];
     size_t desk_overlay_total_bytes;
     int desk_overlay_active_slots;
+    int desk_overlay_upload_count;
     int32_t desk_last_ov_dx, desk_last_ov_dy, desk_last_ov_dw, desk_last_ov_dh;
+    uint32_t desk_last_ov_first_px;
     int desk_soft_cursor_updates;
     int desk_soft_cursor_vis;
     float desk_soft_cursor_x, desk_soft_cursor_y;

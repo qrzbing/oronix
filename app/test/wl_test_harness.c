@@ -817,7 +817,15 @@ int wlgpu_desktop_submit_scene(const int32_t *ints, const float *floats, int ncm
     if (ncmds > 0) {
         memcpy(c->scene_ints, ints, (size_t)ncmds * WLGPU_SCENE_INT_STRIDE * sizeof(int32_t));
         memcpy(c->scene_floats, floats, (size_t)ncmds * WLGPU_SCENE_FLOAT_STRIDE * sizeof(float));
+        memcpy(g_wl_gpu.desk_last_submit_ints, ints,
+               (size_t)ncmds * WLGPU_SCENE_INT_STRIDE * sizeof(int32_t));
+        memcpy(g_wl_gpu.desk_last_submit_floats, floats,
+               (size_t)ncmds * WLGPU_SCENE_FLOAT_STRIDE * sizeof(float));
     }
+    g_wl_gpu.desk_last_submit_ncmds = ncmds;
+    g_wl_gpu.desk_last_submit_clear_argb = clear_argb;
+    g_wl_gpu.desk_last_submit_epoch = layout_epoch;
+    __atomic_fetch_add(&g_wl_gpu.desk_submit_count, 1, __ATOMIC_ACQ_REL);
     c->scene_ncmds = ncmds;
     c->scene_clear = clear_argb;
     c->scene_epoch = layout_epoch;
@@ -887,6 +895,10 @@ int wlgpu_desktop_upload_overlay(int32_t tex_id, int32_t width, int32_t height,
                 g_wl_gpu.desk_last_ov_dy = dy;
                 g_wl_gpu.desk_last_ov_dw = dw;
                 g_wl_gpu.desk_last_ov_dh = dh;
+                uint32_t fpx = 0;
+                if (byte_offset + 4U <= buf_cap) memcpy(&fpx, rgba_base + byte_offset, 4);
+                g_wl_gpu.desk_last_ov_first_px = fpx;
+                __atomic_fetch_add(&g_wl_gpu.desk_overlay_upload_count, 1, __ATOMIC_ACQ_REL);
                 ok = 1;
             }
         }

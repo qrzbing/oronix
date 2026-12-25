@@ -8,6 +8,7 @@ jmethodID g_mid_popup_open, g_mid_popup_close;
 jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 jmethodID g_mid_modal, g_mid_clip_file;
 jmethodID g_mid_deco_mode, g_mid_toplevel_req, g_mid_toplevel_limits, g_mid_desktop_vsync;
+jmethodID g_mid_wm_client_state, g_mid_wm_focused_win, g_mid_wm_win_action, g_mid_wm_host_action;
 
 struct java_cb g_cbs[MAX_CBS];
 int g_ncbs;
@@ -49,6 +50,10 @@ static const struct cb_mid_entry k_cb_mids[] = {
     { &g_mid_toplevel_req,    "onWindowToplevelRequest",  "(IIII)V" },
     { &g_mid_toplevel_limits, "onWindowLimits",           "(IIIII)V" },
     { &g_mid_desktop_vsync,   "onDesktopVsyncRequest",    "()V" },
+    { &g_mid_wm_client_state, "onWmClientState",          "(ZLjava/lang/String;)V" },
+    { &g_mid_wm_focused_win,  "onWmFocusedWinChanged",    "(I)V" },
+    { &g_mid_wm_win_action,   "onWmWinAction",            "(II)V" },
+    { &g_mid_wm_host_action,  "onWmHostAction",           "(II)V" },
 };
 
 void cb_init_mids(JNIEnv *env, jclass cls) {
@@ -357,6 +362,43 @@ void drain_cbs(JNIEnv *env) {
                                                      "()V");
                 if (mid) {
                     (*env)->CallStaticVoidMethod(env, g_cls, mid);
+                }
+                break;
+            }
+            case CB_WM_CLIENT_STATE: {
+                jmethodID mid = resolve_mid_fallback(env, &g_mid_wm_client_state, "onWmClientState",
+                                                     "(ZLjava/lang/String;)V");
+                if (mid) {
+                    jstring jn = (*env)->NewStringUTF(env, local[i].a);
+                    (*env)->CallStaticVoidMethod(env, g_cls, mid,
+                                                 local[i].win_id ? JNI_TRUE : JNI_FALSE, jn);
+                    if (jn) (*env)->DeleteLocalRef(env, jn);
+                }
+                break;
+            }
+            case CB_WM_FOCUSED_WIN: {
+                jmethodID mid = resolve_mid_fallback(env, &g_mid_wm_focused_win, "onWmFocusedWinChanged",
+                                                     "(I)V");
+                if (mid) {
+                    (*env)->CallStaticVoidMethod(env, g_cls, mid, (jint)local[i].win_id);
+                }
+                break;
+            }
+            case CB_WM_WIN_ACTION: {
+                jmethodID mid = resolve_mid_fallback(env, &g_mid_wm_win_action, "onWmWinAction",
+                                                     "(II)V");
+                if (mid) {
+                    (*env)->CallStaticVoidMethod(env, g_cls, mid,
+                                                 (jint)local[i].win_id, (jint)local[i].i0);
+                }
+                break;
+            }
+            case CB_WM_HOST_ACTION: {
+                jmethodID mid = resolve_mid_fallback(env, &g_mid_wm_host_action, "onWmHostAction",
+                                                     "(II)V");
+                if (mid) {
+                    (*env)->CallStaticVoidMethod(env, g_cls, mid,
+                                                 (jint)local[i].win_id, (jint)local[i].i0);
                 }
                 break;
             }

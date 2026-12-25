@@ -755,6 +755,10 @@ enum cb_kind {
     CB_TOPLEVEL_REQ = 21,
     CB_TOPLEVEL_LIMITS = 22,
     CB_DESKTOP_VSYNC = 23,
+    CB_WM_CLIENT_STATE = 24,
+    CB_WM_FOCUSED_WIN = 25,
+    CB_WM_WIN_ACTION = 26,
+    CB_WM_HOST_ACTION = 27,
 };
 struct java_cb {
     enum cb_kind kind;

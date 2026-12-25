@@ -1,4 +1,5 @@
 #include "wlbridge_priv.h"
+#include "wl_wm_ipc.h"
 
 #ifdef WL_TEST_FAKE_SURFACE_CAST
 #define wl_from_surface(env, s) ((void)(env), (ANativeWindow *)(s))
@@ -392,6 +393,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStop(JNIEnv *env, jclass cls) {
     pthread_mutex_unlock(&g_lock);
 
     /* Drain deferred GPU detaches/destroys/dmabuf frees OUTSIDE g_lock before wlgpu_shutdown. */
+    wl_wm_ipc_stop();
     drain_deferred_gpu_work();
     pthread_mutex_lock(&g_stream_ctl_lock);
     (void)stream_sink_close_ctl_locked(env, 0, -1);
@@ -1478,48 +1480,26 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopSetPaused(
     pthread_mutex_unlock(&g_stream_ctl_lock);
 }
 
-JNIEXPORT void JNICALL
-Java_today_honkai_oronix_WaylandServer_nativeDesktopSetWindows(
-    JNIEnv *env, jclass cls, jlong ownerToken,
-    jintArray jWinIds, jintArray jLogicalSizes, jintArray jScales120,
-    jintArray jWmStateFlags, jintArray jCulled, jint count, jfloat refreshHz) {
-    (void)cls;
-    if (ownerToken <= 0 || count < 0 || count > WLGPU_DESKTOP_MAX_WINS) return;
-
-    jint win_ids[WLGPU_DESKTOP_MAX_WINS];
-    jint log_sizes[WLGPU_DESKTOP_MAX_WINS * 2];
-    jint scales120[WLGPU_DESKTOP_MAX_WINS];
-    jint wm_flags[WLGPU_DESKTOP_MAX_WINS];
-    jint culled_arr[WLGPU_DESKTOP_MAX_WINS];
-    if (count > 0) {
-        if (!jWinIds || !jLogicalSizes || !jScales120 || !jWmStateFlags || !jCulled) return;
-        if ((*env)->GetArrayLength(env, jWinIds) < count ||
-            (*env)->GetArrayLength(env, jLogicalSizes) < 2 * count ||
-            (*env)->GetArrayLength(env, jScales120) < count ||
-            (*env)->GetArrayLength(env, jWmStateFlags) < count ||
-            (*env)->GetArrayLength(env, jCulled) < count) {
-            return;
-        }
-        (*env)->GetIntArrayRegion(env, jWinIds, 0, count, win_ids);
-        (*env)->GetIntArrayRegion(env, jLogicalSizes, 0, 2 * count, log_sizes);
-        (*env)->GetIntArrayRegion(env, jScales120, 0, count, scales120);
-        (*env)->GetIntArrayRegion(env, jWmStateFlags, 0, count, wm_flags);
-        (*env)->GetIntArrayRegion(env, jCulled, 0, count, culled_arr);
-    }
+int wl_desktop_set_windows_c(int64_t owner_token,
+                             const int32_t *win_ids, const int32_t *log_sizes,
+                             const int32_t *scales120, const uint32_t *wm_flags,
+                             const int32_t *culled_arr, int count, float refresh_hz) {
+    if (owner_token <= 0 || count < 0 || count > WLGPU_DESKTOP_MAX_WINS) return 0;
+    if (count > 0 && (!win_ids || !log_sizes || !scales120 || !wm_flags || !culled_arr)) return 0;
 
     pthread_mutex_lock(&g_stream_ctl_lock);
-    if (g_sink_active_token == 0 || g_sink_active_token != (int64_t)ownerToken ||
+    if (g_sink_active_token == 0 || g_sink_active_token != owner_token ||
         g_sink_active_mode != WLGPU_SINK_MODE_DESKTOP) {
         pthread_mutex_unlock(&g_stream_ctl_lock);
-        return;
+        return 0;
     }
     ANativeWindow *enc_nw = NULL;
     int32_t sink_w = 0, sink_h = 0, sink_fps = 60;
     if (!wlgpu_stream_sink_info(&enc_nw, &sink_w, &sink_h, &sink_fps) || !enc_nw) {
         pthread_mutex_unlock(&g_stream_ctl_lock);
-        return;
+        return 0;
     }
-    float eff_hz = (refreshHz >= 24.0f && refreshHz <= 480.0f) ? (float)refreshHz : (float)sink_fps;
+    float eff_hz = (refresh_hz >= 24.0f && refresh_hz <= 480.0f) ? refresh_hz : (float)sink_fps;
 
     struct gw_list det;
     gw_list_init(&det);
@@ -1532,14 +1512,14 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopSetWindows(
         struct wl_win *w = &g_wins[i];
         if (!w->in_use) continue;
         int keep = 0;
-        for (jint k = 0; k < count; k++) {
+        for (int k = 0; k < count; k++) {
             if (win_ids[k] == w->win_id) { keep = 1; break; }
         }
         if (w->stream_active && w->stream_is_desktop && !keep) {
             detach_stream_win_locked(w, &det, old_nws, &n_old_nws, MAX_WINS, 1);
         }
     }
-    for (jint k = 0; k < count; k++) {
+    for (int k = 0; k < count; k++) {
         struct wl_win *win = find_win((int)win_ids[k]);
         if (!win || !win->in_use || win->stream_active || !win->nw ||
             win->external_vsync || win->attach_pending > 0) continue;
@@ -1589,9 +1569,9 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopSetWindows(
 
     /* Phase B: attach entering windows & apply Desktop geometry/state/deco configure. */
     pthread_mutex_lock(&g_lock);
-    for (jint k = 0; k < count; k++) {
+    for (int k = 0; k < count; k++) {
         int dup = 0;
-        for (jint j = 0; j < k; j++) {
+        for (int j = 0; j < k; j++) {
             if (win_ids[j] == win_ids[k]) { dup = 1; break; }
         }
         if (dup) continue;
@@ -1602,16 +1582,16 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopSetWindows(
             continue;
         }
 
-        int32_t s120 = scales120[k] > 0 ? (int32_t)scales120[k]
+        int32_t s120 = scales120[k] > 0 ? scales120[k]
                                         : (g_disp_scale120 > 0 ? g_disp_scale120 : 120);
-        int32_t lw = (int32_t)log_sizes[2 * k + 0];
-        int32_t lh = (int32_t)log_sizes[2 * k + 1];
+        int32_t lw = log_sizes[2 * k + 0];
+        int32_t lh = log_sizes[2 * k + 1];
         if (lw <= 0) lw = phys_to_log(sink_w > 0 ? sink_w : g_disp_w, s120);
         if (lh <= 0) lh = phys_to_log(sink_h > 0 ? sink_h : g_disp_h, s120);
         int32_t pw = log_to_phys(lw, s120); if (pw < 1) pw = 1;
         int32_t ph = log_to_phys(lh, s120); if (ph < 1) ph = 1;
 
-        uint32_t new_wm = (uint32_t)wm_flags[k];
+        uint32_t new_wm = wm_flags[k];
         int now_culled = (culled_arr[k] != 0 || (new_wm & WL_DESK_STATE_CULLED) != 0) ? 1 : 0;
         int was_culled = (win->stream_active && win->stream_culled);
         int entering = !win->stream_active;
@@ -1655,7 +1635,7 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopSetWindows(
             if (c->in_use) sync_client_ptr_locks(c);
         }
 
-        win->stream_slot = (int)k;
+        win->stream_slot = k;
         win->refresh_hz = eff_hz;
         win->desk_w = sink_w;
         win->desk_h = sink_h;
@@ -1761,6 +1741,91 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopSetWindows(
     pthread_mutex_unlock(&g_lock);
 
     pthread_mutex_unlock(&g_stream_ctl_lock);
+    return 1;
+}
+
+int wl_desktop_submit_scene_c(int64_t owner_token,
+                              const int32_t *ints, const float *floats,
+                              int layer_count, uint32_t clear_argb, uint32_t layout_epoch) {
+    if (owner_token <= 0 || layer_count < 0 || layer_count > WLGPU_SCENE_MAX_INPUT_LAYERS) {
+        return 0;
+    }
+    if (layer_count > 0 && (!ints || !floats)) return 0;
+
+    pthread_mutex_lock(&g_stream_ctl_lock);
+    if (g_sink_active_token == 0 || g_sink_active_token != owner_token ||
+        g_sink_active_mode != WLGPU_SINK_MODE_DESKTOP) {
+        pthread_mutex_unlock(&g_stream_ctl_lock);
+        return 0;
+    }
+    int ok = wlgpu_desktop_submit_scene(ints, floats, layer_count, clear_argb, layout_epoch);
+    pthread_mutex_unlock(&g_stream_ctl_lock);
+    return ok;
+}
+
+int wl_desktop_upload_overlay_c(int64_t owner_token, int32_t tex_id,
+                                int32_t width, int32_t height,
+                                int32_t dirty_x, int32_t dirty_y,
+                                int32_t dirty_w, int32_t dirty_h,
+                                const uint8_t *rgba_base, size_t buf_cap,
+                                size_t byte_offset, int32_t stride_bytes) {
+    if (owner_token <= 0 || !rgba_base || buf_cap == 0 || stride_bytes <= 0) return 0;
+    pthread_mutex_lock(&g_stream_ctl_lock);
+    if (g_sink_active_token == 0 || g_sink_active_token != owner_token ||
+        g_sink_active_mode != WLGPU_SINK_MODE_DESKTOP) {
+        pthread_mutex_unlock(&g_stream_ctl_lock);
+        return 0;
+    }
+    int ok = wlgpu_desktop_upload_overlay(tex_id, width, height,
+                                          dirty_x, dirty_y, dirty_w, dirty_h,
+                                          rgba_base, buf_cap, byte_offset, stride_bytes);
+    pthread_mutex_unlock(&g_stream_ctl_lock);
+    return ok;
+}
+
+void wl_desktop_free_overlay_c(int64_t owner_token, int32_t tex_id) {
+    if (owner_token <= 0) return;
+    pthread_mutex_lock(&g_stream_ctl_lock);
+    if (g_sink_active_token != 0 && g_sink_active_token == owner_token &&
+        g_sink_active_mode == WLGPU_SINK_MODE_DESKTOP) {
+        wlgpu_desktop_free_overlay(tex_id);
+    }
+    pthread_mutex_unlock(&g_stream_ctl_lock);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeDesktopSetWindows(
+    JNIEnv *env, jclass cls, jlong ownerToken,
+    jintArray jWinIds, jintArray jLogicalSizes, jintArray jScales120,
+    jintArray jWmStateFlags, jintArray jCulled, jint count, jfloat refreshHz) {
+    (void)cls;
+    if (ownerToken <= 0 || count < 0 || count > WLGPU_DESKTOP_MAX_WINS) return;
+
+    jint win_ids[WLGPU_DESKTOP_MAX_WINS];
+    jint log_sizes[WLGPU_DESKTOP_MAX_WINS * 2];
+    jint scales120[WLGPU_DESKTOP_MAX_WINS];
+    jint wm_flags[WLGPU_DESKTOP_MAX_WINS];
+    jint culled_arr[WLGPU_DESKTOP_MAX_WINS];
+    if (count > 0) {
+        if (!jWinIds || !jLogicalSizes || !jScales120 || !jWmStateFlags || !jCulled) return;
+        if ((*env)->GetArrayLength(env, jWinIds) < count ||
+            (*env)->GetArrayLength(env, jLogicalSizes) < 2 * count ||
+            (*env)->GetArrayLength(env, jScales120) < count ||
+            (*env)->GetArrayLength(env, jWmStateFlags) < count ||
+            (*env)->GetArrayLength(env, jCulled) < count) {
+            return;
+        }
+        (*env)->GetIntArrayRegion(env, jWinIds, 0, count, win_ids);
+        (*env)->GetIntArrayRegion(env, jLogicalSizes, 0, 2 * count, log_sizes);
+        (*env)->GetIntArrayRegion(env, jScales120, 0, count, scales120);
+        (*env)->GetIntArrayRegion(env, jWmStateFlags, 0, count, wm_flags);
+        (*env)->GetIntArrayRegion(env, jCulled, 0, count, culled_arr);
+    }
+
+    (void)wl_desktop_set_windows_c((int64_t)ownerToken,
+                                   (const int32_t *)win_ids, (const int32_t *)log_sizes,
+                                   (const int32_t *)scales120, (const uint32_t *)wm_flags,
+                                   (const int32_t *)culled_arr, (int)count, (float)refreshHz);
     drain_cbs(env);
 }
 
@@ -1788,16 +1853,9 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopSubmitScene(
         (*env)->GetFloatArrayRegion(env, jFloatData, 0, need_f, (jfloat *)floats);
     }
 
-    pthread_mutex_lock(&g_stream_ctl_lock);
-    if (g_sink_active_token == 0 || g_sink_active_token != (int64_t)ownerToken ||
-        g_sink_active_mode != WLGPU_SINK_MODE_DESKTOP) {
-        pthread_mutex_unlock(&g_stream_ctl_lock);
-        return JNI_FALSE;
-    }
-    int ok = wlgpu_desktop_submit_scene(ints, floats, (int)layerCount,
-                                        (uint32_t)clearColorArgb, (uint32_t)layoutEpoch);
-    pthread_mutex_unlock(&g_stream_ctl_lock);
-    return ok ? JNI_TRUE : JNI_FALSE;
+    return wl_desktop_submit_scene_c((int64_t)ownerToken, ints, floats, (int)layerCount,
+                                     (uint32_t)clearColorArgb, (uint32_t)layoutEpoch)
+           ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT jboolean JNICALL
@@ -1813,32 +1871,20 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopUploadOverlay(
     jlong cap = (*env)->GetDirectBufferCapacity(env, rgbaDirectBuf);
     if (!ptr || cap <= 0) return JNI_FALSE;
 
-    pthread_mutex_lock(&g_stream_ctl_lock);
-    if (g_sink_active_token == 0 || g_sink_active_token != (int64_t)ownerToken ||
-        g_sink_active_mode != WLGPU_SINK_MODE_DESKTOP) {
-        pthread_mutex_unlock(&g_stream_ctl_lock);
-        return JNI_FALSE;
-    }
-    int ok = wlgpu_desktop_upload_overlay((int32_t)texId, (int32_t)width, (int32_t)height,
-                                          (int32_t)dirtyX, (int32_t)dirtyY,
-                                          (int32_t)dirtyW, (int32_t)dirtyH,
-                                          (const uint8_t *)ptr, (size_t)cap,
-                                          (size_t)byteOffset, (int32_t)strideBytes);
-    pthread_mutex_unlock(&g_stream_ctl_lock);
-    return ok ? JNI_TRUE : JNI_FALSE;
+    return wl_desktop_upload_overlay_c((int64_t)ownerToken, (int32_t)texId,
+                                       (int32_t)width, (int32_t)height,
+                                       (int32_t)dirtyX, (int32_t)dirtyY,
+                                       (int32_t)dirtyW, (int32_t)dirtyH,
+                                       (const uint8_t *)ptr, (size_t)cap,
+                                       (size_t)byteOffset, (int32_t)strideBytes)
+           ? JNI_TRUE : JNI_FALSE;
 }
 
 JNIEXPORT void JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeDesktopFreeOverlay(
     JNIEnv *env, jclass cls, jlong ownerToken, jint texId) {
     (void)env; (void)cls;
-    if (ownerToken <= 0) return;
-    pthread_mutex_lock(&g_stream_ctl_lock);
-    if (g_sink_active_token != 0 && g_sink_active_token == (int64_t)ownerToken &&
-        g_sink_active_mode == WLGPU_SINK_MODE_DESKTOP) {
-        wlgpu_desktop_free_overlay((int32_t)texId);
-    }
-    pthread_mutex_unlock(&g_stream_ctl_lock);
+    wl_desktop_free_overlay_c((int64_t)ownerToken, (int32_t)texId);
 }
 
 JNIEXPORT void JNICALL
@@ -2145,4 +2191,204 @@ Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(JNIEnv *env, jclass 
                     | ((uint64_t)drv_mode << 59)
                     | (1ULL << 62);
     return (jlong)packed;
+}
+
+/* --- External Desktop WM v1 (oronix-wm-v1) thin JNI bindings --- */
+
+static void jni_wm_on_client_state(int connected, const char *name) {
+    pthread_mutex_lock(&g_lock);
+    queue_cb(CB_WM_CLIENT_STATE, connected ? 1 : 0, name ? name : "", NULL);
+    wake_server();
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void jni_wm_on_focused_win(int win_id) {
+    pthread_mutex_lock(&g_lock);
+    queue_cb(CB_WM_FOCUSED_WIN, win_id, NULL, NULL);
+    wake_server();
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void jni_wm_on_win_action(int win_id, int action) {
+    pthread_mutex_lock(&g_lock);
+    queue_cb_ints(CB_WM_WIN_ACTION, win_id, (int32_t)action, 0, 0, 0, 0);
+    wake_server();
+    pthread_mutex_unlock(&g_lock);
+}
+
+static void jni_wm_on_host_action(int action, uint32_t arg) {
+    pthread_mutex_lock(&g_lock);
+    queue_cb_ints(CB_WM_HOST_ACTION, action, (int32_t)arg, 0, 0, 0, 0);
+    wake_server();
+    pthread_mutex_unlock(&g_lock);
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcStart(
+    JNIEnv *env, jclass cls, jlong ownerToken, jstring jSockPath,
+    jint canvasW, jint canvasH, jint densityDpi, jint refreshMhz,
+    jint safeL, jint safeT, jint safeR, jint safeB, jint imeBottom, jint flags) {
+    (void)cls;
+    if (ownerToken <= 0 || !jSockPath) return JNI_FALSE;
+    char sock_buf[sizeof(((struct sockaddr_un *)0)->sun_path)];
+    const char *utf = (*env)->GetStringUTFChars(env, jSockPath, NULL);
+    if (!utf) return JNI_FALSE;
+    size_t plen = strlen(utf);
+    if (plen == 0 || plen >= sizeof(sock_buf)) {
+        (*env)->ReleaseStringUTFChars(env, jSockPath, utf);
+        return JNI_FALSE;
+    }
+    memcpy(sock_buf, utf, plen + 1);
+    (*env)->ReleaseStringUTFChars(env, jSockPath, utf);
+
+    struct orwm_h2c_hello hello = {
+        .magic       = ORWM_MAGIC,
+        .proto_ver   = ORWM_PROTO_VER,
+        .canvas_w    = canvasW > 0 ? (uint32_t)canvasW : 0U,
+        .canvas_h    = canvasH > 0 ? (uint32_t)canvasH : 0U,
+        .density_dpi = densityDpi > 0 ? (uint32_t)densityDpi : 160U,
+        .refresh_mhz = refreshMhz > 0 ? (uint32_t)refreshMhz : 60000U,
+        .safe_l      = safeL > 0 ? (uint32_t)safeL : 0U,
+        .safe_t      = safeT > 0 ? (uint32_t)safeT : 0U,
+        .safe_r      = safeR > 0 ? (uint32_t)safeR : 0U,
+        .safe_b      = safeB > 0 ? (uint32_t)safeB : 0U,
+        .ime_bottom  = imeBottom > 0 ? (uint32_t)imeBottom : 0U,
+        .flags       = (uint32_t)flags,
+    };
+    struct wl_wm_ipc_cbs cbs = {
+        .on_client_state        = jni_wm_on_client_state,
+        .on_focused_win_changed = jni_wm_on_focused_win,
+        .on_win_action          = jni_wm_on_win_action,
+        .on_host_action         = jni_wm_on_host_action,
+    };
+    return wl_wm_ipc_start((uint64_t)ownerToken, sock_buf, &hello, &cbs) ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcStop(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    wl_wm_ipc_stop();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcIsConnected(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return wl_wm_ipc_is_connected() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcWantsVsync(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return wl_wm_ipc_wants_vsync() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcSendOutput(
+    JNIEnv *env, jclass cls,
+    jint canvasW, jint canvasH, jint densityDpi, jint refreshMhz,
+    jint safeL, jint safeT, jint safeR, jint safeB, jint imeBottom, jint flags) {
+    (void)env; (void)cls;
+    struct orwm_h2c_output out = {
+        .canvas_w    = canvasW > 0 ? (uint32_t)canvasW : 0U,
+        .canvas_h    = canvasH > 0 ? (uint32_t)canvasH : 0U,
+        .density_dpi = densityDpi > 0 ? (uint32_t)densityDpi : 160U,
+        .refresh_mhz = refreshMhz > 0 ? (uint32_t)refreshMhz : 60000U,
+        .safe_l      = safeL > 0 ? (uint32_t)safeL : 0U,
+        .safe_t      = safeT > 0 ? (uint32_t)safeT : 0U,
+        .safe_r      = safeR > 0 ? (uint32_t)safeR : 0U,
+        .safe_b      = safeB > 0 ? (uint32_t)safeB : 0U,
+        .ime_bottom  = imeBottom > 0 ? (uint32_t)imeBottom : 0U,
+        .flags       = (uint32_t)flags,
+    };
+    wl_wm_ipc_send_output(&out);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcSendWinMeta(
+    JNIEnv *env, jclass cls, jboolean isUpdate, jint winId, jint parentId,
+    jint clientW, jint clientH, jint flags, jstring jTitle, jstring jAppId) {
+    (void)cls;
+    const char *title = jTitle ? (*env)->GetStringUTFChars(env, jTitle, NULL) : NULL;
+    const char *app_id = jAppId ? (*env)->GetStringUTFChars(env, jAppId, NULL) : NULL;
+    wl_wm_ipc_send_win_meta(isUpdate ? 1 : 0, (uint32_t)winId, (uint32_t)parentId,
+                            (int32_t)clientW, (int32_t)clientH, (uint32_t)flags,
+                            title ? title : "", app_id ? app_id : "");
+    if (title) (*env)->ReleaseStringUTFChars(env, jTitle, title);
+    if (app_id) (*env)->ReleaseStringUTFChars(env, jAppId, app_id);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcSendWinClose(
+    JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    wl_wm_ipc_send_win_close((uint32_t)winId);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcSendWinReq(
+    JNIEnv *env, jclass cls, jint winId, jint reqKind, jint arg0, jint arg1) {
+    (void)env; (void)cls;
+    wl_wm_ipc_send_win_req((uint32_t)winId, (uint32_t)reqKind, (uint32_t)arg0, (uint32_t)arg1);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcSendVsync(
+    JNIEnv *env, jclass cls, jlong nowNs) {
+    (void)env; (void)cls;
+    wl_wm_ipc_send_vsync((uint64_t)nowNs);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcSendKey(
+    JNIEnv *env, jclass cls, jint timeMs, jint evdevKey, jint state,
+    jint modsDepressed, jint modsLocked) {
+    (void)env; (void)cls;
+    wl_wm_ipc_send_key((uint32_t)timeMs, (uint32_t)evdevKey, (uint32_t)state,
+                       (uint32_t)modsDepressed, (uint32_t)modsLocked);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcSendBack(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    wl_wm_ipc_send_back();
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcDispatchTouch(
+    JNIEnv *env, jclass cls, jint action, jint timeMs, jint activeId, jint count,
+    jintArray jPointerIds, jfloatArray jXs, jfloatArray jYs) {
+    (void)cls;
+    if (count < 0) return JNI_FALSE;
+    if (count > (jint)ORWM_MAX_TOUCH) count = (jint)ORWM_MAX_TOUCH;
+    struct orwm_touch_pt pts[ORWM_MAX_TOUCH];
+    if (count > 0) {
+        if (!jPointerIds || !jXs || !jYs ||
+            (*env)->GetArrayLength(env, jPointerIds) < count ||
+            (*env)->GetArrayLength(env, jXs) < count ||
+            (*env)->GetArrayLength(env, jYs) < count) {
+            return JNI_FALSE;
+        }
+        jint ids[ORWM_MAX_TOUCH];
+        jfloat xs[ORWM_MAX_TOUCH], ys[ORWM_MAX_TOUCH];
+        (*env)->GetIntArrayRegion(env, jPointerIds, 0, count, ids);
+        (*env)->GetFloatArrayRegion(env, jXs, 0, count, xs);
+        (*env)->GetFloatArrayRegion(env, jYs, 0, count, ys);
+        for (jint i = 0; i < count; i++) {
+            pts[i].id = (uint32_t)ids[i];
+            pts[i].x = xs[i];
+            pts[i].y = ys[i];
+        }
+    }
+    return wl_wm_ipc_dispatch_touch((uint32_t)action, (uint32_t)timeMs,
+                                    (uint32_t)activeId, (uint32_t)count, pts)
+           ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcDispatchPointer(
+    JNIEnv *env, jclass cls, jint kind, jint timeMs, jfloat x, jfloat y, jint arg) {
+    (void)env; (void)cls;
+    return wl_wm_ipc_dispatch_pointer((uint32_t)kind, (uint32_t)timeMs,
+                                      (float)x, (float)y, (int32_t)arg)
+           ? JNI_TRUE : JNI_FALSE;
 }

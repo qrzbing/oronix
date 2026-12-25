@@ -21,6 +21,7 @@ extern jmethodID g_mid_popup_open, g_mid_popup_close;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 extern jmethodID g_mid_modal, g_mid_clip_file;
 extern jmethodID g_mid_deco_mode, g_mid_toplevel_req, g_mid_toplevel_limits, g_mid_desktop_vsync;
+extern jmethodID g_mid_wm_client_state, g_mid_wm_focused_win, g_mid_wm_win_action, g_mid_wm_host_action;
 extern int g_running;
 extern int g_hud_enabled;
 extern int g_allow_data_control;
@@ -242,6 +243,20 @@ void cursor_desktop_detach(void);
 
 /* wl_jni.c */
 int wl_create_keymap_fd_ex(const char *sock_path, int allow_proc_reopen);
+int wl_desktop_set_windows_c(int64_t owner_token,
+                             const int32_t *win_ids, const int32_t *log_sizes,
+                             const int32_t *scales120, const uint32_t *wm_flags,
+                             const int32_t *culled_arr, int count, float refresh_hz);
+int wl_desktop_submit_scene_c(int64_t owner_token,
+                              const int32_t *ints, const float *floats,
+                              int layer_count, uint32_t clear_argb, uint32_t layout_epoch);
+int wl_desktop_upload_overlay_c(int64_t owner_token, int32_t tex_id,
+                                int32_t width, int32_t height,
+                                int32_t dirty_x, int32_t dirty_y,
+                                int32_t dirty_w, int32_t dirty_h,
+                                const uint8_t *rgba_base, size_t buf_cap,
+                                size_t byte_offset, int32_t stride_bytes);
+void wl_desktop_free_overlay_c(int64_t owner_token, int32_t tex_id);
 
 #pragma GCC visibility pop
 
