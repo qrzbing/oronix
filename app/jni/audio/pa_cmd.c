@@ -74,10 +74,11 @@ static int parse_format_list(struct pa_rd *r, struct pa_spec *ss, uint8_t *out_n
 
 static void fill_source_info(struct pa_client *c, struct pa_wr *w) {
     struct pa_cmap cm = { .ch = 1, .map = { 0 } }; /* MONO */
-    uint32_t sv = __atomic_load_n(&g_source_vol, __ATOMIC_RELAXED);
-    int sm = __atomic_load_n(&g_source_muted, __ATOMIC_RELAXED);
+    uint64_t sst = __atomic_load_n(&g_source_state, __ATOMIC_ACQUIRE);
+    uint32_t sv = PA_VOL_STATE_VOL(sst);
+    int sm = PA_VOL_STATE_MUTED(sst);
     struct pa_cvol cv = { .ch = 1, .val = { sv } };
-    int running = __atomic_load_n(&g_global_record_streams, __ATOMIC_RELAXED) > 0;
+    int running = __atomic_load_n(&g_active_record_streams, __ATOMIC_ACQUIRE) > 0;
     tw_u32(w, 0);
     tw_str(w, SOURCE_NAME);
     tw_str(w, "Android Microphone");
@@ -90,9 +91,10 @@ static void fill_source_info(struct pa_client *c, struct pa_wr *w) {
     tw_str(w, NULL);
     tw_u64(w, 'U', 20000ULL);
     tw_str(w, "module-aaudio-source.c");
-    tw_u32(w, 0x0002U | 0x0080U); /* PA_SOURCE_LATENCY | PA_SOURCE_DYNAMIC_LATENCY */
+    tw_u32(w, PA_SOURCE_LATENCY | PA_SOURCE_HARDWARE |
+              PA_SOURCE_DECIBEL_VOLUME | PA_SOURCE_DYNAMIC_LATENCY);
     if (c->ver >= 13) {
-        tw_empty_proplist(w);
+        tw_source_proplist(w);
         tw_u64(w, 'U', 20000ULL);
     }
     if (c->ver >= 15) {
@@ -109,12 +111,15 @@ static void fill_source_info(struct pa_client *c, struct pa_wr *w) {
 }
 
 static void fill_source_output_info(struct pa_client *c, struct pa_wr *w, struct pa_stream *s) {
-    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_ACQUIRE);
-    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_RELAXED);
+    uint64_t wpos = 0, rpos = 0;
+    rec_hub_read_pos(s, &wpos, &rpos);
     uint64_t avail = (wpos > rpos) ? (wpos - rpos) : 0;
     uint64_t buf_us = s->hw_rate ? avail * 1000000ULL / s->hw_rate : 0;
-    uint64_t hw_us = __atomic_load_n(&s->hw_latency_us, __ATOMIC_RELAXED);
+    uint64_t hw_us = s->rec_slot ? rec_hub_hw_latency_us() : 0ULL;
     int corked = __atomic_load_n(&s->corked, __ATOMIC_RELAXED);
+    const char *rs_method = s->peak_detect
+        ? "peaks"
+        : ((s->hw_rate && s->hw_rate != s->spec.rate) ? "catmull-rom" : "copy");
     tw_u32(w, s->si_idx);
     tw_str(w, "oronix-record-stream");
     tw_u32(w, PA_INVALID_IDX);
@@ -124,7 +129,7 @@ static void fill_source_output_info(struct pa_client *c, struct pa_wr *w, struct
     tw_cmap(w, &s->cmap);
     tw_u64(w, 'U', buf_us);
     tw_u64(w, 'U', hw_us);
-    tw_str(w, (s->hw_rate && s->hw_rate != s->spec.rate) ? "catmull-rom" : "copy");
+    tw_str(w, rs_method);
     tw_str(w, "protocol-native.c");
     if (c->ver >= 13) tw_empty_proplist(w);
     if (c->ver >= 19) tw_bool(w, corked);
@@ -133,8 +138,9 @@ static void fill_source_output_info(struct pa_client *c, struct pa_wr *w, struct
 
 static void fill_sink_info(struct pa_client *c, struct pa_wr *w) {
     struct pa_cmap cm = { .ch = 2, .map = { 1, 2 } }; /* FRONT_LEFT, FRONT_RIGHT */
-    uint32_t sv = __atomic_load_n(&g_sink_vol, __ATOMIC_RELAXED);
-    int sm = __atomic_load_n(&g_sink_muted, __ATOMIC_RELAXED);
+    uint64_t sst = __atomic_load_n(&g_sink_state, __ATOMIC_ACQUIRE);
+    uint32_t sv = PA_VOL_STATE_VOL(sst);
+    int sm = PA_VOL_STATE_MUTED(sst);
     struct pa_cvol cv = { .ch = 2, .val = { sv, sv } };
     int running = __atomic_load_n(&g_global_streams, __ATOMIC_RELAXED) > 0;
     tw_u32(w, 0);
@@ -521,7 +527,8 @@ static int cmd_create_record_stream(struct pa_client *c, uint32_t tag, struct pa
     }
     /* Note: record stream formats/volume/mute were introduced in protocol v22 (server speaks v21). */
     if (!r->ok) return -1;
-    if (!__atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE)) {
+    uint64_t mst = __atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE);
+    if (!PA_MIC_STATE_ENABLED(mst)) {
         return send_err(c, tag, ERR_NOENTITY);
     }
     if (direct_on_input != PA_INVALID_IDX) {
@@ -560,6 +567,7 @@ static int cmd_create_record_stream(struct pa_client *c, uint32_t tag, struct pa
     s->in_use = 1;
     s->is_record = 1;
     s->peak_detect = peak_detect ? 1 : 0;
+    s->opened_mic_epoch = PA_MIC_STATE_EPOCH(mst);
     s->channel = (uint32_t)slot;
     s->si_idx = c->idx * 16U + (uint32_t)slot;
     s->client = c;
@@ -574,15 +582,29 @@ static int cmd_create_record_stream(struct pa_client *c, uint32_t tag, struct pa
     s->req_frag = req_frag;
     s->adjust_latency = adjust_latency ? 1 : 0;
     s->early_requests = early_requests ? 1 : 0;
-
-    if (stream_open_record_hw(s) != 0) {
-        stream_destroy(s);
-        return send_err(c, tag, ERR_INTERNAL);
-    }
-    stream_compute_record_attr(s, s->req_max, s->req_frag, s->ring_cap_frames);
     __atomic_store_n(&s->corked, corked, __ATOMIC_RELEASE);
-    if (!corked) stream_set_active(s, 1);
-    stream_ensure_started(s);
+
+    if (!corked) {
+        if (rec_hub_subscribe(s) != 0) {
+            stream_destroy(s);
+            return send_err(c, tag, ERR_INTERNAL);
+        }
+        /* Re-verify mic kill-switch after blocking AAudio openStream IPC (prevents TOCTOU race). */
+        uint64_t mst2 = __atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE);
+        if (!PA_MIC_STATE_ENABLED(mst2) || PA_MIC_STATE_EPOCH(mst2) != s->opened_mic_epoch) {
+            stream_destroy(s);
+            return send_err(c, tag, ERR_NOENTITY);
+        }
+    } else {
+        /* Corked record stream stays dormant without touching mic hardware until uncorked. */
+        uint32_t nom_rate = DEFAULT_RATE, nom_burst = DEFAULT_RATE / 50U;
+        rec_hub_get_nominal_hw(&nom_rate, &nom_burst);
+        s->hw_rate = nom_rate;
+        s->hw_burst_frames = nom_burst;
+        uint64_t nom_cap = next_pow2((uint64_t)nom_rate / 2ULL);
+        stream_reset_record_dsp(s);
+        stream_compute_record_attr(s, s->req_max, s->req_frag, nom_cap);
+    }
 
     uint64_t source_cfg_us = s->hw_rate ? (uint64_t)s->hw_burst_frames * 1000000ULL / s->hw_rate : 20000ULL;
     LOGI("Opened record stream so=%u ch=%u(hw=%u) fmt=%u rate=%u(hw=%u) perf=%d frag=%u max=%u corked=%d peak=%d",
@@ -615,22 +637,25 @@ static int cmd_get_record_latency(struct pa_client *c, uint32_t tag, struct pa_r
     struct pa_stream *s = find_rec_chan(c, ch);
     if (!s) return send_err(c, tag, ERR_NOENTITY);
     struct timeval now; gettimeofday(&now, NULL);
-    uint64_t source_us = __atomic_load_n(&s->hw_latency_us, __ATOMIC_RELAXED);
-    int playing = (!__atomic_load_n(&s->corked, __ATOMIC_RELAXED) && s->hw_started);
-    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_ACQUIRE);
-    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_RELAXED);
+    uint64_t source_us = s->rec_slot ? rec_hub_hw_latency_us() : 0ULL;
+    int playing = (!__atomic_load_n(&s->corked, __ATOMIC_RELAXED) &&
+                   s->rec_slot != NULL && rec_hub_hw_running());
+    uint64_t wpos = 0, rpos = 0;
+    rec_hub_read_pos(s, &wpos, &rpos);
     uint64_t pending_hw = (wpos > rpos) ? (wpos - rpos) : 0;
     uint64_t pending_client_f = s->hw_rate ? (pending_hw * (uint64_t)s->spec.rate) / (uint64_t)s->hw_rate : pending_hw;
-    int64_t ri = (int64_t)s->rec_sent_bytes;
-    int64_t wi = ri + (int64_t)(pending_client_f * s->frame_in);
+    uint64_t ri_u = s->rec_read_bytes;
+    uint64_t wi_u = ri_u + pending_client_f * (uint64_t)s->frame_in;
+    if (wi_u < s->rec_write_hwm) wi_u = s->rec_write_hwm;
+    else s->rec_write_hwm = wi_u;
     struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
     tw_u64(&w, 'U', 0);
     tw_u64(&w, 'U', source_us);
     tw_bool(&w, playing);
     tw_tv(&w, tv_s, tv_u);
     tw_tv(&w, (uint32_t)now.tv_sec, (uint32_t)now.tv_usec);
-    tw_u64(&w, 'r', (uint64_t)wi);
-    tw_u64(&w, 'r', (uint64_t)ri);
+    tw_u64(&w, 'r', wi_u);
+    tw_u64(&w, 'r', ri_u);
     return client_send(c, &w);
 }
 
@@ -648,7 +673,9 @@ static int cmd_set_record_buffer_attr(struct pa_client *c, uint32_t tag, struct 
     s->req_frag = frag;
     if (c->ver >= 13) s->adjust_latency = adjust_latency ? 1 : 0;
     if (c->ver >= 14) s->early_requests = early_requests ? 1 : 0;
-    stream_compute_record_attr(s, s->req_max, s->req_frag, s->ring_cap_frames);
+    uint64_t cap = s->ring_cap_frames ? s->ring_cap_frames : next_pow2((uint64_t)(s->hw_rate ? s->hw_rate : DEFAULT_RATE) / 2ULL);
+    stream_compute_record_attr(s, s->req_max, s->req_frag, cap);
+    rec_hub_update_slot_wake(s);
     uint64_t source_cfg_us = s->hw_rate ? (uint64_t)s->hw_burst_frames * 1000000ULL / s->hw_rate : 20000ULL;
     struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
     tw_u32(&w, s->maxlength);
@@ -703,7 +730,7 @@ int handle_cmd(struct pa_client *c) {
         tw_str(&w, "localhost");
         tw_spec(&w, FMT_S16LE, 2, DEFAULT_RATE);
         tw_str(&w, SINK_NAME);
-        tw_str(&w, __atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE) ? SOURCE_NAME : NULL);
+        tw_str(&w, PA_MIC_STATE_ENABLED(__atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE)) ? SOURCE_NAME : NULL);
         tw_u32(&w, g_server_cookie);
         if (c->ver >= 15) tw_cmap(&w, &cm);
         return client_send(c, &w);
@@ -776,7 +803,8 @@ int handle_cmd(struct pa_client *c) {
     case CMD_LOOKUP_SOURCE: {
         const char *name = tr_str(&r);
         if (!r.ok) return -1;
-        if (!__atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE) || !source_name_ok(name)) {
+        if (!name) return send_err(c, tag, ERR_INVALID);
+        if (!PA_MIC_STATE_ENABLED(__atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE)) || !source_name_ok(name)) {
             return send_err(c, tag, ERR_NOENTITY);
         }
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
@@ -787,7 +815,7 @@ int handle_cmd(struct pa_client *c) {
         uint32_t idx = tr_u32(&r);
         const char *name = tr_str(&r);
         if (!r.ok) return -1;
-        if (!__atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE) ||
+        if (!PA_MIC_STATE_ENABLED(__atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE)) ||
             (idx != 0 && idx != PA_INVALID_IDX) || !source_name_ok(name)) {
             return send_err(c, tag, ERR_NOENTITY);
         }
@@ -797,7 +825,7 @@ int handle_cmd(struct pa_client *c) {
     }
     case CMD_GET_SOURCE_INFO_LIST: {
         struct pa_wr w; tw_init(&w, CMD_REPLY, tag);
-        if (__atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE)) {
+        if (PA_MIC_STATE_ENABLED(__atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE))) {
             fill_source_info(c, &w);
         }
         return client_send(c, &w);
@@ -805,9 +833,11 @@ int handle_cmd(struct pa_client *c) {
     case CMD_SUBSCRIBE: {
         uint32_t mask = tr_u32(&r);
         if (!r.ok) return -1;
+        uint32_t prev_mask = c->sub_mask;
         c->sub_mask = mask;
-        c->seen_source_gen = __atomic_load_n(&g_source_gen, __ATOMIC_ACQUIRE);
-        c->seen_mic_enabled = __atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE);
+        if (prev_mask == 0U && mask != 0U) {
+            c->seen_mic_state = __atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE);
+        }
         return send_ack(c, tag);
     }
     case CMD_SET_SOURCE_VOLUME: {
@@ -815,15 +845,12 @@ int handle_cmd(struct pa_client *c) {
         const char *name = tr_str(&r);
         struct pa_cvol cv; tr_cvol(&r, &cv);
         if (!r.ok) return -1;
-        if (!__atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE) ||
+        if (!PA_MIC_STATE_ENABLED(__atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE)) ||
             (idx != 0 && idx != PA_INVALID_IDX) || !source_name_ok(name)) {
             return send_err(c, tag, ERR_NOENTITY);
         }
-        uint32_t v = cvol_avg(&cv);
-        __atomic_store_n(&g_source_vol, v, __ATOMIC_RELAXED);
-        int m = __atomic_load_n(&g_source_muted, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_source_gain_q16, vol_to_q16(v, m), __ATOMIC_RELAXED);
-        __atomic_fetch_add(&g_source_gen, 1, __ATOMIC_RELEASE);
+        pa_source_set_vol(cvol_avg(&cv));
+        pa_mic_state_bump_vgen();
         wake_all_clients();
         return send_ack(c, tag);
     }
@@ -832,15 +859,34 @@ int handle_cmd(struct pa_client *c) {
         const char *name = tr_str(&r);
         int m = tr_bool(&r);
         if (!r.ok) return -1;
-        if (!__atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE) ||
+        if (!PA_MIC_STATE_ENABLED(__atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE)) ||
             (idx != 0 && idx != PA_INVALID_IDX) || !source_name_ok(name)) {
             return send_err(c, tag, ERR_NOENTITY);
         }
-        __atomic_store_n(&g_source_muted, m, __ATOMIC_RELAXED);
-        uint32_t v = __atomic_load_n(&g_source_vol, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_source_gain_q16, vol_to_q16(v, m), __ATOMIC_RELAXED);
-        __atomic_fetch_add(&g_source_gen, 1, __ATOMIC_RELEASE);
+        pa_source_set_mute(m);
+        pa_mic_state_bump_vgen();
         wake_all_clients();
+        return send_ack(c, tag);
+    }
+    case CMD_SET_DEFAULT_SOURCE: {
+        const char *name = tr_str(&r);
+        if (!r.ok) return -1;
+        if (!PA_MIC_STATE_ENABLED(__atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE)) ||
+            !source_name_ok(name)) {
+            return send_err(c, tag, ERR_NOENTITY);
+        }
+        return send_ack(c, tag);
+    }
+    case CMD_MOVE_SOURCE_OUTPUT: {
+        uint32_t so = tr_u32(&r);
+        uint32_t dest_idx = tr_u32(&r);
+        const char *dest_name = tr_str(&r);
+        if (!r.ok) return -1;
+        struct pa_stream *s = find_so(c, so);
+        if (!s || !PA_MIC_STATE_ENABLED(__atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE)) ||
+            (dest_idx != 0 && dest_idx != PA_INVALID_IDX) || !source_name_ok(dest_name)) {
+            return send_err(c, tag, ERR_NOENTITY);
+        }
         return send_ack(c, tag);
     }
     case CMD_GET_MODULE_INFO_LIST:
@@ -848,7 +894,6 @@ int handle_cmd(struct pa_client *c) {
     case CMD_GET_SAMPLE_INFO_LIST:
     case CMD_GET_CARD_INFO_LIST:
     case CMD_SET_DEFAULT_SINK:
-    case CMD_SET_DEFAULT_SOURCE:
     case CMD_SET_PLAYBACK_STREAM_NAME:
     case CMD_SET_RECORD_STREAM_NAME:
     case CMD_UPDATE_PLAYBACK_STREAM_PROPLIST:
@@ -868,10 +913,7 @@ int handle_cmd(struct pa_client *c) {
         if ((idx != 0 && idx != PA_INVALID_IDX) || !sink_name_ok(name)) {
             return send_err(c, tag, ERR_NOENTITY);
         }
-        uint32_t v = cvol_avg(&cv);
-        __atomic_store_n(&g_sink_vol, v, __ATOMIC_RELAXED);
-        int m = __atomic_load_n(&g_sink_muted, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_sink_gain_q16, vol_to_q16(v, m), __ATOMIC_RELAXED);
+        pa_sink_set_vol(cvol_avg(&cv));
         return send_ack(c, tag);
     }
     case CMD_SET_SINK_MUTE: {
@@ -882,9 +924,7 @@ int handle_cmd(struct pa_client *c) {
         if ((idx != 0 && idx != PA_INVALID_IDX) || !sink_name_ok(name)) {
             return send_err(c, tag, ERR_NOENTITY);
         }
-        __atomic_store_n(&g_sink_muted, m, __ATOMIC_RELAXED);
-        uint32_t v = __atomic_load_n(&g_sink_vol, __ATOMIC_RELAXED);
-        __atomic_store_n(&g_sink_gain_q16, vol_to_q16(v, m), __ATOMIC_RELAXED);
+        pa_sink_set_mute(m);
         return send_ack(c, tag);
     }
     case CMD_SET_SINK_INPUT_VOLUME: {
@@ -1026,18 +1066,21 @@ int handle_cmd(struct pa_client *c) {
         if (!r.ok) return -1;
         struct pa_stream *s = find_rec_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
-        __atomic_store_n(&s->corked, cork, __ATOMIC_RELEASE);
-        if (cork && s->hw && s->hw_started) {
-            aaudio_stream_state_t st = AAUDIO_STREAM_STATE_UNKNOWN;
-            AAudioStream_requestStop(s->hw);
-            AAudioStream_waitForStateChange(s->hw, AAUDIO_STREAM_STATE_STOPPING, &st, 40000000LL);
-            s->hw_started = 0;
-        }
         if (cork) {
-            stream_set_active(s, 0);
+            __atomic_store_n(&s->corked, 1, __ATOMIC_RELEASE);
+            /* Unsubscribe from hub cleanly (releases AAudio hardware if last stream;
+             * avoids Android 10-14 requestStop->requestStart OEM hangs & 40 ms stalls). */
+            rec_hub_unsubscribe(s);
         } else {
-            stream_set_active(s, 1);
-            stream_ensure_started(s);
+            uint64_t mst = __atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE);
+            if (!PA_MIC_STATE_ENABLED(mst) || PA_MIC_STATE_EPOCH(mst) != s->opened_mic_epoch) {
+                return send_err(c, tag, ERR_NOENTITY);
+            }
+            __atomic_store_n(&s->corked, 0, __ATOMIC_RELEASE);
+            if (rec_hub_subscribe(s) != 0) {
+                __atomic_store_n(&s->corked, 1, __ATOMIC_RELEASE);
+                return send_err(c, tag, ERR_INTERNAL);
+            }
         }
         return send_ack(c, tag);
     }
@@ -1046,10 +1089,7 @@ int handle_cmd(struct pa_client *c) {
         if (!r.ok) return -1;
         struct pa_stream *s = find_rec_chan(c, ch);
         if (!s) return send_err(c, tag, ERR_NOENTITY);
-        uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_ACQUIRE);
-        __atomic_store_n(&s->rpos_frames, wpos, __ATOMIC_RELEASE);
-        s->rs_primed = 0;
-        s->rs_frac = 0;
+        rec_hub_flush_stream(s);
         return send_ack(c, tag);
     }
     case CMD_GET_RECORD_LATENCY:
@@ -1066,12 +1106,10 @@ int handle_cmd(struct pa_client *c) {
         if (rate < min_rate || rate > 192000) return send_err(c, tag, ERR_INVALID);
         if (rate != s->spec.rate) {
             s->spec.rate = rate;
-            if (s->hw_rate > 0) {
-                s->rs_step = (((uint64_t)s->hw_rate << 32) + (s->spec.rate / 2U)) / s->spec.rate;
-                s->rs_frac = 0;
-                s->rs_primed = 0;
-            }
-            stream_compute_record_attr(s, s->req_max, s->req_frag, s->ring_cap_frames);
+            stream_reset_record_dsp(s);
+            uint64_t cap = s->ring_cap_frames ? s->ring_cap_frames : next_pow2((uint64_t)(s->hw_rate ? s->hw_rate : DEFAULT_RATE) / 2ULL);
+            stream_compute_record_attr(s, s->req_max, s->req_frag, cap);
+            rec_hub_update_slot_wake(s);
         }
         return send_ack(c, tag);
     }
@@ -1169,7 +1207,8 @@ static int send_sub_event(struct pa_client *c, uint32_t evt, uint32_t idx) {
 }
 
 static int record_drain_to_client(struct pa_client *c, struct pa_stream *s) {
-    if (__atomic_load_n(&s->corked, __ATOMIC_ACQUIRE) || !s->ring || s->frame_in == 0 || s->fragsize == 0) {
+    if (__atomic_load_n(&s->corked, __ATOMIC_ACQUIRE) || !s->rec_slot || !s->ring ||
+        s->frame_in == 0 || s->fragsize == 0) {
         return 0;
     }
     size_t frag_frames = s->fragsize / s->frame_in;
@@ -1186,15 +1225,27 @@ static int record_drain_to_client(struct pa_client *c, struct pa_stream *s) {
     for (; drained < 4; drained++) {
         /* Keep 16 KB headroom in out_buf for control replies. */
         if (client_out_free(c) < PA_DESC_BYTES + frag_bytes + 16384U) break;
-        uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_ACQUIRE);
-        uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_RELAXED);
+        uint64_t wpos = 0, rpos = 0;
+        rec_hub_read_pos(s, &wpos, &rpos);
         uint64_t avail_hw = (wpos > rpos) ? (wpos - rpos) : 0;
         if (avail_hw == 0) break;
-        uint64_t min_hw = (s->hw_rate == s->spec.rate && !s->peak_detect)
-            ? (uint64_t)frag_frames
-            : (((uint64_t)frag_frames * (uint64_t)s->hw_rate + (uint64_t)s->spec.rate - 1ULL) / (uint64_t)s->spec.rate
-               + (s->peak_detect ? 0ULL : 4ULL));
-        if (min_hw > s->ring_cap_frames / 2ULL) min_hw = s->ring_cap_frames / 2ULL;
+        uint64_t min_hw;
+        if (s->peak_detect && s->hw_rate > s->spec.rate) {
+            /* For incremental peak_detect, also drain whenever >= 1/4 ring accumulated so low rates
+             * (e.g., 1 Hz @ 48/192 kHz) advance rpos smoothly without ring overflow. */
+            uint64_t frag_hw = ((uint64_t)frag_frames * (uint64_t)s->hw_rate + (uint64_t)s->spec.rate - 1ULL) /
+                               (uint64_t)s->spec.rate;
+            uint64_t cap_q = s->ring_cap_frames / 4ULL;
+            if (cap_q < 1ULL) cap_q = 1ULL;
+            min_hw = frag_hw < cap_q ? frag_hw : cap_q;
+            if (s->peak_rem_hw > 0 && s->peak_rem_hw < min_hw) min_hw = s->peak_rem_hw;
+        } else if (s->hw_rate == s->spec.rate && !s->peak_detect) {
+            min_hw = (uint64_t)frag_frames;
+        } else {
+            min_hw = ((uint64_t)frag_frames * (uint64_t)s->hw_rate + (uint64_t)s->spec.rate - 1ULL) /
+                     (uint64_t)s->spec.rate + (s->peak_detect ? 0ULL : 4ULL);
+            if (min_hw > s->ring_cap_frames / 2ULL) min_hw = s->ring_cap_frames / 2ULL;
+        }
         if (avail_hw < min_hw) break;
 
         size_t got = pull_record_frames(s, c->rec_tx_buf, frag_frames);
@@ -1202,92 +1253,71 @@ static int record_drain_to_client(struct pa_client *c, struct pa_stream *s) {
         size_t nbytes = got * s->frame_in;
         if (client_send_raw(c, s->channel, c->rec_tx_buf, nbytes) != 0) return -1;
         s->rec_sent_bytes += nbytes;
+        s->rec_read_bytes += nbytes;
+        if (s->rec_read_bytes > s->rec_write_hwm) s->rec_write_hwm = s->rec_read_bytes;
     }
     if (drained == 4) wake_fd(c->efd);
     return 0;
 }
 
 int service_streams(struct pa_client *c) {
-    uint32_t sgen = __atomic_load_n(&g_source_gen, __ATOMIC_ACQUIRE);
-    if (sgen != c->seen_source_gen) {
-        int now_mic = __atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE);
-        int prev_mic = c->seen_mic_enabled;
-        c->seen_source_gen = sgen;
-        c->seen_mic_enabled = now_mic;
-        if (c->sub_mask & PA_SUB_MASK_SOURCE) {
-            uint32_t op = (now_mic != prev_mic)
-                ? (now_mic ? PA_SUB_EVT_NEW : PA_SUB_EVT_REMOVE)
-                : PA_SUB_EVT_CHANGE;
-            if (now_mic || prev_mic) {
-                if (send_sub_event(c, PA_SUB_EVT_SOURCE | op, 0) != 0) return -1;
-            }
-        }
-        if ((now_mic != prev_mic) && (c->sub_mask & PA_SUB_MASK_SERVER)) {
-            if (send_sub_event(c, PA_SUB_EVT_SERVER | PA_SUB_EVT_CHANGE, PA_INVALID_IDX) != 0) return -1;
+    uint64_t mst = __atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE);
+    int mic_on = PA_MIC_STATE_ENABLED(mst);
+    uint32_t mic_epoch = PA_MIC_STATE_EPOCH(mst);
+
+    /* Kill invalidated record streams FIRST (before emitting PA_SUB_EVT_SOURCE|REMOVE)
+     * so hardware capture stops immediately and upstream unlink order is preserved. */
+    for (int i = 0; i < MAX_CLIENT_STREAMS; i++) {
+        struct pa_stream *s = &c->streams[i];
+        if (!s->in_use || !s->is_record) continue;
+        if (!mic_on || s->opened_mic_epoch != mic_epoch) {
+            LOGI("Killing record stream so=%u (microphone disabled or toggled)", s->si_idx);
+            if (kill_record_stream(c, s) != 0) return -1;
         }
     }
 
-    int mic_on = __atomic_load_n(&g_mic_enabled, __ATOMIC_ACQUIRE);
-    uint32_t pgen = __atomic_load_n(&g_mic_preset_gen, __ATOMIC_ACQUIRE);
+    if (mst != c->seen_mic_state) {
+        uint32_t prev_ep = PA_MIC_STATE_EPOCH(c->seen_mic_state);
+        int prev_on = PA_MIC_STATE_ENABLED(c->seen_mic_state);
+        c->seen_mic_state = mst;
+        if (mic_epoch != prev_ep) {
+            if (prev_on && mic_on) {
+                /* Rapid 1 -> 0 -> 1 toggle: emit REMOVE + NEW so subscribers resync cleanly. */
+                if (c->sub_mask & PA_SUB_MASK_SOURCE) {
+                    if (send_sub_event(c, PA_SUB_EVT_SOURCE | PA_SUB_EVT_REMOVE, 0) != 0) return -1;
+                }
+                if (c->sub_mask & PA_SUB_MASK_SERVER) {
+                    if (send_sub_event(c, PA_SUB_EVT_SERVER | PA_SUB_EVT_CHANGE, PA_INVALID_IDX) != 0) return -1;
+                }
+                if (c->sub_mask & PA_SUB_MASK_SOURCE) {
+                    if (send_sub_event(c, PA_SUB_EVT_SOURCE | PA_SUB_EVT_NEW, 0) != 0) return -1;
+                }
+                if (c->sub_mask & PA_SUB_MASK_SERVER) {
+                    if (send_sub_event(c, PA_SUB_EVT_SERVER | PA_SUB_EVT_CHANGE, PA_INVALID_IDX) != 0) return -1;
+                }
+            } else if (mic_on != prev_on) {
+                if (c->sub_mask & PA_SUB_MASK_SOURCE) {
+                    uint32_t op = mic_on ? PA_SUB_EVT_NEW : PA_SUB_EVT_REMOVE;
+                    if (send_sub_event(c, PA_SUB_EVT_SOURCE | op, 0) != 0) return -1;
+                }
+                if (c->sub_mask & PA_SUB_MASK_SERVER) {
+                    if (send_sub_event(c, PA_SUB_EVT_SERVER | PA_SUB_EVT_CHANGE, PA_INVALID_IDX) != 0) return -1;
+                }
+            }
+        } else if (mic_on && (c->sub_mask & PA_SUB_MASK_SOURCE)) {
+            if (send_sub_event(c, PA_SUB_EVT_SOURCE | PA_SUB_EVT_CHANGE, 0) != 0) return -1;
+        }
+    }
 
     for (int i = 0; i < MAX_CLIENT_STREAMS; i++) {
         struct pa_stream *s = &c->streams[i];
         if (!s->in_use) continue;
 
         if (s->is_record) {
-            if (!mic_on) {
-                LOGI("Killing record stream so=%u (microphone disabled)", s->si_idx);
+            uint64_t now = now_ms();
+            if (rec_hub_service_stream(s, now) != 0) {
                 if (kill_record_stream(c, s) != 0) return -1;
                 continue;
-            }
-
-            if (s->rec_preset_gen != pgen && s->next_reopen_ms == 0) {
-                stream_close_hw(s);
-                if (stream_open_record_hw(s) == 0) {
-                    stream_compute_record_attr(s, s->req_max, s->req_frag, s->ring_cap_frames);
-                    stream_ensure_started(s);
-                } else {
-                    if (kill_record_stream(c, s) != 0) return -1;
-                    continue;
-                }
-            }
-
-            uint64_t now = now_ms();
-            int err_reopen = __atomic_exchange_n(&s->need_reopen, 0, __ATOMIC_ACQ_REL);
-            if (err_reopen || (s->next_reopen_ms > 0 && now >= s->next_reopen_ms)) {
-                if (err_reopen) {
-                    if (s->hw && now > s->hw_opened_at_ms && (now - s->hw_opened_at_ms) > 2000ULL) {
-                        s->consec_err_reopens = 0;
-                    }
-                    s->consec_err_reopens++;
-                    if (s->consec_err_reopens >= 6U) {
-                        LOGW("Killing record stream so=%u after %u consecutive AAudio errors",
-                             s->si_idx, s->consec_err_reopens);
-                        if (kill_record_stream(c, s) != 0) return -1;
-                        continue;
-                    }
-                    static const uint64_t backoff_ms[6] = { 0ULL, 0ULL, 0ULL, 50ULL, 150ULL, 400ULL };
-                    uint64_t backoff = backoff_ms[s->consec_err_reopens];
-                    if (backoff > 0ULL) {
-                        stream_close_hw(s);
-                        s->next_reopen_ms = now + backoff;
-                        continue;
-                    }
-                }
-                s->next_reopen_ms = 0;
-                stream_close_hw(s);
-                if (stream_open_record_hw(s) == 0) {
-                    stream_compute_record_attr(s, s->req_max, s->req_frag, s->ring_cap_frames);
-                    stream_ensure_started(s);
-                } else {
-                    if (kill_record_stream(c, s) != 0) return -1;
-                    continue;
-                }
-            }
-
-            if (__atomic_exchange_n(&s->notify_overflow, 0, __ATOMIC_ACQ_REL)) {
-                struct pa_wr w; tw_init(&w, CMD_OVERFLOW, PA_INVALID_IDX); tw_u32(&w, s->channel);
-                if (client_send(c, &w) != 0) return -1;
             }
             if (record_drain_to_client(c, s) != 0) return -1;
             continue;

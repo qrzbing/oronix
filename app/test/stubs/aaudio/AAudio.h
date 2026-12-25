@@ -28,7 +28,9 @@ typedef void (*AAudioStream_errorCallback)(
 
 enum {
     AAUDIO_OK = 0,
+    AAUDIO_ERROR_DISCONNECTED = -899,
     AAUDIO_ERROR_INTERNAL = -896,
+    AAUDIO_ERROR_UNAVAILABLE = -892,
 };
 
 enum {
@@ -50,6 +52,8 @@ enum {
 enum {
     AAUDIO_FORMAT_PCM_I16 = 1,
     AAUDIO_FORMAT_PCM_FLOAT = 2,
+    AAUDIO_FORMAT_PCM_I24_PACKED = 3,
+    AAUDIO_FORMAT_PCM_I32 = 4,
 };
 
 enum {

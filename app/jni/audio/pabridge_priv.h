@@ -17,6 +17,7 @@
 #include <netinet/tcp.h>
 #include <poll.h>
 #include <pthread.h>
+#include <sched.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -63,6 +64,29 @@
 #define PA_SUB_EVT_NEW     0x0000U
 #define PA_SUB_EVT_CHANGE  0x0010U
 #define PA_SUB_EVT_REMOVE  0x0020U
+
+/* PulseAudio pa_source_flags_t (note: DYNAMIC_LATENCY is 0x0040, unlike sink's 0x0080). */
+#define PA_SOURCE_LATENCY         0x0002U
+#define PA_SOURCE_HARDWARE        0x0004U
+#define PA_SOURCE_DECIBEL_VOLUME  0x0020U
+#define PA_SOURCE_DYNAMIC_LATENCY 0x0040U
+
+/* Packed atomic global state helpers:
+ * - g_sink_state / g_source_state: (muted << 32) | vol
+ * - g_mic_state: (toggle_epoch << 33) | (vol_gen << 1) | enabled
+ * - g_mic_preset_state: (preset_gen << 8) | preset
+ */
+#define PA_VOL_STATE_PACK(vol, muted) \
+    (((uint64_t)((muted) ? 1U : 0U) << 32) | (uint64_t)(uint32_t)(vol))
+#define PA_VOL_STATE_VOL(st)   ((uint32_t)((st) & 0xFFFFFFFFULL))
+#define PA_VOL_STATE_MUTED(st) ((int)(((st) >> 32) & 1ULL))
+
+#define PA_MIC_STATE_ENABLED(st) ((int)((st) & 1ULL))
+#define PA_MIC_STATE_VGEN(st)    ((uint32_t)(((st) >> 1) & 0xFFFFFFFFULL))
+#define PA_MIC_STATE_EPOCH(st)   ((uint32_t)(((st) >> 33) & 0x7FFFFFFFULL))
+
+#define PA_PRESET_STATE_PRESET(st) ((int)((st) & 0xFFULL))
+#define PA_PRESET_STATE_GEN(st)    ((uint64_t)((st) >> 8))
 
 enum {
     PA_MIC_PRESET_VOICE_COMM = 0,
@@ -120,6 +144,7 @@ enum {
     CMD_PLAYBACK_STREAM_KILLED = 64,
     CMD_RECORD_STREAM_KILLED = 65,
     CMD_SUBSCRIBE_EVENT = 66,
+    CMD_MOVE_SOURCE_OUTPUT = 68,
     CMD_SET_SINK_INPUT_MUTE = 69,
     CMD_SET_PLAYBACK_STREAM_BUFFER_ATTR = 72,
     CMD_SET_RECORD_STREAM_BUFFER_ATTR = 73,
@@ -163,6 +188,7 @@ struct pa_cmap { uint8_t ch, map[PA_CHANNELS_MAX]; };
 struct pa_cvol { uint8_t ch; uint32_t val[PA_CHANNELS_MAX]; };
 
 struct pa_client;
+struct pa_rec_slot;
 
 struct pa_stream {
     int in_use;
@@ -170,7 +196,7 @@ struct pa_stream {
     int peak_detect;
     int active_counted;
     uint32_t channel;
-    uint32_t si_idx;
+    uint32_t si_idx; /* sink-input index (playback) or source-output index (record) */
     struct pa_client *client;
     struct pa_spec spec;
     struct pa_cmap cmap;
@@ -178,6 +204,8 @@ struct pa_stream {
     int muted;
     int32_t gain_q16;
     aaudio_format_t out_fmt;
+    /* Note: for record streams, frame_in holds the client-facing wire frame size,
+     * while hw_frame_bytes holds the AAudio input hardware frame size. */
     uint32_t in_bps, out_bps, frame_in, frame_out;
     uint32_t maxlength, tlength, prebuf, minreq, fragsize;
     uint32_t req_max, req_tl, req_pre, req_min, req_frag;
@@ -196,7 +224,10 @@ struct pa_stream {
     uint32_t hw_buf_frames;
     int32_t hw_perf_mode;
     int hw_mmap;
-    uint32_t rec_preset_gen;
+    uint32_t opened_mic_epoch;
+    uint32_t rec_hw_gen;
+    uint32_t rec_fail_gen;
+    struct pa_rec_slot *rec_slot;
     uint32_t consec_err_reopens;
     uint64_t hw_opened_at_ms;
     uint64_t next_reopen_ms;
@@ -216,6 +247,8 @@ struct pa_stream {
     uint64_t drain_silence_frames;
     uint64_t hw_latency_us;
     uint64_t rec_sent_bytes;
+    uint64_t rec_read_bytes;  /* monotonic sent + flushed/discarded client bytes */
+    uint64_t rec_write_hwm;   /* monotonic high-water mark for GET_RECORD_LATENCY wi */
     uint8_t partial_buf[64];
     uint32_t partial_in;
     int64_t in_flight_req;
@@ -225,14 +258,21 @@ struct pa_stream {
     int drain_done;
     int notify_started;
     int notify_underflow;
-    int notify_overflow;
     uint32_t drain_tag;
 
-    /* Consumer-only resampler (4-point Catmull-Rom) and anti-click ramp state. */
-    uint64_t rs_step; /* 32.32 fixed-point (spec.rate / hw_rate) */
+    /* Consumer-only resampler (4-point Catmull-Rom), incremental peak detector,
+     * anti-aliasing downsampling biquad LPF, and anti-click ramp state. */
+    uint64_t rs_step; /* 32.32 fixed-point (spec.rate/hw_rate playback; hw_rate/spec.rate record) */
     uint64_t rs_frac;
     int rs_primed;
     float rs_hist[4][PA_MAX_PLAYBACK_CH];
+    float peak_acc[PA_MAX_PLAYBACK_CH];
+    uint64_t peak_rem_hw;
+    int lpf_enabled;
+    int lpf_primed;
+    float lpf_b0, lpf_b1, lpf_b2, lpf_a1, lpf_a2;
+    float lpf_z1[PA_MAX_PLAYBACK_CH];
+    float lpf_z2[PA_MAX_PLAYBACK_CH];
     float last_out[PA_MAX_PLAYBACK_CH];
     int need_fade_in;
     int32_t host_gain_cur_q16;
@@ -253,8 +293,7 @@ struct pa_client {
     uint32_t ver;
     int authorized;
     uint32_t sub_mask;
-    uint32_t seen_source_gen;
-    int seen_mic_enabled;
+    uint64_t seen_mic_state;
     uint8_t hdr[PA_DESC_BYTES];
     uint32_t hdr_got;
     uint32_t in_len, in_chan, in_flags, in_got, in_cap;
@@ -265,6 +304,22 @@ struct pa_client {
     uint8_t *rec_tx_buf;
     size_t rec_tx_cap;
     struct pa_stream streams[MAX_CLIENT_STREAMS];
+};
+
+/* Per-stream subscription slot owned by the shared single-AAudio capture hub.
+ * Slot memory/ring is allocated, consumed, and freed strictly by its owning client_thread
+ * while slot->subscribed == 0 and hub->cb_active == 0 (Dekker SEQ_CST barrier). */
+struct pa_rec_slot {
+    int claimed;
+    int subscribed;           /* _Atomic SEQ_CST: 1 = RT callback may write ring & wake efd */
+    int efd;
+    uint8_t *ring;
+    uint64_t ring_cap_frames; /* power of 2 */
+    uint64_t wpos_frames;     /* _Atomic producer monotonic frames */
+    uint64_t rpos_frames;     /* _Atomic consumer monotonic frames */
+    uint32_t wake_hw_frames;  /* _Atomic minimum buffered HW frames before waking efd */
+    uint64_t overflow_drops;  /* _Atomic diagnostic drop count */
+    uint64_t last_ovf_log_ms;
 };
 
 struct pa_rd { const uint8_t *p; size_t len, pos; int ok; };
@@ -295,17 +350,12 @@ static inline uint32_t align_up(uint32_t v, uint32_t a) {
 
 /* pabridge.c globals & helpers */
 extern uint8_t g_cookie[PA_COOKIE_LEN];
-extern uint32_t g_sink_vol;
-extern int g_sink_muted;
+extern uint64_t g_sink_state;
 extern int32_t g_sink_gain_q16;
-extern uint32_t g_source_vol;
-extern int g_source_muted;
-extern int32_t g_source_gain_q16;
+extern uint64_t g_source_state;
 extern int32_t g_host_gain_q16;
-extern int g_mic_enabled;
-extern int g_mic_preset;
-extern uint32_t g_mic_preset_gen;
-extern uint32_t g_source_gen;
+extern uint64_t g_mic_state;
+extern uint64_t g_mic_preset_state;
 extern int g_global_streams;
 extern int g_global_record_streams;
 extern int g_active_record_streams;
@@ -316,6 +366,15 @@ void wake_all_clients(void);
 uint64_t now_ms(void);
 void pa_active_streams_delta(int delta);
 void pa_active_record_streams_delta(int delta);
+
+/* Atomic state mutators (pa_proto.c) */
+int pa_mic_state_set_enabled(int want);
+void pa_mic_state_bump_vgen(void);
+int pa_mic_preset_set(int preset);
+void pa_source_set_vol(uint32_t vol);
+void pa_source_set_mute(int muted);
+void pa_sink_set_vol(uint32_t vol);
+void pa_sink_set_mute(int muted);
 
 /* pa_proto.c */
 int32_t vol_to_q16(uint32_t vol, int muted);
@@ -348,6 +407,7 @@ void tw_cvol(struct pa_wr *w, const struct pa_cvol *cv);
 void tw_vol(struct pa_wr *w, uint32_t v);
 void tw_tv(struct pa_wr *w, uint32_t sec, uint32_t usec);
 void tw_empty_proplist(struct pa_wr *w);
+void tw_source_proplist(struct pa_wr *w);
 void tw_pcm_format_info(struct pa_wr *w, const struct pa_spec *ss);
 
 size_t client_out_free(const struct pa_client *c);
@@ -359,21 +419,35 @@ int send_err(struct pa_client *c, uint32_t tag, uint32_t code);
 /* pa_aaudio.c */
 void stream_close_hw(struct pa_stream *s);
 int stream_open_hw(struct pa_stream *s);
-int stream_open_record_hw(struct pa_stream *s);
 void stream_ensure_started(struct pa_stream *s);
 void stream_set_active(struct pa_stream *s, int active);
 void stream_destroy(struct pa_stream *s);
+
+void rec_hub_reset(void);
+int rec_hub_subscribe(struct pa_stream *s);
+void rec_hub_unsubscribe(struct pa_stream *s);
+int rec_hub_service_stream(struct pa_stream *s, uint64_t now);
+uint64_t rec_hub_next_reopen_ms(void);
+int rec_hub_hw_running(void);
+uint64_t rec_hub_hw_latency_us(void);
+void rec_hub_get_nominal_hw(uint32_t *out_rate, uint32_t *out_burst);
+void rec_hub_update_slot_wake(struct pa_stream *s);
+void rec_hub_flush_stream(struct pa_stream *s);
+void rec_hub_read_pos(const struct pa_stream *s, uint64_t *out_wpos, uint64_t *out_rpos);
+void rec_hub_advance_rpos(struct pa_stream *s, uint64_t new_rpos);
+#ifdef PABRIDGE_HOST_TEST
+AAudioStream *rec_hub_get_hw_for_test(void);
+#endif
 
 /* pa_dsp.c */
 void sync_host_gain_silent(struct pa_stream *s);
 aaudio_data_callback_result_t aaudio_data_cb(AAudioStream *hw, void *ud,
                                              void *audio, int32_t num_frames);
-aaudio_data_callback_result_t aaudio_rec_data_cb(AAudioStream *hw, void *ud,
-                                                 void *audio, int32_t num_frames);
 void stream_compute_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_tl,
                          uint32_t req_pre, uint32_t req_min, uint64_t cap_frames);
 void stream_compute_record_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_frag,
                                 uint64_t cap_frames);
+void stream_reset_record_dsp(struct pa_stream *s);
 void push_frames(struct pa_stream *s, const uint8_t *src, size_t nframes);
 size_t pull_record_frames(struct pa_stream *s, uint8_t *dst, size_t max_out_frames);
 

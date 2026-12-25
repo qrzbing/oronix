@@ -5,6 +5,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.graphics.Color;
 import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.HorizontalScrollView;
@@ -34,24 +36,38 @@ import today.honkai.oronix.platform.ReliabilityUi;
 import today.honkai.oronix.store.NixGcHelper;
 
 /**
- * System & runtime settings sections: Bind Mounts, Storage & Cache, and Reliability.
+ * System & runtime settings sections: Bind Mounts, Storage & Cache, Audio & Microphone, and Reliability.
  */
 final class SettingsSystemSection implements SettingsSectionActivity.SectionController {
     private static final int REQ_STORAGE = 310;
     private static final int REQ_MIC = 311;
 
     private final SettingsSectionActivity.Host host;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final PulseServer.ActiveStreamsListener recordListener = this::onRecordStreamsChanged;
 
     private boolean bindsRawMode;
     private String bindsRawDraft = "";
     private String bindHostDraft = "";
     private String bindGuestDraft = "";
     private boolean pendingStorageCheck;
+    private boolean pendingMicPermCheck;
+    private boolean skipNextAudioResumeSync;
+    private boolean recordListenerRegistered;
     private boolean lastStorageGranted;
     private boolean calculatingNix;
 
     SettingsSystemSection(SettingsSectionActivity.Host host) {
         this.host = host;
+    }
+
+    private void onRecordStreamsChanged(boolean active) {
+        mainHandler.post(() -> {
+            Activity act = host.activity();
+            if (act != null && !act.isFinishing() && !act.isDestroyed()) {
+                host.render();
+            }
+        });
     }
 
     @Override
@@ -80,8 +96,41 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 || SettingsSectionActivity.SECTION_RELIABILITY.equals(section)) {
             host.render();
         } else if (SettingsSectionActivity.SECTION_AUDIO.equals(section)) {
+            if (!recordListenerRegistered) {
+                PulseServer.addActiveRecordStreamsListener(recordListener);
+                recordListenerRegistered = true;
+            }
+            if (pendingMicPermCheck) {
+                pendingMicPermCheck = false;
+                if (SystemSettingsIntents.hasRecordAudioPermission(act)) {
+                    PrefsStore.setMicEnabled(act, true);
+                    Toast.makeText(act, I18n.t(S.setsec_audio_mic_granted), Toast.LENGTH_SHORT).show();
+                    host.render();
+                    return;
+                }
+            }
+            if (skipNextAudioResumeSync) {
+                skipNextAudioResumeSync = false;
+                return;
+            }
             LinuxService.syncMicPolicy(act);
             host.render();
+        }
+    }
+
+    @Override
+    public void onPause(String section) {
+        if (recordListenerRegistered) {
+            PulseServer.removeActiveRecordStreamsListener(recordListener);
+            recordListenerRegistered = false;
+        }
+    }
+
+    @Override
+    public void onDestroy(String section) {
+        if (recordListenerRegistered) {
+            PulseServer.removeActiveRecordStreamsListener(recordListener);
+            recordListenerRegistered = false;
         }
     }
 
@@ -106,8 +155,12 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 Toast.makeText(act, I18n.t(S.setsec_audio_mic_granted), Toast.LENGTH_SHORT).show();
             } else {
                 PrefsStore.setMicEnabled(act, false);
-                Toast.makeText(act, I18n.t(S.setsec_audio_mic_denied), Toast.LENGTH_LONG).show();
+                boolean blocked = !act.shouldShowRequestPermissionRationale(Manifest.permission.RECORD_AUDIO);
+                Toast.makeText(act,
+                    I18n.t(blocked ? S.setsec_audio_mic_denied_settings : S.setsec_audio_mic_denied),
+                    Toast.LENGTH_LONG).show();
             }
+            skipNextAudioResumeSync = true;
             if (SettingsSectionActivity.SECTION_AUDIO.equals(section)) host.render();
         }
     }
@@ -525,9 +578,13 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
         boolean micEffective = AudioFocusLogic.isEffectiveMicEnabled(micPref, micPerm);
         String micSub;
         if (micEffective) {
-            micSub = PulseServer.hasActiveRecordStreams()
-                ? I18n.t(S.setsec_audio_mic_sub_active)
-                : I18n.t(S.setsec_audio_mic_sub_on);
+            if (LinuxService.isMicFgsDeferred()) {
+                micSub = I18n.t(S.setsec_audio_mic_sub_deferred);
+            } else if (PulseServer.hasActiveRecordStreams()) {
+                micSub = I18n.t(S.setsec_audio_mic_sub_active);
+            } else {
+                micSub = I18n.t(S.setsec_audio_mic_sub_on);
+            }
         } else if (micPref) {
             micSub = I18n.t(S.setsec_audio_mic_sub_need_perm);
         } else {
@@ -541,6 +598,8 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                         PrefsStore.setMicEnabled(act, true);
                         host.render();
                     } else {
+                        /* Re-render immediately so the switch stays OFF beneath the pending OS dialog. */
+                        host.render();
                         act.requestPermissions(new String[]{ Manifest.permission.RECORD_AUDIO }, REQ_MIC);
                     }
                 } else {
@@ -550,7 +609,10 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             });
             if (!micPerm) {
                 card.action(I18n.t(S.setsec_audio_mic_perm_title), I18n.t(S.setsec_audio_mic_perm_sub), false,
-                    () -> SystemSettingsIntents.openAppDetailsSettings(act));
+                    () -> {
+                        pendingMicPermCheck = true;
+                        SystemSettingsIntents.openAppDetailsSettings(act);
+                    });
             }
         });
 

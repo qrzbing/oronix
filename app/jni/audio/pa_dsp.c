@@ -618,53 +618,49 @@ void push_frames(struct pa_stream *s, const uint8_t *src, size_t nframes) {
     __atomic_store_n(&s->wpos_frames, wpos + nframes, __ATOMIC_RELEASE);
 }
 
-/* --- Microphone capture callback, record buffer sizing, and consumer pull/resample --- */
+/* --- Record buffer sizing, DSP reset (LPF/peak), and consumer pull/resample --- */
 
-aaudio_data_callback_result_t aaudio_rec_data_cb(AAudioStream *hw, void *ud,
-                                                 void *audio, int32_t num_frames) {
-    struct pa_stream *s = (struct pa_stream *)ud;
-    if (num_frames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
-    size_t nframes = (size_t)num_frames;
+static inline float approx_tan_pi_fnorm(float f_norm) {
+    /* 4-term Taylor sin/cos ratio accurate to < 0.002% on f_norm in (0, 0.44], zero libm dependency. */
+    float w = 3.14159265f * f_norm;
+    float w2 = w * w;
+    float sw = w * (1.0f - w2 * ((1.0f / 6.0f) - w2 * ((1.0f / 120.0f) - w2 * (1.0f / 5040.0f))));
+    float cw = 1.0f - w2 * (0.5f - w2 * ((1.0f / 24.0f) - w2 * ((1.0f / 720.0f) - w2 * (1.0f / 40320.0f))));
+    if (cw < 0.01f) cw = 0.01f;
+    return sw / cw;
+}
 
-    int64_t fw = AAudioStream_getFramesWritten(hw);
-    int64_t fr = AAudioStream_getFramesRead(hw);
-    if (fw > fr && s->hw_rate > 0) {
-        uint64_t us = (uint64_t)(fw - fr) * 1000000ULL / s->hw_rate;
-        if (us > 500000ULL) us = 500000ULL;
-        __atomic_store_n(&s->hw_latency_us, us, __ATOMIC_RELAXED);
+void stream_reset_record_dsp(struct pa_stream *s) {
+    if (s->hw_rate > 0 && s->spec.rate > 0) {
+        s->rs_step = (((uint64_t)s->hw_rate << 32) + (s->spec.rate / 2U)) / s->spec.rate;
+    } else {
+        s->rs_step = 1ULL << 32;
     }
+    s->rs_frac = 0;
+    s->rs_primed = 0;
+    memset(s->rs_hist, 0, sizeof(s->rs_hist));
+    memset(s->peak_acc, 0, sizeof(s->peak_acc));
+    s->peak_rem_hw = 0;
 
-    if (__atomic_load_n(&s->corked, __ATOMIC_ACQUIRE) || !s->ring || s->ring_cap_frames == 0) {
-        return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    memset(s->lpf_z1, 0, sizeof(s->lpf_z1));
+    memset(s->lpf_z2, 0, sizeof(s->lpf_z2));
+    s->lpf_primed = 0;
+    if (!s->peak_detect && s->hw_rate > s->spec.rate && s->spec.rate > 0) {
+        float f_norm = 0.42f * (float)s->spec.rate / (float)s->hw_rate;
+        if (f_norm < 0.001f) f_norm = 0.001f;
+        else if (f_norm > 0.44f) f_norm = 0.44f;
+        float k = approx_tan_pi_fnorm(f_norm);
+        float k2 = k * k;
+        float norm = 1.0f / (1.0f + 1.41421356f * k + k2);
+        s->lpf_b0 = k2 * norm;
+        s->lpf_b1 = 2.0f * s->lpf_b0;
+        s->lpf_b2 = s->lpf_b0;
+        s->lpf_a1 = 2.0f * (k2 - 1.0f) * norm;
+        s->lpf_a2 = (1.0f - 1.41421356f * k + k2) * norm;
+        s->lpf_enabled = 1;
+    } else {
+        s->lpf_enabled = 0;
     }
-
-    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_RELAXED);
-    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_ACQUIRE);
-    uint64_t used = (wpos > rpos) ? (wpos - rpos) : 0;
-    uint64_t free_f = (used < s->ring_cap_frames) ? (s->ring_cap_frames - used) : 0;
-    size_t to_write = nframes;
-    if (to_write > free_f) {
-        to_write = (size_t)free_f;
-        __atomic_store_n(&s->notify_overflow, 1, __ATOMIC_RELEASE);
-    }
-
-    if (to_write > 0) {
-        const uint8_t *src = (const uint8_t *)audio;
-        uint64_t mask = s->ring_cap_frames - 1;
-        size_t done = 0;
-        while (done < to_write) {
-            uint64_t idx = (wpos + done) & mask;
-            size_t chunk = (size_t)(s->ring_cap_frames - idx);
-            if (chunk > to_write - done) chunk = to_write - done;
-            memcpy(s->ring + idx * s->hw_frame_bytes,
-                   src + done * s->hw_frame_bytes,
-                   chunk * s->hw_frame_bytes);
-            done += chunk;
-        }
-        __atomic_store_n(&s->wpos_frames, wpos + to_write, __ATOMIC_RELEASE);
-    }
-    if (s->client) wake_fd(s->client->efd);
-    return AAUDIO_CALLBACK_RESULT_CONTINUE;
 }
 
 void stream_compute_record_attr(struct pa_stream *s, uint32_t req_max, uint32_t req_frag,
@@ -721,12 +717,38 @@ static inline void read_rec_ring_frame_f32(const struct pa_stream *s, uint64_t f
     }
 }
 
+static inline void read_rec_ring_frame_filtered(struct pa_stream *s, uint64_t frame_idx, float *out) {
+    read_rec_ring_frame_f32(s, frame_idx, out);
+    if (!s->lpf_enabled) return;
+    uint8_t nch = s->spec.ch;
+    if (!s->lpf_primed) {
+        /* Prime Direct-Form-II-Transposed state at exact DC steady-state to avoid startup thump. */
+        float c1 = 1.0f - s->lpf_b0;
+        float c2 = s->lpf_b2 - s->lpf_a2;
+        for (uint8_t c = 0; c < nch; c++) {
+            s->lpf_z1[c] = c1 * out[c];
+            s->lpf_z2[c] = c2 * out[c];
+        }
+        s->lpf_primed = 1;
+        return;
+    }
+    for (uint8_t c = 0; c < nch; c++) {
+        float x = out[c];
+        float y = s->lpf_b0 * x + s->lpf_z1[c];
+        s->lpf_z1[c] = s->lpf_b1 * x - s->lpf_a1 * y + s->lpf_z2[c];
+        s->lpf_z2[c] = s->lpf_b2 * x - s->lpf_a2 * y;
+        out[c] = y;
+    }
+}
+
 static inline void write_rec_frame_f32(uint8_t fmt, uint8_t nch, uint8_t *dst,
                                        const float *in, float fgain) {
     switch (fmt) {
     case FMT_S16LE: {
-        int16_t *d = (int16_t *)dst;
-        for (uint8_t c = 0; c < nch; c++) d[c] = f32_to_i16(in[c] * fgain);
+        for (uint8_t c = 0; c < nch; c++) {
+            int16_t v = f32_to_i16(in[c] * fgain);
+            memcpy(dst + c * 2, &v, 2);
+        }
         break;
     }
     case FMT_S16BE: {
@@ -739,14 +761,19 @@ static inline void write_rec_frame_f32(uint8_t fmt, uint8_t nch, uint8_t *dst,
     }
     case FMT_U8: {
         for (uint8_t c = 0; c < nch; c++) {
-            int16_t v = f32_to_i16(in[c] * fgain);
-            dst[c] = (uint8_t)((v >> 8) + 128);
+            int32_t v = (int32_t)f32_to_i16(in[c] * fgain);
+            int32_t u = (v + 32768) >> 8;
+            if (u > 255) u = 255;
+            else if (u < 0) u = 0;
+            dst[c] = (uint8_t)u;
         }
         break;
     }
     case FMT_F32LE: {
-        float *d = (float *)dst;
-        for (uint8_t c = 0; c < nch; c++) d[c] = clamp_f32(in[c] * fgain);
+        for (uint8_t c = 0; c < nch; c++) {
+            float fv = clamp_f32(in[c] * fgain);
+            memcpy(dst + c * 4, &fv, 4);
+        }
         break;
     }
     case FMT_F32BE: {
@@ -759,13 +786,13 @@ static inline void write_rec_frame_f32(uint8_t fmt, uint8_t nch, uint8_t *dst,
         break;
     }
     case FMT_S32LE: {
-        int32_t *d = (int32_t *)dst;
         for (uint8_t c = 0; c < nch; c++) {
             float fv = clamp_f32(in[c] * fgain);
             double dv = (double)fv * 2147483647.0;
             if (dv > 2147483647.0) dv = 2147483647.0;
             else if (dv < -2147483648.0) dv = -2147483648.0;
-            d[c] = (int32_t)dv;
+            int32_t iv = (int32_t)dv;
+            memcpy(dst + c * 4, &iv, 4);
         }
         break;
     }
@@ -775,20 +802,21 @@ static inline void write_rec_frame_f32(uint8_t fmt, uint8_t nch, uint8_t *dst,
             int32_t iv = (int32_t)(fv * 8388607.0f + (fv >= 0.0f ? 0.5f : -0.5f));
             if (iv > 8388607) iv = 8388607;
             else if (iv < -8388608) iv = -8388608;
-            dst[c * 3 + 0] = (uint8_t)(iv & 0xFF);
-            dst[c * 3 + 1] = (uint8_t)((iv >> 8) & 0xFF);
-            dst[c * 3 + 2] = (uint8_t)((iv >> 16) & 0xFF);
+            uint32_t uv = (uint32_t)iv;
+            dst[c * 3 + 0] = (uint8_t)(uv & 0xFFU);
+            dst[c * 3 + 1] = (uint8_t)((uv >> 8) & 0xFFU);
+            dst[c * 3 + 2] = (uint8_t)((uv >> 16) & 0xFFU);
         }
         break;
     }
     case FMT_S24_32LE: {
-        uint32_t *d = (uint32_t *)dst;
         for (uint8_t c = 0; c < nch; c++) {
             float fv = clamp_f32(in[c] * fgain);
             int32_t iv = (int32_t)(fv * 8388607.0f + (fv >= 0.0f ? 0.5f : -0.5f));
             if (iv > 8388607) iv = 8388607;
             else if (iv < -8388608) iv = -8388608;
-            d[c] = (uint32_t)iv & 0x00FFFFFFU;
+            uint32_t uv = (uint32_t)iv & 0x00FFFFFFU;
+            memcpy(dst + c * 4, &uv, 4);
         }
         break;
     }
@@ -799,17 +827,88 @@ static inline void write_rec_frame_f32(uint8_t fmt, uint8_t nch, uint8_t *dst,
 
 size_t pull_record_frames(struct pa_stream *s, uint8_t *dst, size_t max_out_frames) {
     if (!s->ring || s->ring_cap_frames == 0 || max_out_frames == 0) return 0;
-    uint64_t rpos = __atomic_load_n(&s->rpos_frames, __ATOMIC_RELAXED);
-    uint64_t wpos = __atomic_load_n(&s->wpos_frames, __ATOMIC_ACQUIRE);
+    uint64_t wpos = 0, rpos = 0;
+    rec_hub_read_pos(s, &wpos, &rpos);
     uint64_t avail = (wpos > rpos) ? (wpos - rpos) : 0;
     if (avail == 0) return 0;
 
-    int32_t g = __atomic_load_n(&g_source_gain_q16, __ATOMIC_RELAXED);
+    uint64_t sst = __atomic_load_n(&g_source_state, __ATOMIC_ACQUIRE);
+    int32_t g = vol_to_q16(PA_VOL_STATE_VOL(sst), PA_VOL_STATE_MUTED(sst));
     uint64_t in_consumed = 0;
     size_t out_done = 0;
 
-    if (s->hw_rate == s->spec.rate && !s->peak_detect &&
-        s->hw_ch == s->spec.ch && s->hw_fmt == AAUDIO_FORMAT_PCM_I16 && s->spec.fmt == FMT_S16LE) {
+    if (s->peak_detect) {
+        float fgain = (float)g * (1.0f / 65536.0f);
+        uint8_t nch = s->spec.ch;
+        float tmp[PA_MAX_PLAYBACK_CH];
+        if (s->hw_rate > s->spec.rate) {
+            /* Incremental block peak accumulation: consumes available ring frames immediately
+             * so arbitrarily low rates (even 1 Hz @ 192 kHz) never deadlock or overflow. */
+            while (out_done < max_out_frames && in_consumed < avail) {
+                if (s->peak_rem_hw == 0) {
+                    uint64_t step_acc = s->rs_frac + s->rs_step;
+                    uint64_t need = step_acc >> 32;
+                    if (need == 0) need = 1;
+                    s->rs_frac = step_acc & 0xFFFFFFFFULL;
+                    s->peak_rem_hw = need;
+                    memset(s->peak_acc, 0, sizeof(s->peak_acc));
+                }
+                uint64_t take = avail - in_consumed;
+                if (take > s->peak_rem_hw) take = s->peak_rem_hw;
+                for (uint64_t k = 0; k < take; k++) {
+                    read_rec_ring_frame_f32(s, rpos + in_consumed, tmp);
+                    in_consumed++;
+                    for (uint8_t c = 0; c < nch; c++) {
+                        float a = tmp[c] >= 0.0f ? tmp[c] : -tmp[c];
+                        if (a > s->peak_acc[c]) s->peak_acc[c] = a;
+                    }
+                }
+                s->peak_rem_hw -= take;
+                if (s->peak_rem_hw == 0) {
+                    write_rec_frame_f32(s->spec.fmt, nch, dst + out_done * s->frame_in, s->peak_acc, fgain);
+                    out_done++;
+                }
+            }
+        } else if (s->hw_rate == s->spec.rate) {
+            uint64_t pop = avail < max_out_frames ? avail : max_out_frames;
+            for (uint64_t i = 0; i < pop; i++) {
+                read_rec_ring_frame_f32(s, rpos + i, tmp);
+                for (uint8_t c = 0; c < nch; c++) tmp[c] = tmp[c] >= 0.0f ? tmp[c] : -tmp[c];
+                write_rec_frame_f32(s->spec.fmt, nch, dst + i * s->frame_in, tmp, fgain);
+            }
+            in_consumed = pop;
+            out_done = (size_t)pop;
+        } else {
+            /* Upsampling peak_detect (e.g., 8/16 kHz BT SCO HW -> 48 kHz meter): rectified sample-hold. */
+            while (out_done < max_out_frames) {
+                if (!s->rs_primed) {
+                    if (avail - in_consumed < 1) break;
+                    read_rec_ring_frame_f32(s, rpos + in_consumed, s->peak_acc);
+                    for (uint8_t c = 0; c < nch; c++) {
+                        if (s->peak_acc[c] < 0.0f) s->peak_acc[c] = -s->peak_acc[c];
+                    }
+                    in_consumed++;
+                    s->rs_primed = 1;
+                    s->rs_frac = 0;
+                }
+                uint64_t adv = s->rs_frac >> 32;
+                if (adv > 0) {
+                    if (avail - in_consumed < adv) break;
+                    in_consumed += adv - 1;
+                    read_rec_ring_frame_f32(s, rpos + in_consumed, s->peak_acc);
+                    for (uint8_t c = 0; c < nch; c++) {
+                        if (s->peak_acc[c] < 0.0f) s->peak_acc[c] = -s->peak_acc[c];
+                    }
+                    in_consumed++;
+                    s->rs_frac &= 0xFFFFFFFFULL;
+                }
+                write_rec_frame_f32(s->spec.fmt, nch, dst + out_done * s->frame_in, s->peak_acc, fgain);
+                s->rs_frac += s->rs_step;
+                out_done++;
+            }
+        }
+    } else if (s->hw_rate == s->spec.rate &&
+               s->hw_ch == s->spec.ch && s->hw_fmt == AAUDIO_FORMAT_PCM_I16 && s->spec.fmt == FMT_S16LE) {
         uint64_t pop = avail < max_out_frames ? avail : max_out_frames;
         uint64_t mask = s->ring_cap_frames - 1;
         uint64_t copied = 0;
@@ -824,7 +923,7 @@ size_t pull_record_frames(struct pa_stream *s, uint8_t *dst, size_t max_out_fram
         }
         in_consumed = pop;
         out_done = (size_t)pop;
-    } else if (s->hw_rate == s->spec.rate && !s->peak_detect) {
+    } else if (s->hw_rate == s->spec.rate) {
         float fgain = (float)g * (1.0f / 65536.0f);
         uint64_t pop = avail < max_out_frames ? avail : max_out_frames;
         float tmp[PA_MAX_PLAYBACK_CH];
@@ -834,40 +933,18 @@ size_t pull_record_frames(struct pa_stream *s, uint8_t *dst, size_t max_out_fram
         }
         in_consumed = pop;
         out_done = (size_t)pop;
-    } else if (s->peak_detect && s->hw_rate > s->spec.rate) {
-        float fgain = (float)g * (1.0f / 65536.0f);
-        uint8_t nch = s->spec.ch;
-        float tmp[PA_MAX_PLAYBACK_CH];
-        float peak[PA_MAX_PLAYBACK_CH];
-        while (out_done < max_out_frames) {
-            uint64_t step_acc = s->rs_frac + s->rs_step;
-            uint64_t need = step_acc >> 32;
-            if (need == 0) need = 1;
-            if (avail - in_consumed < need) break;
-            memset(peak, 0, sizeof(peak));
-            for (uint64_t k = 0; k < need; k++) {
-                read_rec_ring_frame_f32(s, rpos + in_consumed, tmp);
-                in_consumed++;
-                for (uint8_t c = 0; c < nch; c++) {
-                    float a = tmp[c] >= 0.0f ? tmp[c] : -tmp[c];
-                    if (a > peak[c]) peak[c] = a;
-                }
-            }
-            write_rec_frame_f32(s->spec.fmt, nch, dst + out_done * s->frame_in, peak, fgain);
-            s->rs_frac = step_acc & 0xFFFFFFFFULL;
-            out_done++;
-        }
     } else {
         float fgain = (float)g * (1.0f / 65536.0f);
         uint8_t nch = s->spec.ch;
         float out_f[PA_MAX_PLAYBACK_CH];
+        float tmp[PA_MAX_PLAYBACK_CH];
         while (out_done < max_out_frames) {
             if (!s->rs_primed) {
                 if (avail - in_consumed < 3) break;
-                read_rec_ring_frame_f32(s, rpos + in_consumed, s->rs_hist[1]);
+                read_rec_ring_frame_filtered(s, rpos + in_consumed, s->rs_hist[1]);
                 memcpy(s->rs_hist[0], s->rs_hist[1], nch * sizeof(float));
-                read_rec_ring_frame_f32(s, rpos + in_consumed + 1, s->rs_hist[2]);
-                read_rec_ring_frame_f32(s, rpos + in_consumed + 2, s->rs_hist[3]);
+                read_rec_ring_frame_filtered(s, rpos + in_consumed + 1, s->rs_hist[2]);
+                read_rec_ring_frame_filtered(s, rpos + in_consumed + 2, s->rs_hist[3]);
                 in_consumed += 3;
                 s->rs_primed = 1;
                 s->rs_frac = 0;
@@ -875,12 +952,27 @@ size_t pull_record_frames(struct pa_stream *s, uint8_t *dst, size_t max_out_fram
             uint64_t adv = s->rs_frac >> 32;
             if (adv > 0) {
                 if (avail - in_consumed < adv) break;
-                for (uint64_t k = 0; k < adv; k++) {
-                    memcpy(s->rs_hist[0], s->rs_hist[1], nch * sizeof(float));
-                    memcpy(s->rs_hist[1], s->rs_hist[2], nch * sizeof(float));
-                    memcpy(s->rs_hist[2], s->rs_hist[3], nch * sizeof(float));
-                    read_rec_ring_frame_f32(s, rpos + in_consumed, s->rs_hist[3]);
-                    in_consumed++;
+                if (adv >= 4ULL) {
+                    /* Advance LPF through intermediate samples without redundant rs_hist shifts. */
+                    uint64_t skip = adv - 4ULL;
+                    if (s->lpf_enabled) {
+                        for (uint64_t k = 0; k < skip; k++) {
+                            read_rec_ring_frame_filtered(s, rpos + in_consumed + k, tmp);
+                        }
+                    }
+                    in_consumed += skip;
+                    for (int h = 0; h < 4; h++) {
+                        read_rec_ring_frame_filtered(s, rpos + in_consumed, s->rs_hist[h]);
+                        in_consumed++;
+                    }
+                } else {
+                    for (uint64_t k = 0; k < adv; k++) {
+                        memcpy(s->rs_hist[0], s->rs_hist[1], nch * sizeof(float));
+                        memcpy(s->rs_hist[1], s->rs_hist[2], nch * sizeof(float));
+                        memcpy(s->rs_hist[2], s->rs_hist[3], nch * sizeof(float));
+                        read_rec_ring_frame_filtered(s, rpos + in_consumed, s->rs_hist[3]);
+                        in_consumed++;
+                    }
                 }
                 s->rs_frac &= 0xFFFFFFFFULL;
             }
@@ -895,7 +987,7 @@ size_t pull_record_frames(struct pa_stream *s, uint8_t *dst, size_t max_out_fram
     }
 
     if (in_consumed > 0) {
-        __atomic_store_n(&s->rpos_frames, rpos + in_consumed, __ATOMIC_RELEASE);
+        rec_hub_advance_rpos(s, rpos + in_consumed);
     }
     return out_done;
 }

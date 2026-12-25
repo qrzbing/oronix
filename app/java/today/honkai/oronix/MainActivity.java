@@ -279,6 +279,7 @@ public final class MainActivity extends OronixActivity {
             }
         }
         syncRecommendedTurnip(false);
+        LinuxService.syncMicPolicy(this);
         renderCurrentTab();
         NixGcHelper.maybePromptPendingGc(this, p, this::renderCurrentTab);
     }

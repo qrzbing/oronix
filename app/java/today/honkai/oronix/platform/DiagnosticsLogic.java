@@ -201,6 +201,11 @@ public final class DiagnosticsLogic {
 
         public final boolean waylandRunning;
         public final boolean pulseRunning;
+        public final boolean micPrefEnabled;
+        public final boolean recordAudioGranted;
+        public final String micPreset;
+        public final boolean micFgsDeferred;
+        public final boolean activeRecordStreams;
         public final boolean gamepadRunning;
         public final int connectedGamepadCount;
         public final int activePortalCount;
@@ -264,6 +269,11 @@ public final class DiagnosticsLogic {
             this.extraCachesEnabled = b.extraCachesEnabled;
             this.waylandRunning = b.waylandRunning;
             this.pulseRunning = b.pulseRunning;
+            this.micPrefEnabled = b.micPrefEnabled;
+            this.recordAudioGranted = b.recordAudioGranted;
+            this.micPreset = AudioFocusLogic.normalizeMicPreset(b.micPreset);
+            this.micFgsDeferred = b.micFgsDeferred;
+            this.activeRecordStreams = b.activeRecordStreams;
             this.gamepadRunning = b.gamepadRunning;
             this.connectedGamepadCount = Math.max(0, b.connectedGamepadCount);
             this.activePortalCount = Math.max(0, b.activePortalCount);
@@ -331,6 +341,11 @@ public final class DiagnosticsLogic {
             private boolean extraCachesEnabled;
             private boolean waylandRunning;
             private boolean pulseRunning;
+            private boolean micPrefEnabled;
+            private boolean recordAudioGranted;
+            private String micPreset = AudioFocusLogic.MIC_PRESET_VOICE_COMM;
+            private boolean micFgsDeferred;
+            private boolean activeRecordStreams;
             private boolean gamepadRunning;
             private int connectedGamepadCount;
             private int activePortalCount;
@@ -392,6 +407,11 @@ public final class DiagnosticsLogic {
             public Builder extraCachesEnabled(boolean v) { this.extraCachesEnabled = v; return this; }
             public Builder waylandRunning(boolean v) { this.waylandRunning = v; return this; }
             public Builder pulseRunning(boolean v) { this.pulseRunning = v; return this; }
+            public Builder micPrefEnabled(boolean v) { this.micPrefEnabled = v; return this; }
+            public Builder recordAudioGranted(boolean v) { this.recordAudioGranted = v; return this; }
+            public Builder micPreset(String v) { this.micPreset = v; return this; }
+            public Builder micFgsDeferred(boolean v) { this.micFgsDeferred = v; return this; }
+            public Builder activeRecordStreams(boolean v) { this.activeRecordStreams = v; return this; }
             public Builder gamepadRunning(boolean v) { this.gamepadRunning = v; return this; }
             public Builder connectedGamepadCount(int v) { this.connectedGamepadCount = v; return this; }
             public Builder activePortalCount(int v) { this.activePortalCount = v; return this; }
@@ -620,6 +640,11 @@ public final class DiagnosticsLogic {
             .append(" · Gamepad=").append(snap.gamepadRunning ? "running" : "stopped")
             .append(" (").append(snap.connectedGamepadCount).append(" connected)")
             .append(" · Portal=").append(snap.activePortalCount).append(" active").append('\n');
+        sb.append("Microphone: ").append(AudioFocusLogic.isEffectiveMicEnabled(snap.micPrefEnabled, snap.recordAudioGranted)
+                ? (snap.micFgsDeferred ? "deferred" : (snap.activeRecordStreams ? "recording" : "ready"))
+                : (snap.micPrefEnabled ? "no-perm" : "off"))
+            .append(" · preset=").append(snap.micPreset)
+            .append(" · perm=").append(snap.recordAudioGranted ? "granted" : "denied").append('\n');
         sb.append("Instances: ").append(snap.instances.size()).append(" total, ")
             .append(snap.runningInstanceCount).append(" running · Windows: ").append(snap.openWindowCount)
             .append(" · Apps: ").append(snap.runningAppCount)

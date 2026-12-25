@@ -42,6 +42,7 @@ public final class WakeLockController {
     private static volatile boolean telemetryScheduled;
     private static volatile Supplier<Context> activeCtxSupplier;
     private static volatile IntSupplier runningCountSupplier;
+    private static AudioFocusLogic.FgsMode lastFgsMode;
 
     private static final Runnable TELEMETRY_TICK = new Runnable() {
         @Override public void run() {
@@ -205,9 +206,13 @@ public final class WakeLockController {
         } catch (Throwable ignored) {}
     }
 
-    public static void updateForegroundNotification(Service svc, List<String> runningLabels, String stopAllAction) {
-        if (svc == null) return;
-        refreshChannel(svc);
+    public static void resetForegroundState() {
+        lastFgsMode = null;
+    }
+
+    private static Notification buildForegroundNotification(Service svc, List<String> runningLabels,
+                                                            String stopAllAction, String disableMicAction,
+                                                            boolean showMicActive, boolean micRecording) {
         String text;
         boolean hasSessions = runningLabels != null && !runningLabels.isEmpty();
         if (!hasSessions) {
@@ -225,6 +230,9 @@ public final class WakeLockController {
         if (wakeLockHeld && hasSessions) {
             text = text + " · " + I18n.t(S.svc_notif_cpu_awake);
         }
+        if (showMicActive && hasSessions) {
+            text = text + " · " + I18n.t(micRecording ? S.svc_notif_mic_recording : S.svc_notif_mic_ready);
+        }
 
         Intent openIntent = new Intent(svc, MainActivity.class);
         PendingIntent openPi = PendingIntent.getActivity(
@@ -235,30 +243,83 @@ public final class WakeLockController {
         PendingIntent stopPi = PendingIntent.getService(
             svc, 1, stopIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
-        Notification notif = new Notification.Builder(svc, CHANNEL_ID)
+        Notification.Builder nb = new Notification.Builder(svc, CHANNEL_ID)
             .setContentTitle(I18n.t(S.svc_notif_title))
             .setContentText(text)
             .setSmallIcon(R.drawable.ic_terminal)
             .setContentIntent(openPi)
             .addAction(new Notification.Action.Builder(null, I18n.t(S.svc_notif_stop_all), stopPi).build())
             .setOngoing(true)
-            .build();
+            .setOnlyAlertOnce(true);
 
-        if (Build.VERSION.SDK_INT >= 34) {
-            int fgsType = ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE;
-            if (PrefsStore.isMicEffectivelyEnabled(svc)) {
-                try {
-                    svc.startForeground(NOTIF_ID, notif,
-                        fgsType | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
-                    return;
-                } catch (SecurityException e) {
-                    Log.w(TAG, "startForeground(MICROPHONE) deferred, falling back to SPECIAL_USE: "
-                        + e.getMessage());
-                }
-            }
-            svc.startForeground(NOTIF_ID, notif, fgsType);
+        if (showMicActive && disableMicAction != null) {
+            Intent micOffIntent = new Intent(svc, LinuxService.class);
+            micOffIntent.setAction(disableMicAction);
+            PendingIntent micOffPi = PendingIntent.getService(
+                svc, 2, micOffIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+            nb.addAction(new Notification.Action.Builder(
+                null, I18n.t(S.svc_notif_mic_disable), micOffPi).build());
+        }
+        return nb.build();
+    }
+
+    @SuppressWarnings("deprecation")
+    private static void startForegroundForMode(Service svc, Notification notif, AudioFocusLogic.FgsMode mode) {
+        if (mode == AudioFocusLogic.FgsMode.SPECIAL_USE_AND_MICROPHONE && Build.VERSION.SDK_INT >= 34) {
+            svc.startForeground(NOTIF_ID, notif,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    | ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+        } else if (mode == AudioFocusLogic.FgsMode.SPECIAL_USE && Build.VERSION.SDK_INT >= 34) {
+            svc.startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE);
+        } else if (mode == AudioFocusLogic.FgsMode.MICROPHONE && Build.VERSION.SDK_INT >= 30) {
+            svc.startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE);
+        } else if (mode == AudioFocusLogic.FgsMode.NONE && Build.VERSION.SDK_INT >= 30) {
+            svc.startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_NONE);
         } else {
             svc.startForeground(NOTIF_ID, notif);
+        }
+    }
+
+    /**
+     * Updates the foreground notification and least-privilege FGS type.
+     *
+     * @return {@code true} if the requested microphone FGS capability is active (or mic is disabled),
+     *         {@code false} if Android rejected {@code FOREGROUND_SERVICE_TYPE_MICROPHONE} with a
+     *         {@link SecurityException} and the service fell back to non-microphone FGS.
+     */
+    public static boolean updateForegroundNotification(Service svc, List<String> runningLabels,
+                                                       String stopAllAction, String disableMicAction,
+                                                       boolean micEffective, boolean micRecording,
+                                                       boolean forceStartForeground) {
+        if (svc == null) return !micEffective;
+        refreshChannel(svc);
+        AudioFocusLogic.FgsMode desired = AudioFocusLogic.desiredFgsMode(Build.VERSION.SDK_INT, micEffective);
+        Notification notif = buildForegroundNotification(
+            svc, runningLabels, stopAllAction, disableMicAction, micEffective, micRecording);
+
+        if (!forceStartForeground
+                && AudioFocusLogic.shouldRefreshViaNotify(lastFgsMode != null, lastFgsMode, desired)) {
+            NotificationManager nm = (NotificationManager) svc.getSystemService(Context.NOTIFICATION_SERVICE);
+            if (nm != null) {
+                nm.notify(NOTIF_ID, notif);
+                return true;
+            }
+        }
+
+        try {
+            startForegroundForMode(svc, notif, desired);
+            lastFgsMode = desired;
+            return true;
+        } catch (SecurityException e) {
+            if (!desired.includesMicrophone()) throw e;
+            Log.w(TAG, "startForeground(MICROPHONE) deferred, falling back to non-mic FGS: "
+                + e.getMessage());
+            AudioFocusLogic.FgsMode fallback = AudioFocusLogic.fallbackFgsMode(Build.VERSION.SDK_INT);
+            Notification fbNotif = buildForegroundNotification(
+                svc, runningLabels, stopAllAction, null, false, false);
+            startForegroundForMode(svc, fbNotif, fallback);
+            lastFgsMode = fallback;
+            return false;
         }
     }
 }

@@ -240,6 +240,8 @@ public final class DiagnosticsLogicTest {
         check(report.contains("LOW_MEMORY (reason=3, status=0)"), "ApplicationExitInfo present");
         check(report.contains("Services: Wayland=running · PulseAudio=running · Gamepad=running (2 connected) · Portal=1 active"),
             "services summary includes Gamepad & Portal live state");
+        check(report.contains("Microphone: off · preset=voice_comm · perm=denied"),
+            "microphone default off summary present");
         check(report.contains("user=non-root") && report.contains("apps=12") && report.contains("size=512.0 MiB"), "instance summary present");
         check(report.contains("/nix/store/abc-mesa/lib"), "nix store path preserved");
         check(report.contains("OronixPA") && report.contains("OronixGP"), "PA/GP logcat lines present");
