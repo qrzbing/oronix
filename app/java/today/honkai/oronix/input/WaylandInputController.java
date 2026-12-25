@@ -273,6 +273,10 @@ public final class WaylandInputController {
         return pointer.handleGenericMotion(popupId, ev);
     }
 
+    public int getActiveVirtualModMask() {
+        return railLogic.getActiveVirtualModMask();
+    }
+
     public void sendSyntheticKey(int evdev, boolean shift) {
         keyboard.sendSyntheticKey(evdev, shift);
     }
