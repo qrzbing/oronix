@@ -74,6 +74,9 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 
 ### janux 运行时
 
+- **仅支持原生 `arm64-v8a`（不支持 `x86_64` 与 ARM 转译模拟器）**：
+  - 官方 Oronix APK 仅打包 `arm64-v8a` 原生二进制，且 `janux`（`seccomp-bpf` + `SIGSYS` 用户态 `exec`）依赖原生 `aarch64` Linux 内核与 64 位 Android 用户态。
+  - 暂不支持在 `x86_64` Android 模拟器中通过 ARM 二进制转译层（`libndk_translation` / `libhoudini`）运行 `arm64-v8a` 安装包；Oronix 会联合校验宿主内核 `uname().machine`、`SUPPORTED_64_BIT_ABIS` 与包内 `libjanux.so` 的 ELF64 头部，在首页给出提示横幅并在创建实例前提前拦截。
 - **挂载与命名空间**：
   - 静态 `-b` 命令行绑定挂载上限为 **128** 条，进程内动态挂载表上限为 **512** 条。
   - 虚拟命名空间支持 `CLONE_NEWNS`、`CLONE_NEWUSER`、`CLONE_NEWUTS`、`CLONE_NEWIPC` 与 `CLONE_NEWCGROUP`，以及仅用于兼容的进程内 `CLONE_NEWPID` 与 `CLONE_NEWNET`（不提供真正的内核级 PID 隔离、独立网络栈、`veth` 或 `iptables`）。

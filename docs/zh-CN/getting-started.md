@@ -8,7 +8,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 ## 系统要求与下载
 
-- **支持设备**：Android 10 及以上（`minSdk=29`，`targetSdk=35`），**`arm64-v8a`** 架构（软件与硬件加速 Linux 窗口均基于 Android `ASurfaceControl` 呈现）。
+- **支持设备**：Android 10 及以上（`minSdk=29`，`targetSdk=35`），原生 **`arm64-v8a`** 架构（软件与硬件加速 Linux 窗口均基于 Android `ASurfaceControl` 呈现；暂不支持 `x86_64` 设备及基于 ARM 转译层的 `x86_64` 模拟器）。
 - **获取安装包**：预构建 APK 发布于 [GitHub Releases](https://github.com/qrzbing/oronix/releases)，包含正式标签版本与滚动 `prerelease` 构建：
   - **`release` APK（约 1.3 MB）**：精简、已剥离调试符号的正式版，适合日常使用。安装包内不附带任何第三方 GPU 驱动。
   - **`*-debug.apk`**：同签名版本，保留未剥离的原生调试符号，便于排查崩溃与提交问题反馈（可直接覆盖安装在正式版之上，不丢失数据）。

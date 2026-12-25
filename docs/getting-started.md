@@ -8,7 +8,7 @@ Oronix lets you run unmodified Linux CLI and GUI applications (Wayland and rootl
 
 ## Requirements & Downloads
 
-- **Supported devices**: Android 10+ (`minSdk=29`, `targetSdk=35`), **`arm64-v8a`** (uses Android `ASurfaceControl` for software and hardware-accelerated Linux window presentation).
+- **Supported devices**: Android 10+ (`minSdk=29`, `targetSdk=35`), native **`arm64-v8a`** (uses Android `ASurfaceControl` for software and hardware-accelerated Linux window presentation; `x86_64` devices and ARM-translated `x86_64` emulators are not supported).
 - **Downloads**: Prebuilt APKs are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases), including both tagged releases and rolling `prerelease` builds:
   - **`release` APK (~1.3 MB)**: Compact, stripped production build for daily use. Ships with zero bundled third-party GPU drivers.
   - **`*-debug.apk`**: Same-signature build containing unstripped native symbols for crash investigation and bug reports (can be installed directly over a release build without losing data).

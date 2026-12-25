@@ -74,6 +74,9 @@ Aquicast (experimental multi-window & VR browser streaming; see [Desktop, Extern
 
 ### janux Runtime
 
+- **Native `arm64-v8a` only (no `x86_64` / ARM translation)**:
+  - Official Oronix APKs ship only `arm64-v8a` native binaries, and `janux` (`seccomp-bpf` + `SIGSYS` userspace `exec`) requires a native `aarch64` Linux kernel and 64-bit Android userland.
+  - Running the `arm64-v8a` APK inside an `x86_64` Android emulator via binary translation (`libndk_translation` / `libhoudini`) is unsupported; Oronix inspects host kernel `uname().machine`, `SUPPORTED_64_BIT_ABIS`, and the packaged `libjanux.so` ELF64 header to display a Home warning banner and block instance provisioning early.
 - **Mounts & namespaces**:
   - Maximum **128** static `-b` CLI bind mounts and **512** dynamic in-process mounts.
   - Virtual namespaces cover `CLONE_NEWNS`, `CLONE_NEWUSER`, `CLONE_NEWUTS`, `CLONE_NEWIPC`, and `CLONE_NEWCGROUP`, plus compatibility-only in-process `CLONE_NEWPID` and `CLONE_NEWNET` (no real kernel PID isolation, isolated network stack, `veth`, or `iptables`).
