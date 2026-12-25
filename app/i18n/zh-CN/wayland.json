@@ -129,7 +129,7 @@
   "wl.rail_expand_cd": "展开修饰键条",
   "wl.rail_ext": "投屏",
   "desktop.double_back_bg": "再按一次返回将桌面切到后台",
-  "desktop.empty_shortcuts": "Super 应用菜单 · Alt+Tab 循环切窗 · Alt+F4 关窗 · 双击标题栏最大化",
+  "desktop.empty_shortcuts": "Super 应用菜单 · Alt+Tab 循环切窗 · Alt+F4 关窗 · 双击标题栏最大化 · 长按键盘切输入法",
   "desktop.empty_sub": "点击左下角「应用」（或按 Super 键）即可启动 Linux 应用。",
   "desktop.empty_title": "Oronix 桌面",
   "desktop.taskbar_apps": "应用",

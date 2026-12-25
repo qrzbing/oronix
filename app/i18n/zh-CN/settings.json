@@ -374,7 +374,7 @@
   "setsec.desk_sc_chrome_sub": "拖动标题栏移动；拖到左/右/顶边自动分屏或最大化；双击标题栏最大化/还原；拖动四边与四角缩放",
   "setsec.desk_sc_chrome_title": "标题栏与边框",
   "setsec.desk_sc_super": "单按呼出/关闭应用菜单；按住 Super + 其它键时正常将组合键透传给 Linux 应用",
-  "setsec.desk_sc_taskbar_sub": "单击窗口标签切换或最小化；长按弹出分屏/最大化/关闭菜单；双击返回键切至后台",
+  "setsec.desk_sc_taskbar_sub": "单击窗口标签切换或最小化；长按弹出分屏/最大化/关闭菜单；长按键盘按钮切换安卓输入法；双击返回键切至后台",
   "setsec.desk_sc_taskbar_title": "任务栏与返回手势",
   "setsec.desk_sc_unlock": "强制释放被 3D 软件或游戏锁定的鼠标指针捕获",
   "setsec.desk_scale_auto": "自动（跟随屏幕密度）",

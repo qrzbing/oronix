@@ -35,6 +35,7 @@ import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -504,6 +505,12 @@ public final class WaylandDesktopActivity extends Activity
         kbdBtn = makeTaskbarPill(I18n.t(S.desktop_taskbar_kbd), false);
         kbdBtn.setOnClickListener(v -> {
             if (ime != null) ime.toggleManualIme();
+        });
+        kbdBtn.setOnLongClickListener(v -> {
+            v.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showInputMethodPicker();
+            return true;
         });
         taskbar.addView(kbdBtn);
 

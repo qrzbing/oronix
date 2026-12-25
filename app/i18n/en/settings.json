@@ -374,7 +374,7 @@
   "setsec.desk_sc_chrome_sub": "Drag titlebar to move; drag to left/right/top edge to snap or maximize; double-tap titlebar to maximize; drag borders to resize",
   "setsec.desk_sc_chrome_title": "Titlebar & Borders",
   "setsec.desk_sc_super": "Tap alone to open/close the Apps launcher; hold Super + another key to forward the combo to Linux",
-  "setsec.desk_sc_taskbar_sub": "Tap a window tab to focus or minimize; long-press for Snap Left / Right / Maximize / Close; double-back sends desktop to background",
+  "setsec.desk_sc_taskbar_sub": "Tap a window tab to focus or minimize; long-press for Snap Left / Right / Maximize / Close; long-press Keyboard to switch Android IME; double-back sends desktop to background",
   "setsec.desk_sc_taskbar_title": "Taskbar & Back Gesture",
   "setsec.desk_sc_unlock": "Force-release mouse pointer capture locked by a 3D app or game",
   "setsec.desk_scale_auto": "Auto (Match Display)",

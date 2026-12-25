@@ -129,7 +129,7 @@
   "wl.rail_expand_cd": "Expand modifier rail",
   "wl.rail_ext": "Ext",
   "desktop.double_back_bg": "Press Back again to minimize desktop",
-  "desktop.empty_shortcuts": "Super: Apps  ·  Alt+Tab: Cycle Windows  ·  Alt+F4: Close  ·  Double-tap Titlebar: Maximize",
+  "desktop.empty_shortcuts": "Super: Apps  ·  Alt+Tab: Cycle Windows  ·  Alt+F4: Close  ·  Double-tap Titlebar: Maximize  ·  Long-press Keyboard: Switch IME",
   "desktop.empty_sub": "Tap Apps in the bottom taskbar (or press Super) to launch a Linux app.",
   "desktop.empty_title": "Oronix Desktop",
   "desktop.taskbar_apps": "Apps",
