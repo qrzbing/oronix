@@ -419,12 +419,23 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         /* Phase 1: detach old layers OUTSIDE g_lock before installing the new ANativeWindow. */
         int wi = (int)(win - g_wins);
         struct wl_client *oc = &g_clients[win->client_idx];
-        if (!nw) win_mailbox_discard(oc, win, oc->in_use && !oc->dead);
-        if (oc->in_use) collect_detach_sub_tree(oc, surf_get(oc, win->surf_id), &det, 0);
+        win_mailbox_discard(oc, win, oc->in_use && !oc->dead);
+        if (oc->in_use) {
+            struct wl_surf *root = surf_get(oc, win->surf_id);
+            if (root) pres_discard_tree(oc, root, 0, 0);
+            collect_detach_sub_tree(oc, root, &det, 0);
+        }
         for (int i = 0; i < MAX_POPUPS; i++) {
             struct wl_popup *p = &g_popups[i];
             if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
-            if (oc->in_use) collect_detach_sub_tree(oc, surf_get(oc, p->surf_id), &det, 0);
+            if (oc->in_use) {
+                struct wl_surf *ps = surf_get(oc, p->surf_id);
+                if (ps) pres_discard_tree(oc, ps, 0, 0);
+                if ((!nw || !p->has_held) && p->held_pres_n > 0) {
+                    pres_discard_list(oc, p->held_pres_fb, &p->held_pres_n);
+                }
+                collect_detach_sub_tree(oc, ps, &det, 0);
+            }
             if (p->gpu) gw_list_push_cancel(&det, p->gpu);
             p->geom_gen++;
             p->needs_attach_flush = 0;
@@ -467,6 +478,7 @@ Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         uint32_t my_seq = ++win->attach_seq;
         win->attach_pending++;
         if (nw && (flags & WIN_FLAG_EXTERNAL_VSYNC)) win->external_vsync = 1;
+        if (oc->in_use && !oc->dead) flush_or_wake(oc);
         pthread_mutex_unlock(&g_lock);
 
         gw_list_detach_and_free(&det);
@@ -615,7 +627,12 @@ static jboolean detach_surface_impl(JNIEnv *env, jint winId, ANativeWindow *expe
         for (int i = 0; i < MAX_POPUPS; i++) {
             struct wl_popup *p = &g_popups[i];
             if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
-            if (c->in_use) collect_detach_sub_tree(c, surf_get(c, p->surf_id), &det, 0);
+            if (c->in_use) {
+                struct wl_surf *ps = surf_get(c, p->surf_id);
+                if (ps) pres_discard_tree(c, ps, 0, 0);
+                if (p->held_pres_n > 0) pres_discard_list(c, p->held_pres_fb, &p->held_pres_n);
+                collect_detach_sub_tree(c, ps, &det, 0);
+            }
             if (p->gpu) gw_list_push_cancel(&det, p->gpu);
             p->geom_gen++;
             p->needs_attach_flush = 0;
@@ -638,7 +655,11 @@ static jboolean detach_surface_impl(JNIEnv *env, jint winId, ANativeWindow *expe
             invalidate_client_ptr_view_locked(c, win->win_id);
         }
         win_mailbox_discard(c, win, c->in_use && !c->dead);
-        if (c->in_use) collect_detach_sub_tree(c, surf_get(c, win->surf_id), &det, 0);
+        if (c->in_use) {
+            struct wl_surf *root = surf_get(c, win->surf_id);
+            if (root) pres_discard_tree(c, root, 0, 0);
+            collect_detach_sub_tree(c, root, &det, 0);
+        }
         cursor_collect_detach_for_nw(win->nw, win->win_id, &det);
         sync_win_stream_culled_locked(win, 0);
         if (win->gpu) {
@@ -706,11 +727,20 @@ static void detach_stream_win_locked(struct wl_win *win, struct gw_list *det,
     int wi = (int)(win - g_wins);
     struct wl_client *c = &g_clients[win->client_idx];
     win_mailbox_discard(c, win, c->in_use && !c->dead);
-    if (c->in_use) collect_detach_sub_tree(c, surf_get(c, win->surf_id), det, 0);
+    if (c->in_use) {
+        struct wl_surf *root = surf_get(c, win->surf_id);
+        if (root) pres_discard_tree(c, root, 0, 0);
+        collect_detach_sub_tree(c, root, det, 0);
+    }
     for (int i = 0; i < MAX_POPUPS; i++) {
         struct wl_popup *p = &g_popups[i];
         if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
-        if (c->in_use) collect_detach_sub_tree(c, surf_get(c, p->surf_id), det, 0);
+        if (c->in_use) {
+            struct wl_surf *ps = surf_get(c, p->surf_id);
+            if (ps) pres_discard_tree(c, ps, 0, 0);
+            if (p->held_pres_n > 0) pres_discard_list(c, p->held_pres_fb, &p->held_pres_n);
+            collect_detach_sub_tree(c, ps, det, 0);
+        }
         if (p->gpu) gw_list_push_cancel(det, p->gpu);
         p->geom_gen++;
         p->needs_attach_flush = 0;
@@ -920,11 +950,20 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
         int wi = (int)(win - g_wins);
         struct wl_client *oc = &g_clients[win->client_idx];
         win_mailbox_discard(oc, win, oc->in_use && !oc->dead);
-        if (oc->in_use) collect_detach_sub_tree(oc, surf_get(oc, win->surf_id), &det, 0);
+        if (oc->in_use) {
+            struct wl_surf *root = surf_get(oc, win->surf_id);
+            if (root) pres_discard_tree(oc, root, 0, 0);
+            collect_detach_sub_tree(oc, root, &det, 0);
+        }
         for (int i = 0; i < MAX_POPUPS; i++) {
             struct wl_popup *p = &g_popups[i];
             if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
-            if (oc->in_use) collect_detach_sub_tree(oc, surf_get(oc, p->surf_id), &det, 0);
+            if (oc->in_use) {
+                struct wl_surf *ps = surf_get(oc, p->surf_id);
+                if (ps) pres_discard_tree(oc, ps, 0, 0);
+                if (p->held_pres_n > 0) pres_discard_list(oc, p->held_pres_fb, &p->held_pres_n);
+                collect_detach_sub_tree(oc, ps, &det, 0);
+            }
             if (p->gpu) gw_list_push_cancel(&det, p->gpu);
             p->geom_gen++;
             p->needs_attach_flush = 0;
@@ -943,6 +982,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
         win->attach_seq++;
         win->needs_attach_flush = 0;
         win->needs_resync = 0;
+        if (oc->in_use && !oc->dead) flush_or_wake(oc);
     }
     pthread_mutex_unlock(&g_lock);
 
@@ -1044,6 +1084,18 @@ Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
             win->stream_ptr_locked = 0;
             win->refresh_hz = (float)sink_fps;
             sync_win_stream_culled_locked(win, 1);
+            win_mailbox_discard(c, win, c->in_use && !c->dead);
+            if (c->in_use) {
+                struct wl_surf *root = surf_get(c, win->surf_id);
+                if (root) pres_discard_tree(c, root, 0, 0);
+                for (int pi = 0; pi < MAX_POPUPS; pi++) {
+                    struct wl_popup *p = &g_popups[pi];
+                    if (!p->in_use || p->win_idx != wi || p->done_sent) continue;
+                    struct wl_surf *ps = surf_get(c, p->surf_id);
+                    if (ps) pres_discard_tree(c, ps, 0, 0);
+                    if (p->held_pres_n > 0) pres_discard_list(c, p->held_pres_fb, &p->held_pres_n);
+                }
+            }
             if (win->gpu) wlgpu_win_set_tx_wake(win->gpu, 1, 0);
             win->ext_vsync_armed = 0;
             win->ext_vsync_next_us = 0;
@@ -1353,12 +1405,14 @@ Java_today_honkai_oronix_WaylandServer_nativeRequestClose(JNIEnv *env, jclass cl
 }
 
 JNIEXPORT void JNICALL
-Java_today_honkai_oronix_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint winId, jint timeMs) {
+Java_today_honkai_oronix_WaylandServer_nativeVsync(JNIEnv *env, jclass cls, jint winId, jlong frameTimeNanos) {
     (void)env; (void)cls;
     pthread_mutex_lock(&g_lock);
     struct wl_win *win = find_win(winId);
     if (win && win->in_use && win->nw && !win->external_vsync) {
-        fire_win_vsync_locked(win, (uint32_t)timeMs);
+        uint64_t pres_ns = frameTimeNanos > 0 ? (uint64_t)frameTimeNanos : now_ns();
+        uint32_t time_ms = (uint32_t)(pres_ns / 1000000ULL);
+        fire_win_vsync_locked(win, time_ms, pres_ns, 0x1U);
     }
     pthread_mutex_unlock(&g_lock);
 }

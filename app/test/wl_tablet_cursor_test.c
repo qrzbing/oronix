@@ -315,7 +315,7 @@ static void test_suite1_tablet_set_cursor_protocol(void) {
     assert(find_ev(301, 0) < 0);
     assert(g_cb_vsync_cnt == vsync_before + 1 && g_cb_vsync_last_wid == tc.win_id);
 
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 7171);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 7171LL * 1000000LL);
     drain_client_out(0, tc.peer_fd);
     int cbi = find_ev(301, 0);
     assert(cbi >= 0 && g_evs[cbi].args[0] == 7171);
@@ -346,7 +346,7 @@ static void test_suite1_tablet_set_cursor_protocol(void) {
     send_set_cursor(0, tc.pen_id, prox_ser, 100, 8, 10);
     drain_cbs(&g_mock_env);
     assert(g_cb_vsync_cnt == vsync_before + 1);
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 8282);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 8282LL * 1000000LL);
     drain_client_out(0, tc.peer_fd);
     cbi = find_ev(302, 0);
     assert(cbi >= 0 && g_evs[cbi].args[0] == 8282);

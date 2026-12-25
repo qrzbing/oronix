@@ -44,6 +44,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_PTR_CONSTR, "zwp_pointer_constraints_v1", 1 },
                 { G_XDG_DIALOG, "xdg_wm_dialog_v1", 1 },
                 { G_PTR_GESTURES, "zwp_pointer_gestures_v1", 3 },
+                { G_PRESENTATION, "wp_presentation", 1 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
                 /* Omit data-control globals unless explicitly enabled (default off to prevent
@@ -98,7 +99,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 }
             } else if (name == G_OUTPUT) {
                 uint8_t ov = v > 4 ? 4 : v;
-                if (obj_set(c, nid, OBJ_OUTPUT, ov, NULL, 0)) send_output_info(c, nid, ov);
+                if (obj_set(c, nid, OBJ_OUTPUT, ov, NULL, 0)) {
+                    if (c->primary_output_id == 0) c->primary_output_id = nid;
+                    send_output_info(c, nid, ov);
+                }
             } else if (name == G_DECO_MGR) {
                 obj_set(c, nid, OBJ_DECO_MGR, v, NULL, 0);
             } else if (name == G_SUBCOMP) {
@@ -163,6 +167,11 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 }
             } else if (name == G_PTR_GESTURES) {
                 obj_set(c, nid, OBJ_PTR_GESTURE_MGR, v > 3 ? 3 : v, NULL, 0);
+            } else if (name == G_PRESENTATION) {
+                if (obj_set(c, nid, OBJ_PRESENTATION, 1, NULL, 0)) {
+                    uint32_t clk = (uint32_t)CLOCK_MONOTONIC;
+                    wl_send_raw(c, nid, 0, &clk, 4, -1); /* wp_presentation.clock_id */
+                }
             }
         }
         break;
@@ -350,7 +359,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         if (op == 0) obj_del(c, oid, 1);
         break;
     case OBJ_OUTPUT:
-        if (op == 0) obj_del(c, oid, 1);
+        if (op == 0) {
+            if (oid == c->primary_output_id) c->primary_output_id = 0;
+            obj_del(c, oid, 1);
+        }
         break;
 
     case OBJ_SUBCOMP:
@@ -532,6 +544,21 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         }
         break;
     }
+
+    case OBJ_PRESENTATION:
+        if (op == 0) { /* destroy */
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* feedback(surface, callback) */
+            uint32_t sid = rd_u32(&r), fbid = rd_u32(&r);
+            if (!r.ok || !fbid) break;
+            struct wl_surf *s = surf_get(c, sid);
+            if (!s) {
+                send_pres_discarded(c, fbid);
+                break;
+            }
+            pres_push_fb(c, s->p_pres_fb, &s->p_pres_n, fbid);
+        }
+        break;
 
     case OBJ_TEXT_INPUT_MGR:
     case OBJ_TEXT_INPUT:

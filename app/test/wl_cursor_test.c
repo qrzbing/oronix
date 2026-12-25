@@ -605,7 +605,7 @@ static void test_suite5_animated_cursor_vsync(void) {
     assert(g_cb_vsync_cnt == vsync_before + 1 && g_cb_vsync_last_wid == tc.win_id);
 
     /* nativeVsync fires 301 with exact timestamp */
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 4242);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 4242LL * 1000000LL);
     drain_client_out(0, tc.peer_fd);
     int cbi = find_ev(301, 0);
     assert(cbi >= 0 && g_evs[cbi].args[0] == 4242);
@@ -625,7 +625,7 @@ static void test_suite5_animated_cursor_vsync(void) {
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         &g_mock_env, g_cls, tc.win_id, (jobject)&nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
     assert(g_cb_vsync_cnt == vsync_before + 1);
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 5555);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 5555LL * 1000000LL);
     drain_client_out(0, tc.peer_fd);
     cbi = find_ev(302, 0);
     assert(cbi >= 0 && g_evs[cbi].args[0] == 5555);
@@ -1002,7 +1002,7 @@ static void test_suite8_unified_sc_popups(void) {
     send_req(0, 50, 6, NULL);
     drain_client_out(0, tc.peer_fd);
     clear_evs();
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 7777);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, tc.win_id, 7777LL * 1000000LL);
     drain_client_out(0, tc.peer_fd);
     int fci = find_ev(401, 0);
     assert(fci >= 0 && g_evs[fci].args[0] == 7777);

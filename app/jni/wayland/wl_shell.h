@@ -47,6 +47,13 @@ int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeW
                          int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 
 /* wl_subsurface.c */
+enum sub_pres_rc {
+    SUB_PRES_FAILED = 0,
+    SUB_PRES_OK,
+    SUB_PRES_MAILBOX,
+    SUB_PRES_CACHED,
+    SUB_PRES_UNMAPPED,
+};
 extern int g_nsub_mbs;
 void sub_mailbox_discard(struct wl_client *c, struct wl_sub *sub, int send_release);
 void drain_sub_mailboxes(void);
@@ -54,6 +61,7 @@ void slist_remove(struct wl_sub_list *l, uint32_t id);
 int slist_find(const struct wl_sub_list *l, uint32_t id);
 int slist_insert(struct wl_sub_list *l, int pos, uint32_t id);
 int sub_is_eff_sync(struct wl_client *c, struct wl_surf *s);
+int sub_in_committed_tree(struct wl_client *c, struct wl_surf *s);
 void send_tree_frac_scale(struct wl_client *c, struct wl_surf *s, int depth);
 void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_scale);
 void collect_stream_surf_tree_locked(struct wl_client *c, struct wl_surf *root,
@@ -66,9 +74,13 @@ void collect_detach_sub_tree(struct wl_client *c, struct wl_surf *s, struct gw_l
 void detach_sub_tree(struct wl_client *c, struct wl_surf *s, int depth);
 void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
 int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth);
-void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms, int depth);
+void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms,
+                      const struct wl_pres_info *pi, int depth);
+void pres_discard_tree(struct wl_client *c, struct wl_surf *s, int include_pending, int depth);
 void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub);
-void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s, struct shm_buf *buf, uint32_t buf_id);
+enum sub_pres_rc present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s, struct shm_buf *buf, uint32_t buf_id);
+void sub_finish_pres_commit(struct wl_client *c, struct wl_surf *s, int has_buf, enum sub_pres_rc prc,
+                            uint32_t *pfb, int *pn, int *need_pres_vsync);
 void commit_child_subsurfaces(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
 void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
 
@@ -83,7 +95,7 @@ int dismiss_win_grabbed_popups_collect(int win_idx, int keep_pidx, struct gw_lis
 int dismiss_win_grabbed_popups(int win_idx, int keep_pidx);
 void raise_popup_if_occluded(int pidx);
 void destroy_popup(struct wl_popup *p, int notify_java);
-void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p, struct shm_buf *buf, uint32_t buf_id, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+int present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p, struct shm_buf *buf, uint32_t buf_id, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 void sync_win_popup_z_orders(int wi);
 void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale);
 

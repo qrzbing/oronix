@@ -769,6 +769,12 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
     if (!c->in_use || c->dead) return;
     s = surf_get(c, snap_sid);
     if (!s) return;
+    if (s->p_pres_n > 0) {
+        pres_discard_list(c, s->p_pres_fb, &s->p_pres_n);
+    }
+    if (s->c_pres_n > 0) {
+        pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+    }
     if (s->pending_frame_cb) {
         if (s->is_cursor) {
             if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());

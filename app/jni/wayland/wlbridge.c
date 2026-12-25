@@ -95,8 +95,7 @@ void wl_server_set_allow_data_control(int allow) {
 }
 
 void win_request_vsync_locked(struct wl_win *w) {
-    if (!w || !w->in_use || !w->nw) return;
-    if (w->stream_active && w->stream_culled) return;
+    if (!win_can_present_vsync(w)) return;
     if (!w->external_vsync) {
         queue_cb(CB_VSYNC, w->win_id, NULL, NULL);
         return;
@@ -118,16 +117,39 @@ void win_request_vsync_locked(struct wl_win *w) {
     wake_server();
 }
 
-void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms) {
-    if (!win || !win->in_use || !win->nw) return;
+void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms,
+                           uint64_t pres_ns, uint32_t pres_flags) {
+    if (!win_can_present_vsync(win)) return;
     int wi = (int)(win - g_wins);
     struct wl_client *c = &g_clients[win->client_idx];
     if (!c->in_use || c->dead) return;
-    fire_tree_frames(c, surf_get(c, win->surf_id), time_ms, 0);
+    struct wl_pres_info pi;
+    const struct wl_pres_info *pip = NULL;
+    if (c->pres_fb_inflight > 0) {
+        uint32_t out_id = c->primary_output_id;
+        struct wl_obj *oo = out_id ? obj_get(c, out_id) : NULL;
+        if (!oo || oo->type != OBJ_OUTPUT) {
+            out_id = 0;
+            for (uint32_t i = 1; i < c->objs_hi; i++) {
+                if (c->objs[i].type == OBJ_OUTPUT) { out_id = i; break; }
+            }
+            c->primary_output_id = out_id;
+        }
+        pi = (struct wl_pres_info){
+            .output_id = out_id,
+            .sec = pres_ns / 1000000000ULL,
+            .nsec = (uint32_t)(pres_ns % 1000000000ULL),
+            .refresh_ns = win_vsync_period_ns(win),
+            .seq = 0ULL,
+            .flags = pres_flags,
+        };
+        pip = &pi;
+    }
+    fire_tree_frames(c, surf_get(c, win->surf_id), time_ms, pip, 0);
     for (int i = 0; i < MAX_POPUPS; i++) {
         if (g_popups[i].in_use && g_popups[i].win_idx == wi &&
             popup_host_nw(&g_popups[i]) && !g_popups[i].done_sent) {
-            fire_tree_frames(c, surf_get(c, g_popups[i].surf_id), time_ms, 0);
+            fire_tree_frames(c, surf_get(c, g_popups[i].surf_id), time_ms, pip, 0);
         }
     }
     cursor_fire_vsync_frames_locked(c, win, time_ms);
@@ -183,7 +205,8 @@ void drain_external_vsyncs_locked(uint64_t now) {
             w->ext_vsync_next_us = 0;
             w->ext_vsync_last_us = from_latch ? fire_us : ((now >= next_us) ? now : next_us);
             if (w->gpu) wlgpu_win_set_tx_wake(w->gpu, 1, 0);
-            fire_win_vsync_locked(w, (uint32_t)(fire_us / 1000ULL));
+            fire_win_vsync_locked(w, (uint32_t)(fire_us / 1000ULL), fire_us * 1000ULL,
+                                  w->stream_active ? 0U : 0x1U);
         }
     }
 }

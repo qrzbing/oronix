@@ -144,6 +144,7 @@ enum global_name {
     G_PTR_GESTURES = 19,
     G_WLR_DATA_CTRL = 20,
     G_PRIM_SEL   = 21,
+    G_PRESENTATION = 22,
 };
 
 enum obj_type {
@@ -206,6 +207,18 @@ enum obj_type {
     OBJ_PTR_GESTURE_SWIPE,
     OBJ_PTR_GESTURE_PINCH,
     OBJ_PTR_GESTURE_HOLD,
+    OBJ_PRESENTATION,
+};
+
+#define MAX_PRES_FBS 4
+
+struct wl_pres_info {
+    uint32_t output_id;
+    uint64_t sec;
+    uint32_t nsec;
+    uint32_t refresh_ns;
+    uint64_t seq;
+    uint32_t flags;
 };
 
 struct shm_map {
@@ -301,6 +314,8 @@ struct wl_sub {
     struct shm_buf *cached_buf;
     uint32_t cached_buf_id;
     uint32_t cached_frame_cb;
+    uint32_t cached_pres_fb[MAX_PRES_FBS];
+    int cached_pres_n;
     int has_cached_src;
     int32_t ch_sx, ch_sy, ch_sw, ch_sh;
     int has_cached_dst;
@@ -314,6 +329,8 @@ struct wl_sub {
     uint32_t mb_buf_id;
     int32_t mb_sx, mb_sy, mb_sw, mb_sh;
     uint32_t mb_ts_ms;
+    uint32_t mb_pres_fb[MAX_PRES_FBS];
+    int mb_pres_n;
 };
 
 struct wl_surf {
@@ -329,6 +346,10 @@ struct wl_surf {
     uint32_t pending_buf_id;
     uint32_t pending_frame_cb;
     uint32_t committed_frame_cb;
+    uint32_t p_pres_fb[MAX_PRES_FBS];
+    int p_pres_n;
+    uint32_t c_pres_fb[MAX_PRES_FBS];
+    int c_pres_n;
     uint32_t frac_scale_id;
     int32_t last_frac_scale;
     int32_t last_pref_scale;
@@ -406,6 +427,8 @@ struct wl_win {
     int32_t mb_sx, mb_sy, mb_sw, mb_sh;
     int mb_has_frame_cb;
     uint32_t mb_ts_ms;
+    uint32_t mb_pres_fb[MAX_PRES_FBS];
+    int mb_pres_n;
     int32_t phys_w, phys_h;
     int32_t disp_w, disp_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
@@ -466,6 +489,8 @@ struct wl_popup {
     struct shm_buf *held_buf;
     uint32_t held_buf_id;
     int32_t held_sx, held_sy, held_sw, held_sh;
+    uint32_t held_pres_fb[MAX_PRES_FBS];
+    int held_pres_n;
 };
 
 struct wl_data_src {
@@ -669,6 +694,8 @@ struct wl_client {
     uint32_t last_prim_sel_gen;
     int prim_sel_sent_focused;
     int32_t last_output_scale;
+    uint32_t primary_output_id;
+    int pres_fb_inflight;
     uint8_t has_xdg_dialog_mgr;
     uint8_t is_box64; /* Box64 0.4.4 omits zwlr/ext data-control, primary-selection & wl_data_source listeners */
 };

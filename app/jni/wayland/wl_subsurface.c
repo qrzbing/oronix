@@ -5,7 +5,11 @@
 int g_nsub_mbs = 0;
 
 void sub_mailbox_discard(struct wl_client *c, struct wl_sub *sub, int send_release) {
-    if (!sub || !sub->mb_buf) return;
+    if (!sub) return;
+    if (sub->mb_pres_n > 0) {
+        pres_discard_list(c, sub->mb_pres_fb, &sub->mb_pres_n);
+    }
+    if (!sub->mb_buf) return;
     struct shm_buf *b = sub->mb_buf;
     uint32_t bid = sub->mb_buf_id;
     sub->mb_buf = NULL;
@@ -80,6 +84,15 @@ int sub_is_eff_sync(struct wl_client *c, struct wl_surf *s) {
         s = surf_get(c, s->sub->parent_id);
     }
     return 0;
+}
+
+int sub_in_committed_tree(struct wl_client *c, struct wl_surf *s) {
+    for (int d = 0; d < MAX_SUB_DEPTH && s && s->sub; d++) {
+        struct wl_surf *ps = surf_get(c, s->sub->parent_id);
+        if (!ps || slist_find(&ps->c_stack, s->id) < 0) return 0;
+        s = ps;
+    }
+    return (s && (s->win_idx >= 0 || s->popup_idx >= 0)) ? 1 : 0;
 }
 
 static void collect_stack_dfs(struct wl_client *c, struct wl_surf *s, uint32_t *out, int *n, int cap, int depth) {
@@ -301,7 +314,7 @@ void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int d
 
 int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth) {
     if (!s || depth >= MAX_SUB_DEPTH) return 0;
-    if (s->committed_frame_cb) return 1;
+    if (s->committed_frame_cb || s->c_pres_n > 0) return 1;
     for (int i = 0; i < s->c_stack.n; i++) {
         uint32_t cid = s->c_stack.ids[i];
         if (cid != s->id && surf_tree_has_frame_cb(c, surf_get(c, cid), depth + 1)) return 1;
@@ -309,16 +322,45 @@ int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth) {
     return 0;
 }
 
-void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms, int depth) {
+void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms,
+                      const struct wl_pres_info *pi, int depth) {
     if (!s || depth >= MAX_SUB_DEPTH) return;
     if (s->committed_frame_cb) {
         uint32_t cb = s->committed_frame_cb;
         s->committed_frame_cb = 0;
         send_callback_done(c, cb, time_ms);
     }
+    const struct wl_pres_info *eff_pi = (s->sub && !s->sub_mapped) ? NULL : pi;
+    if (s->c_pres_n > 0) {
+        pres_present_list(c, s->c_pres_fb, &s->c_pres_n, eff_pi);
+    }
     for (int i = 0; i < s->c_stack.n; i++) {
         uint32_t cid = s->c_stack.ids[i];
-        if (cid != s->id) fire_tree_frames(c, surf_get(c, cid), time_ms, depth + 1);
+        if (cid != s->id) fire_tree_frames(c, surf_get(c, cid), time_ms, eff_pi, depth + 1);
+    }
+}
+
+void pres_discard_tree(struct wl_client *c, struct wl_surf *s, int include_pending, int depth) {
+    if (!c || !s || depth >= MAX_SUB_DEPTH) return;
+    if (s->c_pres_n > 0) pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+    if (include_pending && s->p_pres_n > 0) pres_discard_list(c, s->p_pres_fb, &s->p_pres_n);
+    if (s->sub) {
+        if (s->sub->cached_pres_n > 0) {
+            pres_discard_list(c, s->sub->cached_pres_fb, &s->sub->cached_pres_n);
+        }
+        if (s->sub->mb_pres_n > 0) {
+            pres_discard_list(c, s->sub->mb_pres_fb, &s->sub->mb_pres_n);
+        }
+    }
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid != s->id) pres_discard_tree(c, surf_get(c, cid), include_pending, depth + 1);
+    }
+    for (int i = 0; i < s->p_stack.n; i++) {
+        uint32_t cid = s->p_stack.ids[i];
+        if (cid != s->id && slist_find(&s->c_stack, cid) < 0) {
+            pres_discard_tree(c, surf_get(c, cid), include_pending, depth + 1);
+        }
     }
 }
 
@@ -333,6 +375,9 @@ static void sub_free_cached(struct wl_client *c, struct wl_sub *sub) {
     if (sub->cached_frame_cb) {
         if (c && c->in_use && !c->dead) send_callback_done(c, sub->cached_frame_cb, now_ms());
         sub->cached_frame_cb = 0;
+    }
+    if (sub->cached_pres_n > 0) {
+        pres_discard_list(c, sub->cached_pres_fb, &sub->cached_pres_n);
     }
     sub->has_cached = sub->has_cached_src = sub->has_cached_dst = sub->has_cached_scale = sub->has_cached_input = 0;
 }
@@ -354,6 +399,7 @@ void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub) {
             send_pointer_leave(c, c->focused_ptr_surf);
             c->focused_ptr_surf = 0;
         }
+        pres_discard_tree(c, s, 1, 0);
         defer_destroy_gpu_win(&s->sub_layer);
         detach_sub_tree(c, s, 0);
         s->sub = NULL;
@@ -370,9 +416,9 @@ void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub) {
     }
 }
 
-void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
-                        struct shm_buf *buf, uint32_t buf_id) {
-    if (!c || !c->in_use || c->dead || !s) return;
+enum sub_pres_rc present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
+                                    struct shm_buf *buf, uint32_t buf_id) {
+    if (!c || !c->in_use || c->dead || !s) return SUB_PRES_FAILED;
     int deferred = 0;
     uint32_t snap_sid = s->id;
     if (!buf) {
@@ -388,13 +434,13 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
             wlgpu_win_set_rect(gw, snap_gen, NULL, 0, 0, 0, 0, z, 0);
             wlgpu_win_unref(gw);
             pthread_mutex_lock(&g_lock);
-            if (!c->in_use || c->dead) return;
+            if (!c->in_use || c->dead) return SUB_PRES_UNMAPPED;
             s = surf_get(c, snap_sid);
-            if (!s) return;
+            if (!s) return SUB_PRES_UNMAPPED;
         }
         struct surf_host h;
         if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
-        return;
+        return SUB_PRES_UNMAPPED;
     }
     s->c_bw = buf->w;
     s->c_bh = buf->h;
@@ -406,6 +452,9 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
         int host_win_id = (host_win_idx >= 0 && g_wins[host_win_idx].in_use) ? g_wins[host_win_idx].win_id : 0;
         int host_popup_idx = (h.root && h.root->popup_idx >= 0) ? h.root->popup_idx : -1;
         int host_popup_id = (host_popup_idx >= 0 && g_popups[host_popup_idx].in_use) ? g_popups[host_popup_idx].popup_id : 0;
+        int nw_win_idx = (h.win && h.win->in_use) ? (int)(h.win - g_wins) : -1;
+        int nw_win_id = (nw_win_idx >= 0) ? g_wins[nw_win_idx].win_id : 0;
+        uint32_t snap_attach_seq = (nw_win_idx >= 0) ? g_wins[nw_win_idx].attach_seq : 0;
         uint32_t snap_geom = (host_win_idx >= 0 && g_wins[host_win_idx].in_use) ? g_wins[host_win_idx].geom_gen
                            : ((host_popup_idx >= 0 && g_popups[host_popup_idx].in_use) ? g_popups[host_popup_idx].geom_gen : 0);
 
@@ -422,13 +471,14 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
         int sub_culled = (h.win && h.win->stream_active && h.win->stream_culled) ? 1 : 0;
         buf->refs++;
         int rc = 0;
+        enum sub_pres_rc res = SUB_PRES_FAILED;
         if (buf->is_dmabuf) {
             if (s->sub && s->sub->mb_buf) {
                 /* 1-slot Mailbox coalescing hot path: 100% inside g_lock, zero slot stealing. */
                 uint32_t ts = s->sub->mb_ts_ms;
                 sub_mailbox_set(c, s->sub, buf, buf_id, sx, sy, sw, sh, ts);
                 buf_unref(buf);
-                return;
+                return SUB_PRES_MAILBOX;
             }
             struct dmabuf_present_req req = {
                 .c = c, .cidx = cidx, .layer = &s->sub_layer, .nw = h.nw,
@@ -443,12 +493,24 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
             };
             rc = present_dmabuf_unlocked(&req);
             deferred = req.out_released;
+            int same_attach = (nw_win_idx >= 0 && g_wins[nw_win_idx].in_use &&
+                               g_wins[nw_win_idx].win_id == nw_win_id &&
+                               g_wins[nw_win_idx].attach_seq == snap_attach_seq);
             if (rc == WLGPU_PRESENT_BUSY) {
                 s = (c->in_use && !c->dead) ? surf_get(c, snap_sid) : NULL;
                 struct surf_host h2;
-                if (s && s->sub && s->sub_mapped && find_surf_host(c, s, &h2) && h2.mapped && h2.nw) {
+                if (s && s->sub && s->sub_mapped && same_attach &&
+                    find_surf_host(c, s, &h2) && h2.mapped && h2.nw && h2.win == &g_wins[nw_win_idx]) {
                     sub_mailbox_set(c, s->sub, buf, buf_id, sx, sy, sw, sh, now_ms());
                     deferred = 1;
+                    res = SUB_PRES_MAILBOX;
+                }
+            } else if (rc == 1) {
+                s = (c->in_use && !c->dead) ? surf_get(c, snap_sid) : NULL;
+                struct surf_host h2;
+                if (s && s->sub && s->sub_mapped && same_attach &&
+                    find_surf_host(c, s, &h2) && h2.mapped && h2.nw && h2.win == &g_wins[nw_win_idx]) {
+                    res = SUB_PRES_OK;
                 }
             }
         } else {
@@ -461,6 +523,17 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
             }
             rc = present_shm_unlocked(c, &s->sub_layer, h.nw, px, py, pw, ph, z, 0.0f,
                                       buf, sx, sy, sw, sh);
+            int same_attach = (nw_win_idx >= 0 && g_wins[nw_win_idx].in_use &&
+                               g_wins[nw_win_idx].win_id == nw_win_id &&
+                               g_wins[nw_win_idx].attach_seq == snap_attach_seq);
+            if (rc == 1) {
+                s = (c->in_use && !c->dead) ? surf_get(c, snap_sid) : NULL;
+                struct surf_host h2;
+                if (s && s->sub && s->sub_mapped && same_attach &&
+                    find_surf_host(c, s, &h2) && h2.mapped && h2.nw && h2.win == &g_wins[nw_win_idx]) {
+                    res = SUB_PRES_OK;
+                }
+            }
         }
         if (rc == 1 && host_win_idx >= 0 && g_wins[host_win_idx].in_use &&
             g_wins[host_win_idx].win_id == host_win_id) {
@@ -481,7 +554,7 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
         }
         if (!deferred && c->in_use && !c->dead) release_buf_if_live(c, buf_id, buf);
         buf_unref(buf);
-        return;
+        return res;
     } else if (s->sub) {
         sub_mailbox_discard(c, s->sub, 1);
         /* Hold latest buffer until host ANativeWindow attaches (e.g. popup or unattached toplevel) */
@@ -494,9 +567,86 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
         s->sub->cached_buf_id = buf_id;
         s->sub->has_cached_buf = 1;
         s->sub->has_cached = 1;
-        return;
+        return SUB_PRES_CACHED;
     }
     if (!deferred && c->in_use && !c->dead) release_buf_if_live(c, buf_id, buf);
+    return SUB_PRES_FAILED;
+}
+
+void sub_finish_pres_commit(struct wl_client *c, struct wl_surf *s, int has_buf, enum sub_pres_rc prc,
+                            uint32_t *pfb, int *pn, int *need_pres_vsync) {
+    if (!c || !s) {
+        pres_discard_list(c, pfb, pn);
+        return;
+    }
+    if (has_buf) {
+        switch (prc) {
+        case SUB_PRES_UNMAPPED:
+            pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+            pres_discard_list(c, pfb, pn);
+            break;
+        case SUB_PRES_MAILBOX: {
+            struct surf_host h;
+            if (s->sub && s->sub->mb_buf && s->sub_mapped && sub_in_committed_tree(c, s) &&
+                find_surf_host(c, s, &h) && h.mapped && win_can_present_vsync(h.win)) {
+                if (*pn > 0) {
+                    pres_move_list(c, s->sub->mb_pres_fb, &s->sub->mb_pres_n, pfb, pn);
+                } else {
+                    pres_discard_list(c, s->sub->mb_pres_fb, &s->sub->mb_pres_n);
+                }
+            } else {
+                if (s->sub) pres_discard_list(c, s->sub->mb_pres_fb, &s->sub->mb_pres_n);
+                pres_discard_list(c, pfb, pn);
+            }
+            break;
+        }
+        case SUB_PRES_CACHED:
+            pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+            if (s->sub && s->sub->has_cached_buf) {
+                if (*pn > 0) {
+                    pres_move_list(c, s->sub->cached_pres_fb, &s->sub->cached_pres_n, pfb, pn);
+                } else {
+                    pres_discard_list(c, s->sub->cached_pres_fb, &s->sub->cached_pres_n);
+                }
+            } else {
+                pres_discard_list(c, pfb, pn);
+            }
+            break;
+        case SUB_PRES_OK: {
+            struct surf_host h;
+            if (s->sub_mapped && sub_in_committed_tree(c, s) &&
+                find_surf_host(c, s, &h) && h.mapped && win_can_present_vsync(h.win)) {
+                if (*pn > 0) {
+                    pres_move_list(c, s->c_pres_fb, &s->c_pres_n, pfb, pn);
+                } else {
+                    pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                }
+                if (s->c_pres_n > 0 && need_pres_vsync) *need_pres_vsync = 1;
+            } else {
+                pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                pres_discard_list(c, pfb, pn);
+            }
+            break;
+        }
+        case SUB_PRES_FAILED:
+        default:
+            pres_discard_list(c, pfb, pn);
+            break;
+        }
+    } else if (*pn > 0) {
+        struct surf_host h;
+        if (s->sub_mapped && sub_in_committed_tree(c, s) &&
+            find_surf_host(c, s, &h) && h.mapped && win_can_present_vsync(h.win)) {
+            if (s->sub && s->sub->mb_buf) {
+                pres_move_list(c, s->sub->mb_pres_fb, &s->sub->mb_pres_n, pfb, pn);
+            } else {
+                pres_move_list(c, s->c_pres_fb, &s->c_pres_n, pfb, pn);
+                if (need_pres_vsync) *need_pres_vsync = 1;
+            }
+        } else {
+            pres_discard_list(c, pfb, pn);
+        }
+    }
 }
 
 void drain_sub_mailboxes(void) {
@@ -523,6 +673,9 @@ void drain_sub_mailboxes(void) {
             int host_win_id = (host_win_idx >= 0 && g_wins[host_win_idx].in_use) ? g_wins[host_win_idx].win_id : 0;
             int host_popup_idx = (h.root && h.root->popup_idx >= 0) ? h.root->popup_idx : -1;
             int host_popup_id = (host_popup_idx >= 0 && g_popups[host_popup_idx].in_use) ? g_popups[host_popup_idx].popup_id : 0;
+            int nw_win_idx = (h.win && h.win->in_use) ? (int)(h.win - g_wins) : -1;
+            int nw_win_id = (nw_win_idx >= 0) ? g_wins[nw_win_idx].win_id : 0;
+            uint32_t snap_attach_seq = (nw_win_idx >= 0) ? g_wins[nw_win_idx].attach_seq : 0;
             uint32_t snap_geom = (host_win_idx >= 0 && g_wins[host_win_idx].in_use) ? g_wins[host_win_idx].geom_gen
                                : ((host_popup_idx >= 0 && g_popups[host_popup_idx].in_use) ? g_popups[host_popup_idx].geom_gen : 0);
 
@@ -542,6 +695,9 @@ void drain_sub_mailboxes(void) {
             int32_t sx = sub->mb_sx, sy = sub->mb_sy, sw = sub->mb_sw, sh = sub->mb_sh;
             uint32_t ts_ms = sub->mb_ts_ms;
             uint32_t age = (uint32_t)(now_ms() - ts_ms);
+            uint32_t mb_pfb[MAX_PRES_FBS];
+            int mb_pn = 0;
+            pres_take_list(mb_pfb, &mb_pn, sub->mb_pres_fb, &sub->mb_pres_n);
             sub->mb_buf = NULL;
             sub->mb_buf_id = 0;
             sub->mb_sx = sub->mb_sy = sub->mb_sw = sub->mb_sh = 0;
@@ -563,18 +719,30 @@ void drain_sub_mailboxes(void) {
 
             c = &g_clients[cidx];
             s = (c->in_use && !c->dead) ? surf_get(c, snap_sid) : NULL;
+            int same_attach = (nw_win_idx >= 0 && g_wins[nw_win_idx].in_use &&
+                               g_wins[nw_win_idx].win_id == nw_win_id &&
+                               g_wins[nw_win_idx].attach_seq == snap_attach_seq);
             if (rc == WLGPU_PRESENT_BUSY) {
                 struct surf_host h2;
-                if (s && s->sub && s->sub_mapped && !s->sub->mb_buf &&
-                    find_surf_host(c, s, &h2) && h2.mapped && h2.nw) {
+                if (s && s->sub && s->sub_mapped && !s->sub->mb_buf && same_attach &&
+                    find_surf_host(c, s, &h2) && h2.mapped && h2.nw && h2.win == &g_wins[nw_win_idx]) {
                     s->sub->mb_buf = mb;
                     s->sub->mb_buf_id = mb_id;
                     s->sub->mb_sx = sx; s->sub->mb_sy = sy;
                     s->sub->mb_sw = sw; s->sub->mb_sh = sh;
                     s->sub->mb_ts_ms = ts_ms;
+                    if (mb_pn > 0) {
+                        if (sub_in_committed_tree(c, s) && win_can_present_vsync(h2.win)) {
+                            pres_move_list(c, s->sub->mb_pres_fb, &s->sub->mb_pres_n, mb_pfb, &mb_pn);
+                        } else {
+                            pres_discard_list(c, mb_pfb, &mb_pn);
+                            client_flush(c);
+                        }
+                    }
                     g_nsub_mbs++;
                     continue;
                 }
+                pres_discard_list(c, mb_pfb, &mb_pn);
                 if (c->in_use && !c->dead) {
                     release_buf_if_live(c, mb_id, mb);
                     client_flush(c);
@@ -582,9 +750,32 @@ void drain_sub_mailboxes(void) {
                 buf_unref(mb);
                 continue;
             }
-            if (rc == 1 && host_win_idx >= 0 && g_wins[host_win_idx].in_use &&
-                g_wins[host_win_idx].win_id == host_win_id) {
-                wl_hud_record_frame(&g_wins[host_win_idx], 1, WL_HUD_MODE_DMABUF);
+            if (rc == 1 && same_attach) {
+                if (host_win_idx >= 0 && g_wins[host_win_idx].in_use &&
+                    g_wins[host_win_idx].win_id == host_win_id) {
+                    wl_hud_record_frame(&g_wins[host_win_idx], 1, WL_HUD_MODE_DMABUF);
+                }
+                struct surf_host h2;
+                if (s && s->sub && s->sub_mapped && sub_in_committed_tree(c, s) &&
+                    find_surf_host(c, s, &h2) && h2.mapped && win_can_present_vsync(h2.win)) {
+                    int prev_pres = s->c_pres_n;
+                    if (mb_pn > 0) {
+                        pres_move_list(c, s->c_pres_fb, &s->c_pres_n, mb_pfb, &mb_pn);
+                    } else {
+                        pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                    }
+                    if (s->c_pres_n > 0) win_request_vsync_locked(h2.win);
+                    if (prev_pres > 0) client_flush(c);
+                } else {
+                    int had_pres = (mb_pn > 0) || (s && s->c_pres_n > 0);
+                    if (s) pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                    pres_discard_list(c, mb_pfb, &mb_pn);
+                    if (had_pres && c->in_use && !c->dead) client_flush(c);
+                }
+            } else {
+                int had_mb_pres = (mb_pn > 0);
+                pres_discard_list(c, mb_pfb, &mb_pn);
+                if (had_mb_pres && c->in_use && !c->dead) client_flush(c);
             }
             if (rc == 1 || rc == WLGPU_PRESENT_ABORTED) {
                 if (host_win_idx >= 0 && g_wins[host_win_idx].in_use &&
@@ -778,21 +969,36 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
     sub->cached_buf_id = 0;
     uint32_t fcb = sub->cached_frame_cb;
     sub->cached_frame_cb = 0;
+    uint32_t pfb[MAX_PRES_FBS];
+    int pn = 0;
+    pres_take_list(pfb, &pn, sub->cached_pres_fb, &sub->cached_pres_n);
     sub->has_cached = 0;
 
+    enum sub_pres_rc prc = SUB_PRES_FAILED;
     if (has_buf) {
-        present_sub_buffer(c, cidx, s, buf, buf_id);
+        prc = present_sub_buffer(c, cidx, s, buf, buf_id);
         buf_unref(buf);
     } else if (dst_changed) {
         struct surf_host h;
         if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
     }
-    if (!c->in_use || c->dead) return;
+    if (!c->in_use || c->dead) {
+        pres_discard_list(c, pfb, &pn);
+        return;
+    }
     s = surf_get(c, snap_sid);
-    if (!s) return;
+    if (!s) {
+        pres_discard_list(c, pfb, &pn);
+        return;
+    }
+    int need_vsync = 0;
+    sub_finish_pres_commit(c, s, has_buf, prc, pfb, &pn, &need_vsync);
     if (fcb) {
         if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
         s->committed_frame_cb = fcb;
+        need_vsync = 1;
+    }
+    if (need_vsync) {
         struct surf_host h;
         if (find_surf_host(c, s, &h) && h.nw && h.win && h.win->in_use) win_request_vsync_locked(h.win);
     }

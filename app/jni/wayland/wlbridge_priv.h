@@ -83,12 +83,30 @@ static inline float win_target_refresh_hz(const struct wl_win *w) {
     return (float)g_disp_refresh_mhz / 1000.0f;
 }
 
+static inline int win_can_present_vsync(const struct wl_win *w) {
+    return w && w->in_use && w->nw != NULL && !(w->stream_active && w->stream_culled);
+}
+
 static inline uint64_t win_vsync_period_us(const struct wl_win *w) {
     float hz = win_target_refresh_hz(w);
     if (!(hz >= 24.0f)) hz = 24.0f;
     if (hz > 480.0f) hz = 480.0f;
     uint64_t p = (uint64_t)(1000000.0 / (double)hz + 0.5);
     return p > 0 ? p : 16667ULL;
+}
+
+static inline uint32_t win_vsync_period_ns(const struct wl_win *w) {
+    float hz = win_target_refresh_hz(w);
+    if (!(hz >= 24.0f)) hz = 24.0f;
+    if (hz > 480.0f) hz = 480.0f;
+    uint64_t ns = (uint64_t)(1000000000.0 / (double)hz + 0.5);
+    return ns > 0 ? (uint32_t)ns : 16666667U;
+}
+
+static inline uint64_t now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
 }
 
 static inline uint64_t clip_now_ms(void) {
@@ -98,7 +116,7 @@ static inline uint64_t clip_now_ms(void) {
 void wake_server(void);
 void wl_server_set_allow_data_control(int allow);
 void win_request_vsync_locked(struct wl_win *w);
-void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms);
+void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms, uint64_t pres_ns, uint32_t pres_flags);
 void drain_external_vsyncs_locked(uint64_t now);
 int ext_vsync_poll_timeout_locked(uint64_t now);
 void client_destroy(int cidx);

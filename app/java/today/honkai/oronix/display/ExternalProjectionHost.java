@@ -58,7 +58,7 @@ final class ExternalProjectionHost {
             int wid = vsyncWinId;
             vsyncWinId = 0;
             if (this.owner.isProjectionActive() && wid > 0 && wid == this.owner.getProjectedWinId()) {
-                WaylandServer.onVsync(wid, (int) (frameTimeNanos / 1_000_000L));
+                WaylandServer.onVsync(wid, frameTimeNanos);
             }
         };
     }
