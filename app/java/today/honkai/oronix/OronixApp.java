@@ -2,6 +2,7 @@ package today.honkai.oronix;
 
 import android.app.Application;
 import android.content.res.Configuration;
+import today.honkai.oronix.desktop.DesktopPluginManager;
 import today.honkai.oronix.distro.AppCompatStore;
 import today.honkai.oronix.distro.SharedNixStore;
 import today.honkai.oronix.platform.ReliabilityMonitor;
@@ -26,11 +27,13 @@ public final class OronixApp extends Application {
     public void onTrimMemory(int level) {
         super.onTrimMemory(level);
         ReliabilityMonitor.onMemoryTrim(level);
+        DesktopPluginManager.onTrimMemory(level);
     }
 
     @Override
     public void onLowMemory() {
         super.onLowMemory();
         ReliabilityMonitor.onMemoryTrim(ReliabilityMonitor.TRIM_COMPLETE);
+        DesktopPluginManager.onTrimMemory(ReliabilityMonitor.TRIM_COMPLETE);
     }
 }

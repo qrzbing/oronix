@@ -394,6 +394,7 @@ test-java:
 			app/java/today/honkai/oronix/input/WaylandInputLogic.java \
 			app/java/today/honkai/oronix/display/ExternalDisplayLogic.java \
 			app/java/today/honkai/oronix/display/HudLogic.java \
+			app/java/today/honkai/oronix/display/SurfaceSinkArbiterLogic.java \
 			app/java/today/honkai/oronix/display/ViewportLayoutLogic.java \
 			app/java/today/honkai/oronix/display/WindowTaskMatcher.java \
 			app/java/today/honkai/oronix/desktop/spi/DesktopSpiVersion.java \
@@ -406,6 +407,9 @@ test-java:
 			app/java/today/honkai/oronix/desktop/spi/DesktopFrameOut.java \
 			app/java/today/honkai/oronix/desktop/spi/DesktopSession.java \
 			app/java/today/honkai/oronix/desktop/spi/DesktopHost.java \
+			app/java/today/honkai/oronix/desktop/DesktopPluginLogic.java \
+			app/java/today/honkai/oronix/desktop/DesktopSpiLogic.java \
+			app/java/today/honkai/oronix/desktop/GuardedDesktopSession.java \
 			app/test/today/honkai/oronix/I18nTest.java \
 			app/test/today/honkai/oronix/core/GithubMirrorPolicyTest.java \
 			app/test/today/honkai/oronix/core/GuestConfigLogicTest.java \
@@ -442,9 +446,12 @@ test-java:
 			app/test/today/honkai/oronix/input/WaylandInputLogicTest.java \
 			app/test/today/honkai/oronix/display/ExternalDisplayLogicTest.java \
 			app/test/today/honkai/oronix/display/HudLogicTest.java \
+			app/test/today/honkai/oronix/display/SurfaceSinkArbiterLogicTest.java \
 			app/test/today/honkai/oronix/display/ViewportLayoutLogicTest.java \
 			app/test/today/honkai/oronix/display/WindowTaskMatcherTest.java \
-			app/test/today/honkai/oronix/desktop/spi/DesktopSpiContractTest.java && \
+			app/test/today/honkai/oronix/desktop/spi/DesktopSpiContractTest.java \
+			app/test/today/honkai/oronix/desktop/DesktopPluginLogicTest.java \
+			app/test/today/honkai/oronix/desktop/DesktopSpiLogicTest.java && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GithubMirrorPolicyTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GuestConfigLogicTest && \
@@ -481,9 +488,12 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.WaylandInputLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ExternalDisplayLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.HudLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.SurfaceSinkArbiterLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ViewportLayoutLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.WindowTaskMatcherTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.desktop.spi.DesktopSpiContractTest; \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.desktop.spi.DesktopSpiContractTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.desktop.DesktopPluginLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.desktop.DesktopSpiLogicTest; \
 	fi
 
 test:
