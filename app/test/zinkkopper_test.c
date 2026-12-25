@@ -51,10 +51,61 @@ static int32_t mock_enum_exts(const char *layer, uint32_t *pCount, TestVkExtProp
     return n < total ? 5 : 0; /* VK_INCOMPLETE = 5 */
 }
 
+static int g_mock_seq;
+static int g_mock_wait_seq;
+static int g_mock_present_seq;
+static int g_mock_wait_count;
+static int g_mock_present_count;
+
+static int32_t mock_queue_wait_idle(void *queue) {
+    (void)queue;
+    g_mock_wait_seq = ++g_mock_seq;
+    g_mock_wait_count++;
+    return 0;
+}
+
+static int32_t mock_queue_present(void *queue, const void *info) {
+    (void)queue; (void)info;
+    g_mock_present_seq = ++g_mock_seq;
+    g_mock_present_count++;
+    return 0;
+}
+
+static void *mock_gdpa(void *dev, const char *name) {
+    (void)dev;
+    if (!name) return NULL;
+    if (strcmp(name, "vkQueueWaitIdle") == 0) return (void *)mock_queue_wait_idle;
+    if (strcmp(name, "vkQueuePresentKHR") == 0) return (void *)mock_queue_present;
+    return NULL;
+}
+
+__attribute__((visibility("default")))
+void mock_reset_present_counters(void) {
+    g_mock_seq = g_mock_wait_seq = g_mock_present_seq = 0;
+    g_mock_wait_count = g_mock_present_count = 0;
+}
+
+__attribute__((visibility("default")))
+void mock_get_present_counters(int *wait_cnt, int *pres_cnt, int *wait_seq, int *pres_seq) {
+    *wait_cnt = g_mock_wait_count;
+    *pres_cnt = g_mock_present_count;
+    *wait_seq = g_mock_wait_seq;
+    *pres_seq = g_mock_present_seq;
+}
+
 __attribute__((visibility("default")))
 void *vk_icdGetInstanceProcAddr(void *inst, const char *name) {
     if (!inst && name && strcmp(name, "vkEnumerateInstanceExtensionProperties") == 0) {
         return (void *)mock_enum_exts;
+    }
+    if (name && strcmp(name, "vkGetDeviceProcAddr") == 0) {
+        return (void *)mock_gdpa;
+    }
+    if (name && strcmp(name, "vkQueueWaitIdle") == 0) {
+        return (void *)mock_queue_wait_idle;
+    }
+    if (name && strcmp(name, "vkQueuePresentKHR") == 0) {
+        return (void *)mock_queue_present;
     }
     return NULL;
 }
@@ -203,6 +254,30 @@ int main(int argc, char **argv) {
     check_icd_filter(so_panfrost, 0);
     check_icd_filter(so_panvk, 0);
     check_icd_filter(so_other, 0);
+
+    /* Case 5: Present sync wrapper waits on queue strictly before vkQueuePresentKHR when forced */
+    if (!getenv("ZINKKOPPER_TEST_PRESENT_PHASE")) {
+        g_fake_kgsl = 1; g_fake_mali = 0;
+        assert(setenv("ORONIX_FORCE_PRESENT_SYNC", "1", 1) == 0);
+        void *h = dlopen(so_freedreno, RTLD_NOW | RTLD_LOCAL);
+        assert(h != NULL);
+        void *(*gipa)(void *, const char *) = (void *(*)(void *, const char *))dlsym(h, "vk_icdGetInstanceProcAddr");
+        void (*reset_cnt)(void) = (void (*)(void))dlsym(h, "mock_reset_present_counters");
+        void (*get_cnt)(int *, int *, int *, int *) =
+            (void (*)(int *, int *, int *, int *))dlsym(h, "mock_get_present_counters");
+        assert(gipa && reset_cnt && get_cnt);
+        void *(*gdpa)(void *, const char *) = (void *(*)(void *, const char *))gipa((void *)0x1, "vkGetDeviceProcAddr");
+        assert(gdpa != NULL);
+        int32_t (*qpresent)(void *, const void *) =
+            (int32_t (*)(void *, const void *))gdpa((void *)0x2, "vkQueuePresentKHR");
+        assert(qpresent != NULL);
+        reset_cnt();
+        assert(qpresent((void *)0x3, (const void *)0x4) == 0);
+        int wc = 0, pc = 0, ws = 0, ps = 0;
+        get_cnt(&wc, &pc, &ws, &ps);
+        assert(wc == 1 && pc == 1 && ws > 0 && ws < ps);
+        dlclose(h);
+    }
 
     unlink(so_freedreno); unlink(so_turnip); unlink(so_panfrost);
     unlink(so_panvk); unlink(so_other);

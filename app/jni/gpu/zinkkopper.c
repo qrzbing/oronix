@@ -114,6 +114,9 @@ static unsigned int (*g_real_init)(void *, int *, int *);
 static unsigned int (*g_real_qd)(int, void **, int *);
 static const char *(*g_real_qds)(void *, int);
 static void *(*g_real_icd_gipa)(void *, const char *);
+static void *(*g_real_icd_gdpa)(void *, const char *);
+static int32_t (*g_real_icd_qwi)(void *);
+static int32_t (*g_real_icd_qpresent)(void *, const void *);
 static int32_t (*g_real_icd_enum_exts)(const char *, uint32_t *, VkExtensionProperties *);
 static int g_rebind_lock;
 
@@ -588,15 +591,61 @@ static int32_t my_icd_enum_exts(const char *layer, uint32_t *pCount, VkExtension
     return copied < kept ? VK_INCOMPLETE : 0;
 }
 
+static int vk_need_present_sync(void);
+
+static int32_t my_icd_qpresent(void *queue, const void *pPresentInfo) {
+    int32_t (*qwi)(void *) = __atomic_load_n(&g_real_icd_qwi, __ATOMIC_ACQUIRE);
+    int32_t (*qp)(void *, const void *) = __atomic_load_n(&g_real_icd_qpresent, __ATOMIC_ACQUIRE);
+    if (!qp) return VK_ERROR_INITIALIZATION_FAILED;
+    if (qwi && queue) (void)qwi(queue);
+    return qp(queue, pPresentInfo);
+}
+
+static void *my_icd_gdpa(void *dev, const char *name) {
+    void *(*fn)(void *, const char *) = __atomic_load_n(&g_real_icd_gdpa, __ATOMIC_ACQUIRE);
+    if (!fn) return NULL;
+    void *p = fn(dev, name);
+    if (!p || !name || name[0] != 'v') return p;
+    if (streq(name, "vkQueueWaitIdle")) {
+        __atomic_store_n(&g_real_icd_qwi, (int32_t (*)(void *))p, __ATOMIC_RELEASE);
+        return p;
+    }
+    if (streq(name, "vkQueuePresentKHR") && p != (void *)my_icd_qpresent && vk_need_present_sync()) {
+        __atomic_store_n(&g_real_icd_qpresent, (int32_t (*)(void *, const void *))p, __ATOMIC_RELEASE);
+        if (!__atomic_load_n(&g_real_icd_qwi, __ATOMIC_ACQUIRE)) {
+            void *qwi = fn(dev, "vkQueueWaitIdle");
+            if (qwi) __atomic_store_n(&g_real_icd_qwi, (int32_t (*)(void *))qwi, __ATOMIC_RELEASE);
+        }
+        return (void *)my_icd_qpresent;
+    }
+    return p;
+}
+
 static void *my_icd_gipa(void *inst, const char *name) {
     void *(*fn)(void *, const char *) = __atomic_load_n(&g_real_icd_gipa, __ATOMIC_ACQUIRE);
     if (!fn) return NULL;
     void *p = fn(inst, name);
-    if (p && !inst && name && name[0] == 'v' &&
-        streq(name, "vkEnumerateInstanceExtensionProperties") && p != (void *)my_icd_enum_exts) {
+    if (!p || !name || name[0] != 'v') return p;
+    if (!inst && streq(name, "vkEnumerateInstanceExtensionProperties") && p != (void *)my_icd_enum_exts) {
         __atomic_store_n(&g_real_icd_enum_exts,
             (int32_t (*)(const char *, uint32_t *, VkExtensionProperties *))p, __ATOMIC_RELEASE);
         return (void *)my_icd_enum_exts;
+    }
+    if (streq(name, "vkGetDeviceProcAddr") && p != (void *)my_icd_gdpa) {
+        __atomic_store_n(&g_real_icd_gdpa, (void *(*)(void *, const char *))p, __ATOMIC_RELEASE);
+        return (void *)my_icd_gdpa;
+    }
+    if (streq(name, "vkQueueWaitIdle")) {
+        __atomic_store_n(&g_real_icd_qwi, (int32_t (*)(void *))p, __ATOMIC_RELEASE);
+        return p;
+    }
+    if (streq(name, "vkQueuePresentKHR") && p != (void *)my_icd_qpresent && vk_need_present_sync()) {
+        __atomic_store_n(&g_real_icd_qpresent, (int32_t (*)(void *, const void *))p, __ATOMIC_RELEASE);
+        if (!__atomic_load_n(&g_real_icd_qwi, __ATOMIC_ACQUIRE)) {
+            void *qwi = fn(inst, "vkQueueWaitIdle");
+            if (qwi) __atomic_store_n(&g_real_icd_qwi, (int32_t (*)(void *))qwi, __ATOMIC_RELEASE);
+        }
+        return (void *)my_icd_qpresent;
     }
     return p;
 }
@@ -653,13 +702,14 @@ static int is_android_non_drm_icd(const char *fname) {
 #define Z_S_IFMT          0170000U
 #define Z_S_IFCHR         0020000U
 
-#define Z_DMA_HEAP_IOCTL_ALLOC 0xC0184800UL /* _IOWR('H', 0x0, struct z_dma_heap_alloc) */
-#define Z_DMA_BUF_IOCTL_SYNC   0x40086200UL /* _IOW('b', 0x0, struct z_dma_buf_sync) */
-#define Z_DMA_BUF_SYNC_READ    1ULL
-#define Z_DMA_BUF_SYNC_WRITE   2ULL
-#define Z_DMA_BUF_SYNC_RW      3ULL
-#define Z_DMA_BUF_SYNC_START   0ULL
-#define Z_DMA_BUF_SYNC_END     4ULL
+#define Z_DMA_HEAP_IOCTL_ALLOC           0xC0184800UL /* _IOWR('H', 0x0, struct z_dma_heap_alloc) */
+#define Z_DMA_BUF_IOCTL_SYNC             0x40086200UL /* _IOW('b', 0x0, struct z_dma_buf_sync) */
+#define Z_DMA_BUF_IOCTL_EXPORT_SYNC_FILE 0xC0086202UL /* _IOWR('b', 0x2, struct z_dma_buf_export_sync_file) */
+#define Z_DMA_BUF_SYNC_READ              1ULL
+#define Z_DMA_BUF_SYNC_WRITE             2ULL
+#define Z_DMA_BUF_SYNC_RW                3ULL
+#define Z_DMA_BUF_SYNC_START             0ULL
+#define Z_DMA_BUF_SYNC_END               4ULL
 
 struct z_dma_heap_alloc {
     uint64_t len;
@@ -670,6 +720,11 @@ struct z_dma_heap_alloc {
 
 struct z_dma_buf_sync {
     uint64_t flags;
+};
+
+struct z_dma_buf_export_sync_file {
+    uint32_t flags;
+    int32_t fd;
 };
 
 #if defined(__aarch64__)
@@ -825,6 +880,62 @@ static int (*get_real_openat(void))(int, const char *, int, ...) {
 static int g_vgbm_state;
 static uint64_t g_heap_rdev;
 static int g_heap_rdev_valid;
+
+/* Cached present-sync state: 0 = unprobed, 1 = disabled (Linux >= 6.0 / no dmabuf), 2 = enabled (Linux < 6.0 KGSL/Mali) */
+static int g_vk_present_sync_state;
+
+static int vk_need_present_sync(void) {
+    if (!dlvsym) return 0;
+    int st = __atomic_load_n(&g_vk_present_sync_state, __ATOMIC_ACQUIRE);
+    if (st) return st == 2;
+    char *(*ge)(const char *) = get_real_getenv();
+    if (ge) {
+        const char *dis = ge("ORONIX_DISABLE_PRESENT_SYNC");
+        if (dis && streq(dis, "1")) {
+            __atomic_store_n(&g_vk_present_sync_state, 1, __ATOMIC_RELEASE);
+            return 0;
+        }
+        const char *force = ge("ORONIX_FORCE_PRESENT_SYNC");
+        if (force && streq(force, "1")) {
+            __atomic_store_n(&g_vk_present_sync_state, 2, __ATOMIC_RELEASE);
+            return 1;
+        }
+        const char *wl = ge("WAYLAND_DISPLAY");
+        if (!wl || !wl[0]) {
+            __atomic_store_n(&g_vk_present_sync_state, 1, __ATOMIC_RELEASE);
+            return 0;
+        }
+    }
+    if ((z_sys_access(KGSL_PATH, 0) != 0 && z_sys_access(MALI_PATH, 0) != 0) ||
+        z_sys_access(WL_DMABUF_MARKER_PATH, 0) != 0) {
+        __atomic_store_n(&g_vk_present_sync_state, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    int heap_fd = (int)z_sys_openat(Z_AT_FDCWD, DMA_HEAP_PATH, Z_O_RDONLY | Z_O_CLOEXEC, 0);
+    if (heap_fd < 0) {
+        __atomic_store_n(&g_vk_present_sync_state, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+    struct z_dma_heap_alloc alloc = {
+        .len = 4096ULL,
+        .fd = 0,
+        .fd_flags = (uint32_t)(Z_O_RDWR | Z_O_CLOEXEC),
+        .heap_flags = 0ULL,
+    };
+    int need = 0;
+    if (z_sys_ioctl(heap_fd, Z_DMA_HEAP_IOCTL_ALLOC, &alloc) == 0 && (int)alloc.fd >= 0) {
+        struct z_dma_buf_export_sync_file esf = { .flags = 1U, .fd = -1 };
+        long r = z_sys_ioctl((int)alloc.fd, Z_DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &esf);
+        if (r == 0 && esf.fd >= 0) z_sys_close(esf.fd);
+        if (r == -25L || r == -38L) {
+            need = 1;
+        }
+        z_sys_close((int)alloc.fd);
+    }
+    z_sys_close(heap_fd);
+    __atomic_store_n(&g_vk_present_sync_state, need ? 2 : 1, __ATOMIC_RELEASE);
+    return need;
+}
 
 static int vgbm_enabled(void) {
     if (!dlvsym) return 0;
