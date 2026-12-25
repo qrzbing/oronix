@@ -158,6 +158,85 @@ public final class ModifierRailLogicTest {
         r.onCanvasActionEnded();
     }
 
+    private static void testHoldChordWithNonModifierKey() {
+        RecordingListener l = new RecordingListener();
+        ModifierRailLogic r = new ModifierRailLogic(l);
+        r.setEnabled(true);
+
+        /* Short hold (<450ms) + soft/physical key completed -> stays HOLDING while down, releases to OFF (never ONESHOT) */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 100);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_HOLDING, "short hold starts HOLDING");
+        l.clear();
+        r.onNonModifierKeyCompleted();
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_HOLDING,
+            "still HOLDING while thumb remains down");
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_CTRL, "wire Ctrl remains active while held");
+        check(l.modMasks.isEmpty(), "no wire drop during key chord");
+        /* Long press timer firing after key already acted during hold must NOT promote to LOCKED */
+        r.onSlotLongPress(ModifierRailLogic.SLOT_CTRL);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_HOLDING,
+            "long press suppressed after key acted during hold");
+        check(!l.events.contains("HAPTIC"), "no haptic lock after key acted during hold");
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 300);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF,
+            "short hold + key releases cleanly to OFF (not stuck ONESHOT)");
+        check(r.getActiveVirtualModMask() == 0, "Ctrl mask cleared on release");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == 0, "release emits 0 mask");
+
+        /* Long hold (>=450ms -> temporarily LOCKED) + key completed before release -> demotes to HOLDING -> OFF on up */
+        l.clear();
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 1000);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_CTRL);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_LOCKED,
+            "long hold temporarily LOCKED before key");
+        l.clear();
+        r.onNonModifierKeyCompleted();
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_HOLDING,
+            "key during long hold demotes LOCKED back to HOLDING");
+        check(r.getActiveVirtualModMask() == ModifierRailLogic.MOD_CTRL, "demotion keeps wire Ctrl active");
+        check(l.modMasks.isEmpty(), "demotion does not glitch wire mask");
+        check(l.visualChanges > 0, "demotion notifies visual state change");
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 1700);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF,
+            "long hold + key releases cleanly to OFF (not stuck LOCKED)");
+        check(r.getActiveVirtualModMask() == 0, "Ctrl mask cleared after slow-chord key release");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == 0, "slow-chord release emits 0 mask");
+
+        /* Mixed: held Ctrl + oneshot Shift + held MMB + key completed */
+        r.onSlotDown(ModifierRailLogic.SLOT_SHIFT, 2000);
+        r.onSlotUp(ModifierRailLogic.SLOT_SHIFT, 2030);
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 2050);
+        r.onSlotDown(ModifierRailLogic.SLOT_MMB, 2060);
+        l.clear();
+        r.onNonModifierKeyCompleted();
+        check(r.getSlotState(ModifierRailLogic.SLOT_SHIFT) == ModifierRailLogic.STATE_OFF,
+            "key consumes oneshot Shift");
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_HOLDING,
+            "held Ctrl stays HOLDING");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_HOLDING,
+            "held MMB unaffected");
+        check(l.modMasks.size() == 1 && l.modMasks.get(0) == ModifierRailLogic.MOD_CTRL,
+            "wire drops only Shift, keeping held Ctrl");
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 2200);
+        r.onSlotUp(ModifierRailLogic.SLOT_MMB, 2210);
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_OFF,
+            "held Ctrl releases to OFF");
+        check(r.getSlotState(ModifierRailLogic.SLOT_MMB) == ModifierRailLogic.STATE_ONESHOT,
+            "MMB not marked acted by keyboard key -> promotes to ONESHOT on tap release");
+
+        /* Already-released LOCKED Ctrl still survives onNonModifierKeyCompleted */
+        r.resetAll(true);
+        r.onSlotDown(ModifierRailLogic.SLOT_CTRL, 3000);
+        r.onSlotLongPress(ModifierRailLogic.SLOT_CTRL);
+        r.onSlotUp(ModifierRailLogic.SLOT_CTRL, 3500);
+        l.clear();
+        r.onNonModifierKeyCompleted();
+        check(r.getSlotState(ModifierRailLogic.SLOT_CTRL) == ModifierRailLogic.STATE_LOCKED,
+            "already-released LOCKED Ctrl survives key completion");
+        check(l.modMasks.isEmpty() && l.visualChanges == 0, "released LOCKED Ctrl emits no changes");
+    }
+
     private static void testComboNonConsumptionAndCanvasCancel() {
         RecordingListener l = new RecordingListener();
         ModifierRailLogic r = new ModifierRailLogic(l);
@@ -519,6 +598,7 @@ public final class ModifierRailLogicTest {
         testDefaultsAndEnableDisable();
         testTapOneshotDoubleTapAndLongPressLock();
         testHoldChordAndSlowChordDemotion();
+        testHoldChordWithNonModifierKey();
         testComboNonConsumptionAndCanvasCancel();
         testStylusNearCancelPromotion();
         testInstantKeysAndUndoRedo();

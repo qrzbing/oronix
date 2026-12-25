@@ -29,6 +29,9 @@ final class WaylandInputConnection extends BaseInputConnection {
         boolean isWaylandImeEnabled();
         int getActiveVirtualModMask();
         void sendSyntheticKey(int evdev, boolean shift);
+        void sendPlainKey(int evdev, boolean shift);
+        void sendPlainKeyDirect(int evdev, boolean shift);
+        void sendPlainKeys(int evdev, int count);
         void sendManualText(String text);
         void scheduleDeferredRestartInput(WaylandInputConnection conn);
         void onConnectionClosed(WaylandInputConnection conn);
@@ -214,7 +217,7 @@ final class WaylandInputConnection extends BaseInputConnection {
                 if (ch == '\r' && i + 1 < s.length() && s.charAt(i + 1) == '\n') continue;
                 int code = ImePolicyLogic.asciiToEvdev(ch);
                 if (code != 0) {
-                    host.sendSyntheticKey(code & 0xFF, (code & 0x100) != 0);
+                    host.sendPlainKeyDirect(code & 0xFF, (code & 0x100) != 0);
                 } else if (ch >= 0x20) {
                     skippedNonAscii = true;
                 }
@@ -293,6 +296,16 @@ final class WaylandInputConnection extends BaseInputConnection {
         return !suppressedComposing.isEmpty();
     }
 
+    boolean isInBatchEdit() {
+        return batchDepth > 0;
+    }
+
+    void markPendingRestartAfterBatch() {
+        if (batchDepth > 0) {
+            pendingRestartAfterBatch = true;
+        }
+    }
+
     void clearSuppressedComposing() {
         suppressedComposing = "";
         pendingRestartAfterBatch = false;
@@ -349,21 +362,46 @@ final class WaylandInputConnection extends BaseInputConnection {
         }
     }
 
-    private boolean tryHandleVirtualModDelete(int beforeLength, int afterLength) {
-        int evdev = ImePolicyLogic.resolveVirtualModDeleteShortcut(
-            beforeLength, afterLength, host.getActiveVirtualModMask(), hasComposing());
-        if (evdev == 0) return false;
+    private boolean tryHandleVirtualModDelete(int evdev) {
+        if (evdev == 0 || host.getWinId() <= 0) return false;
         flushPendingEditsBeforeKey();
         host.sendSyntheticKey(evdev, false);
         return true;
+    }
+
+    private void commitPlainText(String s, boolean hadComp) {
+        if (!host.isWaylandImeEnabled()) {
+            host.sendManualText(s);
+            return;
+        }
+        if ("\n".equals(s)) {
+            if (hadComp || pendCommit.length() > 0 || pendDelBeforeBytes > 0 || pendDelAfterBytes > 0) {
+                dirty = true;
+                flushNow();
+            }
+            host.sendPlainKey(ImePolicyLogic.EVDEV_ENTER, false);
+            return;
+        }
+        if (s.endsWith("\n") && s.length() > 1) {
+            pendCommit.append(s, 0, s.length() - 1);
+            dirty = true;
+            flushNow();
+            host.sendPlainKey(ImePolicyLogic.EVDEV_ENTER, false);
+            return;
+        }
+        if (!s.isEmpty() || hadComp) {
+            pendCommit.append(s);
+            dirty = true;
+            maybeFlush();
+        }
     }
 
     private boolean deleteSurroundingCharsInternal(int beforeLength, int afterLength) {
         if (beforeLength <= 0 && afterLength <= 0) return true;
         if (!surr.hasSurrounding()) {
             flushNow();
-            for (int i = 0; i < Math.min(beforeLength, 64); i++) host.sendSyntheticKey(14, false);
-            for (int i = 0; i < Math.min(afterLength, 64); i++) host.sendSyntheticKey(111, false);
+            if (beforeLength > 0) host.sendPlainKeys(ImePolicyLogic.EVDEV_BACKSPACE, beforeLength);
+            if (afterLength > 0) host.sendPlainKeys(ImePolicyLogic.EVDEV_DELETE, afterLength);
             return true;
         }
         int[] deletedBytes = surr.applyDelete(beforeLength, afterLength);
@@ -397,27 +435,43 @@ final class WaylandInputConnection extends BaseInputConnection {
     @Override
     public boolean setComposingText(CharSequence text, int newCursorPosition) {
         String s = text != null ? text.toString() : "";
-        ImePolicyLogic.SoftImeAction action = ImePolicyLogic.evaluateComposingShortcut(
-            s, suppressedComposing, hasComposing(), host.getActiveVirtualModMask());
-        if (action.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY) {
-            flushPendingEditsBeforeKey();
-            suppressedComposing = action.nextSuppressedComposing;
-            host.sendSyntheticKey(action.evdev, action.shift);
-            if (action.scheduleRestart) {
-                scheduleRestartAfterComposingIntercept();
-            } else if (suppressedComposing.isEmpty()) {
-                pendingRestartAfterBatch = false;
+        if (host.getWinId() > 0) {
+            ImePolicyLogic.SoftImeAction action = ImePolicyLogic.evaluateComposingShortcut(
+                s, suppressedComposing, hasComposing(), host.getActiveVirtualModMask());
+            if (action.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY) {
+                flushPendingEditsBeforeKey();
+                suppressedComposing = action.nextSuppressedComposing;
+                host.sendSyntheticKey(action.evdev, action.shift);
+                if (action.scheduleRestart) {
+                    scheduleRestartAfterComposingIntercept();
+                } else if (suppressedComposing.isEmpty()) {
+                    pendingRestartAfterBatch = false;
+                }
+                return true;
             }
-            return true;
-        }
-        if (action.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW) {
-            suppressedComposing = action.nextSuppressedComposing;
-            if (action.scheduleRestart) {
-                scheduleRestartAfterComposingIntercept();
-            } else if (suppressedComposing.isEmpty()) {
-                pendingRestartAfterBatch = false;
+            if (action.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA) {
+                suppressedComposing = action.nextSuppressedComposing;
+                composing = "";
+                composingCursor = 0;
+                if (action.effectiveText != null && !action.effectiveText.isEmpty()) {
+                    commitPlainText(action.effectiveText, false);
+                }
+                if (action.scheduleRestart) {
+                    scheduleRestartAfterComposingIntercept();
+                } else if (suppressedComposing.isEmpty()) {
+                    pendingRestartAfterBatch = false;
+                }
+                return true;
             }
-            return true;
+            if (action.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW) {
+                suppressedComposing = action.nextSuppressedComposing;
+                if (action.scheduleRestart) {
+                    scheduleRestartAfterComposingIntercept();
+                } else if (suppressedComposing.isEmpty()) {
+                    pendingRestartAfterBatch = false;
+                }
+                return true;
+            }
         }
         suppressedComposing = "";
         pendingRestartAfterBatch = false;
@@ -433,47 +487,29 @@ final class WaylandInputConnection extends BaseInputConnection {
     public boolean commitText(CharSequence text, int newCursorPosition) {
         String s = text != null ? text.toString() : "";
         boolean hadComp = hasComposing();
-        ImePolicyLogic.SoftImeAction action = ImePolicyLogic.evaluateCommitShortcut(
-            s, suppressedComposing, hadComp, host.getActiveVirtualModMask());
-        suppressedComposing = "";
-        pendingRestartAfterBatch = false;
-        if (action.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY) {
-            flushPendingEditsBeforeKey();
-            host.sendSyntheticKey(action.evdev, action.shift);
-            return true;
-        }
-        if (action.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW) {
-            return true;
-        }
-        if (action.effectiveText != null) {
-            s = action.effectiveText;
+        if (host.getWinId() > 0) {
+            ImePolicyLogic.SoftImeAction action = ImePolicyLogic.evaluateCommitShortcut(
+                s, suppressedComposing, hadComp, host.getActiveVirtualModMask());
+            suppressedComposing = "";
+            pendingRestartAfterBatch = false;
+            if (action.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY) {
+                flushPendingEditsBeforeKey();
+                host.sendSyntheticKey(action.evdev, action.shift);
+                return true;
+            }
+            if (action.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW) {
+                return true;
+            }
+            if (action.effectiveText != null) {
+                s = action.effectiveText;
+            }
+        } else {
+            suppressedComposing = "";
+            pendingRestartAfterBatch = false;
         }
         composing = "";
         composingCursor = 0;
-        if (!host.isWaylandImeEnabled()) {
-            host.sendManualText(s);
-            return true;
-        }
-        if ("\n".equals(s)) {
-            if (hadComp || pendCommit.length() > 0 || pendDelBeforeBytes > 0 || pendDelAfterBytes > 0) {
-                dirty = true;
-                flushNow();
-            }
-            host.sendSyntheticKey(28, false);
-            return true;
-        }
-        if (s.endsWith("\n") && s.length() > 1) {
-            pendCommit.append(s, 0, s.length() - 1);
-            dirty = true;
-            flushNow();
-            host.sendSyntheticKey(28, false);
-            return true;
-        }
-        if (!s.isEmpty() || hadComp) {
-            pendCommit.append(s);
-            dirty = true;
-            maybeFlush();
-        }
+        commitPlainText(s, hadComp);
         return true;
     }
 
@@ -503,14 +539,26 @@ final class WaylandInputConnection extends BaseInputConnection {
     @Override
     public boolean deleteSurroundingText(int beforeLength, int afterLength) {
         if (beforeLength <= 0 && afterLength <= 0) return true;
-        if (tryHandleVirtualModDelete(beforeLength, afterLength)) return true;
+        if (host.getWinId() > 0) {
+            CharSequence before = (beforeLength == 2 && afterLength == 0 && surr.hasSurrounding())
+                ? surr.textBeforeCursor(2) : null;
+            CharSequence after = (beforeLength == 0 && afterLength == 2 && surr.hasSurrounding())
+                ? surr.textAfterCursor(2) : null;
+            int evdev = ImePolicyLogic.resolveVirtualModDeleteChars(
+                beforeLength, afterLength, before, after, host.getActiveVirtualModMask(), hasComposing());
+            if (tryHandleVirtualModDelete(evdev)) return true;
+        }
         return deleteSurroundingCharsInternal(beforeLength, afterLength);
     }
 
     @Override
     public boolean deleteSurroundingTextInCodePoints(int beforeLength, int afterLength) {
         if (beforeLength <= 0 && afterLength <= 0) return true;
-        if (tryHandleVirtualModDelete(beforeLength, afterLength)) return true;
+        if (host.getWinId() > 0) {
+            int evdev = ImePolicyLogic.resolveVirtualModDeleteShortcut(
+                beforeLength, afterLength, host.getActiveVirtualModMask(), hasComposing());
+            if (tryHandleVirtualModDelete(evdev)) return true;
+        }
         if (!surr.hasSurrounding()) return deleteSurroundingCharsInternal(beforeLength, afterLength);
         int[] charLens = surr.codePointsToCharLengths(beforeLength, afterLength);
         return deleteSurroundingCharsInternal(charLens[0], charLens[1]);
@@ -538,9 +586,11 @@ final class WaylandInputConnection extends BaseInputConnection {
 
     @Override
     public boolean performEditorAction(int editorAction) {
+        suppressedComposing = "";
+        pendingRestartAfterBatch = false;
         batchDepth = 0;
         flushNow();
-        host.sendSyntheticKey(28, false);
+        host.sendPlainKey(ImePolicyLogic.EVDEV_ENTER, false);
         return true;
     }
 

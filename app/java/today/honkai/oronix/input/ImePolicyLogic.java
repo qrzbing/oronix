@@ -21,7 +21,8 @@ public final class ImePolicyLogic {
         public enum Kind {
             PASS_THROUGH,
             SWALLOW,
-            SEND_KEY
+            SEND_KEY,
+            COMMIT_DELTA
         }
 
         public static final SoftImeAction PASS =
@@ -33,7 +34,7 @@ public final class ImePolicyLogic {
         public final int evdev;
         public final boolean shift;
         public final String nextSuppressedComposing;
-        /** Non-null only when PASS_THROUGH strips an already-intercepted composing prefix on commitText. */
+        /** Non-null when stripping an already-intercepted composing prefix (PASS_THROUGH on commitText or COMMIT_DELTA on setComposingText). */
         public final String effectiveText;
         public final boolean scheduleRestart;
 
@@ -62,6 +63,12 @@ public final class ImePolicyLogic {
         static SoftImeAction sendKey(int evdev, boolean shift,
                                      String nextSuppressedComposing, boolean scheduleRestart) {
             return new SoftImeAction(Kind.SEND_KEY, evdev, shift, nextSuppressedComposing, null, scheduleRestart);
+        }
+
+        static SoftImeAction commitDelta(String effectiveText, String nextSuppressedComposing,
+                                         boolean scheduleRestart) {
+            return new SoftImeAction(Kind.COMMIT_DELTA, 0, false,
+                nextSuppressedComposing, effectiveText, scheduleRestart);
         }
     }
 
@@ -263,8 +270,63 @@ public final class ImePolicyLogic {
     }
 
     /**
+     * UTF-16 char-count variant of {@link #resolveVirtualModDeleteShortcut} for
+     * {@code InputConnection.deleteSurroundingText()}: treats a single UTF-16 surrogate pair
+     * ({@code beforeChars=2, afterChars=0} or {@code beforeChars=0, afterChars=2}) as one
+     * code point so {@code Ctrl+Backspace}/{@code Ctrl+Delete} still triggers next to emoji.
+     */
+    public static int resolveVirtualModDeleteChars(int beforeChars, int afterChars,
+                                                   CharSequence textBeforeCursor,
+                                                   CharSequence textAfterCursor,
+                                                   int virtualModMask,
+                                                   boolean hadPriorComposing) {
+        int effBefore = beforeChars;
+        int effAfter = afterChars;
+        if (beforeChars == 2 && afterChars == 0 && textBeforeCursor != null
+                && textBeforeCursor.length() >= 2) {
+            int n = textBeforeCursor.length();
+            if (Character.isHighSurrogate(textBeforeCursor.charAt(n - 2))
+                    && Character.isLowSurrogate(textBeforeCursor.charAt(n - 1))) {
+                effBefore = 1;
+            }
+        } else if (beforeChars == 0 && afterChars == 2 && textAfterCursor != null
+                && textAfterCursor.length() >= 2) {
+            if (Character.isHighSurrogate(textAfterCursor.charAt(0))
+                    && Character.isLowSurrogate(textAfterCursor.charAt(1))) {
+                effAfter = 1;
+            }
+        }
+        return resolveVirtualModDeleteShortcut(effBefore, effAfter, virtualModMask, hadPriorComposing);
+    }
+
+    private static boolean isAsciiAlnum(int cp) {
+        return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9');
+    }
+
+    /**
+     * Returns true when a {@code commitText} delta appended to {@code suppressedComposing}
+     * represents a single code point (including emoji surrogate pairs) or short trailing
+     * non-ASCII-alphanumeric text (e.g. Gboard auto-spaced {@code ", "}, CRLF, compound emoji,
+     * or CJK), rather than a multi-letter ASCII word paste (e.g. {@code "clipboard"}).
+     */
+    private static boolean isSuppressedCommitDelta(String delta) {
+        if (delta == null || delta.isEmpty()) return false;
+        int cpCount = Character.codePointCount(delta, 0, delta.length());
+        if (cpCount == 1) return true;
+        if (cpCount > 8) return false;
+        for (int i = 0; i < delta.length(); ) {
+            int cp = delta.codePointAt(i);
+            if (isAsciiAlnum(cp)) return false;
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    /**
      * Evaluates {@code InputConnection.setComposingText()} against active virtual modifiers and any
      * already-intercepted composing text awaiting a deferred {@code restartInput()}.
+     * Only non-Shift virtual modifiers (Ctrl/Alt/Super) intercept composing text so virtual Shift
+     * never hijacks Pinyin or Gboard symbol layouts.
      */
     public static SoftImeAction evaluateComposingShortcut(CharSequence text,
                                                           String suppressedComposing,
@@ -274,6 +336,7 @@ public final class ImePolicyLogic {
         String s = text != null ? text.toString() : "";
         String sup = suppressedComposing != null ? suppressedComposing : "";
         int mods = virtualModMask & ModifierRailLogic.MOD_MASK;
+        boolean hasNonShift = (mods & NON_SHIFT_VIRT_MODS) != 0;
 
         if (!sup.isEmpty()) {
             if (s.equals(sup)) {
@@ -285,16 +348,20 @@ public final class ImePolicyLogic {
             if (s.length() < sup.length() && sup.startsWith(s)) {
                 return SoftImeAction.swallow(s, true);
             }
-            if (mods != 0 && s.length() == sup.length() + 1 && s.startsWith(sup)) {
-                int code = resolveVirtualModChar(s.charAt(sup.length()), mods);
-                if (code != 0) {
-                    return SoftImeAction.sendKey(code & 0xFF, (code & SHIFT_FLAG) != 0, s, true);
+            if (s.startsWith(sup) && s.length() > sup.length()) {
+                String delta = s.substring(sup.length());
+                if (hasNonShift && delta.length() == 1) {
+                    int code = resolveVirtualModChar(delta.charAt(0), mods);
+                    if (code != 0) {
+                        return SoftImeAction.sendKey(code & 0xFF, (code & SHIFT_FLAG) != 0, s, true);
+                    }
                 }
+                return SoftImeAction.commitDelta(delta, s, true);
             }
             /* Fall through to single-char shortcut check in case the IME reset its own composing span. */
         }
 
-        if (mods == 0 || s.length() != 1) return SoftImeAction.PASS;
+        if (!hasNonShift || s.length() != 1) return SoftImeAction.PASS;
         int code = resolveVirtualModChar(s.charAt(0), mods);
         if (code == 0) return SoftImeAction.PASS;
         return SoftImeAction.sendKey(code & 0xFF, (code & SHIFT_FLAG) != 0, s, true);
@@ -317,15 +384,17 @@ public final class ImePolicyLogic {
             if (s.equals(sup)) {
                 return SoftImeAction.SWALLOW_CLEAR;
             }
-            if (s.length() == sup.length() + 1 && s.startsWith(sup)) {
-                char delta = s.charAt(sup.length());
-                if (mods != 0) {
-                    int code = resolveVirtualModChar(delta, mods);
+            if (s.startsWith(sup) && s.length() > sup.length()) {
+                String delta = s.substring(sup.length());
+                if (delta.length() == 1 && mods != 0) {
+                    int code = resolveVirtualModChar(delta.charAt(0), mods);
                     if (code != 0) {
                         return SoftImeAction.sendKey(code & 0xFF, (code & SHIFT_FLAG) != 0, "", false);
                     }
                 }
-                return SoftImeAction.passThroughWithText(String.valueOf(delta));
+                if (isSuppressedCommitDelta(delta)) {
+                    return SoftImeAction.passThroughWithText(delta);
+                }
             }
             /* Fall through to single-char shortcut check in case the IME reset its own composing span. */
         }

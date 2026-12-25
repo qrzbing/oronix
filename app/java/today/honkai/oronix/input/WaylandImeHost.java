@@ -18,6 +18,19 @@ public interface WaylandImeHost {
     void sendSyntheticKey(int evdev, boolean shift);
     boolean hasOpenPopups();
 
+    /** Sends a plain evdev key without inheriting or consuming virtual rail modifiers. */
+    default void sendPlainKey(int evdev, boolean shift) {
+        sendSyntheticKey(evdev, shift);
+    }
+
+    /** Sends an isolated evdev chord without consuming virtual rail modifiers (for deferred X11 ordering). */
+    default void sendIsolatedChordNoConsume(int evdev, int chordMods) {
+        sendSyntheticKey(evdev, (chordMods & ModifierRailLogic.MOD_SHIFT) != 0);
+    }
+
+    /** Consumes one-shot/held virtual rail modifiers immediately after scheduling a shortcut key. */
+    default void consumeVirtualModifiersAfterKey() {}
+
     /** Display pixels per logical pixel of the surface emitting imeCur* and softCursorPos. */
     default float getImeCursorDensity() {
         Activity a = getHostActivity();
