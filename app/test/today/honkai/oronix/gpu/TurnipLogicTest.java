@@ -833,37 +833,58 @@ public final class TurnipLogicTest {
         String installCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
             "nix-3", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-turnip-8g2-oneui");
         check(installCmd.contains("nix build --dry-run")
+            && installCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30")
             && installCmd.contains("nix-store -r --option max-jobs 0")
             && installCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
             && !installCmd.contains("--option fallback true"),
-            "flake cmd uses two-phase zero-compile dry-run + --max-jobs 0 + --max-jobs 1 --offline");
+            "flake cmd uses two-phase zero-compile dry-run + relaxed remote timeout + --max-jobs 0 + --max-jobs 1 --offline");
         check(installCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-turnip-8g2-oneui'"),
             "flake cmd quotes flakeRef#attr");
         check(installCmd.contains("/nix/var/nix/gcroots/oronix/nix-3"), "flake cmd targets instance gcroot dir");
         check(installCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "flake cmd atomically pins opengl-driver");
 
+        String localFlakeRef = NixCommonLogic.buildLocalFlakeRef(
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source",
+            "sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=");
+        String localInstallCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
+            "nix-3", localFlakeRef, "opengl-driver-turnip-standard");
+        check(localInstallCmd.contains("'" + localFlakeRef + "#opengl-driver-turnip-standard'")
+            && !localInstallCmd.contains("--option connect-timeout 15")
+            && localInstallCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths"),
+            "prefetched local path:/nix/store?... flakeRef is quoted safely without remote timeout flags");
+
+        String localRelaxedCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
+            "nix-3", localFlakeRef, "opengl-driver-turnip-standard", true);
+        check(localRelaxedCmd.contains("'" + localFlakeRef + "#opengl-driver-turnip-standard'")
+            && localRelaxedCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30"),
+            "forceRelaxTimeouts=true adds 15s/30s timeouts even for local path:/nix/store?... flakeRef");
+
         String panvkInstallCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
             "nix-3", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-panvk-universal");
-        check(panvkInstallCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-panvk-universal'"),
-            "panvk flake cmd quotes panvk attr");
+        check(panvkInstallCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-panvk-universal'")
+            && panvkInstallCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30"),
+            "panvk flake cmd quotes panvk attr with relaxed remote timeouts");
 
         /* Reset to Mesa command */
         String resetCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd("nix-3");
         check(resetCmd.contains("oronix-opengl-driver.drv")
+            && !resetCmd.contains("--option connect-timeout 15")
             && resetCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
             && !resetCmd.contains("--option fallback true"),
-            "reset cmd allows *-oronix-opengl-driver.drv and uses offline buildEnv");
+            "reset cmd allows *-oronix-opengl-driver.drv, omits remote timeouts, and uses offline buildEnv");
         check(resetCmd.contains("path:/etc/oronix/flake#opengl-driver"), "reset cmd builds stock Mesa opengl-driver");
         check(resetCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "reset cmd atomically pins opengl-driver");
 
         if (new File("/bin/sh").canExecute()) {
             check(new ProcessBuilder("/bin/sh", "-n", "-c", installCmd).start().waitFor() == 0,
                 "flake install cmd passes sh -n");
+            check(new ProcessBuilder("/bin/sh", "-n", "-c", localInstallCmd).start().waitFor() == 0,
+                "local path flake install cmd passes sh -n");
             check(new ProcessBuilder("/bin/sh", "-n", "-c", panvkInstallCmd).start().waitFor() == 0,
                 "panvk install cmd passes sh -n");
             check(new ProcessBuilder("/bin/sh", "-n", "-c", resetCmd).start().waitFor() == 0,
                 "reset mesa cmd passes sh -n");
-            verifyOpenGlDriverShellGuardrails(panvkInstallCmd, resetCmd);
+            verifyOpenGlDriverShellGuardrails(panvkInstallCmd, localInstallCmd, resetCmd);
         }
 
         /* Injection rejections in command builder */
@@ -1168,7 +1189,7 @@ public final class TurnipLogicTest {
             "empty chosenVariant produces NONE");
     }
 
-    private static void verifyOpenGlDriverShellGuardrails(String panvkCmd, String resetCmd) throws Exception {
+    private static void verifyOpenGlDriverShellGuardrails(String panvkCmd, String localInstallCmd, String resetCmd) throws Exception {
         java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("oronix-gldrv-test-");
         try {
             java.nio.file.Path bin = java.nio.file.Files.createDirectory(tmp.resolve("bin"));
@@ -1189,6 +1210,7 @@ public final class TurnipLogicTest {
             bin.resolve("nix-store").toFile().setExecutable(true);
 
             String pScript = panvkCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3'", "'" + gc + "'");
+            String lScript = localInstallCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3'", "'" + gc + "'");
             String rScript = resetCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3'", "'" + gc + "'");
 
             /* 1. Reset to Mesa (buildEnv *-oronix-opengl-driver.drv) succeeds */
@@ -1224,6 +1246,32 @@ public final class TurnipLogicTest {
             check(runStubSh(pScript, bin) != 0, "F5: refuses on-device build of *-panvk-oronix-*.drv");
             String calls3 = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
             check(!calls3.contains("--offline"), "refused drv never reaches nix build --max-jobs 1 --offline");
+
+            /* 4. Prefetched local path:/nix/store?... Turnip buildEnv succeeds and preserves quoted ?narHash= */
+            java.nio.file.Files.deleteIfExists(log);
+            java.nio.file.Files.write(dryFile, (
+                "this derivation will be built:\n"
+                + "  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-opengl-driver-turnip-standard-v27.0.0.drv\n"
+                + "this path will be fetched (4 MiB):\n"
+                + "  /nix/store/cccccccccccccccccccccccccccccccc-turnip-oronix-standard-v27.0.0\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            check(runStubSh(lScript, bin) == 0, "Prefetched local path:/nix/store?... Turnip buildEnv succeeds");
+            String calls4 = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+            check(calls4.contains("path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source?narHash=")
+                && calls4.contains("#opengl-driver-turnip-standard")
+                && calls4.contains("nix-store -r --option max-jobs 0")
+                && calls4.contains("nix build --max-jobs 1 --offline"),
+                "local path flake target executes cleanly through dry-run, nix-store -r, and offline build");
+
+            /* 5. Prefetched local path:/nix/store?... still refuses non-allowlisted compilation drv */
+            java.nio.file.Files.deleteIfExists(log);
+            java.nio.file.Files.write(dryFile, (
+                "this derivation will be built:\n"
+                + "  /nix/store/dddddddddddddddddddddddddddddddd-turnip-oronix-standard-v27.0.0.drv\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            check(runStubSh(lScript, bin) != 0, "local path flake refuses on-device build of *-turnip-oronix-*.drv");
+            String calls5 = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+            check(!calls5.contains("--offline"), "local path refused drv never reaches --offline build");
         } finally {
             deleteRec(tmp.toFile());
         }

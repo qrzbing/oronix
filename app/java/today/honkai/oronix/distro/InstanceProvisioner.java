@@ -8,6 +8,8 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.Proxy;
+import java.util.Collections;
+import java.util.List;
 import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
@@ -266,15 +268,46 @@ public final class InstanceProvisioner {
         if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
             throw new IOException(I18n.t(S.turnip_err_no_nix_instance));
         }
+        if (cancel != null) cancel.check();
+        SharedNixStore.ensureSharedNix(ctx);
+        FlakeAssetSync.syncRuntimeConfig(ctx, inst);
+
+        String effectiveFlakeRef = NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL;
+        String prefetchedStorePath = "";
+        List<String> inputStorePaths = Collections.emptyList();
+        if (GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL)) {
+            if (listener != null) listener.onStage(I18n.t(S.turnip_stage_connect_mirror), 10);
+            Consumer<String> onMirrorStatus = listener != null ? (line -> listener.onStage(line, 15)) : null;
+            GithubFlakeFetcher.FetchResult prefetched = GithubFlakeFetcher.fetchGithubFlakeToStore(
+                ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL,
+                NixCommonLogic.GPU_ORONIX_PACKAGES_GCROOT_NAME, cancel, onMirrorStatus);
+            if (prefetched != null) {
+                String localRef = prefetched.localFlakeRef();
+                if (!localRef.isEmpty()) {
+                    effectiveFlakeRef = localRef;
+                    prefetchedStorePath = prefetched.storePath;
+                    inputStorePaths = prefetched.inputStorePaths;
+                }
+            }
+            if (cancel != null) cancel.check();
+        }
+
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
             try {
                 if (cancel != null) cancel.check();
                 SharedNixStore.ensureSharedNix(ctx);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
+                if (!prefetchedStorePath.isEmpty() && !GithubFlakeFetcher.isLocalStorePathPresent(ctx, prefetchedStorePath)) {
+                    effectiveFlakeRef = NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL;
+                    inputStorePaths = Collections.emptyList();
+                }
+                Consumer<String> onPrefetchLine = listener != null ? (line -> listener.onStage(line, 20)) : null;
+                boolean allInputsPresent = GithubFlakeFetcher.prefetchFlakeInputsLocked(
+                    ctx, inst, inputStorePaths, cancel, onPrefetchLine);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_flake_build, openglDriverAttr), 25);
                 String cmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
-                    SharedNixStore.safeNixId(inst.id), NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, openglDriverAttr);
+                    SharedNixStore.safeNixId(inst.id), effectiveFlakeRef, openglDriverAttr, !allInputsPresent);
                 runStageCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 65);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);

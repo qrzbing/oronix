@@ -1688,18 +1688,23 @@ public final class TurnipLogic {
     }
 
     public static String buildFlakeOpenGlDriverInstallCmd(String safeId, String flakeRef, String openglDriverAttr) {
+        return buildFlakeOpenGlDriverInstallCmd(safeId, flakeRef, openglDriverAttr, false);
+    }
+
+    public static String buildFlakeOpenGlDriverInstallCmd(String safeId, String flakeRef, String openglDriverAttr,
+                                                          boolean forceRelaxTimeouts) {
         if (safeId == null || safeId.trim().isEmpty()) throw new IllegalArgumentException("invalid safeId");
         String cleanRef = NixCommonLogic.normalizeFlakeUrl(flakeRef);
         if (cleanRef.isEmpty()) throw new IllegalArgumentException("invalid flakeRef");
         if (!isValidOpenGlDriverAttr(openglDriverAttr)) {
             throw new IllegalArgumentException("invalid openglDriverAttr: " + openglDriverAttr);
         }
-        return buildOpenGlDriverGcCmd(safeId, GuestConfigLogic.shQuote(cleanRef + "#" + openglDriverAttr));
+        return buildOpenGlDriverGcCmd(safeId, GuestConfigLogic.shQuote(cleanRef + "#" + openglDriverAttr), forceRelaxTimeouts);
     }
 
     public static String buildResetOpenGlDriverToMesaCmd(String safeId) {
         if (safeId == null || safeId.trim().isEmpty()) throw new IllegalArgumentException("invalid safeId");
-        return buildOpenGlDriverGcCmd(safeId, "path:" + MirrorLogic.FLAKE_DIR_PATH + "#opengl-driver");
+        return buildOpenGlDriverGcCmd(safeId, "path:" + MirrorLogic.FLAKE_DIR_PATH + "#opengl-driver", false);
     }
 
     /**
@@ -1710,15 +1715,21 @@ public final class TurnipLogic {
      * 2. Assemble the {@code buildEnv} symlink tree with {@code --max-jobs 1 --offline} (never combining
      *    {@code --max-jobs 1} with {@code --option fallback true}) and atomically pin {@code $GC/opengl-driver}.
      */
-    private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget) {
+    private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget, boolean forceRelaxTimeouts) {
         String gcDir = GuestConfigLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
+        boolean isLocalPath = buildTarget != null
+            && (buildTarget.startsWith("path:") || buildTarget.startsWith("'path:"));
+        String timeoutOpts = (!isLocalPath || forceRelaxTimeouts)
+            ? (" --option connect-timeout " + NixCommonLogic.FLAKE_FETCH_CONNECT_TIMEOUT_SEC
+                + " --option stalled-download-timeout " + NixCommonLogic.FLAKE_FETCH_STALLED_TIMEOUT_SEC)
+            : "";
         return "set -eu\n"
             + "set -f\n"
             + NixCommonLogic.NIX_ENV_PREFIX + "\n"
             + "GC=" + gcDir + "\n"
             + "mkdir -p \"$GC\"\n"
             + "DRY=$(nix build --dry-run --no-link --option flake-registry ''"
-            + " --option always-allow-substitutes true " + buildTarget + " 2>&1)\n"
+            + " --option always-allow-substitutes true" + timeoutOpts + " " + buildTarget + " 2>&1)\n"
             + "MODE=none\n"
             + "FETCH_LIST=\"\"\n"
             + "NL='\n'\n"

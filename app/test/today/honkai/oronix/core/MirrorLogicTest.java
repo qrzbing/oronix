@@ -835,6 +835,76 @@ public final class MirrorLogicTest {
         check(arm64Unchecked.isSupported() && "arm64-v8a".equals(arm64Unchecked.effectiveAbi),
             "unchecked call on native arm64 passes");
 
+        /* HTTP redirect validation: HTTPS downgrade & loopback SSRF guards */
+        check(MirrorLogic.validateHttpRedirect(
+            "https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz",
+            "https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz",
+            "https://codeload.github.com/qrzbing/oronix-packages/tar.gz/abc") == null,
+            "allows https -> https cross-host redirect");
+        check(MirrorLogic.validateHttpRedirect(
+            "http://mirror.local:8080/a", "http://mirror.local:8080/a", "http://mirror.local:8080/b") == null,
+            "allows http -> http for custom HTTP mirror");
+        check(MirrorLogic.validateHttpRedirect(
+            "http://mirror.local:8080/a", "http://mirror.local:8080/a", "https://mirror.local/b") == null,
+            "allows http -> https upgrade");
+        check("Unsafe redirect downgrade".equals(MirrorLogic.validateHttpRedirect(
+            "https://gh-proxy.com/a", "https://gh-proxy.com/a", "http://evil.example/a")),
+            "blocks https -> http downgrade");
+        check("Unsafe redirect downgrade".equals(MirrorLogic.validateHttpRedirect(
+            "http://mirror.local/a", "https://cdn.example/a", "http://evil.example/a")),
+            "blocks post-upgrade https -> http downgrade");
+        check("Unsafe redirect scheme".equals(MirrorLogic.validateHttpRedirect(
+            "https://gh-proxy.com/a", "https://gh-proxy.com/a", "file:///etc/passwd")),
+            "blocks non-http/https redirect scheme");
+        check("Unsafe redirect scheme".equals(MirrorLogic.validateHttpRedirect(
+            "https://gh-proxy.com/a", "https://gh-proxy.com/a", "https://evil.com\\@127.0.0.1/")),
+            "blocks backslash in redirect URL");
+
+        String[] loopbackTargets = {
+            "https://localhost/secret",
+            "https://LOCALHOST./secret",
+            "https://api.localhost/secret",
+            "https://127.0.0.1:8080/secret",
+            "https://127.255.0.1/secret",
+            "https://127.1/secret",
+            "https://0177.0.0.1/secret",
+            "https://0x7f000001/secret",
+            "https://2130706433/secret",
+            "https://0.0.0.0/secret",
+            "https://0/secret",
+            "https://[::1]:8080/secret",
+            "https://[::]/secret",
+            "https://[0:0:0:0:0:0:0:1]/secret",
+            "https://[::ffff:127.0.0.1]/secret",
+            "https://[::ffff:7f00:1]/secret",
+            "https://[::ffff:0.0.0.0]/secret",
+            "https://[::127.0.0.1]/secret"
+        };
+        for (String target : loopbackTargets) {
+            check("Unsafe redirect to loopback".equals(MirrorLogic.validateHttpRedirect(
+                "https://gh-proxy.com/a", "https://gh-proxy.com/a", target)),
+                "blocks external -> loopback redirect: " + target);
+        }
+        check(MirrorLogic.validateHttpRedirect(
+            "https://gh-proxy.com/a", "https://gh-proxy.com/a", "https://[1.2.3.4::1]/secret") != null
+            && MirrorLogic.isLoopbackOrUnspecifiedHost("[1.2.3.4::1]"),
+            "malformed IPv6 literal fails closed");
+        check(MirrorLogic.validateHttpRedirect(
+            "https://gh-proxy.com/a", "https://gh-proxy.com/a", "https://1.1.1.1/ok") == null
+            && MirrorLogic.validateHttpRedirect(
+                "https://gh-proxy.com/a", "https://gh-proxy.com/a", "https://[2606:4700:4700::1111]/ok") == null
+            && MirrorLogic.validateHttpRedirect(
+                "https://gh-proxy.com/a", "https://gh-proxy.com/a", "https://[::ffff:1.1.1.1]/ok") == null,
+            "allows redirects to non-loopback literal IPs");
+        check(MirrorLogic.validateHttpRedirect(
+            "http://127.0.0.1:8080/a", "http://127.0.0.1:8080/a", "http://localhost:8080/b") == null
+            && MirrorLogic.validateHttpRedirect(
+                "http://[::1]:8080/a", "http://[::1]:8080/a", "https://127.0.0.1:8443/b") == null,
+            "allows loopback origin redirecting to loopback");
+        check("Unsafe redirect downgrade".equals(MirrorLogic.validateHttpRedirect(
+            "https://127.0.0.1:8443/a", "https://127.0.0.1:8443/a", "http://127.0.0.1:8080/b")),
+            "blocks https -> http downgrade even on loopback origin");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }

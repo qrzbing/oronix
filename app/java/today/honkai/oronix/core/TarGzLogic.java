@@ -8,7 +8,9 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.Locale;
 import java.util.function.IntConsumer;
+import java.util.zip.GZIPInputStream;
 
 /**
  * Pure-JVM POSIX/GNU/PAX tar stream parser and hardened extractor (zero Android dependencies).
@@ -16,6 +18,9 @@ import java.util.function.IntConsumer;
  */
 public final class TarGzLogic {
     static final int MAX_META_BYTES = 1024 * 1024;
+    static final int MAX_REV_PROBE_BYTES = 256 * 1024;
+    static final int MAX_REV_PROBE_META_BYTES = 64 * 1024;
+    private static final int MAX_REV_PROBE_HEADERS = 16;
 
     interface FsOps {
         void remove(File f);
@@ -307,5 +312,163 @@ public final class TarGzLogic {
             v = (v << 3) + (b[i++] - '0');
         }
         return v;
+    }
+
+    /**
+     * Extracts the 40-hex commit SHA embedded in a GitHub {@code git archive} {@code .tar.gz} stream.
+     * Checks PAX global extended header ({@code type == 'g'}, {@code comment=<40-hex>}) first, then
+     * falls back to the first non-metadata entry's top-level directory ({@code <repo>-<40-hex>/}).
+     * Reads strictly bounded decompressed bytes to stay immune to malformed/oversized archives.
+     */
+    public static String extractGithubArchiveRev(InputStream gzStream) {
+        if (gzStream == null) return "";
+        try (GZIPInputStream gzip = new GZIPInputStream(gzStream)) {
+            return extractGithubTarRev(new BoundedInputStream(gzip, MAX_REV_PROBE_BYTES));
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
+    static String extractGithubTarRev(InputStream in) throws IOException {
+        byte[] hdr = new byte[512];
+        byte[] scratch = new byte[8192];
+        String nextLongName = null;
+        String paxPath = null;
+        for (int iter = 0; iter < MAX_REV_PROBE_HEADERS; iter++) {
+            if (!readFully(in, hdr, 512)) return "";
+            if (isZeroBlock(hdr)) return "";
+
+            byte type = hdr[156];
+            long size = parseOctal(hdr, 124, 12);
+            if (size < 0) return "";
+            String name = parseString(hdr, 0, 100);
+            String prefix = parseString(hdr, 345, 155);
+            if (!prefix.isEmpty()) name = prefix + "/" + name;
+
+            if (type == 'g' || type == 'x') {
+                if (size > MAX_REV_PROBE_META_BYTES) return "";
+                byte[] data = readBoundedExact(in, (int) size);
+                if (data == null) return "";
+                skipPadding(in, size);
+                if (type == 'g') {
+                    String rev = normalizeRev40(parsePaxField(data, "comment"));
+                    if (!rev.isEmpty()) return rev;
+                } else {
+                    String p = parsePaxField(data, "path");
+                    if (!p.isEmpty()) paxPath = p;
+                }
+                continue;
+            }
+            if (type == 'L' || type == 'K') {
+                if (size > MAX_REV_PROBE_META_BYTES) return "";
+                byte[] data = readBoundedExact(in, (int) size);
+                if (data == null) return "";
+                skipPadding(in, size);
+                if (type == 'L') {
+                    nextLongName = trimNull(new String(data, StandardCharsets.UTF_8));
+                }
+                continue;
+            }
+
+            if (nextLongName != null) { name = nextLongName; nextLongName = null; }
+            if (paxPath != null) { name = paxPath; paxPath = null; }
+            String clean = sanitizeRelPath(name);
+            if (clean.isEmpty()) {
+                if (size > MAX_REV_PROBE_META_BYTES) return "";
+                skipEntry(in, size, scratch);
+                continue;
+            }
+            return extractRevFromTopDir(clean);
+        }
+        return "";
+    }
+
+    private static byte[] readBoundedExact(InputStream in, int len) throws IOException {
+        byte[] buf = new byte[len];
+        return readFully(in, buf, len) ? buf : null;
+    }
+
+    private static String parsePaxField(byte[] data, String targetKey) {
+        if (data == null || data.length == 0) return "";
+        int i = 0;
+        while (i < data.length) {
+            int sp = i;
+            while (sp < data.length && data[sp] != ' ') {
+                if (data[sp] < '0' || data[sp] > '9' || sp - i > 7) return "";
+                sp++;
+            }
+            if (sp <= i || sp >= data.length) break;
+            int recLen;
+            try {
+                recLen = Integer.parseInt(new String(data, i, sp - i, StandardCharsets.US_ASCII));
+            } catch (NumberFormatException e) {
+                break;
+            }
+            if (recLen <= (sp - i) + 1 || i + recLen > data.length) break;
+            int end = i + recLen;
+            if (data[end - 1] == '\n') end--;
+            int recStart = sp + 1;
+            int eq = -1;
+            for (int j = recStart; j < end; j++) {
+                if (data[j] == '=') { eq = j; break; }
+            }
+            if (eq > recStart) {
+                String k = new String(data, recStart, eq - recStart, StandardCharsets.UTF_8);
+                if (targetKey.equals(k)) {
+                    return new String(data, eq + 1, end - (eq + 1), StandardCharsets.UTF_8);
+                }
+            }
+            i += recLen;
+        }
+        return "";
+    }
+
+    private static String extractRevFromTopDir(String cleanPath) {
+        if (cleanPath == null || cleanPath.isEmpty()) return "";
+        int slash = cleanPath.indexOf('/');
+        String top = slash >= 0 ? cleanPath.substring(0, slash) : cleanPath;
+        if (top.length() < 42) return "";
+        int dash = top.length() - 41;
+        if (top.charAt(dash) != '-') return "";
+        return normalizeRev40(top.substring(dash + 1));
+    }
+
+    private static String normalizeRev40(String raw) {
+        if (raw == null) return "";
+        String lower = raw.trim().toLowerCase(Locale.ROOT);
+        return NixCommonLogic.isValidRev(lower) ? lower : "";
+    }
+
+    private static final class BoundedInputStream extends InputStream {
+        private final InputStream in;
+        private long remaining;
+
+        BoundedInputStream(InputStream in, long maxBytes) {
+            this.in = in;
+            this.remaining = Math.max(0L, maxBytes);
+        }
+
+        @Override public int read() throws IOException {
+            if (remaining <= 0L) return -1;
+            int b = in.read();
+            if (b >= 0) remaining--;
+            return b;
+        }
+
+        @Override public int read(byte[] b, int off, int len) throws IOException {
+            if (len <= 0) return 0;
+            if (remaining <= 0L) return -1;
+            int want = (int) Math.min(len, remaining);
+            int n = in.read(b, off, want);
+            if (n > 0) remaining -= n;
+            return n;
+        }
+
+        @Override public long skip(long n) throws IOException {
+            if (n <= 0L || remaining <= 0L) return 0L;
+            long skipped = in.skip(Math.min(n, remaining));
+            if (skipped > 0L) remaining -= skipped;
+            return skipped;
+        }
     }
 }

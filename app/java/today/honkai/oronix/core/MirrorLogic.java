@@ -1,5 +1,7 @@
 package today.honkai.oronix.core;
 
+import java.net.MalformedURLException;
+import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -116,6 +118,215 @@ public final class MirrorLogic {
         int schemeEnd = s.indexOf("://") + 3;
         while (s.length() > schemeEnd && s.endsWith("/")) s = s.substring(0, s.length() - 1);
         return s.length() > schemeEnd ? s : "";
+    }
+
+    /**
+     * Validates an HTTP redirect hop without performing DNS resolution:
+     * - Allows only {@code http://} and {@code https://} schemes with no whitespace/control/backslash chars.
+     * - Rejects {@code https://} -> {@code http://} downgrades (both from the initial URL and after an upgrade).
+     * - Rejects redirects targeting loopback or unspecified hosts ({@code localhost}, {@code *.localhost},
+     *   {@code 127.0.0.0/8}, {@code 0.0.0.0/8}, {@code ::1}, {@code ::}, IPv4-mapped/compatible equivalents,
+     *   and alternate numeric IPv4 encodings) unless the initial URL itself targeted loopback.
+     * Returns {@code null} when allowed, or a non-empty error message when rejected.
+     */
+    public static String validateHttpRedirect(String initialUrl, String currentUrl, String nextUrl) {
+        if (nextUrl == null || nextUrl.isEmpty() || nextUrl.length() > 4096) {
+            return "Unsafe redirect scheme";
+        }
+        for (int i = 0; i < nextUrl.length(); i++) {
+            char c = nextUrl.charAt(i);
+            if (c <= 0x20 || c >= 0x7f || c == '\\') {
+                return "Unsafe redirect scheme";
+            }
+        }
+        String nextLower = nextUrl.toLowerCase(Locale.US);
+        boolean nextHttps = nextLower.startsWith("https://");
+        boolean nextHttp = nextLower.startsWith("http://");
+        if (!nextHttps && !nextHttp) {
+            return "Unsafe redirect scheme";
+        }
+        boolean requireHttps = (initialUrl != null && initialUrl.toLowerCase(Locale.US).startsWith("https://"))
+            || (currentUrl != null && currentUrl.toLowerCase(Locale.US).startsWith("https://"));
+        if (requireHttps && nextHttp) {
+            return "Unsafe redirect downgrade";
+        }
+        String nextHost = extractUrlHost(nextUrl);
+        if (nextHost.isEmpty()) {
+            return "Unsafe redirect host";
+        }
+        String origHost = extractUrlHost(initialUrl);
+        boolean origLoopback = !origHost.isEmpty() && isLoopbackOrUnspecifiedHost(origHost);
+        if (!origLoopback && isLoopbackOrUnspecifiedHost(nextHost)) {
+            return "Unsafe redirect to loopback";
+        }
+        return null;
+    }
+
+    static String extractUrlHost(String rawUrl) {
+        if (rawUrl == null || rawUrl.isEmpty()) return "";
+        try {
+            String h = new URL(rawUrl).getHost();
+            return h != null ? h.trim() : "";
+        } catch (MalformedURLException e) {
+            return "";
+        }
+    }
+
+    static boolean isLoopbackOrUnspecifiedHost(String rawHost) {
+        if (rawHost == null) return true;
+        String h = rawHost.trim();
+        if (h.startsWith("[") && h.endsWith("]") && h.length() >= 2) {
+            h = h.substring(1, h.length() - 1);
+        }
+        int zone = h.indexOf('%');
+        if (zone >= 0) h = h.substring(0, zone);
+        h = h.toLowerCase(Locale.ROOT);
+        while (h.endsWith(".")) h = h.substring(0, h.length() - 1);
+        if (h.isEmpty()) return true;
+        if ("localhost".equals(h) || h.endsWith(".localhost")) return true;
+        if (h.indexOf(':') >= 0) {
+            byte[] ip6 = parseIpv6Bytes(h);
+            if (ip6 == null) return true; /* fail closed on malformed IPv6 literal */
+            return isLoopbackOrUnspecifiedIpv6(ip6);
+        }
+        long ip4 = parseInetAtonIpv4(h);
+        if (ip4 >= 0L) {
+            int firstOctet = (int) ((ip4 >>> 24) & 0xffL);
+            return firstOctet == 127 || firstOctet == 0;
+        }
+        return false;
+    }
+
+    private static boolean isLoopbackOrUnspecifiedIpv6(byte[] b) {
+        boolean first10Zero = true;
+        for (int i = 0; i < 10; i++) {
+            if (b[i] != 0) { first10Zero = false; break; }
+        }
+        if (!first10Zero) return false;
+        /* IPv4-mapped ::ffff:a.b.c.d */
+        if (b[10] == (byte) 0xff && b[11] == (byte) 0xff) {
+            int o0 = b[12] & 0xff;
+            return o0 == 127 || o0 == 0;
+        }
+        if (b[10] != 0 || b[11] != 0) return false;
+        /* :: (all zeros) or ::1 (loopback) */
+        if (b[12] == 0 && b[13] == 0 && b[14] == 0 && (b[15] == 0 || b[15] == 1)) return true;
+        /* Deprecated IPv4-compatible ::a.b.c.d */
+        int o0 = b[12] & 0xff;
+        return o0 == 127 || o0 == 0;
+    }
+
+    private static byte[] parseIpv6Bytes(String s) {
+        int dbl = s.indexOf("::");
+        if (dbl >= 0 && s.indexOf("::", dbl + 2) >= 0) return null;
+        String left = dbl >= 0 ? s.substring(0, dbl) : s;
+        String right = dbl >= 0 ? s.substring(dbl + 2) : null;
+        int[] leftGroups = parseIpv6Side(left, dbl < 0);
+        if (leftGroups == null) return null;
+        int[] rightGroups = right != null ? parseIpv6Side(right, true) : new int[0];
+        if (rightGroups == null) return null;
+        int total = leftGroups.length + rightGroups.length;
+        if (dbl >= 0 ? total >= 8 : total != 8) return null;
+        byte[] out = new byte[16];
+        int idx = 0;
+        for (int g : leftGroups) {
+            out[idx++] = (byte) ((g >>> 8) & 0xff);
+            out[idx++] = (byte) (g & 0xff);
+        }
+        int zeroGroups = 8 - total;
+        idx += zeroGroups * 2;
+        for (int g : rightGroups) {
+            out[idx++] = (byte) ((g >>> 8) & 0xff);
+            out[idx++] = (byte) (g & 0xff);
+        }
+        return out;
+    }
+
+    private static int[] parseIpv6Side(String side, boolean allowIpv4) {
+        if (side.isEmpty()) return new int[0];
+        String[] toks = side.split(":", -1);
+        int extra = 0;
+        String last = toks[toks.length - 1];
+        boolean hasIp4 = last.indexOf('.') >= 0;
+        if (hasIp4 && !allowIpv4) return null;
+        if (hasIp4) extra = 1;
+        int[] out = new int[toks.length + extra];
+        int pos = 0;
+        int limit = hasIp4 ? toks.length - 1 : toks.length;
+        for (int i = 0; i < limit; i++) {
+            String t = toks[i];
+            if (t.isEmpty() || t.length() > 4) return null;
+            int v = 0;
+            for (int j = 0; j < t.length(); j++) {
+                int d = Character.digit(t.charAt(j), 16);
+                if (d < 0) return null;
+                v = (v << 4) | d;
+            }
+            out[pos++] = v;
+        }
+        if (hasIp4) {
+            String[] q = last.split("\\.", -1);
+            if (q.length != 4) return null;
+            int[] oct = new int[4];
+            for (int i = 0; i < 4; i++) {
+                if (q[i].isEmpty() || q[i].length() > 3) return null;
+                int v = 0;
+                for (int j = 0; j < q[i].length(); j++) {
+                    char c = q[i].charAt(j);
+                    if (c < '0' || c > '9') return null;
+                    v = v * 10 + (c - '0');
+                }
+                if (v > 255) return null;
+                oct[i] = v;
+            }
+            out[pos++] = (oct[0] << 8) | oct[1];
+            out[pos++] = (oct[2] << 8) | oct[3];
+        }
+        return out;
+    }
+
+    /** Parses dotted/shorthand/octal/hex/integer IPv4 literals (inet_aton rules) into unsigned 32-bit, or -1 if not numeric IPv4. */
+    private static long parseInetAtonIpv4(String h) {
+        String[] parts = h.split("\\.", -1);
+        if (parts.length < 1 || parts.length > 4) return -1L;
+        long[] vals = new long[parts.length];
+        for (int i = 0; i < parts.length; i++) {
+            long v = parseIpv4Part(parts[i]);
+            if (v < 0L) return -1L;
+            vals[i] = v;
+        }
+        int n = vals.length;
+        for (int i = 0; i < n - 1; i++) {
+            if (vals[i] > 255L) return -1L;
+        }
+        long maxLast = n == 1 ? 0xffffffffL : (n == 2 ? 0xffffffL : (n == 3 ? 0xffffL : 255L));
+        if (vals[n - 1] > maxLast) return -1L;
+        if (n == 1) return vals[0];
+        if (n == 2) return (vals[0] << 24) | vals[1];
+        if (n == 3) return (vals[0] << 24) | (vals[1] << 16) | vals[2];
+        return (vals[0] << 24) | (vals[1] << 16) | (vals[2] << 8) | vals[3];
+    }
+
+    private static long parseIpv4Part(String p) {
+        if (p.isEmpty() || p.length() > 16) return -1L;
+        int radix = 10;
+        int start = 0;
+        if (p.startsWith("0x") || p.startsWith("0X")) {
+            radix = 16;
+            start = 2;
+        } else if (p.length() > 1 && p.charAt(0) == '0') {
+            radix = 8;
+            start = 1;
+        }
+        if (start >= p.length()) return -1L;
+        long v = 0L;
+        for (int i = start; i < p.length(); i++) {
+            int d = Character.digit(p.charAt(i), radix);
+            if (d < 0) return -1L;
+            v = v * radix + d;
+            if (v > 0xffffffffL) return -1L;
+        }
+        return v;
     }
 
     static MirrorSpec find(List<MirrorSpec> custom, String id) {
