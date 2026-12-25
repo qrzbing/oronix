@@ -110,6 +110,7 @@ public final class PrefsStore {
     static final String KEY_MOD_RAIL_Y = "wayland_mod_rail_y";
     static final String KEY_THREE_FINGER_MMB = "wayland_three_finger_mmb";
     public static final String KEY_KEYBINDINGS = "wayland_keybindings";
+    private static final Object KEYBINDINGS_LOCK = new Object();
     private static volatile KeybindingLogic.Config cachedKeybindings;
     static final String KEY_GAMEPAD_ENABLED = "gamepad_enabled";
     static final String KEY_GAMEPAD_RUMBLE_ENABLED = "gamepad_rumble_enabled";
@@ -634,31 +635,33 @@ public final class PrefsStore {
         KeybindingLogic.Config cached = cachedKeybindings;
         if (cached != null) return cached;
         if (ctx == null) return KeybindingLogic.Config.DEFAULT;
-        KeybindingLogic.Config decoded = KeybindingLogic.Config.decode(prefs(ctx).getString(KEY_KEYBINDINGS, ""));
-        cachedKeybindings = decoded;
-        return decoded;
+        synchronized (KEYBINDINGS_LOCK) {
+            cached = cachedKeybindings;
+            if (cached != null) return cached;
+            KeybindingLogic.Config decoded = KeybindingLogic.Config.decode(prefs(ctx).getString(KEY_KEYBINDINGS, ""));
+            cachedKeybindings = decoded;
+            return decoded;
+        }
     }
 
     public static void setKeybindings(Context ctx, KeybindingLogic.Config cfg) {
-        KeybindingLogic.Config effective = cfg != null ? cfg : KeybindingLogic.Config.DEFAULT;
-        cachedKeybindings = effective;
         if (ctx == null) return;
-        String encoded = effective.encode();
-        SharedPreferences.Editor ed = prefs(ctx).edit();
-        if (encoded.isEmpty()) {
-            ed.remove(KEY_KEYBINDINGS);
-        } else {
-            ed.putString(KEY_KEYBINDINGS, encoded);
+        KeybindingLogic.Config effective = cfg != null ? cfg : KeybindingLogic.Config.DEFAULT;
+        synchronized (KEYBINDINGS_LOCK) {
+            cachedKeybindings = effective;
+            String encoded = effective.encode();
+            SharedPreferences.Editor ed = prefs(ctx).edit();
+            if (encoded.isEmpty()) {
+                ed.remove(KEY_KEYBINDINGS);
+            } else {
+                ed.putString(KEY_KEYBINDINGS, encoded);
+            }
+            ed.apply();
         }
-        ed.apply();
     }
 
     public static void resetKeybindings(Context ctx) {
         setKeybindings(ctx, KeybindingLogic.Config.DEFAULT);
-    }
-
-    public static boolean hasCustomKeybindings(Context ctx) {
-        return !getKeybindings(ctx).isDefault();
     }
 
     public static boolean isGamepadEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_GAMEPAD_ENABLED, true); }

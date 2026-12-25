@@ -214,6 +214,11 @@ public final class WaylandKeyboardController {
         int action = ev.getAction();
         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false;
 
+        int wid = host.getKeyWinId();
+        /* When no Linux window is active, no Android IME is bound to the surface view;
+         * let Activity.dispatchKeyEvent handle host shortcuts/remaps once without double evaluation. */
+        if (wid <= 0) return false;
+
         int kc = ev.getKeyCode();
         int src = ev.getSource();
         boolean isVirtualKeyboard = ev.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
@@ -224,7 +229,6 @@ public final class WaylandKeyboardController {
         boolean imeComposing = host.isImeComposing();
         boolean hasCtrlAltMeta = ev.isCtrlPressed() || ev.isAltPressed() || ev.isMetaPressed();
         boolean isShiftSpace = kc == KeyEvent.KEYCODE_SPACE && ev.isShiftPressed() && !hasCtrlAltMeta;
-        int wid = host.getKeyWinId();
         int rawEvdev = resolveRawEvdev(ev);
         int rawSideMods = extractRawSideMods(ev);
         int contextFlags = resolveContextFlags(wid);
@@ -242,7 +246,7 @@ public final class WaylandKeyboardController {
         boolean handled = dispatchKeyEvent(ev);
         if (action == KeyEvent.ACTION_UP) {
             untrackPreImeKeyDown(kc);
-        } else if (handled) {
+        } else if (handled && (host.getKeyContextFlags() & KeybindingLogic.CTX_START_MENU_OPEN) == 0) {
             trackPreImeKeyDown(kc);
         }
         return handled;

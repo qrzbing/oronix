@@ -430,7 +430,7 @@ public final class KeybindingLogic {
     private static boolean isDisallowedHostEvdev(int evdev) {
         return evdev == 158
             || evdev == 159
-            || (evdev >= 114 && evdev <= 116)
+            || (evdev >= 113 && evdev <= 116)
             || evdev == 172;
     }
 
@@ -968,7 +968,15 @@ public final class KeybindingLogic {
         }
 
         public void resetGuestPressed() {
-            pressedCount = 0;
+            int keep = 0;
+            for (int i = 0; i < pressedCount; i++) {
+                if (pressedEmitted[i] != pressedRaw[i] && modifierBitForEvdev(pressedEmitted[i]) != 0) {
+                    pressedRaw[keep] = pressedRaw[i];
+                    pressedEmitted[keep] = pressedEmitted[i];
+                    keep++;
+                }
+            }
+            pressedCount = keep;
         }
 
         public boolean hasSwallowed(int rawEvdev) {
@@ -1105,6 +1113,33 @@ public final class KeybindingLogic {
                 int rawLockMods,
                 int virtualMods,
                 int contextFlags) {
+            return evaluateInternal(
+                config, rawEvdev, isDown, repeatCount, rawSideMods, rawLockMods,
+                virtualMods, contextFlags, true);
+        }
+
+        public EvalResult evaluateRemapOnly(
+                Config config,
+                int rawEvdev,
+                boolean isDown,
+                int repeatCount,
+                int rawSideMods,
+                int rawLockMods) {
+            return evaluateInternal(
+                config, rawEvdev, isDown, repeatCount, rawSideMods, rawLockMods,
+                0, 0, false);
+        }
+
+        private EvalResult evaluateInternal(
+                Config config,
+                int rawEvdev,
+                boolean isDown,
+                int repeatCount,
+                int rawSideMods,
+                int rawLockMods,
+                int virtualMods,
+                int contextFlags,
+                boolean matchHostActions) {
             Config cfg = config != null ? config : Config.DEFAULT;
             if (rawEvdev <= 0) return EvalResult.swallow();
 
@@ -1114,7 +1149,7 @@ public final class KeybindingLogic {
             }
 
             /* 2. Swallow key-up of any key previously consumed by a host action. */
-            if (!isDown && isSwallowed(rawEvdev)) {
+            if (matchHostActions && !isDown && isSwallowed(rawEvdev)) {
                 removeSwallowed(rawEvdev);
                 removePressed(rawEvdev, EVDEV_NONE);
                 return EvalResult.swallow();
@@ -1123,7 +1158,7 @@ public final class KeybindingLogic {
             /* 3. Resolve effective evdev with pair-locking across mid-press config reloads. */
             int effEvdev;
             if (isDown) {
-                removeSwallowed(rawEvdev);
+                if (matchHostActions) removeSwallowed(rawEvdev);
                 effEvdev = cfg.remapFor(rawEvdev);
                 recordPressed(rawEvdev, effEvdev);
                 if (rawEvdev != EVDEV_CAPS_LOCK && effEvdev == EVDEV_CAPS_LOCK) {
@@ -1148,10 +1183,17 @@ public final class KeybindingLogic {
                 if (cfg.hasAnyCapsLockRemapTarget() && syntheticCapsLock) {
                     effLock |= LOCK_CAPS;
                 }
+            } else if (cfg.hasAnyCapsLockRemapTarget()) {
+                boolean rawCaps = (effLock & LOCK_CAPS) != 0;
+                if (rawCaps ^ syntheticCapsLock) {
+                    effLock |= LOCK_CAPS;
+                } else {
+                    effLock &= ~LOCK_CAPS;
+                }
             }
 
             /* 6. Match host actions on initial key-down using remapped effective evdev & modifiers. */
-            if (isDown && repeatCount == 0 && effEvdev > 0) {
+            if (matchHostActions && isDown && repeatCount == 0 && effEvdev > 0) {
                 EvalResult hostMatch = matchHostAction(cfg, effEvdev, effDep, virtualMods, contextFlags);
                 if (hostMatch != null) {
                     removePressed(rawEvdev, EVDEV_NONE);
@@ -1237,7 +1279,9 @@ public final class KeybindingLogic {
             int effEvdev = cfg.remapFor(rawEvdev);
             if (effEvdev <= 0) return false;
             int effDep = computeEffectiveDepressed(cfg, rawSideMods, EVDEV_NONE, EVDEV_NONE);
-            if ((effDep & (MOD_CTRL | MOD_ALT | MOD_SUPER)) != 0) return true;
+            if (((effDep | (virtualMods & MOD_MASK)) & (MOD_CTRL | MOD_ALT | MOD_SUPER)) != 0) {
+                return true;
+            }
             return matchHostAction(cfg, effEvdev, effDep, virtualMods, contextFlags) != null;
         }
     }

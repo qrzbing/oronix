@@ -20,6 +20,7 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
@@ -58,6 +59,7 @@ final class TouchpadStartMenu {
         String getDockPos();
         int getDockClearancePx();
         boolean isHardwareKeyboardActive();
+        boolean onStartMenuPreImeKeyEvent(KeyEvent ev);
         void onStartMenuVisibilityChanged(boolean open);
         void onLaunchApp(Instance inst, AppCatalog.LinuxApp app);
         void onOpenOronix();
@@ -222,7 +224,18 @@ final class TouchpadStartMenu {
         silp.setMarginEnd(dp(8));
         searchBox.addView(sIcon, silp);
 
-        searchEt = new EditText(act);
+        searchEt = new EditText(act) {
+            @Override
+            public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+                if (showing && event != null) {
+                    if (host.onStartMenuPreImeKeyEvent(event)) return true;
+                    Editable txt = getText();
+                    boolean composing = txt != null && BaseInputConnection.getComposingSpanStart(txt) >= 0;
+                    if (!composing && handleEscDismissKeyEvent(event)) return true;
+                }
+                return super.onKeyPreIme(keyCode, event);
+            }
+        };
         searchEt.setBackground(null);
         searchEt.setSingleLine(true);
         searchEt.setImeOptions(EditorInfo.IME_ACTION_SEARCH | EditorInfo.IME_FLAG_NO_EXTRACT_UI);
@@ -263,38 +276,7 @@ final class TouchpadStartMenu {
             }
             return false;
         });
-        searchEt.setOnKeyListener((v, keyCode, event) -> {
-            if (event == null
-                    || (keyCode != KeyEvent.KEYCODE_ENTER && keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER)) {
-                return false;
-            }
-            int action = event.getAction();
-            if (action == KeyEvent.ACTION_DOWN) {
-                if (event.isAltPressed() || event.isCtrlPressed() || event.isMetaPressed()) {
-                    pendingEnterKeyLaunch = false;
-                    return false;
-                }
-                if (event.getRepeatCount() == 0) {
-                    pendingEnterKeyLaunch = canLaunchFirstShownApp();
-                }
-                return true;
-            }
-            if (action == KeyEvent.ACTION_UP) {
-                if (!pendingEnterKeyLaunch
-                        && (event.isAltPressed() || event.isCtrlPressed() || event.isMetaPressed())) {
-                    return false;
-                }
-                boolean launch = pendingEnterKeyLaunch && !event.isCanceled();
-                pendingEnterKeyLaunch = false;
-                if (launch) {
-                    if (!launchFirstShownApp()) hideSearchIme();
-                } else if (!event.isCanceled() && !searchQuery.isEmpty() && firstShownApp == null) {
-                    hideSearchIme();
-                }
-                return true;
-            }
-            return false;
-        });
+        searchEt.setOnKeyListener((v, keyCode, event) -> handleEnterLaunchKeyEvent(event));
         searchBox.addView(searchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         clearSearchBtn = buildHeaderIconBtn(R.drawable.ic_close, I18n.t(S.inst_cd_clear_search));
@@ -434,46 +416,91 @@ final class TouchpadStartMenu {
         host.onStartMenuVisibilityChanged(false);
     }
 
-    boolean dispatchKeyEvent(KeyEvent ev) {
+    private boolean handleEnterLaunchKeyEvent(KeyEvent event) {
+        if (!showing || event == null) return false;
+        int keyCode = event.getKeyCode();
+        if (keyCode != KeyEvent.KEYCODE_ENTER && keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER) {
+            return false;
+        }
+        int action = event.getAction();
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (event.isAltPressed() || event.isCtrlPressed() || event.isMetaPressed()) {
+                pendingEnterKeyLaunch = false;
+                return false;
+            }
+            if (event.getRepeatCount() == 0) {
+                pendingEnterKeyLaunch = canLaunchFirstShownApp();
+            }
+            return true;
+        }
+        if (action == KeyEvent.ACTION_UP) {
+            if (!pendingEnterKeyLaunch
+                    && (event.isAltPressed() || event.isCtrlPressed() || event.isMetaPressed())) {
+                return false;
+            }
+            boolean launch = pendingEnterKeyLaunch && !event.isCanceled();
+            pendingEnterKeyLaunch = false;
+            if (launch) {
+                if (!launchFirstShownApp()) hideSearchIme();
+            } else if (!event.isCanceled() && !searchQuery.isEmpty() && firstShownApp == null) {
+                hideSearchIme();
+            }
+            return true;
+        }
+        return false;
+    }
+
+    private boolean handleEscDismissKeyEvent(KeyEvent ev) {
         if (!showing || ev == null) return false;
         int kc = ev.getKeyCode();
         int action = ev.getAction();
         boolean isVirtual = ev.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
         int rawEvdev = isVirtual ? 0 : WaylandKeyboardController.resolveRawEvdev(ev);
-        boolean remappedToEsc = !isVirtual && rawEvdev > 0
-            && PrefsStore.getKeybindings(act).remapFor(rawEvdev) == KeybindingLogic.EVDEV_ESC;
-        if (kc == KeyEvent.KEYCODE_ESCAPE || remappedToEsc) {
-            int escKeyToken = rawEvdev > 0 ? rawEvdev : (0x10000 | kc);
-            int rawMods = WaylandKeyboardController.extractRawSideMods(ev);
-            if (remappedToEsc && rawEvdev == KeybindingLogic.EVDEV_ALT_R) {
-                rawMods &= ~KeybindingLogic.RAW_ALT_R;
-            }
-            boolean hasBlockingMods = (rawMods & (KeybindingLogic.RAW_CTRL_L | KeybindingLogic.RAW_CTRL_R
-                | KeybindingLogic.RAW_ALT_L | KeybindingLogic.RAW_ALT_R
-                | KeybindingLogic.RAW_SUPER_L | KeybindingLogic.RAW_SUPER_R)) != 0;
-            if (action == KeyEvent.ACTION_DOWN) {
-                if (hasBlockingMods) {
-                    if (pendingEscDismissKey == escKeyToken) pendingEscDismissKey = 0;
-                    return false;
-                }
-                if (ev.getRepeatCount() == 0) {
-                    pendingEscDismissKey = escKeyToken;
-                }
-                return true;
-            }
-            if (action == KeyEvent.ACTION_UP) {
-                if (pendingEscDismissKey != escKeyToken) {
-                    if (hasBlockingMods) return false;
-                    return true;
-                }
-                boolean doDismiss = !ev.isCanceled();
-                pendingEscDismissKey = 0;
-                if (doDismiss) dismiss();
-                return true;
-            }
-            return false;
-        }
+        KeybindingLogic.Config cfg = PrefsStore.getKeybindings(act);
+        boolean isEffectiveEsc = (isVirtual || rawEvdev <= 0)
+            ? (kc == KeyEvent.KEYCODE_ESCAPE)
+            : (cfg.remapFor(rawEvdev) == KeybindingLogic.EVDEV_ESC);
+        if (!isEffectiveEsc) return false;
 
+        int escKeyToken = rawEvdev > 0 ? rawEvdev : (0x10000 | kc);
+        int rawMods = WaylandKeyboardController.extractRawSideMods(ev);
+        if (!isVirtual && rawEvdev == KeybindingLogic.EVDEV_ALT_R) {
+            rawMods &= ~KeybindingLogic.RAW_ALT_R;
+        }
+        boolean hasBlockingMods = (rawMods & (KeybindingLogic.RAW_CTRL_L | KeybindingLogic.RAW_CTRL_R
+            | KeybindingLogic.RAW_ALT_L | KeybindingLogic.RAW_ALT_R
+            | KeybindingLogic.RAW_SUPER_L | KeybindingLogic.RAW_SUPER_R)) != 0;
+        if (action == KeyEvent.ACTION_DOWN) {
+            if (hasBlockingMods) {
+                if (pendingEscDismissKey == escKeyToken) pendingEscDismissKey = 0;
+                return false;
+            }
+            if (ev.getRepeatCount() == 0) {
+                pendingEscDismissKey = escKeyToken;
+            }
+            return true;
+        }
+        if (action == KeyEvent.ACTION_UP) {
+            if (pendingEscDismissKey != escKeyToken) {
+                if (hasBlockingMods) return false;
+                return true;
+            }
+            boolean doDismiss = !ev.isCanceled();
+            pendingEscDismissKey = 0;
+            if (doDismiss) dismiss();
+            return true;
+        }
+        return false;
+    }
+
+    boolean dispatchKeyEvent(KeyEvent ev) {
+        if (!showing || ev == null) return false;
+        if (handleEscDismissKeyEvent(ev)) return true;
+        if (!searchEt.hasFocus() && handleEnterLaunchKeyEvent(ev)) return true;
+
+        int kc = ev.getKeyCode();
+        int action = ev.getAction();
+        boolean isVirtual = ev.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
         int meta = ev.getMetaState();
         boolean hasDisallowedMods = (meta & (KeyEvent.META_CTRL_MASK
             | KeyEvent.META_ALT_MASK
@@ -492,7 +519,8 @@ final class TouchpadStartMenu {
             searchEt.setShowSoftInputOnFocus(false);
             searchEt.requestFocus();
             searchEt.setSelection(searchEt.length());
-            return searchEt.dispatchKeyEvent(ev);
+            searchEt.dispatchKeyEvent(ev);
+            return true;
         }
         return false;
     }

@@ -14,7 +14,6 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
-import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.input.KeybindingLogic;
@@ -44,6 +43,8 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
     public void onResume(String section) {
         if (SettingsSectionActivity.SECTION_GAMEPAD.equals(section)) {
             registerGamepadListeners();
+            host.render();
+        } else if (SettingsSectionActivity.SECTION_KEYBINDINGS.equals(section)) {
             host.render();
         }
     }
@@ -307,8 +308,6 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
     private void saveKeybindings(KeybindingLogic.Config nextCfg) {
         Activity act = host.activity();
         PrefsStore.setKeybindings(act, nextCfg);
-        WaylandServer.refreshDisplaySettings();
-        ExternalDisplayController.getInstance().notifySettingsChanged();
         host.render();
     }
 
@@ -376,8 +375,6 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                     I18n.t(S.setsec_kbd_reset_confirm_msg),
                     I18n.t(S.common_reset), true, () -> {
                         PrefsStore.resetKeybindings(act);
-                        WaylandServer.refreshDisplaySettings();
-                        ExternalDisplayController.getInstance().notifySettingsChanged();
                         Toast.makeText(act, I18n.t(S.setsec_kbd_reset_done), Toast.LENGTH_SHORT).show();
                         host.render();
                     });

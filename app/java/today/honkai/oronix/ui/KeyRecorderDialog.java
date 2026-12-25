@@ -3,6 +3,7 @@ package today.honkai.oronix.ui;
 import android.app.Activity;
 import android.content.Context;
 import android.content.res.ColorStateList;
+import android.graphics.Rect;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
@@ -253,7 +254,21 @@ final class KeyRecorderDialog {
         utilFlow.addView(disableChip);
         content.addView(utilFlow, UiKit.lpMatchWrap(act, 10, 2));
 
-        ScrollView scroll = UiKit.cappedScrollView(act, 0.72f);
+        ScrollView scroll = new ScrollView(act) {
+            private final Rect vis = new Rect();
+
+            @Override
+            protected void onMeasure(int wSpec, int hSpec) {
+                getWindowVisibleDisplayFrame(vis);
+                int baseH = vis.height() > 0 ? vis.height() : act.getResources().getDisplayMetrics().heightPixels;
+                int chromeReserve = UiKit.dp(act, 168);
+                int maxH = Math.min(Math.round(baseH * 0.62f), Math.max(UiKit.dp(act, 100), baseH - chromeReserve));
+                int mode = MeasureSpec.getMode(hSpec);
+                int size = MeasureSpec.getSize(hSpec);
+                int cap = (mode == MeasureSpec.UNSPECIFIED) ? maxH : Math.min(size, maxH);
+                super.onMeasure(wSpec, MeasureSpec.makeMeasureSpec(Math.max(UiKit.dp(act, 100), cap), MeasureSpec.AT_MOST));
+            }
+        };
         scroll.setOverScrollMode(View.OVER_SCROLL_IF_CONTENT_SCROLLS);
         scroll.addView(content, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -341,17 +356,17 @@ final class KeyRecorderDialog {
         boolean isDown = evAction == KeyEvent.ACTION_DOWN;
         int rawSideMods = WaylandKeyboardController.extractRawSideMods(ev);
         int rawLockMods = WaylandKeyboardController.extractRawLockMods(ev, ev.getScanCode(), keyCode);
-        KeybindingLogic.EvalResult res = recorderRt.evaluate(
-            currentConfig, rawEvdev, isDown, ev.getRepeatCount(), rawSideMods, rawLockMods, 0, 0);
+        KeybindingLogic.EvalResult res = recorderRt.evaluateRemapOnly(
+            currentConfig, rawEvdev, isDown, ev.getRepeatCount(), rawSideMods, rawLockMods);
 
-        if (res.kind == KeybindingLogic.EvalResult.Kind.SWALLOW) {
-            return true;
-        }
         if (res.kind != KeybindingLogic.EvalResult.Kind.FORWARD) {
             return true;
         }
 
         int effEvdev = res.evdev;
+        if (effEvdev == KeybindingLogic.EVDEV_CAPS_LOCK || effEvdev == KeybindingLogic.EVDEV_NUM_LOCK) {
+            return true;
+        }
         int effDep = res.depressedMods & KeybindingLogic.MOD_MASK;
 
         if (isChordModifierEvdev(effEvdev)) {
@@ -378,6 +393,8 @@ final class KeyRecorderDialog {
                 heldMods = effDep;
                 if ((effDep & (KeybindingLogic.MOD_CTRL | KeybindingLogic.MOD_ALT | KeybindingLogic.MOD_SUPER)) == 0) {
                     modifierHeldAtMs = 0L;
+                }
+                if (effDep == 0) {
                     sawNonModDuringHold = false;
                 }
             }

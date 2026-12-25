@@ -339,7 +339,7 @@ public final class TouchpadControllerActivity extends Activity
         LinuxService.addStateListener(linuxStateListener);
         if (activeWinId > 0) {
             WaylandServer.setSoftCursor(activeWinId, true);
-            if (hasWindowFocus()) WaylandServer.setFocus(activeWinId, true);
+            if (hasWindowFocus() && !isStartMenuOpen()) WaylandServer.setFocus(activeWinId, true);
         }
         String curHwKbd = PrefsStore.getExtHwKbdMode(this);
         boolean hwKbdChanged = !curHwKbd.equals(lastObservedHwKbdMode);
@@ -391,15 +391,17 @@ public final class TouchpadControllerActivity extends Activity
         syncGamepadFocus(hasFocus);
         if (hasFocus) {
             WaylandServer.syncClipboardFromAndroid(this);
-            if (activeWinId > 0) {
-                WaylandServer.setFocus(activeWinId, true);
-                int mask = railLogic.getActiveVirtualModMask();
-                if (mask != 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
+            if (!isStartMenuOpen()) {
+                if (activeWinId > 0) {
+                    WaylandServer.setFocus(activeWinId, true);
+                    int mask = railLogic.getActiveVirtualModMask();
+                    if (mask != 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
+                }
+                mouseController.maybeRestoreExternalCaptureOnFocusOrResume();
             }
-            mouseController.maybeRestoreExternalCaptureOnFocusOrResume();
             if (trackpadView != null) {
                 trackpadView.post(() -> {
-                    if (!hasWindowFocus()) return;
+                    if (!hasWindowFocus() || isStartMenuOpen()) return;
                     WaylandServer.syncClipboardFromAndroid(this);
                     ime.onWindowFocusGainedPost();
                 });
@@ -611,6 +613,7 @@ public final class TouchpadControllerActivity extends Activity
             @Override public String getDockPos() { return dockView.getDockPos(); }
             @Override public int getDockClearancePx() { return dockView.computeClearancePx(); }
             @Override public boolean isHardwareKeyboardActive() { return ime != null && ime.isHardwareKeyboardActive(); }
+            @Override public boolean onStartMenuPreImeKeyEvent(KeyEvent ev) { return keyboard != null && keyboard.dispatchStartMenuModalKeyEvent(ev); }
             @Override public void onStartMenuVisibilityChanged(boolean open) { handleStartMenuVisibilityChanged(open); }
             @Override public void onLaunchApp(Instance inst, AppCatalog.LinuxApp app) { launchAppFromStartMenu(inst, app); }
             @Override public void onOpenOronix() { openOronixMain(); }
@@ -757,11 +760,20 @@ public final class TouchpadControllerActivity extends Activity
         if (open) {
             dismissDockMenu();
             if (keyboard != null) keyboard.resetForModalOverlay();
+            /* Snapshot pointer-capture restore state before setFocus(false) clears pointer lock. */
+            mouseController.onExternalStartMenuVisibilityChanged(true);
+            /* Send wl_keyboard.leave + modifiers(0) so modifiers held while opening never stick in Linux. */
+            if (activeWinId > 0) WaylandServer.setFocus(activeWinId, false);
         } else {
             if (keyboard != null) keyboard.resetForModalOverlay();
             if (trackpadView != null && isAlive()) trackpadView.requestFocus();
+            if (activeWinId > 0 && resumed && hasWindowFocus() && isAlive()) {
+                WaylandServer.setFocus(activeWinId, true);
+                int mask = railLogic.getActiveVirtualModMask();
+                if (mask != 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
+            }
+            mouseController.onExternalStartMenuVisibilityChanged(false);
         }
-        mouseController.onExternalStartMenuVisibilityChanged(open);
     }
 
     private String resolveActiveWindowInstanceId() {
