@@ -8,11 +8,20 @@
 static int g_export_sync_state;
 static int g_logged_sync_path;
 static int g_logged_fence_err;
+static int g_logged_sem_import_err;
+static int g_logged_fence_fd_err;
+
+#ifdef WLGPU_VK_HOST_TEST
+int g_wlgpu_test_sem_import_warn_count;
+int g_wlgpu_test_fence_fd_warn_count;
+#endif
 
 void wlgpu_present_reset_sync_cache(void) {
     __atomic_store_n(&g_export_sync_state, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_logged_sync_path, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_logged_fence_err, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_logged_sem_import_err, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_logged_fence_fd_err, 0, __ATOMIC_RELEASE);
 }
 
 void wlgpu_present_set_sync_state(int state) {
@@ -30,6 +39,7 @@ static void export_dmabuf_sync_fd(int dmabuf_fd, int *out_src_sync_fd) {
     if (dmabuf_fd < 0) return;
 
     int src_waited_gpu = 0;
+#ifndef WLGPU_VK_HOST_TEST
     if (g_vk.has_sync_fd) {
         int st = __atomic_load_n(&g_export_sync_state, __ATOMIC_ACQUIRE);
         if (st >= 0) {
@@ -50,6 +60,7 @@ static void export_dmabuf_sync_fd(int dmabuf_fd, int *out_src_sync_fd) {
             }
         }
     }
+#endif
     if (!src_waited_gpu && *out_src_sync_fd < 0) {
         wait_sync_fd(dmabuf_fd, 50);
     }
@@ -70,18 +81,41 @@ static int vk_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
     *out_acq_fd = -1;
     *out_need_wait_fence = 1;
 
+    /* Shield Host PanVK from upstream panvk-kbase sync_file fd leak & in-submit CPU poll:
+     * wait on exported sync_file fds outside g_vk_lock and close them before locking. */
+    if (__atomic_load_n(&g_vk.avoid_sync_sem_import, __ATOMIC_ACQUIRE)) {
+        if (*sf_rel_fd_p >= 0) {
+            wait_sync_fd(*sf_rel_fd_p, 50);
+            close_fd_p(sf_rel_fd_p);
+        }
+        if (*src_sync_fd_p >= 0) {
+            wait_sync_fd(*src_sync_fd_p, 50);
+            close_fd_p(src_sync_fd_p);
+        }
+    }
+
     wlgpu_vk_lock();
     if (!g_vk.ready) {
         wlgpu_vk_unlock();
         return 0;
     }
     if (*sf_rel_fd_p >= 0) {
-        if (import_temp_sync_sem(vk->wait_sf, *sf_rel_fd_p)) {
+        VkResult imp_rc = VK_ERROR_INITIALIZATION_FAILED;
+        if (!g_vk.avoid_sync_sem_import && vk->wait_sf &&
+            import_temp_sync_sem(vk->wait_sf, *sf_rel_fd_p, &imp_rc)) {
             waits[nwaits] = vk->wait_sf;
             stages[nwaits++] = VK_PIPELINE_STAGE_TRANSFER_BIT;
             *sf_rel_fd_p = -1; /* Vulkan took ownership */
         } else {
+            int avoid = g_vk.avoid_sync_sem_import;
             wlgpu_vk_unlock();
+            if (!avoid && __atomic_exchange_n(&g_logged_sem_import_err, 1, __ATOMIC_ACQ_REL) == 0) {
+#ifdef WLGPU_VK_HOST_TEST
+                g_wlgpu_test_sem_import_warn_count++;
+#endif
+                LOGW("vkImportSemaphoreFdKHR(sf_rel) failed (r=%d); falling back to CPU sync_fd wait",
+                     (int)imp_rc);
+            }
             wait_sync_fd(*sf_rel_fd_p, 50);
             close_fd_p(sf_rel_fd_p);
             wlgpu_vk_lock();
@@ -92,14 +126,24 @@ static int vk_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
         }
     }
     if (*src_sync_fd_p >= 0) {
-        if (import_temp_sync_sem(vk->wait_src, *src_sync_fd_p)) {
+        VkResult imp_rc = VK_ERROR_INITIALIZATION_FAILED;
+        if (!g_vk.avoid_sync_sem_import && vk->wait_src &&
+            import_temp_sync_sem(vk->wait_src, *src_sync_fd_p, &imp_rc)) {
             waits[nwaits] = vk->wait_src;
             stages[nwaits++] = VK_PIPELINE_STAGE_TRANSFER_BIT;
             *src_sync_fd_p = -1; /* Vulkan took ownership */
         } else {
+            int avoid = g_vk.avoid_sync_sem_import;
             wlgpu_vk_unlock();
+            if (!avoid && __atomic_exchange_n(&g_logged_sem_import_err, 1, __ATOMIC_ACQ_REL) == 0) {
+#ifdef WLGPU_VK_HOST_TEST
+                g_wlgpu_test_sem_import_warn_count++;
+#endif
+                LOGW("vkImportSemaphoreFdKHR(src_sync) failed (r=%d); falling back to CPU sync_fd wait",
+                     (int)imp_rc);
+            }
+            wait_sync_fd(*src_sync_fd_p, 50);
             close_fd_p(src_sync_fd_p);
-            wait_sync_fd(b->dmabuf_fd, 50);
             wlgpu_vk_lock();
             if (!g_vk.ready) {
                 wlgpu_vk_unlock();
@@ -119,6 +163,7 @@ static int vk_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
 
     VkImageMemoryBarrier bars[2] = {
         { .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+          .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
           .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
           .srcQueueFamilyIndex = VK_QUEUE_FAMILY_EXTERNAL, .dstQueueFamilyIndex = g_vk.queue_family,
           .image = b->img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } },
@@ -169,19 +214,42 @@ static int vk_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
         return 0;
     }
 
+    VkResult fence_fd_rc = VK_SUCCESS;
     if (g_vk.has_sync_fd) {
         VkFenceGetFdInfoKHR fgfi = {
             .sType = VK_STRUCTURE_TYPE_FENCE_GET_FD_INFO_KHR,
             .fence = vk->fence,
             .handleType = VK_EXTERNAL_FENCE_HANDLE_TYPE_SYNC_FD_BIT,
         };
-        if (g_vk.getFenceFd(g_vk.dev, &fgfi, out_acq_fd) == VK_SUCCESS) {
+        fence_fd_rc = g_vk.getFenceFd(g_vk.dev, &fgfi, out_acq_fd);
+        if (fence_fd_rc == VK_SUCCESS) {
             *out_need_wait_fence = 0;
+        } else {
+            *out_acq_fd = -1;
         }
     }
     wlgpu_vk_unlock();
+    if (fence_fd_rc != VK_SUCCESS &&
+        __atomic_exchange_n(&g_logged_fence_fd_err, 1, __ATOMIC_ACQ_REL) == 0) {
+#ifdef WLGPU_VK_HOST_TEST
+        g_wlgpu_test_fence_fd_warn_count++;
+#endif
+        LOGW("vkGetFenceFdKHR failed (r=%d); falling back to vkWaitForFences", (int)fence_fd_rc);
+    }
     return 1;
 }
+
+#ifdef WLGPU_VK_HOST_TEST
+int wlgpu_test_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
+                                      int32_t csx, int32_t csy, int32_t crx, int32_t cry,
+                                      uint32_t tw, uint32_t th,
+                                      int *sf_rel_fd_p, int *src_sync_fd_p,
+                                      int *out_acq_fd, int *out_need_wait_fence) {
+    return vk_record_and_submit_blit(s, b, csx, csy, crx, cry, tw, th,
+                                     sf_rel_fd_p, src_sync_fd_p,
+                                     out_acq_fd, out_need_wait_fence);
+}
+#endif
 
 static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                                    int32_t dx, int32_t dy, int32_t dw, int32_t dh,

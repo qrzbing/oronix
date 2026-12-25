@@ -4,6 +4,7 @@
 #ifndef ORONIX_TEST_ANDROID_HARDWARE_BUFFER_H
 #define ORONIX_TEST_ANDROID_HARDWARE_BUFFER_H
 
+#include <android/rect.h>
 #include <stdint.h>
 
 typedef struct AHardwareBuffer AHardwareBuffer;
@@ -27,5 +28,9 @@ typedef struct AHardwareBuffer_Desc {
 
 int AHardwareBuffer_allocate(const AHardwareBuffer_Desc *desc, AHardwareBuffer **outBuffer);
 void AHardwareBuffer_release(AHardwareBuffer *buffer);
+int AHardwareBuffer_lock(AHardwareBuffer *buffer, uint64_t usage, int32_t fence,
+                         const ARect *rect, void **outVirtualAddress);
+int AHardwareBuffer_unlock(AHardwareBuffer *buffer, int32_t *fence);
+void AHardwareBuffer_describe(const AHardwareBuffer *buffer, AHardwareBuffer_Desc *outDesc);
 
 #endif /* ORONIX_TEST_ANDROID_HARDWARE_BUFFER_H */

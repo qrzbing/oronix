@@ -178,6 +178,8 @@ struct wlgpu_vk_state {
     int has_ubwc;
     int has_drm_mod;
     int has_sync_fd;
+    int avoid_sync_sem_import;
+    int ahb_need_cpu_read;
     int linear_blit_lin;
     int linear_blit_ubwc;
     int logged_ubwc;
@@ -309,12 +311,21 @@ int wlgpu_kernel_release_is_pre6(const char *release);
 void slot_free_ahb(struct gpu_slot *s);
 int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h);
 int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h);
-int import_temp_sync_sem(VkSemaphore sem, int fd);
+int import_temp_sync_sem(VkSemaphore sem, int fd, VkResult *out_res);
 
 /* wlgpu_present.c */
 void wlgpu_present_reset_sync_cache(void);
 void wlgpu_present_set_sync_state(int state);
 int wlgpu_present_sync_state(void);
+#ifdef WLGPU_VK_HOST_TEST
+extern int g_wlgpu_test_sem_import_warn_count;
+extern int g_wlgpu_test_fence_fd_warn_count;
+int wlgpu_test_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
+                                      int32_t csx, int32_t csy, int32_t crx, int32_t cry,
+                                      uint32_t tw, uint32_t th,
+                                      int *sf_rel_fd_p, int *src_sync_fd_p,
+                                      int *out_acq_fd, int *out_need_wait_fence);
+#endif
 #endif /* !WLGPU_NO_VULKAN && !WLGPU_SC_HOST_TEST */
 
 #pragma GCC visibility pop

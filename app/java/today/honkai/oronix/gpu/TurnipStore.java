@@ -90,11 +90,17 @@ public final class TurnipStore {
         public final String family;
         public final String variant;
         public final String tag;
+        public final String fileName;
 
         public InstalledHostInfo(String family, String variant, String tag) {
+            this(family, variant, tag, "");
+        }
+
+        public InstalledHostInfo(String family, String variant, String tag, String fileName) {
             this.family = family != null ? family.trim().toLowerCase(Locale.US) : "";
             this.variant = variant != null ? variant.trim() : "";
             this.tag = tag != null ? tag.trim() : "";
+            this.fileName = fileName != null ? fileName.trim() : "";
         }
 
         public boolean hasVariant() {
@@ -213,7 +219,7 @@ public final class TurnipStore {
             ? meta.family : TurnipLogic.inferFamilyFromFileName(f.getName());
         String variant = meta != null ? meta.variant : "";
         String tag = meta != null ? meta.tag : "";
-        return new InstalledHostInfo(fam, variant, tag);
+        return new InstalledHostInfo(fam, variant, tag, f.getName());
     }
 
     /**
@@ -295,12 +301,13 @@ public final class TurnipStore {
             String repo = o.optString("repo", "");
             String asset = o.optString("asset", "");
             String variant = o.optString("variant", "");
+            String label = o.optString("label", "");
             String fam = o.optString("family", "").trim();
             if (fam.isEmpty()) {
-                fam = TurnipLogic.inferFamilyFromFileName(asset + " " + variant + " " + repo);
+                fam = TurnipLogic.inferFamilyFromFileName(asset + " " + variant + " " + repo + " " + label);
             }
             return new TurnipMeta(fam, repo, o.optString("tag", ""),
-                asset, variant, o.optString("label", ""), fileSha);
+                asset, variant, label, fileSha);
         } catch (Throwable ignored) {
             return null;
         }
@@ -747,6 +754,39 @@ public final class TurnipStore {
         try { gpu = GpuDeviceProbe.probeGpuRenderer(); } catch (Throwable ignored) {}
         TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, gpu);
         return TurnipLogic.isAutoSysVkEligible(gpu, rec) && hasSystemVulkanFeature(ctx);
+    }
+
+    /** UI-safe check: whether {@code auto} mode should try System Vulkan before an installed custom Host PanVK ICD. */
+    public static boolean shouldPreferSysVkBeforeCustomHost(Context ctx, String hostMode) {
+        return shouldPreferSysVkBeforeCustomHostInternal(ctx, hostMode, false);
+    }
+
+    /** Background-thread check used in WaylandServer.startInternal() (never acquires HOST_SYSVK_LOCK or NIX_LOCK). */
+    public static boolean shouldPreferSysVkBeforeCustomHostForStart(Context ctx, String hostMode) {
+        return shouldPreferSysVkBeforeCustomHostInternal(ctx, hostMode, true);
+    }
+
+    private static boolean shouldPreferSysVkBeforeCustomHostInternal(Context ctx, String hostMode, boolean probeGpu) {
+        if (ctx == null || !GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostMode)) return false;
+        File f = hostTurnipFile(ctx);
+        if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return false;
+        TurnipMeta meta = getHostTurnipMeta(ctx, f);
+        String fam = (meta != null && !meta.family.isEmpty())
+            ? meta.family : TurnipLogic.inferFamilyFromFileName(f.getName());
+        String variant = meta != null ? meta.variant : "";
+        String fileName = f.getName();
+        String metaLabel = meta != null ? meta.label : "";
+        String metaAsset = meta != null ? meta.asset : "";
+        /* Fast-path skip before EGL probe when installed custom Host ICD is not PanVK/Mali. */
+        if (!TurnipLogic.isPanvkHostDriver(fam, variant, fileName)
+                && !TurnipLogic.isPanvkHostDriver("", metaLabel, metaAsset)) {
+            return false;
+        }
+        boolean autoSysVkEligible = probeGpu
+            ? isAutoSysVkEligibleForStart(ctx)
+            : (isAutoSysVkEligible(ctx) && hasSystemVulkanFeature(ctx));
+        return TurnipLogic.shouldPreferSysVkBeforeCustomHost(hostMode, autoSysVkEligible, fam, variant, fileName)
+            || TurnipLogic.shouldPreferSysVkBeforeCustomHost(hostMode, autoSysVkEligible, "", metaLabel, metaAsset);
     }
 
     /* ======================== 2. GROUND-TRUTH GUEST DRIVER & GPU PROBING ======================== */

@@ -8,6 +8,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import today.honkai.oronix.I18n;
+import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.NixCommonLogic;
 
 /** Pure-JVM unit tests for slimmed TurnipLogic (drivers.json catalog, deviceRules, Host ELF/ZIP, Guest Flake). */
@@ -724,6 +725,86 @@ public final class TurnipLogicTest {
             "D3: supported PanVK Mali device eligible for auto SysVk");
         check(TurnipLogic.isAutoSysVkEligible("", panvkRec),
             "D3: SoC-matched PanVK device with empty EGL probe remains eligible");
+
+        /* Phase A: Prefer SysVk over custom Host PanVK in host_gpu_mode="auto" */
+        TurnipLogic.DeviceRecommendation xringO1Rec = TurnipLogic.recommendDevice(
+            null, true, "Mali-G925-Immortalis MC16", "XRING O1", "Xiaomi", "Xiaomi", false, false);
+        check(xringO1Rec.isSupported() && TurnipLogic.FAMILY_PANVK.equals(xringO1Rec.family)
+            && TurnipLogic.isAutoSysVkEligible("Mali-G925-Immortalis MC16", xringO1Rec),
+            "Xiaomi Pad 7s Pro (Xring O1, Mali-G925-Immortalis MC16) is auto-SysVk eligible");
+
+        /* isPanvkHostDriver detection across catalog + local imports + false-positive guards */
+        check(TurnipLogic.isPanvkHostDriver(TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "catalog PanVK host driver detected");
+        check(TurnipLogic.isPanvkHostDriver("PANVK", "", ""), "case-insensitive family=PANVK detected");
+        check(TurnipLogic.isPanvkHostDriver(" Mali ", "", ""), "family=mali detected");
+        check(TurnipLogic.isPanvkHostDriver("", "PanVK-Universal", ""), "variant containing PanVK detected");
+        check(TurnipLogic.isPanvkHostDriver("", "", "libvulkan_panfrost.so"), "legacy libvulkan_panfrost.so detected");
+        check(TurnipLogic.isPanvkHostDriver("", "", "libvulkan_panfrost-deadbeef.so"), "hashed libvulkan_panfrost detected");
+        check(TurnipLogic.isPanvkHostDriver("", "", "/data/user/0/app/files/turnip-host/libvulkan_panfrost-a1b2c3d4.so"),
+            "full path to libvulkan_panfrost detected");
+        check(TurnipLogic.isPanvkHostDriver("", "", "custom-panvk-local.so"), "locally imported panvk filename detected");
+        check(TurnipLogic.isPanvkHostDriver(TurnipLogic.FAMILY_TURNIP, "", "libvulkan_panfrost-a1b2c3d4.so"),
+            "panfrost filename overrides stale turnip family");
+        check(!TurnipLogic.isPanvkHostDriver(TurnipLogic.FAMILY_TURNIP, "Standard", "libvulkan_freedreno-12345678.so"),
+            "Adreno Turnip host driver is NOT PanVK");
+        check(!TurnipLogic.isPanvkHostDriver(TurnipLogic.FAMILY_TURNIP, "", "/tmp/panvk-dir/libvulkan_freedreno-12345678.so"),
+            "parent directory named panvk does not misclassify freedreno host driver");
+        check(!TurnipLogic.isPanvkHostDriver(null, null, null), "null host metadata is not PanVK");
+        check(!TurnipLogic.isPanvkHostDriver("", "", ""), "empty host metadata is not PanVK");
+
+        /* shouldPreferSysVkBeforeCustomHost policy matrix */
+        check(TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_AUTO, true,
+            TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "auto + autoSysVkEligible + catalog PanVK -> prefers SysVk first");
+        check(TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_AUTO, true,
+            "", "", "libvulkan_panfrost-deadbeef.so"),
+            "auto + autoSysVkEligible + locally imported libvulkan_panfrost -> prefers SysVk first");
+        check(TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_AUTO, true,
+            TurnipLogic.FAMILY_PANVK, "", "custom.so"),
+            "auto + autoSysVkEligible + locally imported PanVK family -> prefers SysVk first");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_AUTO, false,
+            TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "auto + NOT autoSysVkEligible -> never prefers SysVk even with PanVK installed");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_AUTO, true,
+            TurnipLogic.FAMILY_TURNIP, "Standard", "libvulkan_freedreno-12345678.so"),
+            "auto + Turnip installed -> keeps Custom Turnip first");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_AUTO, true, "", "", ""),
+            "auto + no custom driver installed -> false");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_CUSTOM, true,
+            TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "explicit custom mode NEVER prefers SysVk over Host PanVK");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_SYSTEM, true,
+            TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "explicit system mode returns false (already SysVk-only)");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_OFF, true,
+            TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "off mode returns false");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            null, true, TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "null mode fails closed to false");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            "bogus", true, TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "unknown mode fails closed to false");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            TurnipLogic.isAutoSysVkEligible("Adreno (TM) 750", adrenoRec),
+            TurnipLogic.FAMILY_TURNIP, "Standard", "libvulkan_freedreno-12345678.so"),
+            "end-to-end Adreno 750 + Turnip stays Custom-first");
+        check(TurnipLogic.shouldPreferSysVkBeforeCustomHost(
+            GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            TurnipLogic.isAutoSysVkEligible("Mali-G925-Immortalis MC16", xringO1Rec),
+            TurnipLogic.FAMILY_PANVK, "PanVK-Universal", "libvulkan_panfrost-12345678.so"),
+            "end-to-end Xring O1 Mali-G925 + PanVK tries SysVk first");
     }
 
     private static void testFlakeCommandsAndGcRootParsing() throws Exception {

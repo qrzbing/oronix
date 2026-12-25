@@ -44,6 +44,9 @@ struct mock_vk_cfg {
     int sync_importable;
     int ahb_get_props_rc;
     int ahb_alloc_rc;
+    int reject_gpu_only_ahb;    /* fail getAhbProps when last_ahb_usage lacks CPU_READ_OFTEN */
+    int import_sem_rc;          /* VkResult returned by vkImportSemaphoreFdKHR */
+    int get_fence_fd_rc;        /* VkResult returned by vkGetFenceFdKHR */
     int fail_create_inst;
 
     /* Telemetry counters */
@@ -56,10 +59,22 @@ struct mock_vk_cfg {
     int live_pool;
     int live_img;
     int live_mem;
+    int live_fence;
+    int live_sem;
     int ahb_test_calls;
+    uint64_t last_ahb_usage;
+    int import_sem_calls;
+    int get_fence_fd_calls;
+    int queue_submit_calls;
+    uint32_t last_wait_sem_count;
+    VkImageMemoryBarrier last_bar0;
+    VkImageMemoryBarrier last_bar1;
+    int last_bar_count;
 };
 
 #ifdef MOCK_VK_SO
+
+#include <unistd.h>
 
 extern struct mock_vk_cfg g_mock_vk_cfg;
 
@@ -68,8 +83,11 @@ static int g_dummy_pd_obj;
 static int g_dummy_dev_obj;
 static int g_dummy_queue_obj;
 static int g_dummy_pool_obj;
+static int g_dummy_cmd_obj;
 static int g_dummy_img_obj;
 static int g_dummy_mem_obj;
+static int g_dummy_fence_obj;
+static int g_dummy_sem_obj;
 
 static VkResult m_enum_inst_ver(uint32_t *ver) {
     *ver = g_mock_vk_cfg.inst_api_version;
@@ -276,6 +294,10 @@ static VkResult m_get_mem_fd_props(VkDevice dev, VkExternalMemoryHandleTypeFlags
 static VkResult m_get_ahb_props(VkDevice dev, const struct AHardwareBuffer *ahb, VkAndroidHardwareBufferPropertiesANDROID *p) {
     (void)dev; (void)ahb;
     g_mock_vk_cfg.ahb_test_calls++;
+    if (g_mock_vk_cfg.reject_gpu_only_ahb &&
+        (g_mock_vk_cfg.last_ahb_usage & AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN) == 0ULL) {
+        return VK_ERROR_INVALID_EXTERNAL_HANDLE;
+    }
     if (g_mock_vk_cfg.ahb_get_props_rc != VK_SUCCESS) return (VkResult)g_mock_vk_cfg.ahb_get_props_rc;
     p->allocationSize = 4096;
     p->memoryTypeBits = 1;
@@ -294,8 +316,109 @@ static void m_destroy_pool(VkDevice dev, VkCommandPool pool, const VkAllocationC
     if (pool) g_mock_vk_cfg.live_pool--;
 }
 
-static VkResult m_noop_ok(void) { return VK_SUCCESS; }
-static void m_noop_void(void) {}
+static VkResult m_alloc_cbs(VkDevice dev, const VkCommandBufferAllocateInfo *ai, VkCommandBuffer *out) {
+    (void)dev;
+    if (ai && out) {
+        for (uint32_t i = 0; i < ai->commandBufferCount; i++) out[i] = (VkCommandBuffer)&g_dummy_cmd_obj;
+    }
+    return VK_SUCCESS;
+}
+
+static void m_free_cbs(VkDevice dev, VkCommandPool pool, uint32_t cnt, const VkCommandBuffer *cbs) {
+    (void)dev; (void)pool; (void)cnt; (void)cbs;
+}
+
+static VkResult m_begin_cb(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi) {
+    (void)cb; (void)bi;
+    return VK_SUCCESS;
+}
+
+static VkResult m_end_cb(VkCommandBuffer cb) {
+    (void)cb;
+    return VK_SUCCESS;
+}
+
+static void m_cmd_pipeline_barrier(VkCommandBuffer cb, VkPipelineStageFlags src, VkPipelineStageFlags dst,
+                                   VkDependencyFlags dep, uint32_t mc, const void *mb,
+                                   uint32_t bc, const void *bb, uint32_t ic, const VkImageMemoryBarrier *ib) {
+    (void)cb; (void)src; (void)dst; (void)dep; (void)mc; (void)mb; (void)bc; (void)bb;
+    if (ic == 2 && ib) {
+        g_mock_vk_cfg.last_bar0 = ib[0];
+        g_mock_vk_cfg.last_bar1 = ib[1];
+        g_mock_vk_cfg.last_bar_count = 2;
+    }
+}
+
+static void m_cmd_blit_img(VkCommandBuffer cb, VkImage s, VkImageLayout sl, VkImage d, VkImageLayout dl,
+                           uint32_t rc, const VkImageBlit *r, VkFilter f) {
+    (void)cb; (void)s; (void)sl; (void)d; (void)dl; (void)rc; (void)r; (void)f;
+}
+
+static VkResult m_queue_submit(VkQueue q, uint32_t sc, const VkSubmitInfo *si, VkFence fence) {
+    (void)q; (void)fence;
+    __atomic_add_fetch(&g_mock_vk_cfg.queue_submit_calls, 1, __ATOMIC_RELEASE);
+    if (sc > 0 && si) {
+        g_mock_vk_cfg.last_wait_sem_count = si[0].waitSemaphoreCount;
+    }
+    return VK_SUCCESS;
+}
+
+static VkResult m_queue_wait_idle(VkQueue q) { (void)q; return VK_SUCCESS; }
+
+static VkResult m_create_fence(VkDevice dev, const VkFenceCreateInfo *ci, const VkAllocationCallbacks *ac, VkFence *out) {
+    (void)dev; (void)ci; (void)ac;
+    g_mock_vk_cfg.live_fence++;
+    *out = (VkFence)&g_dummy_fence_obj;
+    return VK_SUCCESS;
+}
+
+static void m_destroy_fence(VkDevice dev, VkFence fence, const VkAllocationCallbacks *ac) {
+    (void)dev; (void)ac;
+    if (fence) g_mock_vk_cfg.live_fence--;
+}
+
+static VkResult m_reset_fences(VkDevice dev, uint32_t cnt, const VkFence *fences) {
+    (void)dev; (void)cnt; (void)fences;
+    return VK_SUCCESS;
+}
+
+static VkResult m_wait_fences(VkDevice dev, uint32_t cnt, const VkFence *fences, VkBool32 all, uint64_t to) {
+    (void)dev; (void)cnt; (void)fences; (void)all; (void)to;
+    return VK_SUCCESS;
+}
+
+static VkResult m_get_fence_fd(VkDevice dev, const VkFenceGetFdInfoKHR *info, int *out_fd) {
+    (void)dev; (void)info;
+    g_mock_vk_cfg.get_fence_fd_calls++;
+    if (g_mock_vk_cfg.get_fence_fd_rc != VK_SUCCESS) {
+        if (out_fd) *out_fd = 99999; /* clobber to verify caller resets to -1 on error */
+        return (VkResult)g_mock_vk_cfg.get_fence_fd_rc;
+    }
+    if (out_fd) *out_fd = -1;
+    return VK_SUCCESS;
+}
+
+static VkResult m_create_sem(VkDevice dev, const VkSemaphoreCreateInfo *ci, const VkAllocationCallbacks *ac, VkSemaphore *out) {
+    (void)dev; (void)ci; (void)ac;
+    g_mock_vk_cfg.live_sem++;
+    *out = (VkSemaphore)&g_dummy_sem_obj;
+    return VK_SUCCESS;
+}
+
+static void m_destroy_sem(VkDevice dev, VkSemaphore sem, const VkAllocationCallbacks *ac) {
+    (void)dev; (void)ac;
+    if (sem) g_mock_vk_cfg.live_sem--;
+}
+
+static VkResult m_import_sem_fd(VkDevice dev, const VkImportSemaphoreFdInfoKHR *info) {
+    (void)dev;
+    g_mock_vk_cfg.import_sem_calls++;
+    if (g_mock_vk_cfg.import_sem_rc != VK_SUCCESS) {
+        return (VkResult)g_mock_vk_cfg.import_sem_rc;
+    }
+    if (info && info->fd >= 0) close(info->fd); /* Vulkan takes fd ownership on VK_SUCCESS */
+    return VK_SUCCESS;
+}
 
 static PFN_vkVoidFunction m_gdpa(VkDevice dev, const char *name) {
     (void)dev;
@@ -311,22 +434,22 @@ static PFN_vkVoidFunction m_gdpa(VkDevice dev, const char *name) {
     if (strcmp(name, "vkGetAndroidHardwareBufferPropertiesANDROID") == 0) return (PFN_vkVoidFunction)m_get_ahb_props;
     if (strcmp(name, "vkCreateCommandPool") == 0) return (PFN_vkVoidFunction)m_create_pool;
     if (strcmp(name, "vkDestroyCommandPool") == 0) return (PFN_vkVoidFunction)m_destroy_pool;
-    if (strcmp(name, "vkAllocateCommandBuffers") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkFreeCommandBuffers") == 0) return (PFN_vkVoidFunction)m_noop_void;
-    if (strcmp(name, "vkBeginCommandBuffer") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkEndCommandBuffer") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkCmdPipelineBarrier") == 0) return (PFN_vkVoidFunction)m_noop_void;
-    if (strcmp(name, "vkCmdBlitImage") == 0) return (PFN_vkVoidFunction)m_noop_void;
-    if (strcmp(name, "vkQueueSubmit") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkQueueWaitIdle") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkCreateFence") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkDestroyFence") == 0) return (PFN_vkVoidFunction)m_noop_void;
-    if (strcmp(name, "vkResetFences") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkWaitForFences") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkGetFenceFdKHR") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkCreateSemaphore") == 0) return (PFN_vkVoidFunction)m_noop_ok;
-    if (strcmp(name, "vkDestroySemaphore") == 0) return (PFN_vkVoidFunction)m_noop_void;
-    if (strcmp(name, "vkImportSemaphoreFdKHR") == 0) return (PFN_vkVoidFunction)m_noop_ok;
+    if (strcmp(name, "vkAllocateCommandBuffers") == 0) return (PFN_vkVoidFunction)m_alloc_cbs;
+    if (strcmp(name, "vkFreeCommandBuffers") == 0) return (PFN_vkVoidFunction)m_free_cbs;
+    if (strcmp(name, "vkBeginCommandBuffer") == 0) return (PFN_vkVoidFunction)m_begin_cb;
+    if (strcmp(name, "vkEndCommandBuffer") == 0) return (PFN_vkVoidFunction)m_end_cb;
+    if (strcmp(name, "vkCmdPipelineBarrier") == 0) return (PFN_vkVoidFunction)m_cmd_pipeline_barrier;
+    if (strcmp(name, "vkCmdBlitImage") == 0) return (PFN_vkVoidFunction)m_cmd_blit_img;
+    if (strcmp(name, "vkQueueSubmit") == 0) return (PFN_vkVoidFunction)m_queue_submit;
+    if (strcmp(name, "vkQueueWaitIdle") == 0) return (PFN_vkVoidFunction)m_queue_wait_idle;
+    if (strcmp(name, "vkCreateFence") == 0) return (PFN_vkVoidFunction)m_create_fence;
+    if (strcmp(name, "vkDestroyFence") == 0) return (PFN_vkVoidFunction)m_destroy_fence;
+    if (strcmp(name, "vkResetFences") == 0) return (PFN_vkVoidFunction)m_reset_fences;
+    if (strcmp(name, "vkWaitForFences") == 0) return (PFN_vkVoidFunction)m_wait_fences;
+    if (strcmp(name, "vkGetFenceFdKHR") == 0) return (PFN_vkVoidFunction)m_get_fence_fd;
+    if (strcmp(name, "vkCreateSemaphore") == 0) return (PFN_vkVoidFunction)m_create_sem;
+    if (strcmp(name, "vkDestroySemaphore") == 0) return (PFN_vkVoidFunction)m_destroy_sem;
+    if (strcmp(name, "vkImportSemaphoreFdKHR") == 0) return (PFN_vkVoidFunction)m_import_sem_fd;
     return NULL;
 }
 
@@ -375,14 +498,15 @@ extern int g_vk_test_dmaheap_import;
 
 struct mock_vk_cfg g_mock_vk_cfg;
 static int g_live_ahbs = 0;
-static int g_test_sync_state = 1;
 
-/* Stubs required by wlgpu_vk.c on host */
-struct AHardwareBuffer { int dummy; };
+/* Stubs required by wlgpu_vk.c and wlgpu_present.c on host */
+struct AHardwareBuffer { AHardwareBuffer_Desc desc; };
 int AHardwareBuffer_allocate(const AHardwareBuffer_Desc *desc, AHardwareBuffer **outBuffer) {
     if (!desc || !outBuffer) return -1;
     AHardwareBuffer *b = calloc(1, sizeof(*b));
     assert(b != NULL);
+    b->desc = *desc;
+    g_mock_vk_cfg.last_ahb_usage = desc->usage;
     g_live_ahbs++;
     *outBuffer = b;
     return 0;
@@ -393,10 +517,53 @@ void AHardwareBuffer_release(AHardwareBuffer *buffer) {
         free(buffer);
     }
 }
+int AHardwareBuffer_lock(AHardwareBuffer *buffer, uint64_t usage, int32_t fence,
+                         const ARect *rect, void **outVirtualAddress) {
+    (void)buffer; (void)usage; (void)fence; (void)rect; (void)outVirtualAddress;
+    return -1;
+}
+int AHardwareBuffer_unlock(AHardwareBuffer *buffer, int32_t *fence) {
+    (void)buffer; (void)fence;
+    return 0;
+}
+void AHardwareBuffer_describe(const AHardwareBuffer *buffer, AHardwareBuffer_Desc *outDesc) {
+    if (buffer && outDesc) *outDesc = buffer->desc;
+}
 void wlgpu_sc_ext_init(void) {}
-void wlgpu_present_reset_sync_cache(void) { g_test_sync_state = 0; }
-void wlgpu_present_set_sync_state(int state) { g_test_sync_state = state; }
-int wlgpu_present_sync_state(void) { return g_test_sync_state; }
+void wlgpu_win_lock_op(struct wlgpu_win *gw) { (void)gw; }
+void wlgpu_win_unlock_op(struct wlgpu_win *gw) { (void)gw; }
+int wlgpu_stream_is_sink_nw(const ANativeWindow *nw) { (void)nw; return 0; }
+void detach_sc_op(struct wlgpu_win *gw) { (void)gw; }
+int ensure_sc_op(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw, const char *name) {
+    (void)gw; (void)expected_gen; (void)nw; (void)name;
+    return 0;
+}
+int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int *out_sf_rel_fd) {
+    (void)gw; (void)expected_gen; (void)max_busy; (void)out_sf_rel_fd;
+    return SLOT_BUSY;
+}
+int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int wait_ms, int *out_sf_rel_fd) {
+    (void)gw; (void)expected_gen; (void)prefer_reuse; (void)wait_ms; (void)out_sf_rel_fd;
+    return SLOT_ABORTED;
+}
+void release_picked_slot(struct wlgpu_win *gw, struct gpu_slot *s) { (void)gw; (void)s; }
+int wlgpu_stream_stage_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque, const ARect *sr) {
+    (void)gw; (void)slot_idx; (void)acq_fd; (void)opaque; (void)sr;
+    return 0;
+}
+void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
+                    const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                    int32_t z_order, float target_hz) {
+    (void)gw; (void)slot_idx; (void)acq_fd; (void)opaque; (void)sr;
+    (void)dx; (void)dy; (void)dw; (void)dh; (void)z_order; (void)target_hz;
+}
+int wl_shm_copy_bgra(uint32_t *dst_base, uint32_t dst_stride_px,
+                     const uint8_t *src_base, uint32_t src_stride,
+                     uint32_t w, uint32_t h, int opaque) {
+    (void)dst_base; (void)dst_stride_px; (void)src_base; (void)src_stride;
+    (void)w; (void)h; (void)opaque;
+    return 0;
+}
 
 static void reset_cfg(const char *name, uint32_t vendor_id) {
     memset(&g_mock_vk_cfg, 0, sizeof(g_mock_vk_cfg));
@@ -425,7 +592,40 @@ static void assert_zero_leaks(void) {
     assert(g_mock_vk_cfg.live_pool == 0);
     assert(g_mock_vk_cfg.live_img == 0);
     assert(g_mock_vk_cfg.live_mem == 0);
+    assert(g_mock_vk_cfg.live_fence == 0);
+    assert(g_mock_vk_cfg.live_sem == 0);
     assert(g_live_ahbs == 0);
+}
+
+struct lock_free_wait_ctx {
+    int wake_wfd;
+    int lock_free_proved;
+};
+
+static void *lock_free_wait_thread(void *arg) {
+    struct lock_free_wait_ctx *ctx = (struct lock_free_wait_ctx *)arg;
+    struct timespec ts = { .tv_sec = 0, .tv_nsec = 15000000L }; /* 15 ms (< 50 ms wait_sync_fd timeout) */
+    nanosleep(&ts, NULL);
+    /* Acquire g_vk_lock while main thread is blocked in wait_sync_fd; queue_submit_calls MUST still be 0. */
+    wlgpu_vk_lock();
+    int submits = __atomic_load_n(&g_mock_vk_cfg.queue_submit_calls, __ATOMIC_ACQUIRE);
+    wlgpu_vk_unlock();
+    if (submits == 0) {
+        __atomic_store_n(&ctx->lock_free_proved, 1, __ATOMIC_RELEASE);
+    }
+    char b = 1;
+    (void)write(ctx->wake_wfd, &b, 1);
+    return NULL;
+}
+
+static int make_signaled_pipe_rfd(int *out_wfd) {
+    int pfd[2];
+    assert(pipe(pfd) == 0);
+    char b = 1;
+    assert(write(pfd[1], &b, 1) == 1);
+    if (out_wfd) *out_wfd = pfd[1];
+    else close(pfd[1]);
+    return pfd[0];
 }
 
 static void write_synthetic_elf(const char *path, int num_loads, uint64_t p_align,
@@ -787,6 +987,236 @@ int main(void) {
     assert(wlgpu_has_dmaheap_import() == 0);
     g_vk_test_dmaheap_import = 0;
     assert_zero_leaks();
+
+    /* 14. Phase A: AHB AFBC (ahb_need_cpu_read) & avoid_sync_sem_import across SysVk/Turnip/PanVK */
+    {
+        const uint64_t gpu_only_usage =
+            AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
+            AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+            AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+        const uint64_t cpu_read_usage = gpu_only_usage | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN;
+
+        /* 13a. SysVk pure GPU AHB self-test passes -> ahb_need_cpu_read=0, AFBC enabled */
+        reset_cfg("Mali-G925-Immortalis MC16", 0x13B5U);
+        assert(wlgpu_init_target(NULL, WLGPU_TARGET_SYSVK) == 1);
+        assert(g_vk.avoid_sync_sem_import == 0);
+        assert(g_vk.ahb_need_cpu_read == 0);
+        assert(g_mock_vk_cfg.ahb_test_calls == 1);
+        assert(g_mock_vk_cfg.last_ahb_usage == gpu_only_usage);
+        struct gpu_slot slot;
+        memset(&slot, 0, sizeof(slot));
+        assert(slot_ensure(&slot, 128, 64) == 1);
+        assert(g_mock_vk_cfg.last_ahb_usage == gpu_only_usage);
+        assert(slot.vk != NULL && slot.vk->wait_src != VK_NULL_HANDLE && slot.vk->wait_sf != VK_NULL_HANDLE);
+        assert(g_mock_vk_cfg.live_sem == 2 && g_mock_vk_cfg.live_fence == 1);
+        slot_free_ahb(&slot);
+        wlgpu_slot_destroy_vk(&slot);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+
+        /* 13b. SysVk pure GPU AHB self-test fails -> safe fallback to CPU_READ_OFTEN */
+        reset_cfg("Mali-G925-Immortalis MC16", 0x13B5U);
+        g_mock_vk_cfg.reject_gpu_only_ahb = 1;
+        assert(wlgpu_init_target(NULL, WLGPU_TARGET_SYSVK) == 1);
+        assert(g_vk.avoid_sync_sem_import == 0);
+        assert(g_vk.ahb_need_cpu_read == 1);
+        assert(g_mock_vk_cfg.ahb_test_calls == 2);
+        assert(g_mock_vk_cfg.last_ahb_usage == cpu_read_usage);
+        memset(&slot, 0, sizeof(slot));
+        assert(slot_ensure(&slot, 128, 64) == 1);
+        assert(g_mock_vk_cfg.last_ahb_usage == cpu_read_usage);
+        slot_free_ahb(&slot);
+        wlgpu_slot_destroy_vk(&slot);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+
+        /* 13c. Turnip stays ahb_need_cpu_read=1, avoid_sync_sem_import=0 */
+        reset_cfg("Turnip Adreno (TM) 750", 0x5143U);
+        assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        assert(g_vk.avoid_sync_sem_import == 0);
+        assert(g_vk.ahb_need_cpu_read == 1);
+        assert(g_mock_vk_cfg.ahb_test_calls == 1);
+        assert(g_mock_vk_cfg.last_ahb_usage == cpu_read_usage);
+        memset(&slot, 0, sizeof(slot));
+        assert(slot_ensure(&slot, 64, 64) == 1);
+        assert(g_mock_vk_cfg.last_ahb_usage == cpu_read_usage);
+        assert(g_mock_vk_cfg.live_sem == 2);
+        slot_free_ahb(&slot);
+        wlgpu_slot_destroy_vk(&slot);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+
+        /* 13d. PanVK sets avoid_sync_sem_import=1, ahb_need_cpu_read=1, allocates 0 unused sync sems */
+        reset_cfg("Mali-G925-Immortalis MC16", 0x13B5U);
+        assert(wlgpu_init_target(panvk_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        assert(g_vk.avoid_sync_sem_import == 1);
+        assert(g_vk.ahb_need_cpu_read == 1);
+        assert(g_mock_vk_cfg.ahb_test_calls == 1);
+        assert(g_mock_vk_cfg.last_ahb_usage == cpu_read_usage);
+        memset(&slot, 0, sizeof(slot));
+        assert(slot_ensure(&slot, 64, 64) == 1);
+        assert(g_mock_vk_cfg.last_ahb_usage == cpu_read_usage);
+        assert(slot.vk != NULL && slot.vk->wait_src == VK_NULL_HANDLE && slot.vk->wait_sf == VK_NULL_HANDLE);
+        assert(g_mock_vk_cfg.live_sem == 0 && g_mock_vk_cfg.live_fence == 1);
+        slot_free_ahb(&slot);
+        wlgpu_slot_destroy_vk(&slot);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+    }
+
+    /* 14. Phase A: PanVK sync_file FD-leak shield, lock-free wait, acquire barrier fix, & one-shot warnings */
+    {
+        /* 14a. PanVK shield: waits outside g_vk_lock, closes both fds, 0 importSemaphoreFd calls, barrier fix */
+        reset_cfg("Mali-G925-Immortalis MC16", 0x13B5U);
+        g_mock_vk_cfg.graphics_qfam = 1;
+        g_wlgpu_test_sem_import_warn_count = 0;
+        g_wlgpu_test_fence_fd_warn_count = 0;
+        assert(wlgpu_init_target(panvk_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        struct gpu_slot slot;
+        memset(&slot, 0, sizeof(slot));
+        assert(slot_ensure(&slot, 64, 64) == 1);
+        struct wlgpu_buf buf;
+        memset(&buf, 0, sizeof(buf));
+        buf.w = 64; buf.h = 64; buf.dmabuf_fd = -1;
+        buf.img = (VkImage)(uintptr_t)0x1234U;
+
+        int sf_fd = make_signaled_pipe_rfd(NULL);
+        int src_fd = make_signaled_pipe_rfd(NULL);
+        int orig_sf_fd = sf_fd, orig_src_fd = src_fd;
+        int acq_fd = 99, need_wait = 1;
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 1);
+        assert(sf_fd == -1 && src_fd == -1);
+        assert(fcntl(orig_sf_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(fcntl(orig_src_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(g_mock_vk_cfg.import_sem_calls == 0);
+        assert(g_mock_vk_cfg.last_wait_sem_count == 0);
+        assert(g_mock_vk_cfg.queue_submit_calls == 1);
+        assert(g_mock_vk_cfg.get_fence_fd_calls == 1);
+        assert(need_wait == 0 && acq_fd == -1);
+        assert(g_wlgpu_test_sem_import_warn_count == 0 && g_wlgpu_test_fence_fd_warn_count == 0);
+        /* External queue acquire barrier must specify VK_ACCESS_TRANSFER_READ_BIT */
+        assert(g_mock_vk_cfg.last_bar_count == 2);
+        assert(g_mock_vk_cfg.last_bar0.srcQueueFamilyIndex == VK_QUEUE_FAMILY_EXTERNAL);
+        assert(g_mock_vk_cfg.last_bar0.dstQueueFamilyIndex == 1U);
+        assert(g_mock_vk_cfg.last_bar0.dstAccessMask == VK_ACCESS_TRANSFER_READ_BIT);
+        assert(g_mock_vk_cfg.last_bar1.dstAccessMask == VK_ACCESS_TRANSFER_WRITE_BIT);
+
+        /* 14b. PanVK lock-free wait proof: g_vk_lock is NOT held while polling src_sync_fd */
+        g_mock_vk_cfg.queue_submit_calls = 0;
+        int pfd[2];
+        assert(pipe(pfd) == 0);
+        int unsig_sf = -1;
+        int unsig_src = pfd[0];
+        int orig_unsig_src = unsig_src;
+        struct lock_free_wait_ctx lctx = { .wake_wfd = pfd[1], .lock_free_proved = 0 };
+        pthread_t th;
+        assert(pthread_create(&th, NULL, lock_free_wait_thread, &lctx) == 0);
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &unsig_sf, &unsig_src, &acq_fd, &need_wait) == 1);
+        assert(pthread_join(th, NULL) == 0);
+        close(pfd[1]);
+        assert(lctx.lock_free_proved == 1);
+        assert(unsig_src == -1 && fcntl(orig_unsig_src, F_GETFD) == -1 && errno == EBADF);
+        assert(g_mock_vk_cfg.import_sem_calls == 0);
+        assert(g_mock_vk_cfg.queue_submit_calls == 1);
+
+        slot_free_ahb(&slot);
+        wlgpu_slot_destroy_vk(&slot);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+
+        /* 14c. SysVk async import_temp_sync_sem path + one-shot import & fence-fd failure warnings */
+        reset_cfg("Mali-G925-Immortalis MC16", 0x13B5U);
+        g_wlgpu_test_sem_import_warn_count = 0;
+        g_wlgpu_test_fence_fd_warn_count = 0;
+        assert(wlgpu_init_target(NULL, WLGPU_TARGET_SYSVK) == 1);
+        memset(&slot, 0, sizeof(slot));
+        assert(slot_ensure(&slot, 64, 64) == 1);
+
+        /* Normal async path imports both sync_file fds */
+        sf_fd = make_signaled_pipe_rfd(NULL);
+        src_fd = make_signaled_pipe_rfd(NULL);
+        orig_sf_fd = sf_fd; orig_src_fd = src_fd;
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 1);
+        assert(sf_fd == -1 && src_fd == -1);
+        assert(fcntl(orig_sf_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(fcntl(orig_src_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(g_mock_vk_cfg.import_sem_calls == 2);
+        assert(g_mock_vk_cfg.last_wait_sem_count == 2);
+        assert(g_mock_vk_cfg.last_bar0.dstAccessMask == VK_ACCESS_TRANSFER_READ_BIT);
+        assert(need_wait == 0 && g_wlgpu_test_sem_import_warn_count == 0 && g_wlgpu_test_fence_fd_warn_count == 0);
+
+        /* Unexpected vkImportSemaphoreFdKHR failure: CPU fallback closes fds + one-shot warning */
+        g_mock_vk_cfg.import_sem_rc = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        sf_fd = make_signaled_pipe_rfd(NULL);
+        src_fd = make_signaled_pipe_rfd(NULL);
+        orig_sf_fd = sf_fd; orig_src_fd = src_fd;
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 1);
+        assert(sf_fd == -1 && src_fd == -1);
+        assert(fcntl(orig_sf_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(fcntl(orig_src_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(g_mock_vk_cfg.last_wait_sem_count == 0);
+        assert(g_wlgpu_test_sem_import_warn_count == 1);
+
+        /* Second failure must stay one-shot (no log spam) */
+        src_fd = make_signaled_pipe_rfd(NULL);
+        orig_src_fd = src_fd;
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 1);
+        assert(src_fd == -1 && fcntl(orig_src_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(g_wlgpu_test_sem_import_warn_count == 1);
+
+        /* Unexpected vkGetFenceFdKHR failure: resets acq_fd=-1, sets need_wait=1, one-shot warning */
+        g_mock_vk_cfg.import_sem_rc = VK_SUCCESS;
+        g_mock_vk_cfg.get_fence_fd_rc = VK_ERROR_DEVICE_LOST;
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 1);
+        assert(need_wait == 1 && acq_fd == -1);
+        assert(g_wlgpu_test_fence_fd_warn_count == 1);
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 1);
+        assert(g_wlgpu_test_fence_fd_warn_count == 1);
+
+        /* Resetting sync cache re-arms both one-shot warnings */
+        wlgpu_present_reset_sync_cache();
+        g_mock_vk_cfg.import_sem_rc = VK_ERROR_INVALID_EXTERNAL_HANDLE;
+        src_fd = make_signaled_pipe_rfd(NULL);
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 1);
+        assert(g_wlgpu_test_sem_import_warn_count == 2 && g_wlgpu_test_fence_fd_warn_count == 2);
+
+        slot_free_ahb(&slot);
+        wlgpu_slot_destroy_vk(&slot);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+
+        /* 14d. Turnip keeps normal async vkImportSemaphoreFdKHR path + acquire barrier fix */
+        reset_cfg("Turnip Adreno (TM) 750", 0x5143U);
+        g_wlgpu_test_sem_import_warn_count = 0;
+        g_wlgpu_test_fence_fd_warn_count = 0;
+        assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        memset(&slot, 0, sizeof(slot));
+        assert(slot_ensure(&slot, 64, 64) == 1);
+        sf_fd = make_signaled_pipe_rfd(NULL);
+        src_fd = make_signaled_pipe_rfd(NULL);
+        orig_sf_fd = sf_fd; orig_src_fd = src_fd;
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 1);
+        assert(sf_fd == -1 && src_fd == -1);
+        assert(fcntl(orig_sf_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(fcntl(orig_src_fd, F_GETFD) == -1 && errno == EBADF);
+        assert(g_mock_vk_cfg.import_sem_calls == 2);
+        assert(g_mock_vk_cfg.last_wait_sem_count == 2);
+        assert(g_mock_vk_cfg.last_bar0.dstAccessMask == VK_ACCESS_TRANSFER_READ_BIT);
+        assert(need_wait == 0 && g_wlgpu_test_sem_import_warn_count == 0 && g_wlgpu_test_fence_fd_warn_count == 0);
+        slot_free_ahb(&slot);
+        wlgpu_slot_destroy_vk(&slot);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+    }
 
     unlink(elf4k); unlink(elf16k); unlink(elf2k); unlink(elf_mis);
     unlink(elf_np2); unlink(elf_noload); unlink(non_elf);
