@@ -36,7 +36,7 @@ This page records real-device CPU/syscall microbenchmarks, Adreno Turnip + Zink 
 > [!NOTE]
 > **Multi-core scheduling impact:** Pinning to a single locked core eliminates DVFS jitter and gives `proot` optimal tracer/tracee L1/L2 cache locality (a best-case lower bound for `proot`). Under normal multi-core scheduling (even across just two prime cores locked at the same `3.072 GHz` via `taskset c0`), cross-core `ptrace` IPIs roughly double `proot`'s syscall latency: `janux` leads `proot(seccomp)` by **21×** on `access`, **30×** on `/nix/store` hit, and **12.6×** on `git status`.
 
-For an architectural comparison of `janux` against `proot`, Termux, and VM-based approaches, see [Comparison](./comparison.md) and [System Architecture](./architecture.md).
+For an architectural comparison and same-device **OPD2413** locked-core ARM64 benchmark of `janux` vs. `tawcroot` (TAWC), plus `proot`, Termux, and VM approaches, see [Oronix vs. TAWC](./comparisons/tawc.md), [Comparison](./comparison.md), and [System Architecture](./architecture.md).
 
 ---
 

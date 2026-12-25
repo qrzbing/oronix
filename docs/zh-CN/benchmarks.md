@@ -36,7 +36,7 @@
 > [!NOTE]
 > **多核调度下的影响：** 绑定单颗锁频核心可消除 DVFS 调频抖动，同时让 `proot` 的 tracer 与 tracee 同核共享 L1/L2 缓存（即 `proot` 的理论最佳下界）。在常规多核调度下（即便仅在同锁 `3.072 GHz` 的双超大核 `taskset c0` 上），跨核 `ptrace` 核间中断（IPI）会使 `proot` 的系统调用延迟大约翻倍，`janux` 对 `proot(seccomp)` 的领先优势进一步扩大至：`access` **21×**、`/nix/store` 命中 **30×**、`git status` **12.6×**。
 
-关于 `janux` 与 `proot`、Termux 及虚拟机方案的架构差异，请参阅 [方案对比](./comparison.md) 与 [系统架构](./architecture.md)。
+关于 `janux` 与 `tawcroot`（同台 **OPD2413** 锁频 `3.072 GHz` 真机 ARM64 实测对比）、`proot`、Termux 及虚拟机方案的架构差异，请参阅 [Oronix 对比 TAWC](./comparisons/tawc.md)、[方案对比](./comparison.md) 与 [系统架构](./architecture.md)。
 
 ---
 

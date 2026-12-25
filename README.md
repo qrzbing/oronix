@@ -27,21 +27,22 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 
 ## How It Compares
 
-| | **Oronix** | **`nix-on-droid`** | **Termux + `proot-distro`** | **Android Linux Terminal (AVF)** |
-| :--- | :--- | :--- | :--- | :--- |
-| **Mechanism** | `seccomp-bpf` + `SIGSYS` (`janux`) | Termux + `proot` (`ptrace`) | Native Bionic + `proot` | Debian VM on pKVM |
-| **Syscall / I/O** | Native hot path; 6–30× vs `proot` | `ptrace` path/exec overhead | Zero overhead native; `proot` slow | Native guest; VM RAM/boot |
-| **GUI & GPU** | Built-in Wayland/X11; Adreno Turnip + exp. Mali PanVK | External `Termux:X11` / VNC | Separate `Termux:X11` | Early display / `virgl` |
-| **Nix & Instances** | Shared `/nix` instances, Store, presets | Declarative `nix-on-droid` | `pkg`/`apt`; `proot` distros | Manual Nix in Debian |
-| **Kernel / Sandbox** | App sandbox; no `systemd`/FUSE; `--no-sandbox` | App sandbox; no `systemd`/FUSE | App sandbox; no `systemd`/FUSE | Real kernel (`systemd`/Docker/FUSE) |
-| **Device & APK** | Android 10+ (`arm64-v8a`); ~1.3 MB | Android 7+ (`arm64-v8a`) | Android 7+; multi-app | Pixel / select Android 15+ |
+| | **Oronix** | **TAWC** | **`nix-on-droid`** | **Termux + `proot-distro`** | **Android Linux Terminal (AVF)** |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **Mechanism** | `seccomp-bpf` + `SIGSYS` (`janux`, userspace `exec`) | `seccomp-bpf` + `SIGSYS` (`tawcroot`, kernel re-exec) | Termux + `proot` (`ptrace`) | Native Bionic + `proot` | Debian VM on pKVM |
+| **Syscall / I/O** | Native hot path; 6–30× vs `proot` | Native hot path; slower `exec`/paths vs `janux` | `ptrace` path/exec overhead | Zero overhead native; `proot` slow | Native guest; VM RAM/boot |
+| **GUI & GPU** | Built-in Wayland/X11; Turnip + exp. Mali PanVK (GL 4.6 / Vk 1.4) | Built-in Smithay/X11; `libhybris` stock GLES (no Desktop GL) | External `Termux:X11` / VNC | Separate `Termux:X11` | Early display / `virgl` |
+| **Distro / Nix** | Shared `/nix` instances, Store, presets | Stock Arch ARM / Debian (`pacman`/`apt`) | Declarative `nix-on-droid` | `pkg`/`apt`; `proot` distros | Manual Nix in Debian |
+| **Extras / Media** | Audio, rumble gamepad, stylus, external screen, VR cast, Box64+Wine | Native Termux terminal, built-in SSH/SFTP relay, Zstd export | CLI / SSH focus | `Termux:API` / `Termux:Boot` | Real kernel (`systemd`/Docker/FUSE) |
+| **Device & APK** | Android 10+ (`arm64-v8a`); ~1.3 MB | Android 10+ (`arm64-v8a`); ~15 MB (F-Droid) | Android 7+ (`arm64-v8a`) | Android 7+; multi-app | Pixel / select Android 15+ |
 
-- **Choose Oronix** for fast Linux GUI & CLI (VS Code, Zed, Blender, Nix) on non-rooted Android without `proot` drag or a VM.
+- **Choose Oronix** for a fast, all-in-one Linux desktop (OpenGL 4.6 / VS Code / Blender / Wine, audio, peripherals, multi-screen / VR cast, shared `/nix`) in a ~1.3 MB APK.
+- **Choose TAWC** for stock Arch/Debian (`pacman`/`apt`), stock-driver GLES on GPUs like Pixel 10 PowerVR, native Termux tabs, built-in SSH relay, and F-Droid reproducible builds.
 - **Choose `nix-on-droid`** for a declarative CLI setup via `nix-on-droid switch` and Home Manager.
 - **Choose Termux** for zero-overhead native Bionic CLI tools, scripting, and `Termux:API`.
 - **Choose Android Linux Terminal (AVF)** on pKVM devices for a real kernel with `systemd`, Docker, FUSE, and intact browser sandboxes.
 
-[Detailed comparison →](docs/comparison.md)
+[Detailed comparison →](docs/comparison.md) · [Oronix vs. TAWC (in-depth + benchmarks) →](docs/comparisons/tawc.md)
 
 ---
 
@@ -85,7 +86,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 | Guide | Covers |
 | :--- | :--- |
 | [Getting Started](docs/getting-started.md) | Install, presets, Nix store & mirrors, storage/GC, `~/.ssh`, Android 12+ reliability |
-| [Comparison](docs/comparison.md) | Oronix vs `nix-on-droid`, Termux + `proot-distro`, AVF |
+| [Comparison](docs/comparison.md) | Oronix vs [TAWC](docs/comparisons/tawc.md), `nix-on-droid`, Termux + `proot-distro`, AVF |
 | [GPU Acceleration](docs/gpu-acceleration.md) | Adreno Turnip & experimental Mali PanVK + Zink, `oronix-gpu-smoke`, Box64+Wine+DXVK |
 | [Desktop & Casting](docs/desktop-and-casting.md) | Wayland/X11, input/IME/DnD, audio/gamepad/portals, external display, Tablet Mode, Aquicast |
 | [Benchmarks](docs/benchmarks.md) | Full 10-row CPU table, Adreno 830 GPU results, verified apps |
