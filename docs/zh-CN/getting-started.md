@@ -78,9 +78,41 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 ### 共享 `/nix` 存储与客体环境
 
 - **共享存储，实例隔离**：所有 Nix 实例共享宿主机上的同一份 `/nix` 存储，公共依赖只需下载一次；同时每个实例各自维护独立的 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。删除或重置某个实例不会破坏其他实例。
-- **glibc 图形运行底座**：新实例由精简的 Alpine 3.21.3 + Nix 2.23.3 Stage-0 环境引导，再按实例构建 glibc 图形底座（`/etc/oronix/flake/flake.nix`）。默认客体语言环境为 `en_US.UTF-8`（可在 **设置 → 语言环境 (LANG)** 调整；引导阶段自动回退 `C.UTF-8`）并自动同步 Android 宿主时区。客体系统标识（`/etc/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 均对齐至 Nix glibc 运行时，确保 VS Code、Zed、`rustup`、`uv` 与 `detect-libc` 等工具正确识别为 glibc 而非 Alpine/musl。
+- **glibc 图形运行底座与声明式配置**：新实例由精简的 Alpine 3.21.3 + Nix 2.23.3 Stage-0 环境引导，再经 `/etc/oronix/flake/flake.nix`（基于 `oronix-packages.lib.mkInstance`）构建实例级 glibc 图形底座与 `#config` 配置输出。默认客体语言环境为 `en_US.UTF-8`（可在 **设置 → 语言环境 (LANG)** 调整；引导阶段自动回退 `C.UTF-8`），自动同步 Android 宿主时区，并默认启用 `GSETTINGS_BACKEND=keyfile`（无需 `dconf-service` 即可持久化 GTK 设置）、`GTK_A11Y=none` 与首次幂等初始化 `~/.config/user-dirs.dirs`。客体系统标识（`/etc/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 均对齐至 Nix glibc 运行时，确保 VS Code、Zed、`rustup`、`uv` 与 `detect-libc` 等工具正确识别为 glibc 而非 Alpine/musl。
 - **运行用户**：默认以伪 root（`fake-root`，`/root`）运行，也可按实例创建非特权普通用户（`/home/<用户名>`，推荐用于桌面应用与开发工具）。
-- **AppImage 支持**：默认导出 `APPIMAGE_EXTRACT_AND_RUN=1`，无需内核 FUSE 即可直接运行 Type-2 AppImage（可在 Shell 或单应用环境变量中覆盖）。
+- **AppImage 支持**：默认导出 `APPIMAGE_EXTRACT_AND_RUN=1`，无需内核 FUSE 即可直接运行 Type-2 AppImage（可在 Shell、`local.nix` 或单应用环境变量中覆盖）。
+
+### 声明式实例与单应用配置（`local.nix`）
+
+打开 **实例菜单 → 编辑配置文件**（或在任意应用的 **编辑显示与启动设置** 中点击直达按钮），编辑 `/etc/oronix/flake/local.nix` 并点击底部 **应用配置** 即可生效（仅修改配置时无需重装底座，1 秒内重建轻量 `#config`）：
+
+```nix
+{ pkgs, lib, ... }:
+{
+  # 实例级环境变量（设为 null 表示取消设置）
+  env = {
+    EDITOR = "nvim";
+    NO_AT_BRIDGE = null;
+  };
+
+  # 登录 Shell 额外执行的 POSIX 脚本片段
+  shellInit = ''
+    alias ll='ls -la'
+  '';
+
+  # 按程序名（如 "firefox"）或 .desktop 键名定制单应用启动配置
+  apps.firefox = {
+    env = { MOZ_USE_XINPUT2 = "1"; GSK_RENDERER = null; };
+    extraArgs = [ "--new-instance" ];
+    workDir = "/home/user/Projects";
+    preExec = ''mkdir -p "$HOME/Downloads"'';
+  };
+}
+```
+
+- **覆盖优先级**：Oronix 内置配方 → `local.nix` 中的 `apps.<name>`（先匹配二进制名再匹配 `.desktop` 键）→ Android 界面单应用 **编辑显示与启动设置**（UI 环境变量栏同样支持 `!KEY` 或 `unset KEY` 取消继承变量）。
+- **终端复用**：在任意终端中执行 `oronix-run <命令> [参数...]`，即可套用同一套 `local.nix` 中 `apps.<name>` 的环境变量、工作目录、`preExec` 与 `extraArgs`。
+- **随时更新官方配置模块**：在 **实例菜单 → 更新 Oronix 配置（oronix-packages）** 可通过已配置 GitHub 镜像一键同步上游最新默认配置，不会重装实例也不会覆盖你的 `local.nix`。
 
 ### 图形化软件包商店与镜像源
 
@@ -107,7 +139,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 | 仓库 | 用途 |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 官方一键实例预设、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 声明式 `lib.mkInstance` 运行时与配置模块、官方一键实例预设、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | 内置 NUR Flake 软件源（含 WPS Office 365），附带预生成轻量索引与二进制缓存。 |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 协议规范，以及按需下载、强制 SHA-256 校验的多窗口与 VR 浏览器串流 Web 客户端。 |
 

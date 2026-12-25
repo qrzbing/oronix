@@ -19,7 +19,7 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 - **Fast in-process runtime (`janux`)**: Selective `seccomp-bpf` + `SIGSYS` runs hot syscalls natively without `proot` or a VM, with `bwrap` and OverlayFS.
 - **Native Wayland & rootless X11**: Each app is an Android window, with external display, Graphics Tablet Mode, and experimental Aquicast VR/browser streaming.
 - **Optional GPU acceleration (Adreno & experimental Mali)**: Dual-side Turnip (Qualcomm Adreno) and experimental `PanVK-kbase` / System Vulkan Mode 2A (Mali v6–v14, e.g. MediaTek Dimensity & Xiaomi XRing O1) for Vulkan 1.4 & Zink OpenGL 4.6 over zero-copy `dmabuf`, with automatic CPU fallback elsewhere.
-- **Multi-instance Nix & zero-compile Store**: Shared `/nix`, isolated glibc roots, `--max-jobs 0`, mirrors, and 1-click presets (Dev, Creative, Vulkan AI, Box64+Wine).
+- **Multi-instance Nix, declarative `local.nix` & zero-compile Store**: Shared `/nix`, isolated glibc roots, per-instance & per-app declarative config via `oronix-packages.lib.mkInstance` (`local.nix` + `oronix-run`), `--max-jobs 0`, mirrors, and 1-click presets (Dev, Creative, Vulkan AI, Box64+Wine).
 - **Full desktop integration**: Low-latency PulseAudio ↔ AAudio (playback + opt-in mic), soft-keyboard & customizable shortcuts, key remapping, optional zero-network KeyBridge companion APK, rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
 - **Tiny ~1.4 MB Gradle-free APK**: Pure Java 11 and C, zero AndroidX, and zero bundled third-party GPU drivers.
 
@@ -97,7 +97,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **Developer docs**: [janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**Companion repos**: [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) (Turnip/presets) · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) (NUR/Attic) · [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) (Web client)
+**Companion repos**: [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) (`lib.mkInstance` / Turnip / presets) · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) (NUR/Attic) · [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) (Web client)
 
 ---
 

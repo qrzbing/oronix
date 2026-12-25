@@ -78,9 +78,41 @@ Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & P
 ### Shared `/nix` Store & Guest Environment
 
 - **Shared store, isolated instances**: Every Nix instance shares a single host `/nix` store so common dependencies are downloaded once, while maintaining isolated per-instance profiles (`/nix/var/nix/profiles/oronix/<id>/profile`) and GC roots (`/nix/var/nix/gcroots/oronix/<id>/`). Deleting or resetting one instance never breaks others.
-- **Glibc runtime base**: New instances bootstrap from a minimal Alpine 3.21.3 + Nix 2.23.3 stage-0 environment into a per-instance glibc graphical base (`/etc/oronix/flake/flake.nix`) with `en_US.UTF-8` as the default guest locale (configurable under **Settings → Guest Locale (LANG)**; falls back to `C.UTF-8` during bootstrap) and automatic Android timezone sync. Guest OS identity (`/etc/os-release`), `/usr/bin/ldd`, and `/bin/sh` are aligned to the Nix glibc runtime so tools like VS Code, Zed, `rustup`, `uv`, and `detect-libc` detect glibc instead of Alpine/musl.
+- **Glibc runtime base & declarative config**: New instances bootstrap from a minimal Alpine 3.21.3 + Nix 2.23.3 stage-0 environment into a per-instance glibc graphical base (`/etc/oronix/flake/flake.nix`, powered by `oronix-packages.lib.mkInstance`) with `en_US.UTF-8` as the default guest locale (configurable under **Settings → Guest Locale (LANG)**; falls back to `C.UTF-8` during bootstrap), automatic Android timezone sync, `GSETTINGS_BACKEND=keyfile` (persisting GTK settings without `dconf-service`), `GTK_A11Y=none`, and idempotent first-run `~/.config/user-dirs.dirs` setup. Guest OS identity (`/etc/os-release`), `/usr/bin/ldd`, and `/bin/sh` are aligned to the Nix glibc runtime so tools like VS Code, Zed, `rustup`, `uv`, and `detect-libc` detect glibc instead of Alpine/musl.
 - **Runtime user**: Run as default `fake-root` (`/root`) or create a per-instance unprivileged user (`/home/<username>`, recommended for desktop apps and development tools).
-- **AppImage support**: `APPIMAGE_EXTRACT_AND_RUN=1` is exported by default so Type-2 AppImages run without kernel FUSE (you can override this in your shell or per-app environment).
+- **AppImage support**: `APPIMAGE_EXTRACT_AND_RUN=1` is exported by default so Type-2 AppImages run without kernel FUSE (you can override this in your shell, `local.nix`, or per-app environment).
+
+### Declarative Instance & Per-App Configuration (`local.nix`)
+
+Open **Instance Menu → Edit Config Files** (or tap the `local.nix` link inside any app's **Display & Launch Settings**) to edit `/etc/oronix/flake/local.nix` and tap **Apply Config** directly in the editor (rebuilds only the tiny `#config` derivation in under a second when packages haven't changed):
+
+```nix
+{ pkgs, lib, ... }:
+{
+  # Instance-wide environment variables (set to null to unset)
+  env = {
+    EDITOR = "nvim";
+    NO_AT_BRIDGE = null;
+  };
+
+  # Extra POSIX shell snippet sourced by login shells
+  shellInit = ''
+    alias ll='ls -la'
+  '';
+
+  # Per-app overrides (keyed by binary name like "firefox", or .desktop key)
+  apps.firefox = {
+    env = { MOZ_USE_XINPUT2 = "1"; GSK_RENDERER = null; };
+    extraArgs = [ "--new-instance" ];
+    workDir = "/home/user/Projects";
+    preExec = ''mkdir -p "$HOME/Downloads"'';
+  };
+}
+```
+
+- **Priority order**: Built-in Oronix recipes → `local.nix` `apps.<name>` (`execBase` then `.desktop` key) → Android UI per-app **Display & Launch Settings** (UI `Environment Variables` also supports `!KEY` or `unset KEY` to unset inherited variables).
+- **Terminal parity**: Run `oronix-run <cmd> [args...]` from any terminal to apply the same `local.nix` `apps.<name>` environment, working directory, `preExec`, and `extraArgs`.
+- **Update config defaults anytime**: Run **Instance Menu → Update Oronix Config (`oronix-packages`)** to pull the latest upstream `oronix-packages` module defaults (using configured GitHub mirrors) without reinstalling the instance or overwriting your `local.nix`.
 
 ### Graphical Package Store & Mirrors
 
@@ -107,7 +139,7 @@ Oronix keeps the APK minimal (~1.4 MB) by sourcing optional presets, drivers, ex
 
 | Repository | Purpose |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Official one-click instance presets, SHA-256-verified Host/Guest GPU driver catalog (Turnip & PanVK) & Flake outputs, curated Store catalog, and zero-compile Oronix glue packages. |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Declarative `lib.mkInstance` runtime & config module, official one-click instance presets, SHA-256-verified Host/Guest GPU driver catalog (Turnip & PanVK) & Flake outputs, curated Store catalog, and zero-compile Oronix glue packages. |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | Built-in NUR Flake package source (including WPS Office 365) with prebuilt lightweight index and binary cache. |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 protocol specification and on-demand, SHA-256-verified Web client for multi-window and VR browser streaming. |
 

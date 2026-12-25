@@ -58,10 +58,10 @@ LinuxService（foregroundServiceType="specialUse|microphone"）
 
 ### Stage-0 Alpine 与按实例隔离的 Nix glibc 运行时
 
-1. **Stage-0 引导**：每个实例均从精简的 Alpine 3.21.3 rootfs（含 Nix 2.23.3）启动引导，随后依据 `/etc/oronix/flake/flake.nix` 为该实例构建 glibc 运行时底座，包含 `dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`（内置轻量 Office 兼容字体 `carlito`、`caladea`、`liberation_ttf` 并过滤 Android 小型大写/时钟等异常回退字体）、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用共享库、Mesa / Zink。
+1. **Stage-0 引导与声明式 `mkInstance` 底座**：每个实例均从精简的 Alpine 3.21.3 rootfs（含 Nix 2.23.3）启动引导，随后通过精简的 `/etc/oronix/flake/flake.nix`（引入 `nixpkgs` 与 `oronix-packages` 并设置 `inputs.nixpkgs.follows = "nixpkgs"`，自动加载 `./local.nix`）调用 `oronix-packages.lib.mkInstance`。底座采用两阶段零编译构建（`--dry-run` 闭合白名单校验 → `nix-store -r --option max-jobs 0` → `nix build --max-jobs 1 --offline`），固定四项输出：`#runtime`（`dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、Office 兼容字体 `carlito`/`caladea`/`liberation_ttf`、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用共享库）、`#opengl-driver`（原厂 Mesa/Zink，已安装外置 Turnip/PanVK 时自动保留）、`#fonts-conf` 以及 `#config`（`profile.d` 默认导出 `GSETTINGS_BACKEND=keyfile`、`GTK_A11Y=none`、用户 `env`/`shellInit` 与首次幂等 `~/.config/user-dirs.dirs`；`xdg/menus/applications.menu`；按应用生成的 `apps/overrides/<id>.sh` 钩子；以及终端包装命令 `bin/oronix-run`）。
 2. **语言环境与时区同步**：客体默认使用 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`），并自动继承 Android 宿主机时区。
 3. **原子化 glibc 身份对齐**：将 `/etc/os-release`（写为 `Oronix Linux` 并清理 `/etc/alpine-release` 与 `/usr/lib/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 原子对齐到 Nix glibc 运行时，同时保留 Stage-0 Alpine（`apk`）与 BusyBox 作为回退保障。这可确保 VS Code、Zed、`detect-libc`、`rustup`、`uv` 等编辑器与工具链准确识别为 glibc 环境而非 Alpine / musl。
-4. **共享 `/nix` 与实例级隔离**：所有实例共享同一套宿主机 `/nix` 存储（`<filesDir>/nix` 绑定挂载为 `:/nix`），而每个实例拥有独立的 rootfs（`<filesDir>/instances/<id>`）、独立 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）以及独立 GC root（`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver}`）。对于 `github:` Flake 软件源与客体 GPU 驱动，`GithubFlakeFetcher` 会在 `SharedNixStore.NIX_LOCK` 外通过已配置 GitHub 镜像预取 archive 并导入共享 `/nix/store`（原子写入独立的 `nixpkgs-*` / `gpu-oronix-packages` GC root），使 `nix` 本地评估 `path:/nix/store/...?narHash=...` 并在必要时平滑回退直连。
+4. **共享 `/nix` 与实例级隔离**：所有实例共享同一套宿主机 `/nix` 存储（`<filesDir>/nix` 绑定挂载为 `:/nix`），而每个实例拥有独立的 rootfs（`<filesDir>/instances/<id>`）、独立 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）以及独立 GC root（`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver,fonts-conf,config}`）。对于 `github:` Flake 软件源、客体 GPU 驱动与实例 `flake.lock` 依赖（含 `oronix-packages` 更新），`GithubFlakeFetcher` 会在 `SharedNixStore.NIX_LOCK` 外通过已配置 GitHub 镜像预取 archive 并导入共享 `/nix/store`（原子写入独立的 `nixpkgs-*` / `gpu-oronix-packages` / `flake-input-*` GC root），使 `nix` 本地评估并在必要时平滑回退直连。
 
 ### 内置 Wayland 合成器与原生桥接层
 
@@ -104,7 +104,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 | [`app/i18n/`](../../app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，以及贡献指南 [`app/i18n/README.md`](../../app/i18n/README.md)） |
 | [`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验翻译表并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验全部 7 项约束：子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界、零 AndroidX / 旧版控件约束，以及 Manifest 与无障碍卫生门禁 |
-| [`app/assets/nix/`](../../app/assets/nix/) | 按实例使用的 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`），同级包含离线目录种子 `presets-index.json` 与 `store-featured.json` |
+| [`app/assets/nix/`](../../app/assets/nix/) | 按实例使用的 Nix 图形底座与声明式配置模板（`flake.nix`、起始模板 `local.nix` 与锁定 `nixpkgs` + `oronix-packages` 的 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`），同级包含离线目录种子 `presets-index.json` 与 `store-featured.json` |
 | [`app/assets/term/`](../../app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
 | [`app/test/`](../../app/test/) | 19 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wl_log`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 35 套纯 JVM Java 单元测试 |
 | [`janux/test/`](../../janux/test/) | 面向 `janux` 的模块化 `x86_64` / `aarch64` C 回归测试与微基准套件（`janux/test/run.sh`） |

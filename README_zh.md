@@ -19,7 +19,7 @@
 - **进程内运行时（`janux`）**：`seccomp-bpf` + `SIGSYS` 热路径直通内核，免 `proot` 与虚拟机，支持 `bwrap` 与 OverlayFS。
 - **原生 Wayland 与无根 X11**：每个 Linux 应用对应独立 Android 窗口，支持外接投屏、数位板模式与实验性 Aquicast VR/浏览器串流。
 - **可选 GPU 硬件加速（Adreno 与实验性 Mali）**：高通 Adreno 支持双侧 Turnip，联发科天玑 / 小米玄戒 O1（Mali v6–v14）提供实验性 `PanVK-kbase` / 系统 Vulkan Mode 2A 加速，均经零拷贝 `dmabuf` 提供 Vulkan 与 Zink OpenGL 加速，不支持的 GPU 自动回退 CPU。
-- **多实例 Nix 与零编译商店**：共享 `/nix`、独立 glibc 实例、`--max-jobs 0`、国内镜像，含开发/创作/AI/Box64+Wine 预设。
+- **多实例 Nix、声明式 `local.nix` 与零编译商店**：共享 `/nix`、独立 glibc 实例、基于 `oronix-packages.lib.mkInstance` 的声明式实例与单应用配置（`local.nix` + `oronix-run`）、`--max-jobs 0`、国内镜像，含开发/创作/AI/Box64+Wine 预设。
 - **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、软键盘虚拟修饰键与自定义快捷键/改键、可选零网络权限 KeyBridge 伴生插件、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
 - **约 1.4 MB 免 Gradle APK**：纯 Java 11 与 C 构建，零 AndroidX，无内置第三方 GPU 驱动。
 
@@ -97,7 +97,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **开发者文档**：[janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**配套仓库**：[`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages)（驱动/预设） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast)（网页端）
+**配套仓库**：[`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages)（`lib.mkInstance`/驱动/预设） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast)（网页端）
 
 ---
 
