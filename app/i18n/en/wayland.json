@@ -1,5 +1,13 @@
 {
   "cast.toast_remote_launch": "Aquicast launched: %s",
+  "desktop_wm.btn_apps": "Apps",
+  "desktop_wm.btn_retry": "Retry WM",
+  "desktop_wm.btn_rootless": "Rootless",
+  "desktop_wm.need_instance": "Start a Linux instance with Desktop WM enabled first",
+  "desktop_wm.status_exited": "WM exited (%s)",
+  "desktop_wm.status_manual": "Waiting for WM on %s (run your WM in terminal)",
+  "desktop_wm.status_restarting": "WM restarting… (%s)",
+  "desktop_wm.status_starting": "Starting %s…",
   "dnd.err_not_accepted": "Target app did not accept the drop",
   "dnd.err_read_drop": "Unable to read dropped content",
   "dnd.toast_staged_copy": "Passed as a temporary copy; Save As after editing",

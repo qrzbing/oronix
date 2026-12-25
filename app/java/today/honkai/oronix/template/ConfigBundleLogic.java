@@ -22,6 +22,7 @@ import today.honkai.oronix.core.GithubMirrorPolicy;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.JsonStream;
 import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.desktop.DesktopWmLogic;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.HudLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
@@ -160,6 +161,7 @@ public final class ConfigBundleLogic {
         public Boolean compatSandbox;
         public int scale120;
         public String extraEnv = "";
+        public String desktopWm = "";
         public String mirrorId = "";
         public Boolean sharedSsh;
 
@@ -190,6 +192,7 @@ public final class ConfigBundleLogic {
                 || zink != null || compatGlycin != null || compatSandbox != null
                 || scale120 > 0
                 || (extraEnv != null && !extraEnv.trim().isEmpty())
+                || (desktopWm != null && !desktopWm.isEmpty())
                 || (mirrorId != null && !mirrorId.isEmpty())
                 || sharedSsh != null
                 || (proxy != null && !proxy.isEmpty())
@@ -762,6 +765,10 @@ public final class ConfigBundleLogic {
         if (sc > 0) w.fieldInt("scale120", sc);
         String safeEnv = GuestConfigLogic.filterSafeExtraEnv(ib.extraEnv);
         if (!safeEnv.isEmpty()) w.fieldStr("extraEnv", safeEnv);
+        String wm = DesktopWmLogic.normalizeDesktopWm(ib.desktopWm);
+        if (!wm.isEmpty() && (includeBackupSensitive || DesktopWmLogic.isSafePreset(wm))) {
+            w.fieldStr("desktopWm", wm);
+        }
         String mid = sanitizeSingleLine(ib.mirrorId, 64);
         if (!mid.isEmpty()) w.fieldStr("mirrorId", mid);
         if (ib.sharedSsh != null) w.fieldBool("sharedSsh", ib.sharedSsh);
@@ -1431,6 +1438,8 @@ public final class ConfigBundleLogic {
                 ib.scale120 = ViewportLayoutLogic.clampScale120((int) js.readLongOrSkip());
             } else if ("extraEnv".equals(k) && js.peekNonWs() == '"') {
                 ib.extraEnv = filterAndRecordEnv(js.readString(), ib.effectiveDisplayName() + ".extraEnv", blocked);
+            } else if ("desktopWm".equals(k) && js.peekNonWs() == '"') {
+                ib.desktopWm = DesktopWmLogic.normalizeDesktopWm(js.readString());
             } else if ("mirrorId".equals(k) && js.peekNonWs() == '"') {
                 ib.mirrorId = sanitizeSingleLine(js.readString(), 64);
             } else if ("sharedSsh".equals(k)) {
@@ -1651,6 +1660,10 @@ public final class ConfigBundleLogic {
                 if (ca == null || !ca.isValid()) continue;
                 String wd = !ca.workDir.isEmpty() ? (" (cwd=" + ca.workDir + ")") : "";
                 customApps.add(label + " " + ca.name + ": " + ca.exec + wd);
+            }
+            String wm = DesktopWmLogic.normalizeDesktopWm(ib.desktopWm);
+            if (!wm.isEmpty() && !DesktopWmLogic.isSafePreset(wm)) {
+                customApps.add(label + " desktopWm: " + wm);
             }
 
             String safeInstEnv = GuestConfigLogic.filterSafeExtraEnv(ib.extraEnv);

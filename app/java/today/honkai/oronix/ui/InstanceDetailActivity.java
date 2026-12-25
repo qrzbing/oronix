@@ -34,6 +34,8 @@ import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.SystemSettingsIntents;
+import today.honkai.oronix.desktop.DesktopHostActivity;
+import today.honkai.oronix.desktop.DesktopWmLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.display.WindowTaskMatcher;
 import today.honkai.oronix.distro.AppCatalog;
@@ -306,6 +308,15 @@ public final class InstanceDetailActivity extends OronixActivity {
             btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
         }
         inner.addView(btns, UiKit.lpWrap(this, 0, 16, 0, 0));
+        if (running && DesktopWmLogic.isEnabled(inst.desktopWm)) {
+            LinearLayout desktopRow = UiKit.buttonRow(this);
+            LinearLayout openDesktopBtn = UiKit.tonalButton(this, I18n.t(S.inst_btn_open_desktop),
+                R.drawable.ic_display, p.greenBtnBg, p.greenBtnText, p.greenPill);
+            openDesktopBtn.setOnClickListener(v ->
+                startActivity(DesktopHostActivity.buildIntent(this, inst.id)));
+            desktopRow.addView(openDesktopBtn);
+            inner.addView(desktopRow, UiKit.lpWrap(this, 0, 8, 0, 0));
+        }
 
         card.addView(inner, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));

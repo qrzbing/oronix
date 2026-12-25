@@ -101,12 +101,6 @@ public final class PrefsStore {
     static final String KEY_CAST_ALLOW_PROXY = "aquicast_allow_proxy";
     static final String KEY_CAST_ALLOW_LAN_HTTP = "aquicast_allow_lan_http";
     static final String KEY_CAST_ALLOW_LAN_LAUNCHER = "aquicast_allow_lan_launcher";
-    public static final String KEY_DESKTOP_MODE_ENABLED = "desktop_mode_enabled";
-    public static final String KEY_DESKTOP_PLUGIN_PENDING = "desktop_plugin_pending_fp";
-    public static final String KEY_DESKTOP_PLUGIN_BLOCKED = "desktop_plugin_blocked_fp";
-    public static final String KEY_DESKTOP_PLUGIN_ERR = "desktop_plugin_blocked_err";
-    public static final String KEY_DESKTOP_PLUGIN_FAIL_COUNT = "desktop_plugin_fail_count";
-    public static final String KEY_DESKTOP_PLUGIN_FAIL_WINDOW_MS = "desktop_plugin_fail_window_ms";
 
     /* --- Input / Trackpad / Modifier Rail / Tablet / Gamepad --- */
     public static final String TOUCH_MODE_DIRECT = "direct";
@@ -625,12 +619,6 @@ public final class PrefsStore {
     }
     public static void setCastAllowLanLauncher(Context ctx, boolean v) {
         if (ctx != null) prefs(ctx).edit().putBoolean(KEY_CAST_ALLOW_LAN_LAUNCHER, v).apply();
-    }
-    public static boolean isDesktopModeEnabled(Context ctx) {
-        return ctx != null && prefs(ctx).getBoolean(KEY_DESKTOP_MODE_ENABLED, false);
-    }
-    public static void setDesktopModeEnabled(Context ctx, boolean v) {
-        if (ctx != null) prefs(ctx).edit().putBoolean(KEY_DESKTOP_MODE_ENABLED, v).apply();
     }
 
     /* ======================== INPUT / TRACKPAD / TABLET / GAMEPAD / AUDIO ======================== */

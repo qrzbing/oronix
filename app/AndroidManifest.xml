@@ -25,7 +25,6 @@
 
     <queries>
         <package android:name="today.honkai.oronix.keybridge" />
-        <package android:name="today.honkai.oronix.desktop" />
     </queries>
 
     <application

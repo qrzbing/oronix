@@ -141,6 +141,8 @@ public final class LinuxService extends Service {
     static boolean isServiceAlive() { return instance != null; }
     public static String[] sessionBinds(String instanceId) { return SessionManager.sessionBinds(instanceId); }
     public static File sessionRtDir(String instanceId) { return SessionManager.sessionRtDir(instanceId); }
+    public static SessionManager.LaunchParams sessionLaunchParams(String instanceId) { return SessionManager.getLaunchParams(instanceId); }
+    public static List<String> runningInstanceIds() { return SessionManager.snapshotRunningInstanceIds(); }
     public static String xwaylandInstanceForPid(int pid) { return ProcInstanceMapper.xwaylandInstanceForPid(pid); }
     public static String instanceIdForPid(int pid) { return ProcInstanceMapper.instanceIdForPid(pid); }
     public static List<String> xwaylandSocketPathsForInstance(String instanceId) { return SessionManager.xwaylandSocketPathsForInstance(instanceId); }

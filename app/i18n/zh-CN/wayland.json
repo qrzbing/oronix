@@ -1,5 +1,13 @@
 {
   "cast.toast_remote_launch": "Aquicast 已启动：%s",
+  "desktop_wm.btn_apps": "应用",
+  "desktop_wm.btn_retry": "重试 WM",
+  "desktop_wm.btn_rootless": "回退多窗",
+  "desktop_wm.need_instance": "请先启动一个已启用桌面 WM 的 Linux 实例",
+  "desktop_wm.status_exited": "WM 已退出（%s）",
+  "desktop_wm.status_manual": "正在等待 WM 连接 %s（可在终端手动启动 WM）",
+  "desktop_wm.status_restarting": "正在重启 WM…（%s）",
+  "desktop_wm.status_starting": "正在启动 %s…",
   "dnd.err_not_accepted": "目标应用未接收拖放内容",
   "dnd.err_read_drop": "无法读取拖入的内容",
   "dnd.toast_staged_copy": "已作为临时副本传入，修改后请另存为",

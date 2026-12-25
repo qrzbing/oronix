@@ -6,8 +6,6 @@ import android.view.InputDevice;
 import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import today.honkai.oronix.WaylandServer;
-import today.honkai.oronix.desktop.spi.DesktopSession;
-import today.honkai.oronix.desktop.spi.DesktopSpiVersion;
 
 /**
  * Translates Android keyboard events and synthetic evdev keys into Wayland seat key events
@@ -89,7 +87,6 @@ public final class WaylandKeyboardController {
 
     private static final int MAX_PRE_IME_TRACKED_KEYS = 16;
     private static final int MAX_BRIDGED_PRESSED_KEYS = 32;
-    private static final int MAX_DESKTOP_TRACKED_KEYS = 16;
     private static final int MAX_GUEST_PRESSED_KEYS = 32;
 
     private final WaylandKeyHost host;
@@ -101,10 +98,6 @@ public final class WaylandKeyboardController {
     private int preImeInterceptedCount = 0;
     private final int[] bridgedPressedEvdev = new int[MAX_BRIDGED_PRESSED_KEYS];
     private int bridgedPressedCount = 0;
-    private final int[] desktopSwallowedRaw = new int[MAX_DESKTOP_TRACKED_KEYS];
-    private int desktopSwallowedCount = 0;
-    private final int[] desktopConsumedModRaw = new int[MAX_DESKTOP_TRACKED_KEYS];
-    private int desktopConsumedModCount = 0;
     private final int[] guestPressedEvdev = new int[MAX_GUEST_PRESSED_KEYS];
     private final int[] guestPressedWinId = new int[MAX_GUEST_PRESSED_KEYS];
     private int guestPressedCount = 0;
@@ -228,8 +221,6 @@ public final class WaylandKeyboardController {
         modWatermark.reset();
         preImeInterceptedCount = 0;
         bridgedPressedCount = 0;
-        desktopSwallowedCount = 0;
-        desktopConsumedModCount = 0;
         guestPressedCount = 0;
         clearPreImeUnhandledStamp();
     }
@@ -239,8 +230,6 @@ public final class WaylandKeyboardController {
         modWatermark.reset();
         preImeInterceptedCount = 0;
         bridgedPressedCount = 0;
-        desktopSwallowedCount = 0;
-        desktopConsumedModCount = 0;
         guestPressedCount = 0;
         clearPreImeUnhandledStamp();
     }
@@ -269,69 +258,6 @@ public final class WaylandKeyboardController {
             && ev.getRepeatCount() == preImeUnhandledRepeat;
         hasPreImeUnhandledStamp = false;
         return match;
-    }
-
-    private boolean isDesktopSwallowed(int rawEvdev) {
-        if (rawEvdev <= 0) return false;
-        for (int i = 0; i < desktopSwallowedCount; i++) {
-            if (desktopSwallowedRaw[i] == rawEvdev) return true;
-        }
-        return false;
-    }
-
-    private void addDesktopSwallowed(int rawEvdev) {
-        if (rawEvdev <= 0 || isDesktopSwallowed(rawEvdev)) return;
-        if (desktopSwallowedCount < desktopSwallowedRaw.length) {
-            desktopSwallowedRaw[desktopSwallowedCount++] = rawEvdev;
-        } else {
-            System.arraycopy(desktopSwallowedRaw, 1, desktopSwallowedRaw, 0,
-                desktopSwallowedRaw.length - 1);
-            desktopSwallowedRaw[desktopSwallowedRaw.length - 1] = rawEvdev;
-        }
-    }
-
-    private boolean removeDesktopSwallowed(int rawEvdev) {
-        if (rawEvdev <= 0) return false;
-        for (int i = 0; i < desktopSwallowedCount; i++) {
-            if (desktopSwallowedRaw[i] == rawEvdev) {
-                int remaining = --desktopSwallowedCount - i;
-                if (remaining > 0) {
-                    System.arraycopy(desktopSwallowedRaw, i + 1, desktopSwallowedRaw, i, remaining);
-                }
-                desktopSwallowedRaw[desktopSwallowedCount] = 0;
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private void addDesktopConsumedMod(int rawEvdev) {
-        if (rawEvdev <= 0) return;
-        for (int i = 0; i < desktopConsumedModCount; i++) {
-            if (desktopConsumedModRaw[i] == rawEvdev) return;
-        }
-        if (desktopConsumedModCount < desktopConsumedModRaw.length) {
-            desktopConsumedModRaw[desktopConsumedModCount++] = rawEvdev;
-        } else {
-            System.arraycopy(desktopConsumedModRaw, 1, desktopConsumedModRaw, 0,
-                desktopConsumedModRaw.length - 1);
-            desktopConsumedModRaw[desktopConsumedModRaw.length - 1] = rawEvdev;
-        }
-    }
-
-    private boolean removeDesktopConsumedMod(int rawEvdev) {
-        if (rawEvdev <= 0) return false;
-        for (int i = 0; i < desktopConsumedModCount; i++) {
-            if (desktopConsumedModRaw[i] == rawEvdev) {
-                int remaining = --desktopConsumedModCount - i;
-                if (remaining > 0) {
-                    System.arraycopy(desktopConsumedModRaw, i + 1, desktopConsumedModRaw, i, remaining);
-                }
-                desktopConsumedModRaw[desktopConsumedModCount] = 0;
-                return true;
-            }
-        }
-        return false;
     }
 
     private void trackGuestPressed(int effEvdev, int winId) {
@@ -454,19 +380,14 @@ public final class WaylandKeyboardController {
             KeybindingLogic.EvalResult res = runtimeState.evaluate(
                 cfg, rawEvdev, false, 0,
                 modRes.evalRawSideMods, modRes.evalRawLockMods, virtualMods, contextFlags);
-            if (removeDesktopSwallowed(rawEvdev)) {
-                continue;
-            }
             if (res.kind == KeybindingLogic.EvalResult.Kind.FORWARD) {
-                boolean isMod = KeybindingLogic.isModifierEvdev(res.evdev);
                 boolean allowDesktop = host.hasDesktopKeyInterceptor()
                     && (contextFlags & (KeybindingLogic.CTX_POINTER_LOCKED | KeybindingLogic.CTX_START_MENU_OPEN)) == 0;
                 if (allowDesktop) {
-                    int effMods = (res.depressedMods | virtualMods) & DesktopSpiVersion.MOD_MASK;
+                    int effMods = (res.depressedMods | virtualMods) & KeybindingLogic.MOD_MASK;
                     boolean consumed = host.onDesktopKeyEvent(
-                        DesktopSession.KEY_UP, res.evdev, effMods, res.lockedMods,
+                        WaylandKeyHost.KEY_UP, res.evdev, effMods, res.lockedMods,
                         0, nowMs, true, true);
-                    if (isMod) removeDesktopConsumedMod(rawEvdev);
                     int sentWinId = untrackGuestPressed(res.evdev);
                     if (consumed) {
                         int afterWid = host.getKeyWinId();
@@ -477,9 +398,6 @@ public final class WaylandKeyboardController {
                                 WaylandServer.key(afterWid, t, 0, 0, res.depressedMods, res.lockedMods);
                             }
                         }
-                        continue;
-                    }
-                    if (isMod && sentWinId <= 0) {
                         continue;
                     }
                 } else {
@@ -517,9 +435,8 @@ public final class WaylandKeyboardController {
         int rawSideMods = extractRawSideMods(ev);
         int contextFlags = resolveContextFlags(wid);
         KeybindingLogic.Config cfg = host.getKeybindingConfig();
-        boolean forcePreImeKey = isDesktopSwallowed(rawEvdev)
-            || runtimeState.shouldForcePreIme(
-                cfg, rawEvdev, rawSideMods, railLogic.getActiveVirtualModMask(), contextFlags);
+        boolean forcePreImeKey = runtimeState.shouldForcePreIme(
+            cfg, rawEvdev, rawSideMods, railLogic.getActiveVirtualModMask(), contextFlags);
         boolean trackedPreImeDown = isPreImeKeyTracked(kc);
 
         if (!ImePolicyLogic.shouldInterceptKeyPreIme(
@@ -778,45 +695,28 @@ public final class WaylandKeyboardController {
             untrackBridgedPressed(rawEvdev);
         }
 
-        /* L3 swallowed key-up absorption for keys previously consumed by the desktop WM plugin. */
-        if (isDown) {
-            removeDesktopSwallowed(rawEvdev);
-        } else if (removeDesktopSwallowed(rawEvdev)) {
-            untrackBridgedPressed(rawEvdev);
-            if (modRes.needsPostModSync && wid > 0 && !(syntheticRelease && !host.isKeyHostActive())) {
-                int syncDep = runtimeState.computeCurrentEffectiveDepressed(cfg, modRes.syncRawSideMods);
-                int syncLock = runtimeState.computeCurrentEffectiveLocked(cfg, modRes.syncRawLockMods);
-                WaylandServer.key(wid, (int) evTime, 0, 0, syncDep, syncLock);
-            }
-            return true;
-        }
-
         /* Drop stale/redundant synthetic releases that were never tracked as bridged-pressed. */
         if (syntheticRelease && !wasBridgedPressed) {
             return true;
         }
 
-        /* L4/L5: Pointer-locked games bypass desktop WM shortcuts; otherwise route post-remap
-         * normalized (effEvdev, effMods) to the desktop WM plugin even on empty workspaces (wid <= 0). */
+        /* L4/L5: Pointer-locked games bypass external desktop WM; otherwise route BOTH DOWN and UP
+         * normalized (effEvdev, effMods) to the external WM so it can swallow shortcuts or route keys. */
         boolean allowDesktopInterceptor = host.hasDesktopKeyInterceptor()
             && (contextFlags & (KeybindingLogic.CTX_POINTER_LOCKED | KeybindingLogic.CTX_START_MENU_OPEN)) == 0;
         if (allowDesktopInterceptor) {
-            int effMods = (res.depressedMods | virtualMods) & DesktopSpiVersion.MOD_MASK;
-            int spiAction = isDown ? DesktopSession.KEY_DOWN : DesktopSession.KEY_UP;
+            int effMods = (res.depressedMods | virtualMods) & KeybindingLogic.MOD_MASK;
+            int keyAction = isDown ? WaylandKeyHost.KEY_DOWN : WaylandKeyHost.KEY_UP;
             boolean isMod = KeybindingLogic.isModifierEvdev(res.evdev);
             boolean desktopConsumed = host.onDesktopKeyEvent(
-                spiAction, res.evdev, effMods, res.lockedMods,
+                keyAction, res.evdev, effMods, res.lockedMods,
                 ev.getRepeatCount(), evTime, fromBridge, syntheticRelease);
             if (desktopConsumed) {
                 if (isDown) {
-                    if (!isMod) {
-                        addDesktopSwallowed(rawEvdev);
-                        if (!syntheticRelease) railLogic.onNonModifierKeyCompleted();
-                    } else {
-                        addDesktopConsumedMod(rawEvdev);
+                    if (!isMod && !syntheticRelease) {
+                        railLogic.onNonModifierKeyCompleted();
                     }
                 } else {
-                    if (isMod) removeDesktopConsumedMod(rawEvdev);
                     int sentWinId = untrackGuestPressed(res.evdev);
                     int afterWid = host.getKeyWinId();
                     if (sentWinId > 0 && !(syntheticRelease && !host.isKeyHostActive())) {
@@ -839,10 +739,6 @@ public final class WaylandKeyboardController {
                         }
                     }
                 }
-                return true;
-            }
-            if (!isDown && isMod && removeDesktopConsumedMod(rawEvdev)) {
-                /* Modifier DOWN was consumed by desktop plugin and never sent to Linux; do not leak orphan UP. */
                 return true;
             }
         }

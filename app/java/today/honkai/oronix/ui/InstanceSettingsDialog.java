@@ -1,6 +1,7 @@
 package today.honkai.oronix.ui;
 
 import android.app.Activity;
+import android.view.View;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.Switch;
@@ -18,6 +19,7 @@ import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
+import today.honkai.oronix.desktop.DesktopWmLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.FlakeAssetSync;
@@ -82,6 +84,36 @@ final class InstanceSettingsDialog {
             new String[] { I18n.t(S.inst_base_desktop_opt), I18n.t(S.inst_base_cli_opt) },
             inst.effectiveBaseProfile());
         box.addView(baseProfileField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+        final String wmCustomKey = "__custom__";
+        String curWm = DesktopWmLogic.normalizeDesktopWm(inst.desktopWm);
+        String curWmChoice = DesktopWmLogic.isSafePreset(curWm) ? curWm : wmCustomKey;
+        InstanceAppDialogs.ChoiceField<String> wmChoiceField = InstanceAppDialogs.singleChoiceField(
+            act, p, I18n.t(S.inst_set_desktop_wm_label),
+            new String[] {
+                DesktopWmLogic.MODE_ROOTLESS,
+                DesktopWmLogic.PRESET_NIRI,
+                DesktopWmLogic.MODE_MANUAL,
+                wmCustomKey
+            },
+            new String[] {
+                I18n.t(S.inst_set_desktop_wm_rootless),
+                I18n.t(S.inst_set_desktop_wm_niri),
+                I18n.t(S.inst_set_desktop_wm_manual),
+                I18n.t(S.inst_set_desktop_wm_custom)
+            },
+            curWmChoice);
+        box.addView(wmChoiceField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+        UiKit.InputField wmCustomField = UiKit.inputField(act, p,
+            I18n.t(S.inst_set_desktop_wm_custom_label),
+            I18n.t(S.inst_set_desktop_wm_custom_hint),
+            wmCustomKey.equals(curWmChoice) ? curWm : "", false);
+        wmCustomField.setMonospace();
+        wmCustomField.root.setVisibility(wmCustomKey.equals(curWmChoice) ? View.VISIBLE : View.GONE);
+        wmChoiceField.setOnChanged(() ->
+            wmCustomField.root.setVisibility(wmCustomKey.equals(wmChoiceField.get()) ? View.VISIBLE : View.GONE));
+        box.addView(wmCustomField.root, UiKit.lpMatchWrap(act, 8, 0));
 
         UiKit.InputField extraEnvField = UiKit.inputField(act, p, I18n.t(S.inst_set_extra_env_label),
             I18n.t(S.inst_set_extra_env_hint), inst.extraEnv, true);
@@ -208,6 +240,10 @@ final class InstanceSettingsDialog {
             String newBase = GuestConfigLogic.normalizeBaseProfile(baseProfileField.get());
             boolean baseProfileChanged = !oldBase.equals(newBase);
             inst.baseProfile = newBase;
+            String selWm = wmChoiceField.get();
+            inst.desktopWm = wmCustomKey.equals(selWm)
+                ? DesktopWmLogic.normalizeDesktopWm(wmCustomField.getTrimmed())
+                : DesktopWmLogic.normalizeDesktopWm(selWm);
             String rawExtraEnv = extraEnvField.getText();
             inst.extraEnv = rawExtraEnv.trim().isEmpty() ? "" : rawExtraEnv;
             String bd = bindsField.getText();

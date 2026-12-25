@@ -51,6 +51,27 @@ public final class SessionManager {
         }
     }
 
+    public static final class LaunchParams {
+        public final String instanceId;
+        public final String rootfs;
+        public final File rtDir;
+        public final String[] binds;
+        public final String shell;
+        public final boolean fakeRoot;
+        public final String username;
+
+        LaunchParams(String instanceId, String rootfs, File rtDir, String[] binds,
+                     String shell, boolean fakeRoot, String username) {
+            this.instanceId = instanceId;
+            this.rootfs = rootfs;
+            this.rtDir = rtDir;
+            this.binds = binds;
+            this.shell = shell;
+            this.fakeRoot = fakeRoot;
+            this.username = username;
+        }
+    }
+
     public static final class InstanceSession {
         final String id;
         final String label;
@@ -145,6 +166,23 @@ public final class SessionManager {
     public static String soleRunningInstanceId() {
         synchronized (SESSIONS) {
             return SESSIONS.size() == 1 ? SESSIONS.keySet().iterator().next() : "";
+        }
+    }
+
+    public static List<String> snapshotRunningInstanceIds() {
+        synchronized (SESSIONS) {
+            return new ArrayList<>(SESSIONS.keySet());
+        }
+    }
+
+    public static LaunchParams getLaunchParams(String instanceId) {
+        if (instanceId == null || instanceId.isEmpty()) return null;
+        synchronized (SESSIONS) {
+            InstanceSession s = SESSIONS.get(instanceId);
+            if (s == null || s.closed) return null;
+            return new LaunchParams(
+                s.id, s.rootfs, s.rtDir, s.binds != null ? s.binds.clone() : new String[0],
+                s.shell, s.fakeRoot, s.username);
         }
     }
 
@@ -406,6 +444,7 @@ public final class SessionManager {
                 rtDir.mkdirs();
                 try { Os.chmod(rtDir.getPath(), 0700); } catch (Throwable ignored) {}
                 XwaylandSupervisor.cleanRuntimeFiles(rtDir);
+                new File(rtDir, "oronix-wm.sock").delete();
                 PosixFs.deleteRecursive(new File(rtDir, ".sysv"));
                 PosixFs.deleteRecursive(new File(rtDir, "dnd"));
                 boolean gpuAvail = wlOk && WaylandServer.isGpuAvailable();
@@ -558,6 +597,7 @@ public final class SessionManager {
             syncDmabufMarker(sess.rtDir, false, false, false);
             syncVgbmWrapper(sess.rtDir, false);
             XwaylandSupervisor.cleanRuntimeFiles(sess.rtDir);
+            new File(sess.rtDir, "oronix-wm.sock").delete();
             PosixFs.deleteRecursive(new File(sess.rtDir, ".sysv"));
             PosixFs.deleteRecursive(new File(sess.rtDir, "dnd"));
         }

@@ -9,9 +9,6 @@ import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
-import android.content.SharedPreferences;
-import android.content.pm.PackageInfo;
-import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Build;
@@ -36,13 +33,11 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
-import today.honkai.oronix.core.CompanionPackageVerifier;
-import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.desktop.DesktopHostActivity;
-import today.honkai.oronix.desktop.DesktopPluginManager;
-import today.honkai.oronix.desktop.spi.DesktopSpiVersion;
+import today.honkai.oronix.desktop.DesktopWmLogic;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.AppProcessRunner;
 import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.platform.TerminalActivity;
@@ -182,39 +177,17 @@ public final class WaylandTaskController {
         return ViewportLayoutLogic.effectiveCutoutInset(rawInsetPx, maxCutDp, density);
     }
 
-    /**
-     * Fast zero-disk-I/O check for cold-routing into {@code DesktopHostActivity} when the user
-     * has enabled Desktop Mode. Full 8-layer ZIP/signature verification runs off the UI thread
-     * inside {@code DesktopHostActivity} with automatic Rootless fallback on rejection.
-     */
-    private static boolean isDesktopPluginQuickEligible(Context ctx) {
-        if (ctx == null || !PrefsStore.isDesktopModeEnabled(ctx)) return false;
-        if (DesktopPluginManager.getLoadedPlugin() != null) return true;
-        try {
-            PackageManager pm = ctx.getPackageManager();
-            if (pm == null) return false;
-            PackageInfo pi = pm.getPackageInfo(DesktopSpiVersion.PLUGIN_PACKAGE, 0);
-            if (pi == null || pi.applicationInfo == null) return false;
-            if (!CompanionPackageVerifier.isPackageEnabled(pm, DesktopSpiVersion.PLUGIN_PACKAGE, pi.applicationInfo)) {
-                return false;
-            }
-            SharedPreferences sp = PrefsStore.prefs(ctx);
-            String vcPrefix = pi.getLongVersionCode() + ":";
-            String blocked = sp.getString(PrefsStore.KEY_DESKTOP_PLUGIN_BLOCKED, "");
-            String pending = sp.getString(PrefsStore.KEY_DESKTOP_PLUGIN_PENDING, "");
-            if (blocked != null && blocked.startsWith(vcPrefix)) return false;
-            if (pending != null && pending.startsWith(vcPrefix)) return false;
-            return true;
-        } catch (Throwable ignored) {
-            return false;
-        }
+    private static boolean isInstanceDesktopEnabled(Context ctx, String instId) {
+        if (ctx == null || instId == null || instId.isEmpty()) return false;
+        Instance inst = InstanceStore.find(ctx, instId);
+        return inst != null && DesktopWmLogic.isEnabled(inst.desktopWm);
     }
 
-    private static boolean launchDesktopHost(Activity fg) {
+    private static boolean launchDesktopHost(Activity fg, String instanceId) {
         if (fg == null || fg.isFinishing() || fg.isDestroyed()) return false;
         try {
             WaylandClipboardBridge.syncClipboardFromAndroid(fg);
-            Intent intent = DesktopHostActivity.buildIntent(fg);
+            Intent intent = DesktopHostActivity.buildIntent(fg, instanceId);
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
                 | Intent.FLAG_ACTIVITY_SINGLE_TOP
                 | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
@@ -241,14 +214,16 @@ public final class WaylandTaskController {
      * strictly AFTER unregistering its desktop bridge and closing its desktop sink, and strictly
      * BEFORE calling {@code finish()}.
      */
-    public static void restoreWindowsToRootlessFromDesktop(Activity desktopAct, int preferredWinId) {
+    public static void restoreWindowsToRootlessFromDesktop(Activity desktopAct, int preferredWinId, String instanceId) {
         SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
         if (windows.size() == 0) return;
+        boolean filterInst = instanceId != null && !instanceId.isEmpty();
         WaylandWindowRegistry.WindowEntry primary = null;
         if (preferredWinId > 0) {
             WaylandWindowRegistry.WindowEntry cand = windows.get(preferredWinId);
             if (cand != null && cand.externalHost == null && !WaylandWindowRegistry.isStreamingWindow(cand.winId)) {
-                primary = cand;
+                String ci = WaylandWindowRegistry.resolveWindowInstanceFast(cand);
+                if (!filterInst || ci.isEmpty() || instanceId.equals(ci)) primary = cand;
             }
         }
         List<WaylandWindowRegistry.WindowEntry> eligible = new ArrayList<>(windows.size());
@@ -256,6 +231,10 @@ public final class WaylandTaskController {
             WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
             if (e == null || e.externalHost != null || WaylandWindowRegistry.isStreamingWindow(e.winId)) {
                 continue;
+            }
+            if (filterInst) {
+                String ei = WaylandWindowRegistry.resolveWindowInstanceFast(e);
+                if (!ei.isEmpty() && !instanceId.equals(ei)) continue;
             }
             eligible.add(e);
             if (primary == null || (preferredWinId <= 0
@@ -370,32 +349,37 @@ public final class WaylandTaskController {
                 SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
                 if (!projecting && !desktopActive && !(a instanceof DesktopHostActivity)) {
                     Context appCtx = WaylandServer.appContext();
-                    boolean desktopModeEnabled = appCtx != null && PrefsStore.isDesktopModeEnabled(appCtx);
                     boolean castConnected = CastServer.isClientConnected();
                     boolean castCanAccept = castConnected && CastServer.canAcceptWindowCount(windows.size());
-                    if (desktopModeEnabled && ExternalDisplayLogic.shouldColdLaunchDesktopActivity(
-                            true, false, isDesktopPluginQuickEligible(appCtx), false, castConnected, castCanAccept)) {
-                        boolean hasPendingBal = false;
+                    String pendingDesktopInst = null;
+                    for (int i = 0; i < windows.size(); i++) {
+                        WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
+                        if (e != null && e.pendingBal && e.activity == null
+                                && e.externalHost == null && !WaylandWindowRegistry.isStreamingWindow(e.winId)) {
+                            String ei = WaylandWindowRegistry.resolveWindowInstanceFast(e);
+                            if (isInstanceDesktopEnabled(appCtx, ei)) {
+                                pendingDesktopInst = ei;
+                                break;
+                            }
+                        }
+                    }
+                    if (pendingDesktopInst != null
+                            && ExternalDisplayLogic.shouldColdLaunchDesktopActivity(
+                                true, false, true, false, castConnected, castCanAccept)
+                            && launchDesktopHost(a, pendingDesktopInst)) {
                         for (int i = 0; i < windows.size(); i++) {
                             WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
                             if (e != null && e.pendingBal && e.activity == null
                                     && e.externalHost == null && !WaylandWindowRegistry.isStreamingWindow(e.winId)) {
-                                hasPendingBal = true;
-                                break;
-                            }
-                        }
-                        if (hasPendingBal && launchDesktopHost(a)) {
-                            for (int i = 0; i < windows.size(); i++) {
-                                WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
-                                if (e != null && e.pendingBal && e.activity == null
-                                        && e.externalHost == null && !WaylandWindowRegistry.isStreamingWindow(e.winId)) {
+                                String ei = WaylandWindowRegistry.resolveWindowInstanceFast(e);
+                                if (ei.isEmpty() || pendingDesktopInst.equals(ei)) {
                                     e.pendingBal = false;
                                     cancelBalNotif(e.winId);
                                     WaylandWindowRegistry.notifyWindowChanged(e.winId);
                                 }
                             }
-                            launchedPending = true;
                         }
+                        launchedPending = true;
                     }
                 }
                 if (!launchedPending) {
@@ -667,11 +651,12 @@ public final class WaylandTaskController {
             return true;
         }
         WaylandWindowRegistry.DesktopHostBridge dh = WaylandWindowRegistry.activeDesktopHost();
-        if (dh != null && e.externalHost == null) {
+        if (dh != null && e.externalHost == null
+                && dh.acceptsWindowForInstance(WaylandWindowRegistry.resolveWindowInstanceFast(e))) {
             e.lastActiveSeq = ++activeSeq;
             dh.onDesktopWindowActivateRequested(e.winId);
             if (fg != null && !fg.isFinishing() && !fg.isDestroyed() && fg != dh.getDesktopHostActivity()) {
-                launchDesktopHost(fg);
+                launchDesktopHost(fg, dh.getDesktopInstanceId());
             }
             return true;
         }
@@ -985,26 +970,26 @@ public final class WaylandTaskController {
             Context ctx = WaylandServer.appContext();
             boolean externalProjecting = ExternalDisplayController.isProjecting();
             WaylandWindowRegistry.DesktopHostBridge dh = WaylandWindowRegistry.activeDesktopHost();
-            boolean desktopActive = dh != null;
+            boolean activeMatches = dh != null && dh.acceptsWindowForInstance(logInst);
             boolean castConnected = CastServer.isClientConnected();
             boolean castCanAccept = castConnected
                 && CastServer.canAcceptWindowCount(WaylandWindowRegistry.WINDOWS.size());
-            boolean desktopModeEnabled = ctx != null && PrefsStore.isDesktopModeEnabled(ctx);
-            boolean desktopEligible = desktopActive || (desktopModeEnabled && isDesktopPluginQuickEligible(ctx));
+            boolean instDesktopEnabled = isInstanceDesktopEnabled(ctx, logInst);
+            boolean desktopEligible = activeMatches || instDesktopEnabled;
 
             if (externalProjecting) {
                 if (handoffWinId > 0) finishHandoff();
                 ExternalDisplayController.getInstance().onWindowOpenedWhileProjecting(
                     e, pl != null, foregroundActivity());
             } else if (ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(
-                    desktopModeEnabled, desktopActive, desktopEligible, false, castConnected, castCanAccept)) {
+                    instDesktopEnabled, activeMatches, desktopEligible, false, castConnected, castCanAccept)) {
                 if (handoffWinId > 0) finishHandoff();
-                if (desktopActive) {
+                if (activeMatches) {
                     dh.onDesktopWindowOpened(winId);
                 } else {
                     Activity fg = foregroundActivity();
-                    if (fg != null && !fg.isFinishing() && launchDesktopHost(fg)) {
-                        /* DesktopHostActivity replays all open windows once its plugin session starts. */
+                    if (fg != null && !fg.isFinishing() && launchDesktopHost(fg, logInst)) {
+                        /* DesktopHostActivity replays open windows of this instance once the WM connects. */
                     } else if (ctx != null) {
                         e.pendingBal = true;
                         postBalNotif(ctx, e);
@@ -1061,6 +1046,9 @@ public final class WaylandTaskController {
             cancelBalNotif(winId);
             boolean projecting = ExternalDisplayController.isProjecting();
             WaylandWindowRegistry.DesktopHostBridge dh = WaylandWindowRegistry.activeDesktopHost();
+            boolean dhOwnsClosed = dh != null
+                && (e == null || (e.externalHost == null
+                    && dh.acceptsWindowForInstance(WaylandWindowRegistry.effectiveInstanceId(e))));
             if (e != null) {
                 AppLogStore.append(WaylandWindowRegistry.effectiveInstanceId(e), AppLogStore.CAT_EVENT, "wayland",
                     "Closed window #" + winId + " · " + e.title);
@@ -1071,7 +1059,7 @@ public final class WaylandTaskController {
                         beginHandoff(winId, e.title, null, e.launchMeta);
                     }
                     if (e.activity != null) e.activity.closeFromServer();
-                } else if (dh != null && e.externalHost == null) {
+                } else if (dhOwnsClosed) {
                     if (e.activity != null) e.activity.closeFromServer();
                 } else {
                     boolean fgOrLaunching = (e.activity == null && !e.pendingBal)
@@ -1087,7 +1075,7 @@ public final class WaylandTaskController {
             }
             if (projecting) {
                 ExternalDisplayController.getInstance().onWindowClosedWhileProjecting(winId, closedParent);
-            } else if (dh != null && (e == null || e.externalHost == null)) {
+            } else if (dhOwnsClosed) {
                 dh.onDesktopWindowClosed(winId);
             }
             WaylandWindowRegistry.notifyWindowClosed(winId);

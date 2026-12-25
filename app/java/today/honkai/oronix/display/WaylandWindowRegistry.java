@@ -42,6 +42,8 @@ public final class WaylandWindowRegistry {
     public interface DesktopHostBridge {
         boolean isDesktopHostAlive();
         Activity getDesktopHostActivity();
+        default String getDesktopInstanceId() { return ""; }
+        default boolean acceptsWindowForInstance(String winInstId) { return true; }
         void onDesktopWindowOpened(int winId);
         void onDesktopWindowMetaChanged(int winId);
         void onDesktopWindowClientSizeChanged(int winId, int clientW, int clientH);
@@ -204,9 +206,11 @@ public final class WaylandWindowRegistry {
     }
 
     public static boolean isDesktopHosted(int winId) {
-        if (!isDesktopHostActive()) return false;
+        DesktopHostBridge dh = activeDesktopHost();
+        if (dh == null) return false;
         WindowEntry e = getWindowEntry(winId);
-        return e != null && e.externalHost == null && !isStreamingWindow(winId);
+        return e != null && e.externalHost == null && !isStreamingWindow(winId)
+            && dh.acceptsWindowForInstance(resolveWindowInstanceFast(e));
     }
     public static String windowTitle(int winId) {
         if (winId <= 0) return "";
@@ -327,10 +331,18 @@ public final class WaylandWindowRegistry {
     }
 
     static void detachAllLocalActivitiesForProjection() {
+        detachLocalActivitiesForHost(null);
+    }
+
+    private static void detachLocalActivitiesForHost(String instanceIdFilter) {
         List<WaylandActivity> toDetach = new ArrayList<>();
         for (int i = 0; i < WINDOWS.size(); i++) {
             WindowEntry e = WINDOWS.valueAt(i);
             if (e == null) continue;
+            if (instanceIdFilter != null && !instanceIdFilter.isEmpty()) {
+                String widInst = resolveWindowInstanceFast(e);
+                if (!widInst.isEmpty() && !instanceIdFilter.equals(widInst)) continue;
+            }
             WaylandTaskController.cancelLaunchWatchdog(e);
             if (e.pendingBal) { e.pendingBal = false; notifyWindowChanged(e.winId); }
             WaylandTaskController.cancelBalNotif(e.winId);
@@ -351,8 +363,12 @@ public final class WaylandWindowRegistry {
     }
 
     public static void detachAllLocalActivitiesForDesktop() {
+        detachAllLocalActivitiesForDesktop(null);
+    }
+
+    public static void detachAllLocalActivitiesForDesktop(String instanceIdFilter) {
         WaylandTaskController.finishHandoffForProjection();
-        detachAllLocalActivitiesForProjection();
+        detachLocalActivitiesForHost(instanceIdFilter);
     }
 
     static void clearPopupsForWindow(int winId) {
@@ -610,7 +626,7 @@ public final class WaylandWindowRegistry {
     }
 
     public static String registerActivity(int winId, WaylandActivity act) {
-        if (ExternalDisplayController.isProjecting() || isDesktopHostActive() || isStreamingWindow(winId)) return null;
+        if (ExternalDisplayController.isProjecting() || isDesktopHosted(winId) || isStreamingWindow(winId)) return null;
         WindowEntry e = WINDOWS.get(winId);
         if (e == null) return WaylandTaskController.tryRegisterHandoffActivity(winId, act);
         if (e.externalHost != null) return null;
@@ -665,8 +681,10 @@ public final class WaylandWindowRegistry {
                 if (!isStreamingWindow(winId)) continue;
                 WindowEntry e = WINDOWS.get(winId);
                 if (e == null) continue;
+                DesktopHostBridge dh = activeDesktopHost();
+                boolean desktopOwns = dh != null && dh.acceptsWindowForInstance(resolveWindowInstanceFast(e));
                 if (ExternalDisplayLogic.shouldExcludeWindowFromCast(
-                        e.externalHost != null, isDesktopHostActive())) {
+                        e.externalHost != null, desktopOwns)) {
                     STREAMING_WIN_IDS.remove(winId);
                     notifyWindowChanged(winId);
                     continue;
@@ -715,11 +733,13 @@ public final class WaylandWindowRegistry {
                 WaylandWindowHost extHost = e.externalHost;
                 DesktopHostBridge dh = activeDesktopHost();
                 WaylandActivity act = e.activity;
+                boolean desktopOwns = extHost == null && dh != null
+                    && dh.acceptsWindowForInstance(resolveWindowInstanceFast(e));
                 int target = ExternalDisplayLogic.postStreamRecoveryTarget(
                     streaming,
                     extHost != null && extHost.isHostAlive(),
-                    extHost == null && dh != null,
-                    extHost == null && dh == null && act != null && act.isHostAlive());
+                    desktopOwns,
+                    extHost == null && !desktopOwns && act != null && act.isHostAlive());
                 if (streaming) continue;
                 WaylandServer.dismissPopups(winId);
                 clearPopupsForWindow(winId);
@@ -737,7 +757,7 @@ public final class WaylandWindowRegistry {
     public static void attachSurface(int winId, Surface surface, int dispW, int dispH,
                               int virtW, int virtH, boolean unmaximized, float density) {
         WindowEntry e = WINDOWS.get(winId);
-        if (e == null || e.externalHost != null || isDesktopHostActive() || isStreamingWindow(winId)) return;
+        if (e == null || e.externalHost != null || isDesktopHosted(winId) || isStreamingWindow(winId)) return;
         e.surfaceOwner = e.activity;
         e.surfaceGen = ++nextSurfaceGen;
         WaylandServer.attachSurfaceNative(winId, surface, dispW, dispH, virtW, virtH,
