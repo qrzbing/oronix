@@ -352,6 +352,9 @@ public final class GuestConfigLogicTest {
             "buildGpuProfile gates EGL/DRI exports on existence flags and omits PANVK_KBASE_DRI3 for Turnip");
 
         /* 9b. Host GPU mode normalization & PanVK dynamic wl-dmabuf PANVK_KBASE_DRI3 profile (F3) */
+        check("wl-dmabuf".equals(GuestConfigLogic.WL_DMABUF_MARKER)
+            && "wl-dmabuf-nosync".equals(GuestConfigLogic.WL_DMABUF_NOSYNC_MARKER),
+            "wl-dmabuf marker constants match zinkkopper.c contract");
         check(GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(GuestConfigLogic.normalizeHostGpuMode(null))
             && GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(GuestConfigLogic.normalizeHostGpuMode("bogus"))
             && GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(GuestConfigLogic.normalizeHostGpuMode(" SYSTEM "))

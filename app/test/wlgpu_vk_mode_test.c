@@ -370,9 +370,11 @@ PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance inst, const char *name) 
 #include <unistd.h>
 
 extern const char *g_wlgpu_test_sysvk_path;
+extern int g_vk_test_needs_guest_sync;
 
 struct mock_vk_cfg g_mock_vk_cfg;
 static int g_live_ahbs = 0;
+static int g_test_sync_state = 1;
 
 /* Stubs required by wlgpu_vk.c on host */
 struct AHardwareBuffer { int dummy; };
@@ -391,8 +393,9 @@ void AHardwareBuffer_release(AHardwareBuffer *buffer) {
     }
 }
 void wlgpu_sc_ext_init(void) {}
-void wlgpu_present_reset_sync_cache(void) {}
-int wlgpu_present_sync_state(void) { return 1; }
+void wlgpu_present_reset_sync_cache(void) { g_test_sync_state = 0; }
+void wlgpu_present_set_sync_state(int state) { g_test_sync_state = state; }
+int wlgpu_present_sync_state(void) { return g_test_sync_state; }
 
 static void reset_cfg(const char *name, uint32_t vendor_id) {
     memset(&g_mock_vk_cfg, 0, sizeof(g_mock_vk_cfg));
@@ -704,6 +707,57 @@ int main(void) {
     }
 
     wlgpu_shutdown();
+    assert_zero_leaks();
+
+    /* 12. Linux < 6.0 kernel release parser & wlgpu_needs_guest_present_sync() capability flag */
+    assert(wlgpu_kernel_release_is_pre6("1.0") == 1);
+    assert(wlgpu_kernel_release_is_pre6("4.14.186") == 1);
+    assert(wlgpu_kernel_release_is_pre6("4.19.157") == 1);
+    assert(wlgpu_kernel_release_is_pre6("5.4.210-android11") == 1);
+    assert(wlgpu_kernel_release_is_pre6("5.10.198-android12-9-00001-g123456") == 1);
+    assert(wlgpu_kernel_release_is_pre6("5.15.148-android13") == 1);
+    assert(wlgpu_kernel_release_is_pre6("6.0") == 0);
+    assert(wlgpu_kernel_release_is_pre6("6.0.0") == 0);
+    assert(wlgpu_kernel_release_is_pre6("6.1.75-android14") == 0);
+    assert(wlgpu_kernel_release_is_pre6("6.6.30") == 0);
+    assert(wlgpu_kernel_release_is_pre6("10.0.1") == 0);
+    assert(wlgpu_kernel_release_is_pre6(NULL) == 0);
+    assert(wlgpu_kernel_release_is_pre6("") == 0);
+    assert(wlgpu_kernel_release_is_pre6(" 5.10") == 0);
+    assert(wlgpu_kernel_release_is_pre6("5a") == 0);
+    assert(wlgpu_kernel_release_is_pre6("6a") == 0);
+    assert(wlgpu_kernel_release_is_pre6("invalid") == 0);
+    assert(wlgpu_kernel_release_is_pre6("-5.10") == 0);
+    assert(wlgpu_kernel_release_is_pre6("5") == 0);
+    assert(wlgpu_kernel_release_is_pre6("5.") == 0);
+    assert(wlgpu_kernel_release_is_pre6("5.abc") == 0);
+    assert(wlgpu_kernel_release_is_pre6("0.9.0") == 0);
+    assert(wlgpu_kernel_release_is_pre6("99999999999999999999.1") == 0);
+
+    assert(wlgpu_needs_guest_present_sync() == 0);
+    reset_cfg("Turnip Adreno 750", 0x5143U);
+    g_vk_test_needs_guest_sync = 0;
+    assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+    assert(wlgpu_needs_guest_present_sync() == 0);
+    wlgpu_present_set_sync_state(1);
+    assert(wlgpu_has_sync_fd() == (WLGPU_SYNC_FD_CAP | WLGPU_SYNC_EXPORT_OK));
+    wlgpu_present_set_sync_state(-1);
+    assert(wlgpu_has_sync_fd() == (WLGPU_SYNC_FD_CAP | WLGPU_SYNC_POLL_FALLBK));
+    wlgpu_shutdown();
+    assert(wlgpu_needs_guest_present_sync() == 0);
+
+    g_vk_test_needs_guest_sync = 1;
+    assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+    assert(wlgpu_needs_guest_present_sync() == 1);
+    wlgpu_shutdown();
+    assert(wlgpu_needs_guest_present_sync() == 0);
+
+    reset_cfg("Mali-G1-Ultra", 0x13B5U);
+    assert(wlgpu_init_target(NULL, WLGPU_TARGET_SYSVK) == 1);
+    assert(wlgpu_needs_guest_present_sync() == 1);
+    wlgpu_shutdown();
+    assert(wlgpu_needs_guest_present_sync() == 0);
+    g_vk_test_needs_guest_sync = 0;
     assert_zero_leaks();
 
     unlink(elf4k); unlink(elf16k); unlink(elf2k); unlink(elf_mis);

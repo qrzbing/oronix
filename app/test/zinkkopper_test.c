@@ -1,10 +1,15 @@
 /*
- * Host C unit test for zinkkopper.c generalized is_android_non_drm_icd() VK_KHR_display filter.
- * Covers both (libvulkan_freedreno|turnip) + /dev/kgsl-3d0 AND (libvulkan_panfrost|panvk) + /dev/mali0
- * against the real compiled build/host/libzinkkopper_host.so via LD_PRELOAD self-re-exec and
- * a strong access() override exported with -rdynamic.
+ * Host C unit test for zinkkopper.c:
+ *   - Generalized is_android_non_drm_icd() VK_KHR_display filter for KGSL Turnip & Mali PanVK
+ *   - Linux < 6.0 guest vkQueuePresentKHR -> vkQueueWaitIdle sync (marker & env overrides)
+ *   - Zero wrapper overhead on Linux >= 6.0 (exact raw gdpa / qpresent pointers)
+ *   - ICD reload UAF prevention & direct vk_icdGetInstanceProcAddr("vkQueuePresentKHR") path
+ *   - Safe dual-LD_PRELOAD dlsym chaining (non-RTLD_NEXT downstream forwarding & RTLD_NEXT anchor)
  *
- * Dual-compiled: -DMOCK_ICD_SO builds build/host/libmock_icd_test.so.
+ * Tri-compiled:
+ *   -DMOCK_ICD_SO        -> build/host/libmock_icd_test.so
+ *   -DMOCK_DOWNSTREAM_SO -> build/host/libmock_downstream_dlsym.so
+ *   default              -> build/zinkkopper_test
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -19,6 +24,9 @@ typedef struct {
     char extensionName[256];
     uint32_t specVersion;
 } TestVkExtProps;
+
+#define TEST_VK_SUBOPTIMAL_KHR        1000001003
+#define TEST_VK_ERROR_OUT_OF_DATE_KHR (-1000001004)
 
 #ifdef MOCK_ICD_SO
 
@@ -51,12 +59,179 @@ static int32_t mock_enum_exts(const char *layer, uint32_t *pCount, TestVkExtProp
     return n < total ? 5 : 0; /* VK_INCOMPLETE = 5 */
 }
 
+static int g_mock_seq;
+static int g_mock_wait_seq;
+static int g_mock_present_seq;
+static int g_mock_wait_count;
+static int g_mock_present_count;
+static int32_t g_mock_present_rc;
+static int g_mock_hide_qwi;
+
+static int32_t mock_queue_wait_idle(void *queue) {
+    (void)queue;
+    g_mock_wait_seq = ++g_mock_seq;
+    g_mock_wait_count++;
+    return 0;
+}
+
+static int32_t mock_queue_present(void *queue, const void *info) {
+    (void)queue; (void)info;
+    g_mock_present_seq = ++g_mock_seq;
+    g_mock_present_count++;
+    return g_mock_present_rc;
+}
+
+static void *mock_gdpa(void *dev, const char *name) {
+    (void)dev;
+    if (!name) return NULL;
+    if (strcmp(name, "vkQueueWaitIdle") == 0) {
+        return g_mock_hide_qwi ? NULL : (void *)mock_queue_wait_idle;
+    }
+    if (strcmp(name, "vkQueuePresentKHR") == 0) return (void *)mock_queue_present;
+    return NULL;
+}
+
+__attribute__((visibility("default")))
+void mock_reset_present_counters(int32_t present_rc, int hide_qwi) {
+    g_mock_seq = g_mock_wait_seq = g_mock_present_seq = 0;
+    g_mock_wait_count = g_mock_present_count = 0;
+    g_mock_present_rc = present_rc;
+    g_mock_hide_qwi = hide_qwi;
+}
+
+__attribute__((visibility("default")))
+void mock_get_present_counters(int *wait_cnt, int *pres_cnt, int *wait_seq, int *pres_seq) {
+    *wait_cnt = g_mock_wait_count;
+    *pres_cnt = g_mock_present_count;
+    *wait_seq = g_mock_wait_seq;
+    *pres_seq = g_mock_present_seq;
+}
+
+__attribute__((visibility("default")))
+void mock_get_raw_ptrs(void **out_gdpa, void **out_qpresent) {
+    if (out_gdpa) *out_gdpa = (void *)mock_gdpa;
+    if (out_qpresent) *out_qpresent = (void *)mock_queue_present;
+}
+
 __attribute__((visibility("default")))
 void *vk_icdGetInstanceProcAddr(void *inst, const char *name) {
-    if (!inst && name && strcmp(name, "vkEnumerateInstanceExtensionProperties") == 0) {
+    if (!name) return NULL;
+    if (!inst && strcmp(name, "vkEnumerateInstanceExtensionProperties") == 0) {
         return (void *)mock_enum_exts;
     }
+    if (inst && strcmp(name, "vkGetDeviceProcAddr") == 0) {
+        return (void *)mock_gdpa;
+    }
+    if (inst && strcmp(name, "vkQueueWaitIdle") == 0) {
+        return g_mock_hide_qwi ? NULL : (void *)mock_queue_wait_idle;
+    }
+    if (inst && strcmp(name, "vkQueuePresentKHR") == 0) {
+        return (void *)mock_queue_present;
+    }
     return NULL;
+}
+
+#elif defined(MOCK_DOWNSTREAM_SO)
+
+#include <dlfcn.h>
+
+static int mock_downstream_sentinel(void) {
+    return 0x5A6B;
+}
+
+static void *(*g_mock_libc_dlsym)(void *, const char *);
+static void *(*g_mock_next_dlsym)(void *, const char *);
+
+__attribute__((noinline))
+static void *(*resolve_real_dlsym(void))(void *, const char *) {
+    void *(*fn)(void *, const char *) = __atomic_load_n(&g_mock_libc_dlsym, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.34");
+#if defined(__aarch64__)
+        if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.17");
+#elif defined(__x86_64__)
+        if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
+#endif
+        if (fn) __atomic_store_n(&g_mock_libc_dlsym, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+static void *(*resolve_next_dlsym(void))(void *, const char *) {
+    void *(*fn)(void *, const char *) = __atomic_load_n(&g_mock_next_dlsym, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        void *(*libc_fn)(void *, const char *) = resolve_real_dlsym();
+        if (!libc_fn) return NULL;
+        void *next = libc_fn(RTLD_NEXT, "dlsym");
+        if (next) {
+            Dl_info self_di = {0}, next_di = {0};
+            if (dladdr((void *)resolve_real_dlsym, &self_di) &&
+                dladdr(next, &next_di) &&
+                self_di.dli_fbase == next_di.dli_fbase) {
+                next = NULL;
+            }
+        }
+        if (!next) next = (void *)libc_fn;
+        fn = (void *(*)(void *, const char *))next;
+        __atomic_store_n(&g_mock_next_dlsym, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+__attribute__((visibility("default")))
+int mock_downstream_self_sym(void) {
+    return 0x1357;
+}
+
+__attribute__((visibility("default")))
+void *mock_downstream_expected_sentinel(void) {
+    return (void *)mock_downstream_sentinel;
+}
+
+__attribute__((visibility("default")))
+void *mock_downstream_probe_rtld_next_self(void) {
+    /* Non-tautological RTLD_NEXT anchor test: mock_downstream_self_sym is defined ONLY in this
+     * library. If an upstream dlsym wrapper fails to tail-call, glibc sees the upstream wrapper
+     * as caller, searches AFTER the upstream wrapper, finds THIS library's mock_downstream_self_sym,
+     * and returns non-NULL (causing infinite recursion in real shims). Valid tail-call returns NULL. */
+    void *p = dlsym(RTLD_NEXT, "mock_downstream_self_sym");
+    __asm__ volatile("" : "+r"(p));
+    return p;
+}
+
+__attribute__((visibility("default")))
+void *mock_downstream_probe_rtld_next_getenv(void) {
+    void *p = dlsym(RTLD_NEXT, "getenv");
+    __asm__ volatile("" : "+r"(p));
+    return p;
+}
+
+__attribute__((noinline))
+static void *mock_dlsym_intercept(void *handle, const char *symbol) {
+    if (strcmp(symbol, "mock_downstream_target") == 0) {
+        return (void *)mock_downstream_sentinel;
+    }
+    void *(*next_fn)(void *, const char *) = resolve_next_dlsym();
+    return next_fn ? next_fn(handle, symbol) : NULL;
+}
+
+__attribute__((visibility("default")))
+void *dlsym(void *handle, const char *symbol) {
+    void *(*libc_fn)(void *, const char *) = resolve_real_dlsym();
+    if (!libc_fn) return NULL;
+    const char *volatile sym_chk = symbol;
+    if (handle == RTLD_NEXT || !sym_chk) {
+#if defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(musttail)
+        __attribute__((musttail)) return libc_fn(handle, symbol);
+#else
+        return libc_fn(handle, symbol);
+#endif
+#else
+        return libc_fn(handle, symbol);
+#endif
+    }
+    return mock_dlsym_intercept(handle, symbol);
 }
 
 #else /* Test driver */
@@ -66,10 +241,13 @@ void *vk_icdGetInstanceProcAddr(void *inst, const char *name) {
 #include <errno.h>
 #include <fcntl.h>
 #include <sys/syscall.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 static int g_fake_kgsl = 0;
 static int g_fake_mali = 0;
+static int g_fake_dmabuf = 0;
+static int g_fake_nosync = 0;
 
 /* Exported with -rdynamic so LD_PRELOADed libzinkkopper_host.so resolves access() here. */
 int access(const char *path, int mode) {
@@ -80,6 +258,16 @@ int access(const char *path, int mode) {
     }
     if (strcmp(path, "/dev/mali0") == 0) {
         if (g_fake_mali) return 0;
+        errno = ENOENT;
+        return -1;
+    }
+    if (strcmp(path, "/run/user/0/wl-dmabuf") == 0) {
+        if (g_fake_dmabuf) return 0;
+        errno = ENOENT;
+        return -1;
+    }
+    if (strcmp(path, "/run/user/0/wl-dmabuf-nosync") == 0) {
+        if (g_fake_nosync) return 0;
         errno = ENOENT;
         return -1;
     }
@@ -148,6 +336,162 @@ static void check_icd_filter(const char *so_path, int expect_filtered) {
     dlclose(h);
 }
 
+struct mock_icd_handle {
+    void *h;
+    void *(*gipa)(void *, const char *);
+    void (*reset_cnt)(int32_t, int);
+    void (*get_cnt)(int *, int *, int *, int *);
+    void (*get_raw)(void **, void **);
+    void *raw_gdpa;
+    void *raw_qpresent;
+};
+
+static struct mock_icd_handle open_mock_icd(const char *so_path) {
+    struct mock_icd_handle m;
+    memset(&m, 0, sizeof(m));
+    m.h = dlopen(so_path, RTLD_NOW | RTLD_LOCAL);
+    assert(m.h != NULL);
+    m.gipa = (void *(*)(void *, const char *))dlsym(m.h, "vk_icdGetInstanceProcAddr");
+    m.reset_cnt = (void (*)(int32_t, int))dlsym(m.h, "mock_reset_present_counters");
+    m.get_cnt = (void (*)(int *, int *, int *, int *))dlsym(m.h, "mock_get_present_counters");
+    m.get_raw = (void (*)(void **, void **))dlsym(m.h, "mock_get_raw_ptrs");
+    assert(m.gipa && m.reset_cnt && m.get_cnt && m.get_raw);
+    m.get_raw(&m.raw_gdpa, &m.raw_qpresent);
+    assert(m.raw_gdpa != NULL && m.raw_qpresent != NULL);
+    return m;
+}
+
+static void check_present_wrapped(const char *so_path) {
+    struct mock_icd_handle m = open_mock_icd(so_path);
+
+    void *(*gdpa)(void *, const char *) =
+        (void *(*)(void *, const char *))m.gipa((void *)0x1, "vkGetDeviceProcAddr");
+    assert(gdpa != NULL && (void *)gdpa != m.raw_gdpa);
+
+    m.reset_cnt(0, 0);
+    int32_t (*qpresent)(void *, const void *) =
+        (int32_t (*)(void *, const void *))gdpa((void *)0x2, "vkQueuePresentKHR");
+    assert(qpresent != NULL && (void *)qpresent != m.raw_qpresent);
+
+    /* VK_SUCCESS (0): wait strictly before present */
+    assert(qpresent((void *)0x3, (const void *)0x4) == 0);
+    int wc = 0, pc = 0, ws = 0, ps = 0;
+    m.get_cnt(&wc, &pc, &ws, &ps);
+    assert(wc == 1 && pc == 1 && ws > 0 && ws < ps);
+
+    /* VK_SUBOPTIMAL_KHR passthrough */
+    m.reset_cnt(TEST_VK_SUBOPTIMAL_KHR, 0);
+    assert(qpresent((void *)0x3, (const void *)0x4) == TEST_VK_SUBOPTIMAL_KHR);
+    m.get_cnt(&wc, &pc, &ws, &ps);
+    assert(wc == 1 && pc == 1 && ws > 0 && ws < ps);
+
+    /* VK_ERROR_OUT_OF_DATE_KHR passthrough */
+    m.reset_cnt(TEST_VK_ERROR_OUT_OF_DATE_KHR, 0);
+    assert(qpresent((void *)0x3, (const void *)0x4) == TEST_VK_ERROR_OUT_OF_DATE_KHR);
+    m.get_cnt(&wc, &pc, &ws, &ps);
+    assert(wc == 1 && pc == 1 && ws > 0 && ws < ps);
+
+    /* queue == NULL skips vkQueueWaitIdle but still calls vkQueuePresentKHR */
+    m.reset_cnt(TEST_VK_SUBOPTIMAL_KHR, 0);
+    assert(qpresent(NULL, (const void *)0x4) == TEST_VK_SUBOPTIMAL_KHR);
+    m.get_cnt(&wc, &pc, &ws, &ps);
+    assert(wc == 0 && pc == 1);
+
+    /* Missing vkQueueWaitIdle safely falls back to raw vkQueuePresentKHR pointer */
+    m.reset_cnt(0, 1);
+    int32_t (*qpresent_fallback)(void *, const void *) =
+        (int32_t (*)(void *, const void *))gdpa((void *)0x2, "vkQueuePresentKHR");
+    assert((void *)qpresent_fallback == m.raw_qpresent);
+
+    dlclose(m.h);
+}
+
+static void check_present_unwrapped(const char *so_path) {
+    struct mock_icd_handle m = open_mock_icd(so_path);
+
+    void *(*gdpa)(void *, const char *) =
+        (void *(*)(void *, const char *))m.gipa((void *)0x1, "vkGetDeviceProcAddr");
+    assert((void *)gdpa == m.raw_gdpa);
+
+    m.reset_cnt(0, 0);
+    int32_t (*qpresent)(void *, const void *) =
+        (int32_t (*)(void *, const void *))gdpa((void *)0x2, "vkQueuePresentKHR");
+    assert((void *)qpresent == m.raw_qpresent);
+    assert(qpresent((void *)0x3, (const void *)0x4) == 0);
+    int wc = 0, pc = 0, ws = 0, ps = 0;
+    m.get_cnt(&wc, &pc, &ws, &ps);
+    assert(wc == 0 && pc == 1);
+
+    /* Direct gipa(inst, "vkQueuePresentKHR") is also unwrapped */
+    void *direct_qp = m.gipa((void *)0x1, "vkQueuePresentKHR");
+    assert(direct_qp == m.raw_qpresent);
+
+    dlclose(m.h);
+}
+
+static void run_dual_preload_checks(const char *so_freedreno, int zink_first) {
+    void *(*get_expected)(void) =
+        (void *(*)(void))dlsym(RTLD_DEFAULT, "mock_downstream_expected_sentinel");
+    assert(get_expected != NULL);
+    void *expected_sentinel = get_expected();
+    assert(expected_sentinel != NULL);
+
+    /* Verify RTLD_DEFAULT lookup chains across both shims regardless of LD_PRELOAD order */
+    void *got_def = dlsym(RTLD_DEFAULT, "mock_downstream_target");
+    assert(got_def == expected_sentinel);
+    int (*sentinel_call)(void) = (int (*)(void))got_def;
+    assert(sentinel_call() == 0x5A6B);
+
+    /* Verify dlopen-handle lookup also chains across both shims */
+    g_fake_kgsl = 1; g_fake_mali = 0; g_fake_dmabuf = 1; g_fake_nosync = 1;
+    void *h = dlopen(so_freedreno, RTLD_NOW | RTLD_LOCAL);
+    assert(h != NULL);
+    assert(dlsym(h, "mock_downstream_target") == expected_sentinel);
+    dlclose(h);
+
+    /* Verify zinkkopper's own VK_KHR_display filter + present sync still work in both orders */
+    check_icd_filter(so_freedreno, 1);
+    check_present_wrapped(so_freedreno);
+
+    /* Non-tautological RTLD_NEXT tail-call anchor test:
+     * mock_downstream_self_sym is defined ONLY in libmock_downstream_dlsym.so.
+     * In zinkkopper:mock_downstream order, broken tail-call in zinkkopper:dlsym would shift the
+     * caller anchor from [2] back to [1] and return [2]'s own mock_downstream_self_sym != NULL. */
+    void *(*probe_next_self)(void) =
+        (void *(*)(void))dlsym(RTLD_DEFAULT, "mock_downstream_probe_rtld_next_self");
+    assert(probe_next_self != NULL);
+    assert(probe_next_self() == NULL);
+
+    /* Verify RTLD_NEXT("getenv") from main [0] resolves to libzinkkopper_host.so:getenv
+     * (same as RTLD_DEFAULT) in both orders; broken tail-call in zink_first order would skip [1]
+     * and return libc:getenv instead! */
+    void *main_next_ge = dlsym(RTLD_NEXT, "getenv");
+    void *zink_ge = dlsym(RTLD_DEFAULT, "getenv");
+    assert(main_next_ge != NULL && zink_ge != NULL);
+    assert(main_next_ge == zink_ge);
+
+    /* Verify RTLD_NEXT("getenv") from libmock_downstream_dlsym.so:
+     * - When zinkkopper is [1] and mock is [2]: searches [3+], finds libc:getenv (!= zink_ge).
+     * - When mock is [1] and zinkkopper is [2]: searches [2+], finds [2] zinkkopper:getenv (== zink_ge). */
+    void *(*probe_next_getenv)(void) =
+        (void *(*)(void))dlsym(RTLD_DEFAULT, "mock_downstream_probe_rtld_next_getenv");
+    assert(probe_next_getenv != NULL);
+    void *mock_next_ge = probe_next_getenv();
+    assert(mock_next_ge != NULL);
+    if (zink_first) {
+        assert(mock_next_ge != zink_ge);
+        Dl_info di = {0};
+        assert(dladdr(mock_next_ge, &di) != 0 && di.dli_fname != NULL);
+        assert(strstr(di.dli_fname, "zinkkopper") == NULL);
+    } else {
+        assert(mock_next_ge == zink_ge);
+    }
+
+    /* Verify RTLD_NEXT from main binary works cleanly */
+    size_t (*next_strlen)(const char *) = (size_t (*)(const char *))dlsym(RTLD_NEXT, "strlen");
+    assert(next_strlen != NULL && next_strlen("oronix") == 6);
+}
+
 int main(int argc, char **argv) {
     (void)argc;
     if (!getenv("ZINKKOPPER_TEST_PRELOADED")) {
@@ -156,6 +500,14 @@ int main(int argc, char **argv) {
         execv(argv[0], argv);
         perror("execv");
         return 1;
+    }
+
+    const char *dual_mode = getenv("ZINKKOPPER_TEST_DUAL");
+    if (dual_mode) {
+        const char *dual_so = getenv("ZINKKOPPER_TEST_DUAL_SO");
+        assert(dual_so != NULL && dual_so[0] != '\0');
+        run_dual_preload_checks(dual_so, strcmp(dual_mode, "1") == 0);
+        return 0;
     }
 
     char tmp_dir[] = "/tmp/oronix-zink-test-XXXXXX";
@@ -204,6 +556,127 @@ int main(int argc, char **argv) {
     check_icd_filter(so_panvk, 0);
     check_icd_filter(so_other, 0);
 
+    /* Case 5: Marker present (KGSL & Mali) -> vkQueueWaitIdle strictly before vkQueuePresentKHR */
+    unsetenv("ORONIX_DISABLE_PRESENT_SYNC");
+    unsetenv("ORONIX_FORCE_PRESENT_SYNC");
+    g_fake_dmabuf = 1; g_fake_nosync = 1;
+    g_fake_kgsl = 1; g_fake_mali = 0;
+    check_present_wrapped(so_freedreno);
+    g_fake_kgsl = 0; g_fake_mali = 1;
+    check_present_wrapped(so_panfrost);
+
+    /* Case 6: Marker absent (Linux >= 6.0) -> exact raw gdpa & vkQueuePresentKHR pointers */
+    g_fake_kgsl = 1; g_fake_mali = 0;
+    g_fake_dmabuf = 0; g_fake_nosync = 0;
+    check_present_unwrapped(so_freedreno);
+    g_fake_dmabuf = 1; g_fake_nosync = 0;
+    check_present_unwrapped(so_freedreno);
+    g_fake_dmabuf = 0; g_fake_nosync = 1;
+    check_present_unwrapped(so_freedreno);
+
+    /* Case 7: Env overrides (DISABLE wins over marker & FORCE; FORCE alone wraps without markers) */
+    g_fake_kgsl = 1; g_fake_mali = 0; g_fake_dmabuf = 1; g_fake_nosync = 1;
+    assert(setenv("ORONIX_DISABLE_PRESENT_SYNC", "1", 1) == 0);
+    check_present_unwrapped(so_freedreno);
+    assert(setenv("ORONIX_FORCE_PRESENT_SYNC", "1", 1) == 0);
+    check_present_unwrapped(so_freedreno);
+    unsetenv("ORONIX_DISABLE_PRESENT_SYNC");
+    g_fake_dmabuf = 0; g_fake_nosync = 0;
+    check_present_wrapped(so_freedreno);
+    unsetenv("ORONIX_FORCE_PRESENT_SYNC");
+
+    /* Case 8: ICD reload UAF test (distinct mappings + dlclose before invoking second ICD) */
+    g_fake_kgsl = 1; g_fake_mali = 1; g_fake_dmabuf = 1; g_fake_nosync = 1;
+    {
+        struct mock_icd_handle m1 = open_mock_icd(so_freedreno);
+        void *(*gdpa1)(void *, const char *) =
+            (void *(*)(void *, const char *))m1.gipa((void *)0x1, "vkGetDeviceProcAddr");
+        assert(gdpa1 != NULL);
+        m1.reset_cnt(0, 0);
+        int32_t (*qp1)(void *, const void *) =
+            (int32_t (*)(void *, const void *))gdpa1((void *)0x2, "vkQueuePresentKHR");
+        assert(qp1 != NULL && qp1((void *)0x3, (const void *)0x4) == 0);
+        int wc = 0, pc = 0, ws = 0, ps = 0;
+        m1.get_cnt(&wc, &pc, &ws, &ps);
+        assert(wc == 1 && pc == 1 && ws > 0 && ws < ps);
+
+        /* Open second ICD while first is still mapped (guarantees distinct address -> p != prev_gipa),
+         * then dlclose first ICD so any stale function pointer from m1 would SIGSEGV. */
+        struct mock_icd_handle m2 = open_mock_icd(so_panfrost);
+        dlclose(m1.h);
+
+        void *(*gdpa2)(void *, const char *) =
+            (void *(*)(void *, const char *))m2.gipa((void *)0x11, "vkGetDeviceProcAddr");
+        assert(gdpa2 != NULL && (void *)gdpa2 != m2.raw_gdpa);
+        m2.reset_cnt(TEST_VK_SUBOPTIMAL_KHR, 0);
+        int32_t (*qp2)(void *, const void *) =
+            (int32_t (*)(void *, const void *))gdpa2((void *)0x12, "vkQueuePresentKHR");
+        assert(qp2 != NULL && (void *)qp2 != m2.raw_qpresent);
+        assert(qp2((void *)0x13, (const void *)0x14) == TEST_VK_SUBOPTIMAL_KHR);
+        m2.get_cnt(&wc, &pc, &ws, &ps);
+        assert(wc == 1 && pc == 1 && ws > 0 && ws < ps);
+        dlclose(m2.h);
+
+        /* Sequential close-then-reopen reload path */
+        struct mock_icd_handle m3 = open_mock_icd(so_turnip);
+        void *(*gdpa3)(void *, const char *) =
+            (void *(*)(void *, const char *))m3.gipa((void *)0x21, "vkGetDeviceProcAddr");
+        assert(gdpa3 != NULL);
+        m3.reset_cnt(0, 0);
+        int32_t (*qp3)(void *, const void *) =
+            (int32_t (*)(void *, const void *))gdpa3((void *)0x22, "vkQueuePresentKHR");
+        assert(qp3 != NULL && qp3((void *)0x23, (const void *)0x24) == 0);
+        m3.get_cnt(&wc, &pc, &ws, &ps);
+        assert(wc == 1 && pc == 1 && ws > 0 && ws < ps);
+        dlclose(m3.h);
+    }
+
+    /* Case 9: Direct gipa(inst, "vkQueuePresentKHR") path */
+    {
+        g_fake_kgsl = 1; g_fake_mali = 0; g_fake_dmabuf = 1; g_fake_nosync = 1;
+        struct mock_icd_handle m = open_mock_icd(so_freedreno);
+        m.reset_cnt(TEST_VK_SUBOPTIMAL_KHR, 0);
+        int32_t (*qpresent)(void *, const void *) =
+            (int32_t (*)(void *, const void *))m.gipa((void *)0x1, "vkQueuePresentKHR");
+        assert(qpresent != NULL && (void *)qpresent != m.raw_qpresent);
+        assert(qpresent((void *)0x3, (const void *)0x4) == TEST_VK_SUBOPTIMAL_KHR);
+        int wc = 0, pc = 0, ws = 0, ps = 0;
+        m.get_cnt(&wc, &pc, &ws, &ps);
+        assert(wc == 1 && pc == 1 && ws > 0 && ws < ps);
+
+        m.reset_cnt(0, 0);
+        assert(qpresent(NULL, (const void *)0x4) == 0);
+        m.get_cnt(&wc, &pc, &ws, &ps);
+        assert(wc == 0 && pc == 1);
+
+        /* Direct gipa with missing vkQueueWaitIdle returns raw pointer safely */
+        m.reset_cnt(0, 1);
+        void *raw_fb = m.gipa((void *)0x1, "vkQueuePresentKHR");
+        assert(raw_fb == m.raw_qpresent);
+        dlclose(m.h);
+    }
+
+    /* Case 10: Dual-LD_PRELOAD dlsym chaining in BOTH stacking orders (A:B and B:A) */
+    for (int order = 0; order < 2; order++) {
+        pid_t pid = fork();
+        assert(pid >= 0);
+        if (pid == 0) {
+            assert(setenv("ZINKKOPPER_TEST_DUAL", order == 0 ? "1" : "2", 1) == 0);
+            assert(setenv("ZINKKOPPER_TEST_DUAL_SO", so_freedreno, 1) == 0);
+            assert(setenv("LD_PRELOAD",
+                          order == 0
+                              ? "./build/host/libzinkkopper_host.so:./build/host/libmock_downstream_dlsym.so"
+                              : "./build/host/libmock_downstream_dlsym.so:./build/host/libzinkkopper_host.so",
+                          1) == 0);
+            execv(argv[0], argv);
+            perror("execv dual");
+            _exit(127);
+        }
+        int status = 0;
+        assert(waitpid(pid, &status, 0) == pid);
+        assert(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
     unlink(so_freedreno); unlink(so_turnip); unlink(so_panfrost);
     unlink(so_panvk); unlink(so_other);
     rmdir(tmp_dir);
@@ -212,4 +685,4 @@ int main(int argc, char **argv) {
     return 0;
 }
 
-#endif /* MOCK_ICD_SO */
+#endif /* MOCK_ICD_SO / MOCK_DOWNSTREAM_SO */

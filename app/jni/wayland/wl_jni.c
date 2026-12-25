@@ -142,7 +142,8 @@ Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(JNIEnv *env, jclass cls) 
          | 8
          | ((wlgpu_driver_mode() & 7) << 4)
          | (wlgpu_has_drm_mod() ? (1 << 7) : 0)
-         | (wlgpu_has_afbc() ? (1 << 8) : 0);
+         | (wlgpu_has_afbc() ? (1 << 8) : 0)
+         | (wlgpu_needs_guest_present_sync() ? (1 << 9) : 0);
 }
 
 JNIEXPORT jstring JNICALL

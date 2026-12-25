@@ -16,9 +16,13 @@
 #include <ctype.h>
 #include <elf.h>
 #include <sys/stat.h>
+#ifndef WLGPU_VK_HOST_TEST
+#include <sys/utsname.h>
+#endif
 
 #ifdef WLGPU_VK_HOST_TEST
 const char *g_wlgpu_test_sysvk_path = NULL;
+int g_vk_test_needs_guest_sync = 0;
 #endif
 
 static char g_vk_err[256];
@@ -26,11 +30,12 @@ static char g_vk_err[256];
 static pthread_mutex_t g_vk_err_lock = PTHREAD_MUTEX_INITIALIZER;
 
 /* Atomic packed capability snapshot for lock-free reads from any thread (incl. under g_lock). */
-#define WLGPU_CAP_READY       (1U << 0)
-#define WLGPU_CAP_UBWC        (1U << 1)
-#define WLGPU_CAP_DRM_MOD     (1U << 2)
-#define WLGPU_CAP_SYNC_FD     (1U << 3)
-#define WLGPU_CAP_MODE_SHIFT  4
+#define WLGPU_CAP_READY            (1U << 0)
+#define WLGPU_CAP_UBWC             (1U << 1)
+#define WLGPU_CAP_DRM_MOD          (1U << 2)
+#define WLGPU_CAP_SYNC_FD          (1U << 3)
+#define WLGPU_CAP_MODE_SHIFT       4
+#define WLGPU_CAP_NEEDS_GUEST_SYNC (1U << 7)
 static uint32_t g_vk_caps;
 
 struct wlgpu_vk_state g_vk;
@@ -260,6 +265,97 @@ static const char *mode_label(int mode) {
         default:                 return "None";
     }
 }
+
+int wlgpu_kernel_release_is_pre6(const char *release) {
+    if (!release || release[0] < '0' || release[0] > '9') return 0;
+    unsigned int major = 0U;
+    const char *p = release;
+    while (*p >= '0' && *p <= '9') {
+        if (major < 1000U) {
+            major = major * 10U + (unsigned int)(*p - '0');
+        }
+        p++;
+    }
+    if (*p != '.' || p[1] < '0' || p[1] > '9') return 0;
+    return major >= 1U && major < 6U;
+}
+
+#ifdef WLGPU_VK_HOST_TEST
+static int vk_probe_needs_guest_present_sync(void) {
+    return g_vk_test_needs_guest_sync ? 1 : 0;
+}
+#else
+struct wlgpu_dma_heap_alloc {
+    uint64_t len;
+    uint32_t fd;
+    uint32_t fd_flags;
+    uint64_t heap_flags;
+};
+#define WLGPU_DMA_HEAP_IOCTL_ALLOC _IOWR('H', 0x0, struct wlgpu_dma_heap_alloc)
+
+static int vk_probe_needs_guest_present_sync(void) {
+    const char *fallback_reason = "dma_heap unavailable";
+    int heap_fd;
+    do {
+        heap_fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+    } while (heap_fd < 0 && errno == EINTR);
+
+    if (heap_fd >= 0) {
+        struct wlgpu_dma_heap_alloc alloc = {
+            .len = 4096ULL,
+            .fd = 0U,
+            .fd_flags = (uint32_t)(O_RDWR | O_CLOEXEC),
+            .heap_flags = 0ULL,
+        };
+        int arc;
+        do {
+            arc = ioctl(heap_fd, WLGPU_DMA_HEAP_IOCTL_ALLOC, &alloc);
+        } while (arc < 0 && errno == EINTR);
+
+        if (arc == 0 && (int)alloc.fd >= 0) {
+            int buf_fd = (int)alloc.fd;
+            struct dma_buf_export_sync_file esf = {
+                .flags = DMA_BUF_SYNC_READ,
+                .fd = -1,
+            };
+            int rc;
+            do {
+                rc = ioctl(buf_fd, DMA_BUF_IOCTL_EXPORT_SYNC_FILE, &esf);
+            } while (rc < 0 && errno == EINTR);
+            int saved_errno = errno;
+            if (rc == 0) {
+                if (esf.fd >= 0) close(esf.fd);
+                close(buf_fd);
+                close(heap_fd);
+                wlgpu_present_set_sync_state(1);
+                LOGI("dmabuf sync startup probe: export_sync_file supported");
+                return 0;
+            }
+            close(buf_fd);
+            close(heap_fd);
+            if (saved_errno == ENOTTY || saved_errno == ENOSYS ||
+                saved_errno == EACCES || saved_errno == EPERM) {
+                wlgpu_present_set_sync_state(-1);
+                LOGI("dmabuf sync startup probe: unsupported (errno=%d); guest present sync enabled",
+                     saved_errno);
+                return 1;
+            }
+            fallback_reason = "export_sync_file inconclusive";
+        } else {
+            close(heap_fd);
+        }
+    }
+
+    struct utsname uts;
+    memset(&uts, 0, sizeof(uts));
+    if (uname(&uts) == 0 && wlgpu_kernel_release_is_pre6(uts.release)) {
+        LOGI("dmabuf sync startup probe: %s, kernel=%s (<6.0); guest present sync enabled",
+             fallback_reason, uts.release);
+        return 1;
+    }
+    return 0;
+}
+#endif
 
 static int vk_self_test_ahb_import(void) {
     AHardwareBuffer *ahb = NULL;
@@ -716,18 +812,21 @@ static int vk_init_driver(const char *path, int target_mode) {
         return 0;
     }
 
-    LOGI("GPU presenter ready [%s]: %s (Vulkan %u.%u.%u, qfam=%u, ubwc=%d, drm_mod=%d, sync_fd=%d, linear_blit=%d/%d)",
+    int needs_guest_sync = vk_probe_needs_guest_present_sync();
+
+    LOGI("GPU presenter ready [%s]: %s (Vulkan %u.%u.%u, qfam=%u, ubwc=%d, drm_mod=%d, sync_fd=%d, guest_sync=%d, linear_blit=%d/%d)",
          mode_label(driver_mode), props.deviceName,
          VK_API_VERSION_MAJOR(props.apiVersion),
          VK_API_VERSION_MINOR(props.apiVersion),
          VK_API_VERSION_PATCH(props.apiVersion),
          g_vk.queue_family, g_vk.has_ubwc, g_vk.has_drm_mod, g_vk.has_sync_fd,
-         g_vk.linear_blit_lin, g_vk.linear_blit_ubwc);
+         needs_guest_sync, g_vk.linear_blit_lin, g_vk.linear_blit_ubwc);
     uint32_t caps = WLGPU_CAP_READY
                   | (g_vk.has_ubwc ? WLGPU_CAP_UBWC : 0U)
                   | (g_vk.has_drm_mod ? WLGPU_CAP_DRM_MOD : 0U)
                   | (g_vk.has_sync_fd ? WLGPU_CAP_SYNC_FD : 0U)
-                  | (((uint32_t)driver_mode & 7U) << WLGPU_CAP_MODE_SHIFT);
+                  | (((uint32_t)driver_mode & 7U) << WLGPU_CAP_MODE_SHIFT)
+                  | (needs_guest_sync ? WLGPU_CAP_NEEDS_GUEST_SYNC : 0U);
     clear_vk_err();
     __atomic_store_n(&g_vk.ready, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_vk_caps, caps, __ATOMIC_RELEASE);
@@ -784,6 +883,11 @@ int wlgpu_has_sync_fd(void) {
     int st = wlgpu_present_sync_state();
     return WLGPU_SYNC_FD_CAP
          | (st > 0 ? WLGPU_SYNC_EXPORT_OK : (st < 0 ? WLGPU_SYNC_POLL_FALLBK : 0));
+}
+int wlgpu_needs_guest_present_sync(void) {
+    uint32_t c = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
+    return (c & (WLGPU_CAP_READY | WLGPU_CAP_NEEDS_GUEST_SYNC))
+        == (WLGPU_CAP_READY | WLGPU_CAP_NEEDS_GUEST_SYNC);
 }
 const char *wlgpu_last_error(void) { return g_vk_err; }
 void wlgpu_copy_last_error(char *out, size_t cap) {

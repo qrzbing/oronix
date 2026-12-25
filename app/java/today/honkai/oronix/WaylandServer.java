@@ -46,6 +46,7 @@ public final class WaylandServer {
     static final int PTR_GESTURE_HOLD = 3;
     public static final int WLGPU_TARGET_CUSTOM_ICD = 1;
     public static final int WLGPU_TARGET_SYSVK = 2;
+    public static final int GPU_FLAG_NEEDS_GUEST_SYNC = 1 << 9;
 
     public interface WindowListener {
         void onWindowOpened(int winId, String title, String appId, String instanceId);
@@ -188,6 +189,10 @@ public final class WaylandServer {
         return started && (nativeGpuStatus() & 1) != 0;
     }
 
+    public static boolean needsGuestPresentSync() {
+        return started && (nativeGpuStatus() & GPU_FLAG_NEEDS_GUEST_SYNC) != 0;
+    }
+
     /**
      * Read-only probe of Android {@code /system/lib64/libvulkan.so}.
      * Must be called off the UI thread (loads libwlbridge.so on demand; never alters compositor GPU state).
@@ -289,8 +294,9 @@ public final class WaylandServer {
         }
         String backend = TurnipLogic.hostGpuBackendName(f);
         String tiling = (f & 2) != 0 ? "UBWC" : ((f & 128) != 0 ? "linear/drm_mod" : "linear");
-        return backend + " dmabuf (" + tiling
-            + ", " + ((f & 4) != 0 ? "async sync_fd" : "sync fence") + ")";
+        String sync = (f & 4) != 0 ? "async sync_fd" : "sync fence";
+        if ((f & GPU_FLAG_NEEDS_GUEST_SYNC) != 0) sync += ", guest present sync";
+        return backend + " dmabuf (" + tiling + ", " + sync + ")";
     }
 
     public static synchronized boolean acquire(Context ctx, String socketPath) {

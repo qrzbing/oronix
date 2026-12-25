@@ -96,6 +96,7 @@ JNI_TEST_BINS := $(WL_TEST_BINS) build/wlgpu_sc_test build/wlgpu_vk_mode_test bu
 HOST_ZINK_SO := build/host/libzinkkopper_host.so
 HOST_MOCK_VK_SO := build/host/libmock_vk_test.so
 HOST_MOCK_ICD_SO := build/host/libmock_icd_test.so
+HOST_MOCK_DOWNSTREAM_SO := build/host/libmock_downstream_dlsym.so
 HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(WLGPU_VK_HOST_OBJS:.o=.d) $(ZINK_TEST_OBJ:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
 .SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(WLGPU_VK_HOST_OBJS) $(ZINK_TEST_OBJ) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
@@ -178,7 +179,11 @@ $(HOST_MOCK_ICD_SO): app/test/zinkkopper_test.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -Wall -Wextra -DMOCK_ICD_SO -shared -fPIC $< -o $@
 
-build/zinkkopper_test: $(ZINK_TEST_OBJ) $(HOST_ZINK_SO) $(HOST_MOCK_ICD_SO)
+$(HOST_MOCK_DOWNSTREAM_SO): app/test/zinkkopper_test.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -DMOCK_DOWNSTREAM_SO -shared -fPIC $< -o $@
+
+build/zinkkopper_test: $(ZINK_TEST_OBJ) $(HOST_ZINK_SO) $(HOST_MOCK_ICD_SO) $(HOST_MOCK_DOWNSTREAM_SO)
 	@mkdir -p $(dir $@)
 	$(CC) $(ZINK_TEST_OBJ) -rdynamic -ldl -o $@
 
@@ -237,7 +242,7 @@ test-janux: janux
 bench-janux: janux
 	CC="$(CC)" JANUX_BIN=./build/janux ./janux/test/run.sh --bench
 
-test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO) $(HOST_MOCK_VK_SO) $(HOST_MOCK_ICD_SO)
+test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO) $(HOST_MOCK_VK_SO) $(HOST_MOCK_ICD_SO) $(HOST_MOCK_DOWNSTREAM_SO)
 	@set -e; for t in $(JNI_TEST_BINS); do \
 		echo "=== $$t ==="; \
 		./"$$t"; \

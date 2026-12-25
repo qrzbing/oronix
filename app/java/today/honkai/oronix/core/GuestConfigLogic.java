@@ -21,6 +21,7 @@ public final class GuestConfigLogic {
     public static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
     public static final String PORTAL_USE_ANDROID_MARKER = "portal-use-android-filechooser";
     public static final String WL_DMABUF_MARKER = "wl-dmabuf";
+    public static final String WL_DMABUF_NOSYNC_MARKER = "wl-dmabuf-nosync";
     public static final String HOST_GPU_MODE_AUTO = "auto";
     public static final String HOST_GPU_MODE_SYSTEM = "system";
     public static final String HOST_GPU_MODE_CUSTOM = "custom";
