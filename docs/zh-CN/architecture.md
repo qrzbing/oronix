@@ -71,8 +71,8 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 
 | 类别 | 支持协议与核心能力 |
 | :--- | :--- |
-| **表面与窗口外壳** | `wl_compositor` v6（`preferred_buffer_scale` / `preferred_buffer_transform`）、`xdg_wm_base` v3（API 29+ 统一子图层 `ASurfaceControl` 渲染 `xdg_popup`）、`xdg_wm_dialog_v1`（三态模态与非模态浮动工具面板 Z-Order 管理）、`xdg_activation_v1`、`wl_subcompositor`、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_output`（按客户端同步缩放比例并支持动态热更新） |
-| **GPU** | `zwp_linux_dmabuf_v1`（单平面 `create_immed`，支持 UBWC + 异步 `sync_fd`、1 槽 Mailbox 帧合并，以及经 Turnip → `AHardwareBuffer` → `ASurfaceControl` 的物理尺寸 `VK_FILTER_LINEAR` 降采样 Blit） |
+| **表面与窗口外壳** | `wl_compositor` v6（`preferred_buffer_scale` / `preferred_buffer_transform`）、`xdg_wm_base` v3（API 29+ 统一子图层 `ASurfaceControl` 渲染 `xdg_popup`）、`xdg_wm_dialog_v1`（三态模态与非模态浮动工具面板 Z-Order 管理）、`xdg_activation_v1`、`wl_subcompositor`、`wp_fractional_scale_v1`、`wp_viewporter`、`wp_presentation` v1（64 位 `CLOCK_MONOTONIC` 高刷 VSync 同步，含 Mailbox 协同 `presented`/`discarded` 与 `O(1)` 空闲零开销快速路径）、`wl_output`（按客户端同步缩放比例并支持动态热更新） |
+| **GPU** | `zwp_linux_dmabuf_v1`（单平面 `create_immed`，支持 UBWC + 异步 `sync_fd`、根窗口与 `wl_subsurface` 统一 1 槽非阻塞 Mailbox 帧合并与 `max_busy = 3` / `pick_slot` 超时隔离，以及经 Turnip / PanVK / 系统 Vulkan → `AHardwareBuffer` → `ASurfaceControl` 的物理尺寸 `VK_FILTER_LINEAR` 降采样 Blit） |
 | **输入** | `wl_keyboard`（基于 `O_RDONLY` 已解链文件的 XKB 键位表，兼容 Linux `< 6.7` 的 `MAP_SHARED` 只读映射）、`wl_touch`、`wl_pointer`（基于 `wl_pointer.set_cursor` 的 `ASurfaceControl` 硬件光标、可选相对触控板模式、触控模拟指针回退、鼠标前进/后退侧键）、`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`（Android `requestPointerCapture()` 与 Aquicast 宿主机协同 Pointer Lock）、`zwp_pointer_gestures_v1` v3（捏合 / 滑动）、`zwp_tablet_manager_v2`（手写笔压感 / 倾斜角 / 悬停、`set_cursor`、防误触、笔身侧键 / 橡皮擦）、`zwp_text_input_manager_v3`（输入法 IME） |
 | **剪贴板与选择** | `wl_data_device_manager` v3（聚焦态文本/图片剪贴板与 Android → Linux 拖放）、`zwp_primary_selection_v1`（划词中键选择，严隔 Android 系统剪贴板并对 Box64 自动隐藏）、可选 `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`（默认关闭） |
 
