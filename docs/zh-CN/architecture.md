@@ -61,7 +61,7 @@ LinuxService（foregroundServiceType="specialUse|microphone"）
 1. **Stage-0 引导**：每个实例均从精简的 Alpine 3.21.3 rootfs（含 Nix 2.23.3）启动引导，随后依据 `/etc/oronix/flake/flake.nix` 为该实例构建 glibc 运行时底座，包含 `dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`（内置轻量 Office 兼容字体 `carlito`、`caladea`、`liberation_ttf` 并过滤 Android 小型大写/时钟等异常回退字体）、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用共享库、Mesa / Zink。
 2. **语言环境与时区同步**：客体默认使用 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`），并自动继承 Android 宿主机时区。
 3. **原子化 glibc 身份对齐**：将 `/etc/os-release`（写为 `Oronix Linux` 并清理 `/etc/alpine-release` 与 `/usr/lib/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 原子对齐到 Nix glibc 运行时，同时保留 Stage-0 Alpine（`apk`）与 BusyBox 作为回退保障。这可确保 VS Code、Zed、`detect-libc`、`rustup`、`uv` 等编辑器与工具链准确识别为 glibc 环境而非 Alpine / musl。
-4. **共享 `/nix` 与实例级隔离**：所有实例共享同一套宿主机 `/nix` 存储（`<filesDir>/nix` 绑定挂载为 `:/nix`），而每个实例拥有独立的 rootfs（`<filesDir>/instances/<id>`）、独立 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）以及独立 GC root（`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver}`）。
+4. **共享 `/nix` 与实例级隔离**：所有实例共享同一套宿主机 `/nix` 存储（`<filesDir>/nix` 绑定挂载为 `:/nix`），而每个实例拥有独立的 rootfs（`<filesDir>/instances/<id>`）、独立 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）以及独立 GC root（`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver}`）。对于 `github:` Flake 软件源与客体 GPU 驱动，`GithubFlakeFetcher` 会在 `SharedNixStore.NIX_LOCK` 外通过已配置 GitHub 镜像预取 archive 并导入共享 `/nix/store`（原子写入独立的 `nixpkgs-*` / `gpu-oronix-packages` GC root），使 `nix` 本地评估 `path:/nix/store/...?narHash=...` 并在必要时平滑回退直连。
 
 ### 内置 Wayland 合成器与原生桥接层
 

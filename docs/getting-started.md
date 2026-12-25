@@ -25,7 +25,7 @@ Once packages are installed, Oronix automatically scans `.desktop` entries into 
 
 ### Official One-Click Presets
 
-Official presets are served from [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages). Oronix bundles an offline catalog seed with **size-tier hints** (`Light`, `Medium`, `Large`), refreshes the catalog automatically in the background using HTTP `ETag`, and runs straight-through binary-cache installs. You can create a new instance from a preset or incrementally apply a preset to an existing instance without removing existing packages.
+Official presets are served from [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages). Oronix bundles an offline catalog seed with **size-tier hints** (`Light`, `Medium`, `Large`), refreshes the catalog automatically in the background using HTTP `ETag`, and runs straight-through binary-cache installs. You can create a new instance from a preset or incrementally apply a preset to an existing instance without removing existing packages; package-dependent preset shortcuts and app overrides are applied only after package installation succeeds, so cancelling or hitting a network error never leaves broken launchers behind.
 
 | Preset | Size | What It Includes |
 | :--- | :--- | :--- |
@@ -87,7 +87,7 @@ Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & P
 - **Sources**: Supports the built-in **`nixos-unstable`** channel (pinned to a single revision and updated only when you trigger a refresh) as well as custom Flake and NUR repositories.
 - **Zero-wait curated catalog**: Opens immediately to a **6-category curated catalog** (*Recommended*, *Browser & Office*, *Development*, *Creative & Media*, *Terminal & Tools*, *Oronix Curated*) backed by a bundled offline seed with background `ETag` updates.
 - **Direct-by-attr probe & install**: Install any known package attribute directly without waiting to download the full 100k+ `nixpkgs` index.
-- **Lightweight prebuilt indexes**: Built-in **Oronix Packages** and **[`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)** ship lightweight prebuilt indexes with automatic GitHub mirror failover.
+- **Lightweight prebuilt indexes & GitHub Flake mirror prefetch**: Built-in **Oronix Packages** and **[`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)** ship lightweight prebuilt indexes with automatic GitHub mirror failover. In addition, `github:` Flake source refreshes and Guest GPU driver Flake installs prefetch archive tarballs via configured GitHub mirrors into shared `/nix/store` before local evaluation (falling back automatically to direct `nix` fetches with relaxed 15 s / 30 s timeouts).
 - **Batch updates & rollback**: Tap **Update All (N)** on the **Installed** tab to apply forward upgrades across installed packages in one pass. Per-source and per-package version rollback let you revert cleanly if an update misbehaves.
 - **Mirrors & binary caches**: Choose from built-in mirror presets (**NJU**, **CERNET**, **TUNA**, **BFSU**, **USTC**, **Official** `cache.nixos.org`, or a custom mirror URL) with automatic **3-tier domestic cache fallback** (`primary → backup CN mirror → cache.nixos.org`), plus support for extra binary caches (**Attic** / **Cachix**).
 - **Zero-compile default**: Package installs run `nix build --dry-run` to check cache availability and install with `--max-jobs 0` (binary cache only, avoiding accidental on-phone C/C++ builds). Unfree packages and local builds require explicit opt-in.

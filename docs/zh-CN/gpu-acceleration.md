@@ -30,7 +30,7 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
    - 从强制 SHA-256 校验的 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` 目录选择构建版本（同时支持 `Turnip` 与 `PanVK` 家族，按 GPU、SoC 与 OneUI 自动推荐并拦截不兼容机型），或导入本地 Android Bionic `.so` / AdrenoTools `.zip`（自动校验 ARM64 Bionic ELF 与宿主机页对齐）。
 
 2. **安装或切换客体 GPU 驱动（Linux glibc）**
-   - 打开 **设置 → 客体 GPU 驱动（共享）**（或单个实例中的 **客体 GPU 驱动（此实例）**），直接从 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 安装对应变体（默认 `--max-jobs 0`，手机端零 C/C++ 编译）。
+   - 打开 **设置 → 客体 GPU 驱动（共享）**（或单个实例中的 **客体 GPU 驱动（此实例）**），直接从 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 安装对应变体（自动通过已配置 GitHub 镜像预取至 `/nix/store` 并在失败时回退至放宽超时的直连，默认 `--max-jobs 0`，手机端零 C/C++ 编译）。
    - 客体目录会自动将本机推荐变体置顶（例如 Adreno 720 置顶 `710-720-Test`）并标出与宿主驱动一致的项；若安装与推荐或宿主不一致的变体会在确认框中预警，已安装变体错配时亦会在实例详情页、GPU 驱动页与诊断报告中给出醒目警告与一键跳转修复。
    - 每个实例的驱动会原子固定到 `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`，切换变体或升级驱动不会重建完整图形底座；随时可点击**恢复默认 Mesa** 一键还原。
 

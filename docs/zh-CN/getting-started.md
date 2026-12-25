@@ -25,7 +25,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 ### 官方一键预设
 
-官方预设由 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) 维护。Oronix 内置离线目录种子并附带**体量分级提示**（`轻量`、`中等`、`大型`），后台通过 HTTP `ETag` 自动刷新目录，并优先直通二进制缓存完成安装。你可以基于预设新建实例，也可以将其增量应用到已有实例而绝不卸载现有软件。
+官方预设由 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) 维护。Oronix 内置离线目录种子并附带**体量分级提示**（`轻量`、`中等`、`大型`），后台通过 HTTP `ETag` 自动刷新目录，并优先直通二进制缓存完成安装。你可以基于预设新建实例，也可以将其增量应用到已有实例而绝不卸载现有软件；依赖软件包的应用快捷方式与覆盖项会在软件安装成功后才写入，即使预检失败或取消安装也不会残留无法启动的损坏入口。
 
 | 预设 | 体量 | 包含内容 |
 | :--- | :--- | :--- |
@@ -87,7 +87,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 - **软件源**：支持内置 **`nixos-unstable`** 频道（锁定单一 revision，仅在你手动刷新时更新），也支持添加自定义 Flake 与 NUR 仓库。
 - **零等待精选目录**：打开商店即呈现 **6 分类精选目录**（*推荐*、*浏览与办公*、*开发*、*创作与媒体*、*终端与工具*、*Oronix 特色*），基于内置离线种子并通过后台 `ETag` 自动保持更新。
 - **按属性直探直装**：无需等待下载 10 万+ 条完整 `nixpkgs` 索引，直接输入已知软件包属性名即可检测二进制缓存并安装。
-- **预生成轻量索引**：内置的 **Oronix Packages** 与 **[`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)** 自带预生成轻量索引，并支持 GitHub 镜像自动故障转移。
+- **预生成轻量索引与 GitHub Flake 镜像预取**：内置的 **Oronix Packages** 与 **[`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)** 自带预生成轻量索引并支持 GitHub 镜像自动故障转移；同时，`github:` Flake 软件源刷新与客体 GPU 驱动 Flake 安装会优先通过已配置 GitHub 镜像在宿主机预取 archive 并导入共享 `/nix/store` 后本地评估（失败时自动回退至放宽为 15 秒 / 30 秒超时的直连拉取）。
 - **批量更新与历史回滚**：在**已安装**页点击**全部更新 (N)**，即可一次性正向升级已装软件包。支持按软件源或按单个软件包回滚历史版本，遇到更新异常可快速还原。
 - **镜像源与二进制缓存**：内置多套镜像预设（**南京大学 NJU**、**校园网联合 CERNET**、**清华 TUNA**、**北外 BFSU**、**中科大 USTC**、**官方上游** `cache.nixos.org` 或自定义镜像地址），默认提供**国内三级二进制缓存自动降级**（`主镜像 → 互备国内镜像 → cache.nixos.org`），并支持添加额外二进制缓存（**Attic** / **Cachix**）。
 - **默认零编译安装**：安装软件包前会先通过 `nix build --dry-run` 探测缓存可用性，默认强制 `--max-jobs 0`（仅走二进制缓存，防止在手机上误触发耗时的本地 C/C++ 编译）。非自由软件（`unfree`）与本地构建均需显式确认放行。
