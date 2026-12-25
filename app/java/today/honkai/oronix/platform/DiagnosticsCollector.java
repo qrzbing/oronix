@@ -382,6 +382,11 @@ public final class DiagnosticsCollector {
         int dedicatedTerms = TerminalActivity.listDedicatedTerminals(null).size();
         b.waylandRunning(WaylandServer.isRunning())
             .pulseRunning(PulseServer.isRunning())
+            .micPrefEnabled(PrefsStore.isMicEnabled(app))
+            .recordAudioGranted(SystemSettingsIntents.hasRecordAudioPermission(app))
+            .micPreset(PrefsStore.getMicPreset(app))
+            .micFgsDeferred(LinuxService.isMicFgsDeferred())
+            .activeRecordStreams(PulseServer.hasActiveRecordStreams())
             .gamepadRunning(GamepadServer.isRunning())
             .connectedGamepadCount(GamepadServer.connectedDeviceCount())
             .activePortalCount(PortalBridge.activeInstanceCount())

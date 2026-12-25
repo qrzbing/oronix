@@ -20,7 +20,7 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 - **Native Wayland & rootless X11**: Each app is an Android window, with external display, Graphics Tablet Mode, and experimental Aquicast VR/browser streaming.
 - **Optional GPU acceleration (Adreno & experimental Mali)**: Dual-side Turnip (Qualcomm Adreno) and experimental `PanVK-kbase` / System Vulkan Mode 2A (Mali v6–v14, e.g. MediaTek Dimensity & Xiaomi XRing O1) for Vulkan 1.4 & Zink OpenGL 4.6 over zero-copy `dmabuf`, with automatic CPU fallback elsewhere.
 - **Multi-instance Nix & zero-compile Store**: Shared `/nix`, isolated glibc roots, `--max-jobs 0`, mirrors, and 1-click presets (Dev, Creative, Vulkan AI, Box64+Wine).
-- **Full desktop integration**: Low-latency PulseAudio to AAudio, rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
+- **Full desktop integration**: Low-latency PulseAudio ↔ AAudio (playback + opt-in mic), rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
 - **Tiny ~1.3 MB Gradle-free APK**: Pure Java 11 and C, zero AndroidX, and zero bundled third-party GPU drivers.
 
 ---

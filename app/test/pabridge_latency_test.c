@@ -8,22 +8,31 @@
 
 /* --- pabridge.c globals & helpers required by pa_audio.c / pa_cmd.c --- */
 uint8_t g_cookie[PA_COOKIE_LEN];
-uint32_t g_sink_vol = PA_VOL_NORM;
-int g_sink_muted = 0;
+uint64_t g_sink_state = PA_VOL_STATE_PACK(PA_VOL_NORM, 0);
 int32_t g_sink_gain_q16 = 65536;
+uint64_t g_source_state = PA_VOL_STATE_PACK(PA_VOL_NORM, 0);
 int32_t g_host_gain_q16 = 65536;
+uint64_t g_mic_state = 0;
+uint64_t g_mic_preset_state = PA_MIC_PRESET_VOICE_COMM;
 int g_global_streams = 0;
+int g_global_record_streams = 0;
+int g_active_record_streams = 0;
 uint32_t g_server_cookie = 0x12345678U;
 
 static int g_active_streams_cnt = 0;
 static int g_active_notified = 0;
 static int g_active_cb_count = 0;
 static int g_active_cb_log[32];
+static int g_active_rec_notified = 0;
+static int g_active_rec_cb_count = 0;
+static int g_active_rec_cb_log[32];
 
 static void reset_active_cb_log(void) {
     g_active_streams_cnt = 0;
     g_active_notified = 0;
     g_active_cb_count = 0;
+    g_active_rec_notified = 0;
+    g_active_rec_cb_count = 0;
 }
 
 void pa_active_streams_delta(int delta) {
@@ -36,14 +45,27 @@ void pa_active_streams_delta(int delta) {
     }
 }
 
+void pa_active_record_streams_delta(int delta) {
+    g_active_record_streams += delta;
+    if (g_active_record_streams < 0) g_active_record_streams = 0;
+    int want = g_active_record_streams > 0 ? 1 : 0;
+    if (want != g_active_rec_notified) {
+        g_active_rec_notified = want;
+        if (g_active_rec_cb_count < 32) g_active_rec_cb_log[g_active_rec_cb_count++] = want;
+    }
+}
+
 static int g_wake_count = 0;
 void wake_fd(int efd) { (void)efd; g_wake_count++; }
+void wake_all_clients(void) { g_wake_count++; }
 static uint64_t g_mock_now_ms = 10000ULL;
 uint64_t now_ms(void) { return g_mock_now_ms; }
 
 /* --- Mock AAudio backend --- */
 struct AAudioStreamBuilderStruct {
+    aaudio_direction_t req_dir;
     aaudio_performance_mode_t req_perf;
+    aaudio_input_preset_t req_preset;
     int32_t req_rate;
     int32_t req_ch;
     aaudio_format_t req_fmt;
@@ -54,9 +76,13 @@ struct AAudioStreamBuilderStruct {
 };
 
 struct AAudioStreamStruct {
+    aaudio_direction_t dir;
+    aaudio_input_preset_t preset;
     int32_t req_rate;
     aaudio_performance_mode_t req_perf;
     int32_t rate;
+    int32_t ch;
+    aaudio_format_t fmt;
     int32_t burst;
     int32_t cap;
     int32_t buf_frames;
@@ -64,6 +90,8 @@ struct AAudioStreamStruct {
     aaudio_performance_mode_t perf;
     int mmap;
     aaudio_stream_state_t state;
+    int stop_count;
+    int pause_count;
     int64_t frames_written;
     int64_t frames_read;
     int32_t xruns;
@@ -76,6 +104,9 @@ struct AAudioStreamStruct {
 struct mock_open_rec {
     aaudio_performance_mode_t req_perf;
     int32_t req_rate;
+    int32_t req_ch;
+    aaudio_format_t req_fmt;
+    aaudio_input_preset_t req_preset;
     int succeeded;
 };
 
@@ -90,6 +121,10 @@ static struct {
     int fail_none_native_rate;
     int honor_req_perf;
     int fail_all_opens;
+    int fail_input_preset;
+    int fail_input_stereo_or_float;
+    int force_input_ch;
+    aaudio_format_t force_input_fmt;
     int fire_err_cb_on_close;
     int close_count;
     int open_log_count;
@@ -109,6 +144,10 @@ static void mock_hw_set(int32_t rate, int32_t burst, int32_t cap, int32_t defaul
     g_mock_hw.fail_none_native_rate = 0;
     g_mock_hw.honor_req_perf = 0;
     g_mock_hw.fail_all_opens = 0;
+    g_mock_hw.fail_input_preset = 0;
+    g_mock_hw.fail_input_stereo_or_float = 0;
+    g_mock_hw.force_input_ch = 0;
+    g_mock_hw.force_input_fmt = 0;
     g_mock_hw.fire_err_cb_on_close = 0;
     g_mock_hw.close_count = 0;
     g_mock_hw.open_log_count = 0;
@@ -118,10 +157,11 @@ aaudio_result_t AAudio_createStreamBuilder(AAudioStreamBuilder **builder) {
     *builder = calloc(1, sizeof(AAudioStreamBuilder));
     return *builder ? AAUDIO_OK : AAUDIO_ERROR_INTERNAL;
 }
-void AAudioStreamBuilder_setDirection(AAudioStreamBuilder *b, aaudio_direction_t d) { (void)b; (void)d; }
+void AAudioStreamBuilder_setDirection(AAudioStreamBuilder *b, aaudio_direction_t d) { b->req_dir = d; }
 void AAudioStreamBuilder_setDeviceId(AAudioStreamBuilder *b, int32_t deviceId) { (void)b; (void)deviceId; }
 void AAudioStreamBuilder_setSharingMode(AAudioStreamBuilder *b, aaudio_sharing_mode_t m) { (void)b; (void)m; }
 void AAudioStreamBuilder_setPerformanceMode(AAudioStreamBuilder *b, aaudio_performance_mode_t m) { b->req_perf = m; }
+void AAudioStreamBuilder_setInputPreset(AAudioStreamBuilder *b, aaudio_input_preset_t p) { b->req_preset = p; }
 void AAudioStreamBuilder_setSampleRate(AAudioStreamBuilder *b, int32_t r) { b->req_rate = r; }
 void AAudioStreamBuilder_setChannelCount(AAudioStreamBuilder *b, int32_t c) { b->req_ch = c; }
 void AAudioStreamBuilder_setFormat(AAudioStreamBuilder *b, aaudio_format_t f) { b->req_fmt = f; }
@@ -139,20 +179,37 @@ aaudio_result_t AAudioStreamBuilder_openStream(AAudioStreamBuilder *b, AAudioStr
         b->req_perf == AAUDIO_PERFORMANCE_MODE_NONE && b->req_rate == 0) {
         fail = 1;
     }
+    if (b->req_dir == AAUDIO_DIRECTION_INPUT && g_mock_hw.fail_input_preset != 0 &&
+        b->req_preset == g_mock_hw.fail_input_preset) {
+        fail = 1;
+    }
+    if (b->req_dir == AAUDIO_DIRECTION_INPUT && g_mock_hw.fail_input_stereo_or_float &&
+        (b->req_ch > 1 || b->req_fmt == AAUDIO_FORMAT_PCM_FLOAT)) {
+        fail = 1;
+    }
 
     if (g_mock_hw.open_log_count < 32) {
         struct mock_open_rec *rec = &g_mock_hw.open_log[g_mock_hw.open_log_count++];
         rec->req_perf = b->req_perf;
         rec->req_rate = b->req_rate;
+        rec->req_ch = b->req_ch;
+        rec->req_fmt = b->req_fmt;
+        rec->req_preset = b->req_preset;
         rec->succeeded = fail ? 0 : 1;
     }
     if (fail) return AAUDIO_ERROR_INTERNAL;
 
     AAudioStream *hw = calloc(1, sizeof(*hw));
     if (!hw) return AAUDIO_ERROR_INTERNAL;
+    hw->dir = b->req_dir;
+    hw->preset = b->req_preset;
     hw->req_rate = b->req_rate;
     hw->req_perf = b->req_perf;
     hw->rate = g_mock_hw.rate;
+    hw->ch = (b->req_dir == AAUDIO_DIRECTION_INPUT && g_mock_hw.force_input_ch > 0)
+        ? g_mock_hw.force_input_ch : (b->req_ch > 0 ? b->req_ch : 1);
+    hw->fmt = (b->req_dir == AAUDIO_DIRECTION_INPUT && g_mock_hw.force_input_fmt != 0)
+        ? g_mock_hw.force_input_fmt : (b->req_fmt ? b->req_fmt : AAUDIO_FORMAT_PCM_I16);
     hw->burst = g_mock_hw.burst;
     hw->cap = g_mock_hw.cap;
     hw->buf_frames = g_mock_hw.default_buf;
@@ -188,7 +245,16 @@ aaudio_result_t AAudioStream_requestStart(AAudioStream *hw) {
     hw->state = AAUDIO_STREAM_STATE_STARTED;
     return AAUDIO_OK;
 }
-aaudio_result_t AAudioStream_requestPause(AAudioStream *hw) { hw->state = AAUDIO_STREAM_STATE_PAUSED; return AAUDIO_OK; }
+aaudio_result_t AAudioStream_requestPause(AAudioStream *hw) {
+    hw->pause_count++;
+    hw->state = AAUDIO_STREAM_STATE_PAUSED;
+    return AAUDIO_OK;
+}
+aaudio_result_t AAudioStream_requestStop(AAudioStream *hw) {
+    hw->stop_count++;
+    hw->state = AAUDIO_STREAM_STATE_STOPPED;
+    return AAUDIO_OK;
+}
 aaudio_result_t AAudioStream_requestFlush(AAudioStream *hw) { hw->state = AAUDIO_STREAM_STATE_FLUSHED; return AAUDIO_OK; }
 aaudio_result_t AAudioStream_waitForStateChange(AAudioStream *hw, aaudio_stream_state_t in,
                                                 aaudio_stream_state_t *next, int64_t timeout) {
@@ -199,6 +265,8 @@ aaudio_result_t AAudioStream_waitForStateChange(AAudioStream *hw, aaudio_stream_
 aaudio_stream_state_t AAudioStream_getState(AAudioStream *hw) { return hw->state; }
 int32_t AAudioStream_getDeviceId(AAudioStream *hw) { (void)hw; return 0; }
 int32_t AAudioStream_getSampleRate(AAudioStream *hw) { return hw->rate; }
+int32_t AAudioStream_getChannelCount(AAudioStream *hw) { return hw->ch; }
+aaudio_format_t AAudioStream_getFormat(AAudioStream *hw) { return hw->fmt; }
 int32_t AAudioStream_getFramesPerBurst(AAudioStream *hw) { return hw->burst; }
 int32_t AAudioStream_getBufferCapacityInFrames(AAudioStream *hw) { return hw->cap; }
 aaudio_performance_mode_t AAudioStream_getPerformanceMode(AAudioStream *hw) { return hw->perf; }
@@ -1176,6 +1244,7 @@ static void test_active_stream_transitions(void) {
     int fds[2];
     struct pa_client c;
     init_test_client(&c, fds, 21);
+    c.efd = 42; /* mock positive eventfd so wake_fd() counter exercises wakeup throttling */
     mock_hw_set(48000, 96, 1920, 768, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1);
 
     struct pa_wr w;
@@ -1233,6 +1302,642 @@ static void test_active_stream_transitions(void) {
     printf("[Active Streams 0 <-> 1 Transitions: cork, multi-stream, reopen, destroy] PASS\n");
 }
 
+static void build_create_record_cmd(struct pa_wr *w, uint32_t tag, uint8_t fmt, uint8_t ch,
+                                    uint32_t rate, uint32_t maxlength, uint32_t fragsize,
+                                    int corked, int peak_detect, int adjust_latency) {
+    struct pa_cmap cm = {0};
+    cm.ch = ch;
+    if (ch == 1) cm.map[0] = 0;
+    else for (uint8_t i = 0; i < ch; i++) cm.map[i] = (uint8_t)(i + 1);
+    tw_init(w, CMD_CREATE_RECORD_STREAM, tag);
+    tw_spec(w, fmt, ch, rate);
+    tw_cmap(w, &cm);
+    tw_u32(w, PA_INVALID_IDX); /* source_idx */
+    tw_str(w, NULL);           /* default source */
+    tw_u32(w, maxlength);
+    tw_bool(w, corked);
+    tw_u32(w, fragsize);
+    /* v12 */
+    tw_bool(w, 0); tw_bool(w, 0);
+    tw_bool(w, 0); tw_bool(w, 0); tw_bool(w, 0);
+    tw_bool(w, 0); tw_bool(w, 0);
+    /* v13 */
+    tw_bool(w, peak_detect);
+    tw_bool(w, adjust_latency);
+    tw_empty_proplist(w);
+    tw_u32(w, PA_INVALID_IDX); /* direct_on_input */
+    /* v14 */
+    tw_bool(w, 0); /* early_requests */
+    /* v15 */
+    tw_bool(w, 0); tw_bool(w, 0);
+}
+
+static size_t read_one_frame(int fd, uint32_t *out_chan, uint8_t *buf, size_t cap) {
+    uint8_t hdr[PA_DESC_BYTES];
+    ssize_t n = recv(fd, hdr, sizeof(hdr), MSG_DONTWAIT);
+    assert(n == (ssize_t)sizeof(hdr));
+    uint32_t len = rd_be32(hdr + 0);
+    uint32_t chan = rd_be32(hdr + 4);
+    assert(len <= cap);
+    if (len > 0) {
+        size_t got = 0;
+        while (got < len) {
+            ssize_t r = recv(fd, buf + got, len - got, MSG_DONTWAIT);
+            assert(r > 0);
+            got += (size_t)r;
+        }
+    }
+    if (out_chan) *out_chan = chan;
+    return (size_t)len;
+}
+
+static void test_microphone_record_lifecycle_and_dsp(void) {
+    int fds[2];
+    struct pa_client c;
+    init_test_client(&c, fds, 21);
+    c.efd = 42; /* mock positive eventfd so wake_fd() counter exercises wakeup throttling */
+    mock_hw_set(48000, 96, 1920, 384, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1);
+    g_mock_hw.force_input_ch = 1;
+    g_mock_hw.force_input_fmt = AAUDIO_FORMAT_PCM_I16;
+
+    rec_hub_reset();
+    __atomic_store_n(&g_mic_state, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_mic_preset_state, PA_MIC_PRESET_VOICE_COMM, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_source_state, PA_VOL_STATE_PACK(PA_VOL_NORM, 0), __ATOMIC_RELEASE);
+    g_global_record_streams = 0;
+    g_active_record_streams = 0;
+    reset_active_cb_log();
+
+    struct pa_wr w;
+    _Alignas(8) uint8_t rbuf[8192];
+    uint32_t rchan = 0;
+
+    /* 1. Disabled by default: NULL LOOKUP_SOURCE -> ERR_INVALID; SOURCE_NAME -> ERR_NOENTITY */
+    tw_init(&w, CMD_LOOKUP_SOURCE, 100);
+    tw_str(&w, NULL);
+    assert(dispatch_cmd(&c, &w) == 0);
+    size_t rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    struct pa_rd rd = { rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_ERROR && tr_u32(&rd) == 100 && tr_u32(&rd) == ERR_INVALID);
+
+    tw_init(&w, CMD_LOOKUP_SOURCE, 1);
+    tw_str(&w, SOURCE_NAME);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    assert(rchan == PA_CHAN_CTRL);
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_ERROR && tr_u32(&rd) == 1 && tr_u32(&rd) == ERR_NOENTITY);
+
+    build_create_record_cmd(&w, 2, FMT_S16LE, 1, 48000, PA_INVALID_IDX, ms_bytes(10, 48000, 2), 0, 0, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_ERROR && tr_u32(&rd) == 2 && tr_u32(&rd) == ERR_NOENTITY);
+    assert(g_active_record_streams == 0 && g_active_cb_count == 0 && g_active_rec_cb_count == 0);
+
+    /* 2. Subscribe to source/server events, then enable microphone -> hot-plug events emitted */
+    tw_init(&w, CMD_SUBSCRIBE, 3);
+    tw_u32(&w, PA_SUB_MASK_SOURCE | PA_SUB_MASK_SERVER);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+
+    assert(pa_mic_state_set_enabled(1) == 1);
+    /* Updating subscribe mask while event pending must NOT drop pending hot-plug events */
+    tw_init(&w, CMD_SUBSCRIBE, 30);
+    tw_u32(&w, PA_SUB_MASK_SOURCE | PA_SUB_MASK_SERVER);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+
+    assert(service_streams(&c) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_SUBSCRIBE_EVENT && tr_u32(&rd) == PA_INVALID_IDX);
+    assert(tr_u32(&rd) == (PA_SUB_EVT_SOURCE | PA_SUB_EVT_NEW) && tr_u32(&rd) == 0);
+
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_SUBSCRIBE_EVENT && tr_u32(&rd) == PA_INVALID_IDX);
+    assert(tr_u32(&rd) == (PA_SUB_EVT_SERVER | PA_SUB_EVT_CHANGE) && tr_u32(&rd) == PA_INVALID_IDX);
+
+    /* 2b. Verify GET_SOURCE_INFO reports correct pa_source_flags_t (0x0066) and IDLE state */
+    tw_init(&w, CMD_GET_SOURCE_INFO, 31);
+    tw_u32(&w, 0); tw_str(&w, NULL);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 31);
+    assert(tr_u32(&rd) == 0); /* idx */
+    assert(strcmp(tr_str(&rd), SOURCE_NAME) == 0);
+    assert(strcmp(tr_str(&rd), "Android Microphone") == 0);
+    struct pa_spec qss; tr_spec(&rd, &qss);
+    struct pa_cmap qcm; tr_cmap(&rd, &qcm);
+    (void)tr_u32(&rd); /* owner module */
+    struct pa_cvol qcv; tr_cvol(&rd, &qcv);
+    assert(tr_bool(&rd) == 0); /* muted */
+    (void)tr_u32(&rd); (void)tr_str(&rd); /* monitor_of_sink */
+    assert(tr_tag(&rd, 'U')); rd.pos += 8; /* latency */
+    assert(strcmp(tr_str(&rd), "module-aaudio-source.c") == 0);
+    uint32_t sflags = tr_u32(&rd);
+    assert(sflags == (PA_SOURCE_LATENCY | PA_SOURCE_HARDWARE |
+                      PA_SOURCE_DECIBEL_VOLUME | PA_SOURCE_DYNAMIC_LATENCY));
+    tr_skip_proplist(&rd);
+    assert(tr_tag(&rd, 'U')); rd.pos += 8; /* configured latency */
+    assert(tr_tag(&rd, 'V')); rd.pos += 4; /* base_volume */
+    assert(tr_u32(&rd) == 1U); /* PA_SOURCE_IDLE */
+    assert(rd.ok);
+
+    /* 2c. Creating a corked stream stays dormant without touching AAudio mic hardware */
+    build_create_record_cmd(&w, 32, FMT_S16LE, 1, 48000, PA_INVALID_IDX, ms_bytes(10, 48000, 2), 1, 0, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 32);
+    uint32_t corked_ch = tr_u32(&rd);
+    assert(rec_hub_get_hw_for_test() == NULL);
+    assert(g_active_record_streams == 0 && g_global_record_streams == 1);
+    /* Delete dormant corked stream */
+    tw_init(&w, CMD_DELETE_RECORD_STREAM, 33); tw_u32(&w, corked_ch);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(g_global_record_streams == 0);
+
+    /* 3. Create mono 48k S16LE record stream (fast path) */
+    uint32_t frag10 = ms_bytes(10, 48000, 2); /* 480 frames = 960 bytes */
+    build_create_record_cmd(&w, 4, FMT_S16LE, 1, 48000, PA_INVALID_IDX, frag10, 0, 0, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 4);
+    uint32_t rec_ch = tr_u32(&rd);
+    uint32_t rec_so = tr_u32(&rd);
+    uint32_t ml = tr_u32(&rd), frag = tr_u32(&rd);
+    assert(rd.ok && ml >= frag && frag == frag10);
+    assert(g_active_record_streams == 1);
+    assert(g_active_cb_count == 0); /* Recording must NOT trigger playback AudioFocus! */
+    assert(g_active_rec_cb_count == 1 && g_active_rec_cb_log[0] == 1);
+
+    /* Verify CMD_MOVE_SOURCE_OUTPUT & CMD_SET_DEFAULT_SOURCE succeed on valid source */
+    tw_init(&w, CMD_MOVE_SOURCE_OUTPUT, 40);
+    tw_u32(&w, rec_so); tw_u32(&w, 0); tw_str(&w, NULL);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 40);
+
+    tw_init(&w, CMD_SET_DEFAULT_SOURCE, 41);
+    tw_str(&w, "bogus-source");
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_ERROR && tr_u32(&rd) == 41 && tr_u32(&rd) == ERR_NOENTITY);
+
+    struct pa_stream *rs = &c.streams[rec_ch];
+    AAudioStream *hub_hw = rec_hub_get_hw_for_test();
+    assert(rs->in_use && rs->is_record && rs->rec_slot != NULL && hub_hw != NULL);
+    assert(hub_hw->dir == AAUDIO_DIRECTION_INPUT);
+    assert(hub_hw->preset == AAUDIO_INPUT_PRESET_VOICE_COMMUNICATION);
+    int opens_after_first = g_mock_hw.open_log_count;
+
+    /* Push 480 mono frames via shared AAudio hub callback and verify PCM arrives on rec_ch */
+    int16_t cap_in[480];
+    for (int i = 0; i < 480; i++) cap_in[i] = (int16_t)(1000 + i);
+    hub_hw->frames_written = 576;
+    hub_hw->frames_read = 480;
+    assert(hub_hw->data_cb(hub_hw, hub_hw->data_ud, cap_in, 480) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(service_streams(&c) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    assert(rchan == rec_ch && rlen == frag10);
+    const int16_t *got_pcm = (const int16_t *)rbuf;
+    assert(got_pcm[0] == 1000 && got_pcm[479] == 1479);
+    assert(rs->rec_sent_bytes == frag10);
+
+    /* 4. Mute source (strict XOR: idx=0, name=NULL) -> captured PCM is zeroed */
+    tw_init(&w, CMD_SET_SOURCE_MUTE, 5);
+    tw_u32(&w, 0); tw_str(&w, NULL); tw_bool(&w, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(hub_hw->data_cb(hub_hw, hub_hw->data_ud, cap_in, 480) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(service_streams(&c) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    assert(rchan == PA_CHAN_CTRL);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    assert(rchan == rec_ch && rlen == frag10);
+    for (size_t i = 0; i < 480; i++) assert(((const int16_t *)rbuf)[i] == 0);
+    pa_source_set_mute(0);
+
+    /* 5. Cork last record stream cleanly closes AAudio input hardware (no requestStop reuse bug) */
+    int closes_before = g_mock_hw.close_count;
+    tw_init(&w, CMD_CORK_RECORD_STREAM, 6);
+    tw_u32(&w, rec_ch); tw_bool(&w, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    assert(rec_hub_get_hw_for_test() == NULL);
+    assert(g_mock_hw.close_count == closes_before + 1);
+    assert(g_active_record_streams == 0);
+    assert(g_active_rec_cb_count == 2 && g_active_rec_cb_log[1] == 0);
+
+    /* Uncork reopens shared AAudio hub cleanly */
+    tw_init(&w, CMD_CORK_RECORD_STREAM, 7);
+    tw_u32(&w, rec_ch); tw_bool(&w, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    hub_hw = rec_hub_get_hw_for_test();
+    assert(hub_hw != NULL && g_active_record_streams == 1);
+
+    /* 6. Switching mic preset live reopens shared AAudio hub with new preset */
+    assert(pa_mic_preset_set(PA_MIC_PRESET_UNPROCESSED) == 1);
+    assert(service_streams(&c) == 0);
+    hub_hw = rec_hub_get_hw_for_test();
+    assert(hub_hw != NULL && hub_hw->preset == AAUDIO_INPUT_PRESET_UNPROCESSED);
+
+    /* 7. Second concurrent record stream SHARES the single AAudio hub (0 extra openStream!) */
+    opens_after_first = g_mock_hw.open_log_count;
+    build_create_record_cmd(&w, 8, FMT_F32LE, 2, 16000, PA_INVALID_IDX, ms_bytes(10, 16000, 8), 0, 0, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 8);
+    uint32_t rec_ch2 = tr_u32(&rd);
+    struct pa_stream *rs2 = &c.streams[rec_ch2];
+    assert(g_mock_hw.open_log_count == opens_after_first); /* Shared hub! */
+    assert(rs2->hw_ch == 1 && rs2->spec.ch == 2 && rs2->spec.rate == 16000);
+    assert(g_active_record_streams == 2);
+
+    /* One AAudio callback fans out to BOTH streams simultaneously */
+    int16_t dc_in[600];
+    for (int i = 0; i < 600; i++) dc_in[i] = 16384; /* +0.5 */
+    assert(hub_hw->data_cb(hub_hw, hub_hw->data_ud, dc_in, 600) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(service_streams(&c) == 0);
+    int got_ch1 = 0, got_ch2 = 0;
+    for (int i = 0; i < 2; i++) {
+        rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+        if (rchan == rec_ch) {
+            assert(rlen == frag10 && ((const int16_t *)rbuf)[0] == 16384);
+            got_ch1 = 1;
+        } else if (rchan == rec_ch2) {
+            assert(rlen == ms_bytes(10, 16000, 8));
+            const float *got_f32 = (const float *)rbuf;
+            assert(got_f32[10 * 2 + 0] > 0.49f && got_f32[10 * 2 + 0] < 0.51f);
+            assert(got_f32[10 * 2 + 1] > 0.49f && got_f32[10 * 2 + 1] < 0.51f);
+            got_ch2 = 1;
+        }
+    }
+    assert(got_ch1 && got_ch2);
+
+    /* 8. Disabling mic immediately makes RT callback return STOP and kills streams BEFORE SOURCE|REMOVE */
+    assert(pa_mic_state_set_enabled(0) == 1);
+    assert(hub_hw->data_cb(hub_hw, hub_hw->data_ud, dc_in, 96) == AAUDIO_CALLBACK_RESULT_STOP);
+    assert(service_streams(&c) == 0);
+    assert(!c.streams[rec_ch].in_use && !c.streams[rec_ch2].in_use);
+    assert(rec_hub_get_hw_for_test() == NULL);
+    assert(g_active_record_streams == 0 && g_global_record_streams == 0);
+
+    /* Verify 2x CMD_RECORD_STREAM_KILLED arrive BEFORE PA_SUB_EVT_SOURCE | REMOVE */
+    int killed_cnt = 0, removed_evt = 0;
+    for (int i = 0; i < 4; i++) {
+        rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+        assert(rchan == PA_CHAN_CTRL);
+        rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+        uint32_t cmd = tr_u32(&rd);
+        (void)tr_u32(&rd);
+        if (cmd == CMD_RECORD_STREAM_KILLED) {
+            assert(removed_evt == 0); /* Kill must precede SOURCE|REMOVE */
+            killed_cnt++;
+        } else if (cmd == CMD_SUBSCRIBE_EVENT && tr_u32(&rd) == (PA_SUB_EVT_SOURCE | PA_SUB_EVT_REMOVE)) {
+            removed_evt++;
+        }
+    }
+    assert(killed_cnt == 2 && removed_evt == 1);
+
+    /* 9. Rapid 1 -> 0 -> 1 toggle before service_streams still kills pre-toggle streams and emits REMOVE+NEW */
+    assert(pa_mic_state_set_enabled(1) == 1);
+    assert(service_streams(&c) == 0);
+    drain_replies(fds[1]);
+    build_create_record_cmd(&w, 9, FMT_S16LE, 1, 48000, PA_INVALID_IDX, frag10, 0, 0, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 9);
+    uint32_t rapid_ch = tr_u32(&rd);
+    assert(pa_mic_state_set_enabled(0) == 1);
+    assert(pa_mic_state_set_enabled(1) == 1);
+    assert(service_streams(&c) == 0);
+    assert(!c.streams[rapid_ch].in_use);
+    int r_killed = 0, r_rem = 0, r_new = 0;
+    for (int i = 0; i < 5; i++) {
+        rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+        rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+        uint32_t cmd = tr_u32(&rd); (void)tr_u32(&rd);
+        if (cmd == CMD_RECORD_STREAM_KILLED) r_killed++;
+        else if (cmd == CMD_SUBSCRIBE_EVENT) {
+            uint32_t ev = tr_u32(&rd);
+            if (ev == (PA_SUB_EVT_SOURCE | PA_SUB_EVT_REMOVE)) r_rem++;
+            else if (ev == (PA_SUB_EVT_SOURCE | PA_SUB_EVT_NEW)) r_new++;
+        }
+    }
+    assert(r_killed == 1 && r_rem == 1 && r_new == 1);
+
+    free(c.out_buf);
+    free(c.rec_tx_buf);
+    close(fds[0]);
+    close(fds[1]);
+    rec_hub_reset();
+    printf("[Microphone Record Lifecycle, Shared Hub, Hot-Plug & Kill-Switch] PASS\n");
+}
+
+static void test_microphone_peak_detect_and_dsp_formats(void) {
+    int fds[2];
+    struct pa_client c;
+    init_test_client(&c, fds, 21);
+    c.efd = 42; /* mock positive eventfd so wake_fd() counter exercises wakeup throttling */
+    mock_hw_set(48000, 96, 1920, 384, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1);
+    g_mock_hw.force_input_ch = 1;
+    g_mock_hw.force_input_fmt = AAUDIO_FORMAT_PCM_I16;
+
+    rec_hub_reset();
+    __atomic_store_n(&g_mic_state, 0, __ATOMIC_RELEASE);
+    pa_mic_state_set_enabled(1);
+    __atomic_store_n(&g_source_state, PA_VOL_STATE_PACK(PA_VOL_NORM, 0), __ATOMIC_RELEASE);
+    g_global_record_streams = 0;
+    g_active_record_streams = 0;
+
+    struct pa_wr w;
+    _Alignas(8) uint8_t rbuf[8192];
+    uint32_t rchan = 0;
+
+    /* 1. 1 Hz peak_detect @ 48 kHz HW must NOT deadlock (incremental peak accumulation) */
+    build_create_record_cmd(&w, 1, FMT_F32LE, 1, 1, PA_INVALID_IDX, 4, 0, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    size_t rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    struct pa_rd rd = { rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 1);
+    uint32_t ch_1hz = tr_u32(&rd);
+
+    /* Also open 48 kHz peak_detect (spec.rate == hw_rate) concurrently on shared hub */
+    build_create_record_cmd(&w, 2, FMT_F32LE, 1, 48000, PA_INVALID_IDX, 4 * 480, 0, 1, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 2);
+    uint32_t ch_48k = tr_u32(&rd);
+
+    AAudioStream *hw = rec_hub_get_hw_for_test();
+    assert(hw != NULL);
+    int16_t chunk[4800];
+    int got_1hz = 0;
+    float peaks_1hz[2] = { 0.0f, 0.0f };
+    int checked_48k = 0;
+    for (int step = 0; step < 20; step++) { /* 20 * 4800 = 96,000 frames = 2.0 s */
+        for (int i = 0; i < 4800; i++) {
+            chunk[i] = (step < 10) ? (int16_t)-16384 : (int16_t)24576;
+        }
+        assert(hw->data_cb(hw, hw->data_ud, chunk, 4800) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+        assert(service_streams(&c) == 0);
+        for (;;) {
+            struct pollfd p = { .fd = fds[1], .events = POLLIN };
+            if (poll(&p, 1, 0) <= 0) break;
+            rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+            if (rchan == ch_1hz) {
+                float fv = 0.0f; memcpy(&fv, rbuf, 4);
+                assert(got_1hz < 2);
+                peaks_1hz[got_1hz++] = fv;
+            } else if (rchan == ch_48k && !checked_48k) {
+                /* 48 kHz peak_detect on -16384 must output rectified +0.5, NOT -0.5! */
+                float fv = 0.0f; memcpy(&fv, rbuf, 4);
+                assert(fv > 0.49f && fv < 0.51f);
+                checked_48k = 1;
+            }
+        }
+    }
+    assert(got_1hz == 2 && checked_48k == 1);
+    assert(peaks_1hz[0] > 0.49f && peaks_1hz[0] < 0.51f);
+    assert(peaks_1hz[1] > 0.74f && peaks_1hz[1] < 0.76f);
+    assert(c.streams[ch_1hz].rec_slot->overflow_drops == 0);
+
+    stream_destroy(&c.streams[ch_1hz]);
+    stream_destroy(&c.streams[ch_48k]);
+
+    /* 2. Anti-aliasing LPF test: 48 kHz -> 8 kHz with alternating +1/-1 (24 kHz Nyquist tone) must be strongly attenuated */
+    build_create_record_cmd(&w, 3, FMT_F32LE, 1, 8000, PA_INVALID_IDX, 4 * 80, 0, 0, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+    hw = rec_hub_get_hw_for_test();
+    assert(hw != NULL);
+    int16_t nyq[960];
+    for (int i = 0; i < 960; i++) nyq[i] = (i & 1) ? 16384 : -16384; /* 24 kHz alternating */
+    assert(hw->data_cb(hw, hw->data_ud, nyq, 960) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    assert(service_streams(&c) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    assert(rlen == 4 * 80);
+    float max_alias = 0.0f;
+    for (int i = 20; i < 80; i++) {
+        float fv = 0.0f; memcpy(&fv, rbuf + i * 4, 4);
+        if (fv < 0.0f) fv = -fv;
+        if (fv > max_alias) max_alias = fv;
+    }
+    assert(max_alias < 0.05f); /* > 20 dB attenuation vs unfiltered 0.50! */
+    for (int i = 0; i < MAX_CLIENT_STREAMS; i++) stream_destroy(&c.streams[i]);
+    drain_replies(fds[1]);
+
+    /* 3. All 8 PA PCM formats + stereo->mono downmix + PCM_FLOAT HW */
+    g_mock_hw.force_input_ch = 2;
+    g_mock_hw.force_input_fmt = AAUDIO_FORMAT_PCM_FLOAT;
+    static const uint8_t fmts[8] = {
+        FMT_U8, FMT_S16LE, FMT_S16BE, FMT_F32LE, FMT_F32BE, FMT_S32LE, FMT_S24LE, FMT_S24_32LE
+    };
+    for (size_t fi = 0; fi < 8; fi++) {
+        uint32_t bps = 0; aaudio_format_t of = 0;
+        uint32_t ib = fmt_info(fmts[fi], &of, &bps);
+        build_create_record_cmd(&w, (uint32_t)(10 + fi), fmts[fi], 1, 48000, PA_INVALID_IDX, ib * 64, 0, 0, 0);
+        assert(dispatch_cmd(&c, &w) == 0);
+        rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+        rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+        assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == (uint32_t)(10 + fi));
+        uint32_t fch = tr_u32(&rd);
+        hw = rec_hub_get_hw_for_test();
+        assert(hw != NULL);
+        float st_in[128]; /* 64 stereo frames: L=-0.75, R=-0.25 -> mono avg = -0.50 */
+        for (int i = 0; i < 64; i++) { st_in[i * 2] = -0.75f; st_in[i * 2 + 1] = -0.25f; }
+        assert(hw->data_cb(hw, hw->data_ud, st_in, 64) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+        assert(service_streams(&c) == 0);
+        rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+        assert(rchan == fch && rlen == ib * 64);
+        if (fmts[fi] == FMT_U8) {
+            assert(rbuf[0] >= 62 && rbuf[0] <= 66); /* ~64 for -0.5 */
+        } else if (fmts[fi] == FMT_S16LE) {
+            int16_t v = 0; memcpy(&v, rbuf, 2);
+            assert(v < -16000 && v > -16800);
+        } else if (fmts[fi] == FMT_S24_32LE) {
+            uint32_t u = 0; memcpy(&u, rbuf, 4);
+            assert((u & 0xFF000000U) == 0U);
+        }
+        stream_destroy(&c.streams[fch]);
+    }
+
+    free(c.out_buf);
+    free(c.rec_tx_buf);
+    close(fds[0]);
+    close(fds[1]);
+    rec_hub_reset();
+    printf("[Microphone Peak Detect (1Hz/48kHz), Anti-Aliasing LPF & All 8 Formats] PASS\n");
+}
+
+static void test_microphone_backpressure_reopen_and_latency(void) {
+    int fds[2];
+    struct pa_client c;
+    init_test_client(&c, fds, 21);
+    c.efd = 42; /* mock positive eventfd so wake_fd() counter exercises wakeup throttling */
+    mock_hw_set(48000, 96, 1920, 384, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY, 1);
+    g_mock_hw.force_input_ch = 1;
+    g_mock_hw.force_input_fmt = AAUDIO_FORMAT_PCM_I16;
+
+    rec_hub_reset();
+    __atomic_store_n(&g_mic_state, 0, __ATOMIC_RELEASE);
+    pa_mic_state_set_enabled(1);
+    __atomic_store_n(&g_mic_preset_state, PA_MIC_PRESET_VOICE_COMM, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_source_state, PA_VOL_STATE_PACK(PA_VOL_NORM, 0), __ATOMIC_RELEASE);
+    g_global_record_streams = 0;
+    g_active_record_streams = 0;
+    g_mock_now_ms = 50000ULL;
+
+    struct pa_wr w;
+    _Alignas(8) uint8_t rbuf[8192];
+    uint32_t rchan = 0;
+
+    /* 1. Unsupported HW format (PCM_I24_PACKED) is rejected instead of clobbered to I16 */
+    g_mock_hw.force_input_fmt = AAUDIO_FORMAT_PCM_I24_PACKED;
+    build_create_record_cmd(&w, 1, FMT_S16LE, 1, 48000, PA_INVALID_IDX, 960, 0, 0, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    size_t rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    struct pa_rd rd = { rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_ERROR && tr_u32(&rd) == 1 && tr_u32(&rd) == ERR_INTERNAL);
+    g_mock_hw.force_input_fmt = AAUDIO_FORMAT_PCM_I16;
+
+    /* 2. Open fallback ladder: failing UNPROCESSED falls back to GENERIC, stereo/float tries LOW_LATENCY 1ch I16 first */
+    pa_mic_preset_set(PA_MIC_PRESET_UNPROCESSED);
+    g_mock_hw.fail_input_preset = AAUDIO_INPUT_PRESET_UNPROCESSED;
+    g_mock_hw.open_log_count = 0;
+    build_create_record_cmd(&w, 2, FMT_F32LE, 2, 48000, PA_INVALID_IDX, 3840, 0, 0, 0);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 2);
+    uint32_t fb_ch = tr_u32(&rd);
+    AAudioStream *hw = rec_hub_get_hw_for_test();
+    assert(hw != NULL && hw->preset == AAUDIO_INPUT_PRESET_GENERIC);
+    /* Verify attempt #2 was (LOW_LATENCY, 1ch, PCM_I16) before dropping to NONE */
+    assert(g_mock_hw.open_log_count >= 2 &&
+           g_mock_hw.open_log[1].req_perf == AAUDIO_PERFORMANCE_MODE_LOW_LATENCY &&
+           g_mock_hw.open_log[1].req_ch == 1 &&
+           g_mock_hw.open_log[1].req_fmt == AAUDIO_FORMAT_PCM_I16);
+    stream_destroy(&c.streams[fb_ch]);
+    g_mock_hw.fail_input_preset = 0;
+    pa_mic_preset_set(PA_MIC_PRESET_VOICE_COMM);
+
+    /* 3. Wakeup throttling + monotonic write_index across FLUSH + stalled client backpressure survival */
+    uint32_t frag20 = ms_bytes(20, 48000, 2); /* 960 frames = 1920 bytes */
+    build_create_record_cmd(&w, 3, FMT_S16LE, 1, 48000, PA_INVALID_IDX, frag20, 0, 0, 1);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 3);
+    uint32_t ch = tr_u32(&rd);
+    hw = rec_hub_get_hw_for_test();
+    assert(hw != NULL);
+
+    /* Push 10 x 96-frame (2ms) bursts -> should wake efd only ONCE (at 960 frames), not 10x */
+    int16_t burst96[96];
+    memset(burst96, 0, sizeof(burst96));
+    g_wake_count = 0;
+    for (int i = 0; i < 10; i++) {
+        assert(hw->data_cb(hw, hw->data_ud, burst96, 96) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+    }
+    assert(g_wake_count == 1);
+
+    /* Query latency -> record wi_before, then FLUSH, then query latency -> wi must NOT go backwards! */
+    tw_init(&w, CMD_GET_RECORD_LATENCY, 4); tw_u32(&w, ch); tw_tv(&w, 1, 2);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 4);
+    assert(tr_tag(&rd, 'U')); rd.pos += 8;
+    assert(tr_tag(&rd, 'U')); rd.pos += 8;
+    assert(tr_bool(&rd) == 1);
+    uint32_t ts = 0, tu = 0; tr_tv(&rd, &ts, &tu); tr_tv(&rd, &ts, &tu);
+    assert(tr_tag(&rd, 'r')); uint64_t wi_before = ((uint64_t)rd_be32(rd.p + rd.pos) << 32) | rd_be32(rd.p + rd.pos + 4); rd.pos += 8;
+    assert(tr_tag(&rd, 'r')); uint64_t ri_before = ((uint64_t)rd_be32(rd.p + rd.pos) << 32) | rd_be32(rd.p + rd.pos + 4); rd.pos += 8;
+    assert(wi_before == frag20 && ri_before == 0);
+
+    tw_init(&w, CMD_FLUSH_RECORD_STREAM, 5); tw_u32(&w, ch);
+    assert(dispatch_cmd(&c, &w) == 0);
+    drain_replies(fds[1]);
+
+    tw_init(&w, CMD_GET_RECORD_LATENCY, 6); tw_u32(&w, ch); tw_tv(&w, 1, 2);
+    assert(dispatch_cmd(&c, &w) == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_REPLY && tr_u32(&rd) == 6);
+    assert(tr_tag(&rd, 'U')); rd.pos += 8;
+    assert(tr_tag(&rd, 'U')); rd.pos += 8;
+    (void)tr_bool(&rd); tr_tv(&rd, &ts, &tu); tr_tv(&rd, &ts, &tu);
+    assert(tr_tag(&rd, 'r')); uint64_t wi_after = ((uint64_t)rd_be32(rd.p + rd.pos) << 32) | rd_be32(rd.p + rd.pos + 4); rd.pos += 8;
+    assert(tr_tag(&rd, 'r')); uint64_t ri_after = ((uint64_t)rd_be32(rd.p + rd.pos) << 32) | rd_be32(rd.p + rd.pos + 4); rd.pos += 8;
+    assert(wi_after >= wi_before && ri_after == wi_before);
+
+    /* Stalled client backpressure: pre-fill out_buf near limit and run 1000 overflow bursts -> must NOT disconnect! */
+    c.out_cap = MAX_OUT_BUF;
+    c.out_buf = realloc(c.out_buf, c.out_cap);
+    assert(c.out_buf != NULL);
+    c.out_off = 0;
+    c.out_len = MAX_OUT_BUF - 16384U; /* exactly at 16 KB control headroom boundary */
+    int16_t burst480[480];
+    memset(burst480, 0, sizeof(burst480));
+    for (int i = 0; i < 1000; i++) {
+        assert(hw->data_cb(hw, hw->data_ud, burst480, 480) == AAUDIO_CALLBACK_RESULT_CONTINUE);
+        assert(service_streams(&c) == 0);
+    }
+    /* Zero CMD_OVERFLOW spam: out_len stays completely untouched at 16 KB headroom! */
+    assert(c.out_len == MAX_OUT_BUF - 16384U);
+    assert(c.streams[ch].in_use && c.streams[ch].rec_slot->overflow_drops > 0);
+    c.out_len = c.out_off = 0;
+    drain_replies(fds[1]);
+
+    /* 4. Error recovery backoff: transient openStream failure schedules retry instead of instant kill */
+    g_mock_hw.fail_all_opens = 1;
+    hw->err_cb(hw, hw->err_ud, AAUDIO_ERROR_DISCONNECTED);
+    assert(service_streams(&c) == 0);
+    assert(c.streams[ch].in_use); /* Survived transient openStream failure via backoff! */
+    assert(rec_hub_next_reopen_ms() > g_mock_now_ms);
+
+    /* Route settles -> backoff retry succeeds! */
+    g_mock_hw.fail_all_opens = 0;
+    g_mock_now_ms = rec_hub_next_reopen_ms() + 1ULL;
+    assert(service_streams(&c) == 0);
+    assert(c.streams[ch].in_use && rec_hub_get_hw_for_test() != NULL);
+    drain_replies(fds[1]);
+
+    /* Persistent openStream failure exhausts 6 retries and cleanly emits CMD_RECORD_STREAM_KILLED */
+    g_mock_hw.fail_all_opens = 1;
+    hw = rec_hub_get_hw_for_test();
+    hw->err_cb(hw, hw->err_ud, AAUDIO_ERROR_DISCONNECTED);
+    for (int step = 0; step < 10 && c.streams[ch].in_use; step++) {
+        assert(service_streams(&c) == 0);
+        uint64_t next_ms = rec_hub_next_reopen_ms();
+        if (next_ms > g_mock_now_ms) g_mock_now_ms = next_ms + 1ULL;
+    }
+    assert(!c.streams[ch].in_use && g_active_record_streams == 0);
+    rlen = read_one_frame(fds[1], &rchan, rbuf, sizeof(rbuf));
+    rd = (struct pa_rd){ rbuf, rlen, 0, 1 };
+    assert(tr_u32(&rd) == CMD_RECORD_STREAM_KILLED && tr_u32(&rd) == PA_INVALID_IDX && tr_u32(&rd) == ch);
+
+    free(c.out_buf);
+    free(c.rec_tx_buf);
+    close(fds[0]);
+    close(fds[1]);
+    rec_hub_reset();
+    printf("[Microphone Backpressure Survival, Wakeup Throttling, Monotonic Latency & Reopen Backoff] PASS\n");
+}
+
 int main(void) {
     test_tier1a_mmap_game();
     test_tier1b_mmap_media();
@@ -1248,6 +1953,9 @@ int main(void) {
     test_backoff_commands_and_stale_err_cb();
     test_host_gain_soft_ramp();
     test_active_stream_transitions();
+    test_microphone_record_lifecycle_and_dsp();
+    test_microphone_peak_detect_and_dsp_formats();
+    test_microphone_backpressure_reopen_and_latency();
     printf("ALL pabridge_latency_test PASSED\n");
     return 0;
 }

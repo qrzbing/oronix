@@ -20,7 +20,7 @@
 - **原生 Wayland 与无根 X11**：每个 Linux 应用对应独立 Android 窗口，支持外接投屏、数位板模式与实验性 Aquicast VR/浏览器串流。
 - **可选 GPU 硬件加速（Adreno 与实验性 Mali）**：高通 Adreno 支持双侧 Turnip，联发科天玑 / 小米玄戒 O1（Mali v6–v14）提供实验性 `PanVK-kbase` / 系统 Vulkan Mode 2A 加速，均经零拷贝 `dmabuf` 提供 Vulkan 与 Zink OpenGL 加速，不支持的 GPU 自动回退 CPU。
 - **多实例 Nix 与零编译商店**：共享 `/nix`、独立 glibc 实例、`--max-jobs 0`、国内镜像，含开发/创作/AI/Box64+Wine 预设。
-- **完整桌面集成**：低延迟 PulseAudio 转 AAudio、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
+- **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
 - **约 1.3 MB 免 Gradle APK**：纯 Java 11 与 C 构建，零 AndroidX，无内置第三方 GPU 驱动。
 
 ---

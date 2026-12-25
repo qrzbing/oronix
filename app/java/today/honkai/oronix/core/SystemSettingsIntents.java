@@ -15,8 +15,9 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 
 /**
- * Android system permission checks and Settings intents (all-files storage access and
- * battery optimization exemptions), isolating Activity/Toast calls out of core platform logic.
+ * Android system permission checks and Settings intents (all-files storage access,
+ * microphone permission, and battery optimization exemptions), isolating Activity/Toast
+ * calls out of core platform logic.
  */
 public final class SystemSettingsIntents {
     private SystemSettingsIntents() {}
@@ -53,6 +54,21 @@ public final class SystemSettingsIntents {
                 Uri.parse("package:" + pkg)));
         } catch (Throwable t) {
             Toast.makeText(act, I18n.t(S.distro_storage_perm_open_failed), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    public static boolean hasRecordAudioPermission(Context ctx) {
+        return ctx != null
+            && ctx.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    public static void openAppDetailsSettings(Activity act) {
+        if (act == null) return;
+        try {
+            act.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + act.getPackageName())));
+        } catch (Throwable t) {
+            Toast.makeText(act, I18n.t(S.common_open_app_settings_failed), Toast.LENGTH_LONG).show();
         }
     }
 
