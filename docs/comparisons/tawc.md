@@ -13,7 +13,7 @@
 
 Their fundamental split comes down to product focus:
 
-- **Oronix** aims to be a **lightweight, complete Linux desktop workstation out of the box**: a **~1.38 MB Gradle-free APK** pairing a shared `/nix` multi-instance ecosystem with open-source Mesa GPU acceleration (full OpenGL 4.6 + Vulkan 1.4), true multi-window / external display / VR casting, low-latency audio, rumble gamepads, pressure stylus / tablet mode, X11 CJK IME & file DnD, and Box64 + Wine presets.
+- **Oronix** aims to be a **lightweight, complete Linux desktop workstation out of the box**: a **~1.40 MB Gradle-free APK** pairing a shared `/nix` multi-instance ecosystem with open-source Mesa GPU acceleration (full OpenGL 4.6 + Vulkan 1.4), true multi-window / external display / VR casting, low-latency audio, rumble gamepads, pressure stylus / tablet mode, X11 CJK IME & file DnD, and Box64 + Wine presets.
 - **TAWC** aims to deliver **faithful stock Linux distributions and meticulous open-source engineering**: a **~15 MB APK** running stock Arch Linux ARM or Debian sid (`pacman`/`apt`), reusing stock Android GLES drivers via forked `libhybris` (proven on Pixel 10 PowerVR), with polished single-screen phone UX, a native Termux multi-tab terminal, built-in SSH/SFTP with encrypted relay, and F-Droid reproducible builds.
 
 ### Pick by Your Device & Workflow
@@ -45,7 +45,7 @@ Their fundamental split comes down to product focus:
 | **Audio / Gamepad / Stylus / x86** | **All shipping** (AAudio playback + opt-in mic, 16-slot rumble gamepad, `zwp_tablet_v2` + Tablet Mode, Box64+Wine preset) | **Not implemented** (audio & x86 remain in `plans/`; gamepads & tablet protocol explicitly out of scope) |
 | **Terminal & Remote** | Offline `xterm.js` WebView; **Aquicast graphical/VR streaming** | **Native Termux multi-tab terminal** (`chsh` aware); **built-in SSH/SFTP + encrypted relay** |
 | **Android Integration** | Standard **`xdg-desktop-portal`** (OpenURI/FileChooser/dark mode) + zero-permission **SAF Files provider** + text/image clipboard & DnD | **`ando` CLI bridge** + visual `:ro` bind UI + **zero-Toast lazy text clipboard** |
-| **APK, Build & Distribution** | **~1.38 MB**, Gradle-free, zero AndroidX, full 16 KB alignment; GPL-3.0 / Commercial; EN + ZH | **~15 MB** (unstripped symbols), Gradle + Kotlin + Rust; **F-Droid reproducible builds**; GPL-3.0 APK; English-only |
+| **APK, Build & Distribution** | **~1.40 MB**, Gradle-free, zero AndroidX, full 16 KB alignment; GPL-3.0 / Commercial; EN + ZH | **~15 MB** (unstripped symbols), Gradle + Kotlin + Rust; **F-Droid reproducible builds**; GPL-3.0 APK; English-only |
 
 ---
 

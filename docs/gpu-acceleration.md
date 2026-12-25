@@ -16,8 +16,8 @@ On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so O
 
 | Layer | Driver | Role |
 | :--- | :--- | :--- |
-| **Android Host** | **Host Turnip / PanVK (Android Bionic)** or **System Vulkan (Mode 2A)** | Imports guest `dmabuf` buffers and presents them directly to Android `ASurfaceControl` (Turnip uses UBWC + async `sync_fd`; PanVK & System Vulkan Mode 2A use `DRM_FORMAT_MOD_LINEAR` with a 1×1 AHB self-test and dynamic `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF alignment pre-checks). |
-| **Linux Guest (per instance)** | **Guest Turnip** (`libvulkan_freedreno.so`) or **Guest PanVK-kbase** (`libvulkan_panfrost.so`) | Provides hardware Vulkan inside Nix instances and drives **OpenGL / GLES** through **Zink**. On PanVK, `PANVK_KBASE_DRI3=1` is toggled dynamically via `/run/user/0/wl-dmabuf` whenever the host compositor exposes `dmabuf`. |
+| **Android Host** | **Host Turnip / PanVK (Android Bionic)** or **System Vulkan (Mode 2A)** | Imports guest `dmabuf` buffers and presents them directly to Android `ASurfaceControl` (Turnip uses UBWC + async `sync_fd`; PanVK & System Vulkan Mode 2A use `DRM_FORMAT_MOD_LINEAR` with a 1×1 AHB self-test, startup `EXPORT_SYNC_FILE` & 64×64 linear `dma_heap` import probes, and dynamic `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF alignment pre-checks). |
+| **Linux Guest (per instance)** | **Guest Turnip** (`libvulkan_freedreno.so`) or **Guest PanVK-kbase** (`libvulkan_panfrost.so`) + **`libzinkkopper.so`** / opt-in **`libvgbm.so`** | Provides hardware Vulkan inside Nix instances and drives **OpenGL / GLES** through **Zink** (`libzinkkopper.so` handles Zink/Kopper EGL, `VK_KHR_display` filtering, and Linux `< 6.0` present sync via `/run/user/0/wl-dmabuf-nosync`; opt-in `libvgbm.so` adds isolated Chromium/Electron `dmabuf` compositing when `/run/user/0/wl-dmabuf-heap` is present). On PanVK, `PANVK_KBASE_DRI3=1` is toggled dynamically via `/run/user/0/wl-dmabuf`. |
 | **Fallback** | **`wl_shm` CPU rendering** | Unsupported GPUs or instances without drivers configured run silently in `wl_shm` software mode with no setup required. |
 
 ---

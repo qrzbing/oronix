@@ -66,6 +66,8 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 ### GPU 覆盖范围
 
 - 硬件加速支持 **高通 Adreno**（`/dev/kgsl-3d0`，稳定版 Turnip）与 **实验性 ARM Mali v6–v14**（`/dev/mali0`，天玑 / 玄戒 O1，`PanVK-kbase` + Android 系统 Vulkan Mode 2A）。玄戒 O3（Mali-G2 v15）、PowerVR、华为 Maleoon 与三星 Xclipse 自动回退至 `wl_shm` CPU 软渲染。详见 [GPU 硬件加速](./gpu-acceleration.md)。
+- **Linux `< 6.0` 内核 Vulkan 呈现同步**：缺少 `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` 的旧内核（Android 10–13 / Linux 4.19–5.15）无法为 KGSL/Mali dmabuf 传递跨进程 `dma_resv` 栅栏。Oronix 在合成器启动期单次探测（无 `/dev/dma_heap/system` 时自动回退 `uname() < 6.0`）并写入 `/run/user/0/wl-dmabuf-nosync`，由 `libzinkkopper.so` 在 `vkQueuePresentKHR` 前自动同步 `vkQueueWaitIdle` 消除重负载帧倒退（Linux `>= 6.0` 每帧零开销；支持 `ORONIX_DISABLE_PRESENT_SYNC=1` 关闭）。
+- **实验性 Chromium / Electron 虚拟 DRM/GBM（`libvgbm.so`，默认关闭）**：位于 **设置 → 图形与驱动**，与全局 `LD_PRELOAD` 彻底隔离（仅按需注入 Electron / Chromium Wayland 应用或通过终端 `oronix-vgbm <应用>` 手动启用，登录 Shell 自动剥离继承项，且对 `ELECTRON_RUN_AS_NODE=1` 与非 Electron 子进程自动惰性早退）。启用须先通过宿主线性 `dma_heap` dmabuf 导入自检（`/run/user/0/wl-dmabuf-heap`）；仅分配 `DRM_FORMAT_MOD_LINEAR`（不含 UBWC），且无法拦截静态内嵌 `minigbm` 的第三方二进制（单应用可通过 `ORONIX_DISABLE_VGBM=1` 禁用）。
 
 ### 后台保活
 

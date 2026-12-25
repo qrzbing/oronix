@@ -16,8 +16,8 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 
 | 层级 | 驱动 | 职责 |
 | :--- | :--- | :--- |
-| **Android 宿主侧** | **宿主 Turnip / PanVK（Android Bionic）** 或 **系统 Vulkan（Mode 2A）** | 导入客体传来的 `dmabuf` 缓冲并直接提交给 Android `ASurfaceControl`（Turnip 支持 UBWC 与异步 `sync_fd`；PanVK 与系统 Vulkan Mode 2A 使用 `DRM_FORMAT_MOD_LINEAR`，启动期执行 1×1 AHB 导入自检与动态 `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF 页对齐预检）。 |
-| **Linux 客体侧（按实例）** | **客体 Turnip**（`libvulkan_freedreno.so`）或 **客体 PanVK-kbase**（`libvulkan_panfrost.so`） | 为 Nix 实例内提供硬件 Vulkan 能力，并通过 **Zink** 驱动 **OpenGL / GLES**。PanVK 侧由 `/run/user/0/wl-dmabuf` 动态标记自动控制 `PANVK_KBASE_DRI3=1`。 |
+| **Android 宿主侧** | **宿主 Turnip / PanVK（Android Bionic）** 或 **系统 Vulkan（Mode 2A）** | 导入客体传来的 `dmabuf` 缓冲并直接提交给 Android `ASurfaceControl`（Turnip 支持 UBWC 与异步 `sync_fd`；PanVK 与系统 Vulkan Mode 2A 使用 `DRM_FORMAT_MOD_LINEAR`，启动期执行 1×1 AHB 导入自检、`EXPORT_SYNC_FILE` 与 64×64 线性 `dma_heap` 导入探测，以及动态 `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF 页对齐预检）。 |
+| **Linux 客体侧（按实例）** | **客体 Turnip**（`libvulkan_freedreno.so`）或 **客体 PanVK-kbase**（`libvulkan_panfrost.so`）+ **`libzinkkopper.so`** / 可选 **`libvgbm.so`** | 为 Nix 实例提供硬件 Vulkan 并通过 **Zink** 驱动 **OpenGL / GLES**（`libzinkkopper.so` 负责 Zink/Kopper EGL、`VK_KHR_display` 过滤及经 `/run/user/0/wl-dmabuf-nosync` 触发的 Linux `< 6.0` 呈现同步；默认关闭的独立 `libvgbm.so` 在 `/run/user/0/wl-dmabuf-heap` 就绪时按需为 Chromium/Electron 解锁零拷贝 `dmabuf` 合成）。PanVK 侧由 `/run/user/0/wl-dmabuf` 动态控制 `PANVK_KBASE_DRI3=1`。 |
 | **软渲染回退** | **`wl_shm` CPU 软渲染** | 暂不支持的 GPU 或未配置驱动的实例无需任何设置即可自动静默运行在 `wl_shm` 软件渲染模式下。 |
 
 ---

@@ -13,7 +13,7 @@
 
 它们的核心分叉用一句话就能概括：
 
-- **Oronix** 追求的是**「开箱即用的轻量化全功能 Linux 桌面工作站」**：以约 **1.38 MB 免 Gradle APK** 交付共享 `/nix` 多实例生态、开源 Mesa GPU 加速（完整 OpenGL 4.6 + Vulkan 1.4）、多窗分屏/外接屏/VR 投屏、低延迟音频、震动手柄、手写笔、X11 中文输入/拖放与 Box64+Wine。
+- **Oronix** 追求的是**「开箱即用的轻量化全功能 Linux 桌面工作站」**：以约 **1.40 MB 免 Gradle APK** 交付共享 `/nix` 多实例生态、开源 Mesa GPU 加速（完整 OpenGL 4.6 + Vulkan 1.4）、多窗分屏/外接屏/VR 投屏、低延迟音频、震动手柄、手写笔、X11 中文输入/拖放与 Box64+Wine。
 - **TAWC** 追求的是**「原汁原味的传统 Linux 发行版体验与极致的开源工程打磨」**：在约 **15 MB APK** 内整合原生 Arch ARM / Debian、借 `libhybris` 复用手机原厂 GLES 驱动（已实测跑通 Pixel 10 PowerVR）、优雅的手机单屏弹窗/启动过渡、原生 Termux 多标签终端、嵌入式 SSH/SFTP 公网穿透与 F-Droid 字节级可复现构建。
 
 ### 按你的手机和需求直接选
@@ -45,7 +45,7 @@
 | **音频 / 手柄 / 手写笔 / x86** | **全部可用**（AAudio 播放与可选麦克风、16 路震动手柄、压感笔/数位板、Box64+Wine 预设） | **当前均未实现**（音频、x86 仍在 `plans/` 规划，手柄/压感笔明确不在范围内） |
 | **终端与远程连接** | 离线 `xterm.js` WebView 终端；**Aquicast 图形/VR 投屏** | **原生 Termux 多标签终端**（支持 `chsh`）；**内置 SSH/SFTP + 加密公网穿透** |
 | **Android 互通** | 标准桌面 **`xdg-desktop-portal`**（点链接/文件框/暗黑模式）+ 零权限 **SAF 文件提供器** + 图文剪贴板/拖放 | **`ando` CLI 命令桥** + 可视化 `:ro` 目录绑定 + **零 Toast 延迟纯文本剪贴板** |
-| **APK 体积与分发** | **~1.38 MB**，免 Gradle/无 AndroidX，全量 16 KB 对齐；GPL-3.0 / 商业双许可；中英双语 | **~15 MB**（保留符号），Gradle + Kotlin + Rust；**F-Droid 可复现构建**；成品 GPL-3.0；纯英文 |
+| **APK 体积与分发** | **~1.40 MB**，免 Gradle/无 AndroidX，全量 16 KB 对齐；GPL-3.0 / 商业双许可；中英双语 | **~15 MB**（保留符号），Gradle + Kotlin + Rust；**F-Droid 可复现构建**；成品 GPL-3.0；纯英文 |
 
 ---
 

@@ -21,7 +21,7 @@
 | **发行版 / Nix 与多实例** | 内置多实例 Nix：全局共享 `/nix` 存储、按实例隔离 profile 与 GC root，配套中文图形商店、精选目录与一键预设 | 原生 Arch ARM / Debian sid（`pacman`/`apt`），激进瘦身并支持 `.tawc.tar.zst` 整机导出/导入；多实例无去重 | 一流的声明式 `nix-on-droid switch`、Home Manager 集成，以及单环境内的原子代次（generation）回滚 | Termux 原生使用 `pkg`/`apt`；通过 `proot-distro` 可并存多个传统发行版（Debian、Arch、Ubuntu 等） | 虚拟机内使用标准 Debian `apt`（可在客体系统内手动安装 Nix） |
 | **音频、外设与远程** | 低延迟 AAudio（播放与可选麦克风）、自定义快捷键与改键、16 路震动手柄、`zwp_tablet_v2` 压感笔、X11 中文 IME/拖放、`xdg-desktop-portal`、SAF 文件、Box64+Wine 预设、Aquicast 投屏 | 原生 Termux 多标签终端、内置加密 SSH/SFTP 穿透、`ando` CLI；音频、手柄、压感笔与 x86 转译均未实现 | 命令行 / SSH 优先 | 通过 `Termux:API`、`Termux:Boot` 深度联动 Android 系统 | 内置终端；外设透传随 Android 版本而异 |
 | **内核特性与沙盒边界** | Android `untrusted_app` 沙盒；用户态支持 `bwrap`/`buildFHSEnv` 与 OverlayFS；**无 `systemd`、Docker 或内核 FUSE**；关闭浏览器嵌套沙盒（[安全说明](./security-and-limitations.md)） | Android `untrusted_app` 沙盒；不支持 `bwrap`/`mount`、`systemd`、Docker 或内核 FUSE；浏览器嵌套沙盒实质关闭 | Android 应用沙盒；不支持 `systemd`、Docker 或内核 FUSE | Android 应用沙盒；不支持 `systemd`、Docker 或内核 FUSE | 具备真正的虚拟机隔离与独立 Linux 内核——原生支持 **`systemd`、Docker/Podman、真实内核 FUSE 与完整浏览器沙盒** |
-| **APK 体积与设备兼容** | 正式版 **约 1.38 MB** 免 Gradle APK；Android 10+（`arm64-v8a`），全量 16 KB 对齐；GPU 加速支持 Adreno 与实验性 Mali v6–v14 | **约 15 MB** Gradle/Rust APK（F-Droid 字节级可复现）；Android 10+（`arm64-v8a`）；ARM64 原厂 GLES 覆盖面广 | 基于 Termux 的 APK，通过 F-Droid 与 GitHub 分发；设备覆盖面广 | F-Droid 与 GitHub 分发主包及可选配套应用；Android 设备兼容性最广 | Android 15/16+ 系统级功能，要求已解锁 **pKVM**（主要限于 Pixel 8/9/10 与部分联发科机型，绝大多数骁龙不可用） |
+| **APK 体积与设备兼容** | 正式版 **约 1.40 MB** 免 Gradle APK；Android 10+（`arm64-v8a`），全量 16 KB 对齐；GPU 加速支持 Adreno 与实验性 Mali v6–v14 | **约 15 MB** Gradle/Rust APK（F-Droid 字节级可复现）；Android 10+（`arm64-v8a`）；ARM64 原厂 GLES 覆盖面广 | 基于 Termux 的 APK，通过 F-Droid 与 GitHub 分发；设备覆盖面广 | F-Droid 与 GitHub 分发主包及可选配套应用；Android 设备兼容性最广 | Android 15/16+ 系统级功能，要求已解锁 **pKVM**（主要限于 Pixel 8/9/10 与部分联发科机型，绝大多数骁龙不可用） |
 
 ---
 
@@ -29,7 +29,7 @@
 
 ### Oronix 对比 TAWC (`wmww/tawc`)
 
-**TAWC** 是目前与 Oronix 最接近的同代路线：两者都用进程内 `seccomp-bpf` + `SIGSYS` 替代了 `proot`，并内置原生 Wayland 合成器与 XWayland。但双方在产品重心上分化鲜明：**Oronix** 以约 1.38 MB 极简体量交付全场景桌面工作站（共享 `/nix` 与一键预设商店、开源 Turnip/PanVK + Zink 完整 OpenGL 4.6 / Vulkan 1.4、真分屏/外接屏/VR 投屏、音频/震动手柄/压感笔、X11 中文 IME 与拖放、Box64+Wine，以及天然免疫 ColorOS 16 击杀的纯用户态 `exec`）；**TAWC** 则专注原生 Arch/Debian（`pacman`/`apt`）、借 `libhybris` 覆盖包括 Pixel 10 PowerVR 在内的全厂商原厂 GLES 驱动（代价是无桌面 GL）、精致的手机单屏弹窗遮罩与零闪烁启动、原生 Termux 多标签终端、内置加密 SSH/SFTP 穿透与 F-Droid 可复现构建。
+**TAWC** 是目前与 Oronix 最接近的同代路线：两者都用进程内 `seccomp-bpf` + `SIGSYS` 替代了 `proot`，并内置原生 Wayland 合成器与 XWayland。但双方在产品重心上分化鲜明：**Oronix** 以约 1.40 MB 极简体量交付全场景桌面工作站（共享 `/nix` 与一键预设商店、开源 Turnip/PanVK + Zink 完整 OpenGL 4.6 / Vulkan 1.4、真分屏/外接屏/VR 投屏、音频/震动手柄/压感笔、X11 中文 IME 与拖放、Box64+Wine，以及天然免疫 ColorOS 16 击杀的纯用户态 `exec`）；**TAWC** 则专注原生 Arch/Debian（`pacman`/`apt`）、借 `libhybris` 覆盖包括 Pixel 10 PowerVR 在内的全厂商原厂 GLES 驱动（代价是无桌面 GL）、精致的手机单屏弹窗遮罩与零闪烁启动、原生 Termux 多标签终端、内置加密 SSH/SFTP 穿透与 F-Droid 可复现构建。
 
 完整 5 大日常问题拆解、可折叠底层技术对比以及**骁龙 8 Elite (`OPD2413`) 真机锁频 + Linux `x86_64` 双平台同机实测数据**（`janux` vs `tawcroot`），请直接查阅独立专项页：**[Oronix 对比 TAWC →](./comparisons/tawc.md)**。
 
