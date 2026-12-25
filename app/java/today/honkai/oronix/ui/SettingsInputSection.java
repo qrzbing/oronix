@@ -37,6 +37,9 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
 
     private boolean gamepadListenerRegistered;
     private boolean keyBridgeListenerRegistered;
+    private KeyBridgeClient.CompanionState lastKbState;
+    private int lastKbRequestedScope = -1;
+    private int lastKbEffectiveScope = -1;
     private final InputManager.InputDeviceListener gamepadInputListener = new InputManager.InputDeviceListener() {
         @Override public void onInputDeviceAdded(int deviceId) { refreshGamepadSection(); }
         @Override public void onInputDeviceRemoved(int deviceId) { refreshGamepadSection(); }
@@ -57,7 +60,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         } else if (SettingsSectionActivity.SECTION_KEYBINDINGS.equals(section)) {
             registerKeyBridgeListener();
             KeyBridgeClient.getInstance().refreshStatus(host.activity());
-            host.render();
+            refreshKeyBridgeSection();
         }
     }
 
@@ -86,7 +89,15 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
     }
 
     private void refreshKeyBridgeSection() {
-        if (host.isAlive()) host.render();
+        if (!host.isAlive()) return;
+        KeyBridgeClient.StatusSnapshot snap =
+            KeyBridgeClient.getInstance().getStatusSnapshot(host.activity());
+        if (snap.state == lastKbState
+                && snap.requestedScope == lastKbRequestedScope
+                && snap.effectiveScope == lastKbEffectiveScope) {
+            return;
+        }
+        host.render();
     }
 
     private void registerGamepadListeners() {
@@ -354,8 +365,21 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         }
     }
 
+    private static String keyBridgeScopeLabel(int scopeId) {
+        switch (scopeId) {
+            case KeyBridgeLogic.SCOPE_OFF:       return I18n.t(S.setsec_kb_scope_off_title);
+            case KeyBridgeLogic.SCOPE_EXTENDED:  return I18n.t(S.setsec_kb_scope_ext_title);
+            case KeyBridgeLogic.SCOPE_ALL:       return I18n.t(S.setsec_kb_scope_all_title);
+            case KeyBridgeLogic.SCOPE_SHORTCUTS:
+            default:                             return I18n.t(S.setsec_kb_scope_short_title);
+        }
+    }
+
     private void renderKeyBridgeSection(FormBuilder form, Activity act, UiKit.Palette p) {
         KeyBridgeClient.StatusSnapshot snap = KeyBridgeClient.getInstance().getStatusSnapshot(act);
+        lastKbState = snap.state;
+        lastKbRequestedScope = snap.requestedScope;
+        lastKbEffectiveScope = snap.effectiveScope;
         int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
         int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
 
@@ -417,6 +441,18 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             subTv.setLineSpacing(host.dpPx(2), 1f);
             subTv.setPadding(0, host.dpPx(6), 0, 0);
             card.addView(subTv);
+
+            if (snap.state == KeyBridgeClient.CompanionState.CONNECTED
+                    && snap.effectiveScope > KeyBridgeLogic.SCOPE_OFF
+                    && snap.requestedScope > snap.effectiveScope) {
+                TextView clampHint = UiKit.bannerBox(
+                    act,
+                    I18n.t(S.setsec_kb_scope_clamped_hint, keyBridgeScopeLabel(snap.effectiveScope)),
+                    amberBg,
+                    amberFg);
+                clampHint.setLineSpacing(host.dpPx(2), 1f);
+                card.addView(clampHint, UiKit.lpMatchWrap(act, 10, 0));
+            }
 
             if (snap.installed && snap.signatureValid) {
                 LinearLayout btns = UiKit.buttonRow(act);

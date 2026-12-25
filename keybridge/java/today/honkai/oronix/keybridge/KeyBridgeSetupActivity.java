@@ -51,6 +51,7 @@ public final class KeyBridgeSetupActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        KeyBridgeHub.getInstance().init(this);
         resolveThemeColors();
         buildRoot();
         renderStatus();
@@ -208,6 +209,34 @@ public final class KeyBridgeSetupActivity extends Activity {
             getString(R.string.status_host_title), hostSub, hostBadge, hostBadgeBg, hostBadgeFg));
         contentCol.addView(statusCard, matchWrapMargins(0, 0, 0, 14));
 
+        /* Maximum Allowed Scope Ceiling Card (Companion-owned security boundary) */
+        int curMaxScope = KeyBridgeHub.getInstance().getMaxAllowedScope();
+        LinearLayout scopeCard = makeCard();
+        LinearLayout scopeHdr = new LinearLayout(this);
+        scopeHdr.setOrientation(LinearLayout.VERTICAL);
+        scopeHdr.setPadding(dp(16), dp(14), dp(16), dp(10));
+        scopeHdr.addView(makeText(
+            getString(R.string.scope_ceiling_title), 15f, textPrimary, Typeface.DEFAULT_BOLD));
+        TextView scopeSub = makeText(
+            getString(R.string.scope_ceiling_sub), 12.5f, textSecondary, Typeface.DEFAULT);
+        scopeSub.setLineSpacing(dp(2), 1f);
+        scopeSub.setPadding(0, dp(4), 0, 0);
+        scopeHdr.addView(scopeSub);
+        scopeCard.addView(scopeHdr);
+        scopeCard.addView(makeDivider());
+        scopeCard.addView(makeScopeOptionRow(
+            KeyBridgeLogic.SCOPE_SHORTCUTS, curMaxScope == KeyBridgeLogic.SCOPE_SHORTCUTS,
+            getString(R.string.scope_opt_shortcuts_title), getString(R.string.scope_opt_shortcuts_sub)));
+        scopeCard.addView(makeDivider());
+        scopeCard.addView(makeScopeOptionRow(
+            KeyBridgeLogic.SCOPE_EXTENDED, curMaxScope == KeyBridgeLogic.SCOPE_EXTENDED,
+            getString(R.string.scope_opt_extended_title), getString(R.string.scope_opt_extended_sub)));
+        scopeCard.addView(makeDivider());
+        scopeCard.addView(makeScopeOptionRow(
+            KeyBridgeLogic.SCOPE_ALL, curMaxScope == KeyBridgeLogic.SCOPE_ALL,
+            getString(R.string.scope_opt_all_title), getString(R.string.scope_opt_all_sub)));
+        contentCol.addView(scopeCard, matchWrapMargins(0, 0, 0, 14));
+
         /* Action Buttons */
         contentCol.addView(makeButton(
             getString(R.string.btn_open_a11y), accent, Color.WHITE, this::openAccessibilitySettings),
@@ -321,6 +350,55 @@ public final class KeyBridgeSetupActivity extends Activity {
         subTv.setPadding(0, dp(6), 0, 0);
         col.addView(subTv);
         return col;
+    }
+
+    private View makeScopeOptionRow(int scopeId, boolean selected, String title, String subtitle) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.TOP);
+        row.setPadding(dp(16), dp(12), dp(16), dp(12));
+        GradientDrawable content = roundRect(selected ? accentSoft : Color.TRANSPARENT, 0);
+        GradientDrawable mask = roundRect(Color.WHITE, 0);
+        row.setBackground(new RippleDrawable(ColorStateList.valueOf(rippleColor), content, mask));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(v -> {
+            KeyBridgeHub.getInstance().setMaxAllowedScope(this, scopeId);
+            renderStatus();
+        });
+
+        /* Custom radio circle without legacy widgets */
+        LinearLayout radioOuter = new LinearLayout(this);
+        radioOuter.setGravity(Gravity.CENTER);
+        GradientDrawable ring = new GradientDrawable();
+        ring.setShape(GradientDrawable.OVAL);
+        ring.setColor(Color.TRANSPARENT);
+        ring.setStroke(dp(2), selected ? accent : textSecondary);
+        radioOuter.setBackground(ring);
+        if (selected) {
+            View dot = new View(this);
+            GradientDrawable dotBg = new GradientDrawable();
+            dotBg.setShape(GradientDrawable.OVAL);
+            dotBg.setColor(accent);
+            dot.setBackground(dotBg);
+            radioOuter.addView(dot, new LinearLayout.LayoutParams(dp(10), dp(10)));
+        }
+        LinearLayout.LayoutParams rlp = new LinearLayout.LayoutParams(dp(20), dp(20));
+        rlp.setMargins(0, dp(2), dp(12), 0);
+        row.addView(radioOuter, rlp);
+
+        LinearLayout textCol = new LinearLayout(this);
+        textCol.setOrientation(LinearLayout.VERTICAL);
+        textCol.addView(makeText(
+            title, 14f, selected ? accentText : textPrimary,
+            selected ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT));
+        TextView subTv = makeText(subtitle, 12.5f, textSecondary, Typeface.DEFAULT);
+        subTv.setLineSpacing(dp(2), 1f);
+        subTv.setPadding(0, dp(3), 0, 0);
+        textCol.addView(subTv);
+        row.addView(textCol, new LinearLayout.LayoutParams(
+            0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        return row;
     }
 
     private View makeDivider() {

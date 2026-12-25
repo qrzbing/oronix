@@ -1,10 +1,12 @@
 package today.honkai.oronix.keybridge;
 
+import android.content.Context;
 import android.os.IBinder;
 import android.os.Process;
 import android.os.RemoteException;
 import android.os.SystemClock;
 import android.view.KeyEvent;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import today.honkai.oronix.input.KeyBridgeLogic;
 import today.honkai.oronix.input.KeyBridgeProtocol;
@@ -17,6 +19,9 @@ import today.honkai.oronix.input.KeyBridgeProtocol;
  * any Binder call ({@code linkToDeath}, {@code unlinkToDeath}, or {@code FLAG_ONEWAY} sends).
  */
 final class KeyBridgeHub {
+    private static final String PREFS_NAME = "keybridge_prefs";
+    private static final String KEY_MAX_ALLOWED_SCOPE = "max_allowed_scope";
+
     private static final KeyBridgeHub INSTANCE = new KeyBridgeHub();
 
     static KeyBridgeHub getInstance() {
@@ -51,6 +56,8 @@ final class KeyBridgeHub {
     private final AtomicInteger tokenGenerator = new AtomicInteger(0);
 
     private boolean a11yConnected = false;
+    private boolean prefsLoaded = false;
+    private int maxAllowedScope = KeyBridgeLogic.SCOPE_SHORTCUTS;
     private String defaultImePkg = "";
     private final KeyBridgeLogic.WindowGate windowGate = new KeyBridgeLogic.WindowGate();
     private final KeyBridgeLogic.InterceptorState interceptor = new KeyBridgeLogic.InterceptorState();
@@ -74,6 +81,68 @@ final class KeyBridgeHub {
     private KeyBridgeHub() {
         for (int i = 0; i < flushBuf.length; i++) {
             flushBuf[i] = new KeyBridgeLogic.InterceptorState.TrackedKey();
+        }
+    }
+
+    void init(Context ctx) {
+        if (ctx == null) return;
+        synchronized (lock) {
+            if (prefsLoaded) return;
+        }
+        int saved = KeyBridgeLogic.SCOPE_SHORTCUTS;
+        try {
+            saved = KeyBridgeLogic.clampMaxAllowedScope(
+                ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .getInt(KEY_MAX_ALLOWED_SCOPE, KeyBridgeLogic.SCOPE_SHORTCUTS));
+        } catch (Throwable ignored) {}
+        synchronized (lock) {
+            if (!prefsLoaded) {
+                maxAllowedScope = saved;
+                prefsLoaded = true;
+            }
+        }
+    }
+
+    int getMaxAllowedScope() {
+        synchronized (lock) {
+            return maxAllowedScope;
+        }
+    }
+
+    void setMaxAllowedScope(Context ctx, int scope) {
+        int clamped = KeyBridgeLogic.clampMaxAllowedScope(scope);
+        if (ctx != null) {
+            try {
+                ctx.getApplicationContext()
+                    .getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putInt(KEY_MAX_ALLOWED_SCOPE, clamped)
+                    .apply();
+            } catch (Throwable ignored) {}
+        }
+        FlushBatch batch = null;
+        KeyBridgeProtocol.CallbackProxy notifyCb = null;
+        int notifyTok = 0;
+        int notifyStatus = 0;
+        synchronized (lock) {
+            int prevMax = maxAllowedScope;
+            int oldStatus = statusFlagsLocked();
+            maxAllowedScope = clamped;
+            prefsLoaded = true;
+            if (clamped < prevMax) {
+                batch = drainUnreleasedToBatchLocked();
+            }
+            int newStatus = statusFlagsLocked();
+            if (newStatus != oldStatus && activeCallbackProxy != null && activeSessionToken > 0) {
+                notifyCb = activeCallbackProxy;
+                notifyTok = activeSessionToken;
+                notifyStatus = newStatus;
+            }
+        }
+        sendFlushBatch(batch, SystemClock.uptimeMillis());
+        if (notifyCb != null) {
+            sendStateChangedSafe(notifyCb, notifyTok, notifyStatus);
         }
     }
 
@@ -244,14 +313,15 @@ final class KeyBridgeHub {
         if (lockFlush != null) {
             sendFlushBatch(lockFlush, eventTime > 0L ? eventTime : SystemClock.uptimeMillis());
         }
+        boolean sendOk = true;
         if (hasSyn && cb != null) {
-            sendKeyEventSafe(
+            sendOk = sendKeyEventSafe(
                 cb, tok, synSeq, KeyEvent.ACTION_UP, synKeyCode, synScanCode, 0, 0,
                 KeyEvent.FLAG_CANCELED, synDeviceId, synSource,
                 KeyBridgeLogic.BRIDGE_FLAG_SYNTHETIC_RELEASE, synDownTime,
                 eventTime > 0L ? eventTime : SystemClock.uptimeMillis());
         }
-        if (disposition == KeyBridgeLogic.InterceptorState.RESULT_CONSUME_AND_FORWARD && cb != null) {
+        if (sendOk && disposition == KeyBridgeLogic.InterceptorState.RESULT_CONSUME_AND_FORWARD && cb != null) {
             sendKeyEventSafe(
                 cb, tok, forwardSeq, action, keyCode, scanCode, metaState, repeatCount,
                 flags, deviceId, source, 0, downTime, eventTime);
@@ -275,41 +345,51 @@ final class KeyBridgeHub {
         }
 
         int token = nextPositiveToken();
-        IBinder.DeathRecipient dr = () -> onBinderDied(token);
+        final AtomicBoolean died = new AtomicBoolean(false);
+        IBinder.DeathRecipient dr = () -> {
+            died.set(true);
+            onBinderDied(token);
+        };
         try {
             callbackBinder.linkToDeath(dr, 0);
-        } catch (RemoteException e) {
+        } catch (RemoteException | RuntimeException e) {
             return new KeyBridgeProtocol.RegisterReply(
                 KeyBridgeLogic.PROTOCOL_VERSION, 0, getStatusFlags());
         }
 
-        if (!callbackBinder.isBinderAlive()) {
-            unlinkQuietly(callbackBinder, dr);
-            return new KeyBridgeProtocol.RegisterReply(
-                KeyBridgeLogic.PROTOCOL_VERSION, 0, getStatusFlags());
-        }
-
-        IBinder oldBinder;
-        IBinder.DeathRecipient oldDr;
-        FlushBatch oldFlush;
+        IBinder oldBinder = null;
+        IBinder.DeathRecipient oldDr = null;
+        FlushBatch oldFlush = null;
         int statusFlags;
+        boolean aborted = false;
 
         synchronized (lock) {
-            oldBinder = activeCallbackBinder;
-            oldDr = activeDeathRecipient;
-            oldFlush = drainUnreleasedToBatchLocked();
+            if (died.get() || !callbackBinder.isBinderAlive()) {
+                aborted = true;
+                statusFlags = statusFlagsLocked();
+            } else {
+                oldBinder = activeCallbackBinder;
+                oldDr = activeDeathRecipient;
+                oldFlush = drainUnreleasedToBatchLocked();
 
-            activeSessionToken = token;
-            activeSessionUid = callerUid;
-            activeCallbackBinder = callbackBinder;
-            activeCallbackProxy = new KeyBridgeProtocol.CallbackProxy(callbackBinder);
-            activeDeathRecipient = dr;
-            requestedScope = reqScope;
-            hostRole = role;
-            hostFlags = flags;
-            copyCustomRulesLocked(rules, ruleCount);
-            outSeq = 0;
-            statusFlags = statusFlagsLocked();
+                activeSessionToken = token;
+                activeSessionUid = callerUid;
+                activeCallbackBinder = callbackBinder;
+                activeCallbackProxy = new KeyBridgeProtocol.CallbackProxy(callbackBinder);
+                activeDeathRecipient = dr;
+                requestedScope = reqScope;
+                hostRole = role;
+                hostFlags = flags;
+                copyCustomRulesLocked(rules, ruleCount);
+                outSeq = 0;
+                statusFlags = statusFlagsLocked();
+            }
+        }
+
+        if (aborted) {
+            unlinkQuietly(callbackBinder, dr);
+            return new KeyBridgeProtocol.RegisterReply(
+                KeyBridgeLogic.PROTOCOL_VERSION, 0, statusFlags);
         }
 
         sendFlushBatch(oldFlush, SystemClock.uptimeMillis());
@@ -368,6 +448,25 @@ final class KeyBridgeHub {
         }
     }
 
+    void clearSessionOnUnbind() {
+        FlushBatch batch = null;
+        IBinder oldBinder = null;
+        IBinder.DeathRecipient oldDr = null;
+        synchronized (lock) {
+            if (activeSessionToken <= 0 && activeCallbackBinder == null) {
+                return;
+            }
+            batch = drainUnreleasedToBatchLocked();
+            oldBinder = activeCallbackBinder;
+            oldDr = activeDeathRecipient;
+            clearSessionLocked();
+        }
+        sendFlushBatch(batch, SystemClock.uptimeMillis());
+        if (oldBinder != null && oldDr != null) {
+            unlinkQuietly(oldBinder, oldDr);
+        }
+    }
+
     private void onBinderDied(int sessionToken) {
         onSessionRemoteFailed(sessionToken);
     }
@@ -406,22 +505,29 @@ final class KeyBridgeHub {
             customRuleCount = 0;
             return;
         }
-        int n = Math.min(Math.min(count, rules.length), customRules.length);
-        System.arraycopy(rules, 0, customRules, 0, n);
-        customRuleCount = n;
+        int limit = Math.min(count, rules.length);
+        int out = 0;
+        for (int i = 0; i < limit && out < customRules.length; i++) {
+            int rule = rules[i];
+            if (KeyBridgeLogic.isValidCustomRule(rule)) {
+                customRules[out++] = rule;
+            }
+        }
+        customRuleCount = out;
     }
 
     private int resolveEffectiveScopeLocked() {
         return KeyBridgeLogic.resolveEffectiveScope(
-            requestedScope, hostRole, hostFlags, windowGate.isConfirmedFullScreen());
+            requestedScope, maxAllowedScope, hostRole, hostFlags, windowGate.isConfirmedFullScreen());
     }
 
     private int statusFlagsLocked() {
-        int s = 0;
-        if (a11yConnected) s |= KeyBridgeLogic.STATUS_A11Y_CONNECTED;
-        if (windowGate.isConfirmedOronix()) s |= KeyBridgeLogic.STATUS_A11Y_CONFIRMED;
-        if (windowGate.isConfirmedFullScreen()) s |= KeyBridgeLogic.STATUS_A11Y_FULLSCREEN;
-        return s;
+        boolean sessionAlive = activeCallbackProxy != null && activeSessionToken > 0;
+        int eff = (a11yConnected && sessionAlive && windowGate.isConfirmedOronix())
+            ? resolveEffectiveScopeLocked() : KeyBridgeLogic.SCOPE_OFF;
+        return KeyBridgeLogic.packStatusFlags(
+            a11yConnected, windowGate.isConfirmedOronix(), windowGate.isConfirmedFullScreen(),
+            maxAllowedScope, eff);
     }
 
     private FlushBatch drainUnreleasedToBatchLocked() {
@@ -475,7 +581,7 @@ final class KeyBridgeHub {
                 tok, seq, action, keyCode, scanCode, metaState, repeatCount,
                 flags, deviceId, source, bridgeFlags, downTime, eventTime);
             return true;
-        } catch (RemoteException e) {
+        } catch (RemoteException | RuntimeException e) {
             onSessionRemoteFailed(tok);
             return false;
         }
@@ -484,7 +590,7 @@ final class KeyBridgeHub {
     private void sendStateChangedSafe(KeyBridgeProtocol.CallbackProxy cb, int tok, int statusFlags) {
         try {
             cb.sendStateChanged(tok, statusFlags);
-        } catch (RemoteException e) {
+        } catch (RemoteException | RuntimeException e) {
             onSessionRemoteFailed(tok);
         }
     }

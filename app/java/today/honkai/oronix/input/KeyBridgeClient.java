@@ -9,11 +9,14 @@ import android.os.IBinder;
 import android.os.Looper;
 import android.os.Process;
 import android.os.RemoteException;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.view.KeyEvent;
 import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.PrefsStore;
 
@@ -28,6 +31,8 @@ import today.honkai.oronix.core.PrefsStore;
 public final class KeyBridgeClient {
     private static final String LOG_SOURCE = "KeyBridge";
     private static final long IDLE_UNBIND_DELAY_MS = 5_000L;
+    private static final int MAX_REBIND_ATTEMPTS = 3;
+    private static final long REBIND_BASE_DELAY_MS = 250L;
 
     public enum CompanionState {
         NOT_INSTALLED,
@@ -48,6 +53,9 @@ public final class KeyBridgeClient {
         public final boolean a11yConfirmed;
         public final boolean a11yFullscreen;
         public final String scope;
+        public final int requestedScope;
+        public final int maxAllowedScope;
+        public final int effectiveScope;
 
         StatusSnapshot(
                 CompanionState state,
@@ -58,7 +66,10 @@ public final class KeyBridgeClient {
                 boolean a11yConnected,
                 boolean a11yConfirmed,
                 boolean a11yFullscreen,
-                String scope) {
+                String scope,
+                int requestedScope,
+                int maxAllowedScope,
+                int effectiveScope) {
             this.state = state;
             this.installed = installed;
             this.signatureValid = signatureValid;
@@ -68,6 +79,9 @@ public final class KeyBridgeClient {
             this.a11yConfirmed = a11yConfirmed;
             this.a11yFullscreen = a11yFullscreen;
             this.scope = scope;
+            this.requestedScope = requestedScope;
+            this.maxAllowedScope = maxAllowedScope;
+            this.effectiveScope = effectiveScope;
         }
     }
 
@@ -78,21 +92,31 @@ public final class KeyBridgeClient {
     }
 
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ExecutorService ipcExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "Oronix-KeyBridge-IPC");
+        t.setDaemon(true);
+        return t;
+    });
     private final CopyOnWriteArrayList<Runnable> statusListeners = new CopyOnWriteArrayList<>();
 
-    private Context appCtx;
+    private volatile Context appCtx;
     private KeyBridgeHost activeHost;
+    private long activeHostAttachedAtMs = 0L;
     private boolean bindRequested = false;
+    private volatile int bindGen = 0;
+    private int rebindAttempts = 0;
     private KeyBridgeProtocol.ServiceProxy serviceProxy;
     private IBinder serviceBinder;
     private IBinder.DeathRecipient serviceDeathRecipient;
     private int sessionToken = 0;
+    private long lastKeySeq = 0L;
     private int lastStatusFlags = 0;
 
     private volatile int boundCompanionUid = -1;
     private volatile int verifiedCallbackUid = -1;
 
     private final Runnable idleUnbindTask = this::unbindIfIdleMain;
+    private final Runnable rebindTask = this::rebindIfNeededMain;
 
     private final KeyBridgeProtocol.CallbackStub callbackStub = new KeyBridgeProtocol.CallbackStub() {
         @Override
@@ -131,7 +155,7 @@ public final class KeyBridgeClient {
                 downTime, eventTime, action, keyCode, repeatCount,
                 metaState, deviceId, scanCode, flags, source);
             boolean syntheticRelease = (bridgeFlags & KeyBridgeLogic.BRIDGE_FLAG_SYNTHETIC_RELEASE) != 0;
-            mainHandler.post(() -> dispatchIncomingKeyMain(tok, ev, syntheticRelease));
+            mainHandler.post(() -> dispatchIncomingKeyMain(tok, seq, ev, syntheticRelease));
         }
 
         @Override
@@ -166,8 +190,7 @@ public final class KeyBridgeClient {
 
         @Override
         public void onBindingDied(ComponentName name) {
-            onTransportLostMain("binding_died");
-            unbindNowMain(false);
+            recoverFromTransportErrorMain("binding_died");
         }
 
         @Override
@@ -185,6 +208,7 @@ public final class KeyBridgeClient {
         statusListeners.addIfAbsent(listener);
         runOnMain(() -> {
             cancelIdleUnbindMain();
+            rebindAttempts = 0;
             if (appCtx != null && shouldBindToCompanion(appCtx)) {
                 ensureBoundMain(appCtx);
             }
@@ -206,21 +230,35 @@ public final class KeyBridgeClient {
         Context app = ctx.getApplicationContext();
         runOnMain(() -> {
             appCtx = app;
+            rebindAttempts = 0;
             if (!shouldBindToCompanion(app)) {
                 if (bindRequested) unbindNowMain(true);
                 notifyStatusListeners();
                 return;
             }
             if (serviceProxy != null && sessionToken > 0) {
-                try {
-                    KeyBridgeProtocol.StatusReply st = serviceProxy.getStatus();
-                    if (st != null && st.protocolVersion == KeyBridgeLogic.PROTOCOL_VERSION) {
-                        lastStatusFlags = st.statusFlags;
+                final KeyBridgeProtocol.ServiceProxy proxy = serviceProxy;
+                final int tok = sessionToken;
+                final int gen = bindGen;
+                ipcExec.execute(() -> {
+                    try {
+                        KeyBridgeProtocol.StatusReply st = proxy.getStatus();
+                        mainHandler.post(() -> {
+                            if (gen != bindGen || tok != sessionToken) return;
+                            if (st != null && st.protocolVersion == KeyBridgeLogic.PROTOCOL_VERSION) {
+                                if (lastStatusFlags != st.statusFlags) {
+                                    lastStatusFlags = st.statusFlags;
+                                    notifyStatusListeners();
+                                }
+                            }
+                        });
+                    } catch (Throwable t) {
+                        mainHandler.post(() -> {
+                            if (gen != bindGen || tok != sessionToken) return;
+                            recoverFromTransportErrorMain("status_probe_failed");
+                        });
                     }
-                } catch (RemoteException e) {
-                    onTransportLostMain("status_probe_failed");
-                }
-                notifyStatusListeners();
+                });
             } else if (activeHost != null || !statusListeners.isEmpty()) {
                 ensureBoundMain(app);
             } else {
@@ -232,9 +270,11 @@ public final class KeyBridgeClient {
     public StatusSnapshot getStatusSnapshot(Context ctx) {
         Context c = ctx != null ? ctx.getApplicationContext() : appCtx;
         String scope = c != null ? PrefsStore.getKeyBridgeScope(c) : KeyBridgeLogic.DEFAULT_SCOPE;
+        int requestedScope = KeyBridgeLogic.scopeToId(scope);
         if (c == null) {
             return new StatusSnapshot(
-                CompanionState.NOT_INSTALLED, false, false, false, false, false, false, false, scope);
+                CompanionState.NOT_INSTALLED, false, false, false, false, false, false, false,
+                scope, requestedScope, 0, KeyBridgeLogic.SCOPE_OFF);
         }
         boolean installed = KeyBridgeVerifier.isPackageInstalled(c, KeyBridgeLogic.COMPANION_PACKAGE);
         boolean sigValid = installed
@@ -245,6 +285,10 @@ public final class KeyBridgeClient {
         boolean a11yConn = (sf & KeyBridgeLogic.STATUS_A11Y_CONNECTED) != 0;
         boolean a11yConf = (sf & KeyBridgeLogic.STATUS_A11Y_CONFIRMED) != 0;
         boolean a11yFull = (sf & KeyBridgeLogic.STATUS_A11Y_FULLSCREEN) != 0;
+        int maxAllowedScope = bound ? KeyBridgeLogic.statusMaxAllowedScope(sf) : 0;
+        int effectiveScope = (bound && a11yConn && requestedScope > KeyBridgeLogic.SCOPE_OFF)
+            ? Math.min(requestedScope, maxAllowedScope)
+            : KeyBridgeLogic.SCOPE_OFF;
 
         CompanionState state;
         if (!installed) {
@@ -261,7 +305,8 @@ public final class KeyBridgeClient {
             state = CompanionState.CONNECTING;
         }
         return new StatusSnapshot(
-            state, installed, sigValid, enabled, bound, a11yConn, a11yConf, a11yFull, scope);
+            state, installed, sigValid, enabled, bound, a11yConn, a11yConf, a11yFull,
+            scope, requestedScope, maxAllowedScope, effectiveScope);
     }
 
     public void attachHost(Context ctx, KeyBridgeHost host) {
@@ -270,7 +315,11 @@ public final class KeyBridgeClient {
         runOnMain(() -> {
             appCtx = app;
             cancelIdleUnbindMain();
-            activeHost = host;
+            rebindAttempts = 0;
+            if (activeHost != host) {
+                activeHost = host;
+                activeHostAttachedAtMs = SystemClock.uptimeMillis();
+            }
             if (!shouldBindToCompanion(app)) {
                 if (bindRequested) unbindNowMain(true);
                 return;
@@ -290,15 +339,19 @@ public final class KeyBridgeClient {
         runOnMain(() -> {
             appCtx = app;
             if (activeHost != host) return;
+            if (serviceProxy != null && sessionToken > 0) {
+                if (KeyBridgeLogic.SCOPE_KEY_OFF.equals(PrefsStore.getKeyBridgeScope(app))) {
+                    unbindNowMain(true);
+                } else {
+                    pushHostStateMain();
+                }
+                return;
+            }
             if (!shouldBindToCompanion(app)) {
                 if (bindRequested) unbindNowMain(true);
                 return;
             }
-            if (serviceProxy != null && sessionToken > 0) {
-                pushHostStateMain();
-            } else {
-                ensureBoundMain(app);
-            }
+            ensureBoundMain(app);
         });
     }
 
@@ -321,6 +374,7 @@ public final class KeyBridgeClient {
         Context app = ctx.getApplicationContext();
         runOnMain(() -> {
             appCtx = app;
+            rebindAttempts = 0;
             if (!shouldBindToCompanion(app)) {
                 if (bindRequested) unbindNowMain(true);
                 notifyStatusListeners();
@@ -369,6 +423,7 @@ public final class KeyBridgeClient {
     }
 
     private void ensureBoundMain(Context ctx) {
+        mainHandler.removeCallbacks(rebindTask);
         if (bindRequested) return;
         int uid = KeyBridgeVerifier.getVerifiedPackageUid(ctx, KeyBridgeLogic.COMPANION_PACKAGE);
         if (uid < Process.FIRST_APPLICATION_UID) {
@@ -382,7 +437,9 @@ public final class KeyBridgeClient {
         try {
             boolean ok = ctx.bindService(intent, serviceConn, Context.BIND_AUTO_CREATE);
             bindRequested = ok;
-            if (!ok) {
+            if (ok) {
+                bindGen++;
+            } else {
                 boundCompanionUid = -1;
             }
             notifyStatusListeners();
@@ -395,67 +452,144 @@ public final class KeyBridgeClient {
     }
 
     private void onServiceConnectedMain(IBinder service) {
-        if (appCtx == null || !bindRequested || service == null) {
+        final Context ctx = appCtx;
+        if (ctx == null || !bindRequested || service == null) {
             unbindNowMain(false);
             return;
         }
-        int uid = KeyBridgeVerifier.getVerifiedPackageUid(appCtx, KeyBridgeLogic.COMPANION_PACKAGE);
-        if (uid < Process.FIRST_APPLICATION_UID) {
-            AppLogStore.append("", AppLogStore.CAT_EVENT, LOG_SOURCE,
-                "Rejected companion connection: signature verification failed");
-            unbindNowMain(false);
-            notifyStatusListeners();
-            return;
-        }
-        boundCompanionUid = uid;
+        final int expectedUid = boundCompanionUid;
         verifiedCallbackUid = -1;
+        final int gen = ++bindGen;
+        final int scopeId = KeyBridgeLogic.scopeToId(PrefsStore.getKeyBridgeScope(ctx));
+        final int role = activeHost != null ? activeHost.getKeyBridgeRole() : KeyBridgeLogic.HOST_ROLE_NONE;
+        final int flags = activeHost != null ? activeHost.getKeyBridgeHostFlags() : 0;
+        final int[] rules = KeybindingLogic.packCustomRules(PrefsStore.getKeybindings(ctx));
 
-        KeyBridgeProtocol.ServiceProxy proxy = new KeyBridgeProtocol.ServiceProxy(service);
-        int scopeId = KeyBridgeLogic.scopeToId(PrefsStore.getKeyBridgeScope(appCtx));
-        int role = activeHost != null ? activeHost.getKeyBridgeRole() : KeyBridgeLogic.HOST_ROLE_NONE;
-        int flags = activeHost != null ? activeHost.getKeyBridgeHostFlags() : 0;
-        int[] rules = KeyBridgeLogic.packCustomRules(PrefsStore.getKeybindings(appCtx));
-
-        try {
-            KeyBridgeProtocol.RegisterReply rep = proxy.registerSession(
-                callbackStub, scopeId, role, flags, rules, rules.length);
-            if (rep == null || rep.protocolVersion != KeyBridgeLogic.PROTOCOL_VERSION || rep.sessionToken <= 0) {
-                AppLogStore.append("", AppLogStore.CAT_EVENT, LOG_SOURCE,
-                    "Companion rejected session registration");
-                unbindNowMain(false);
-                notifyStatusListeners();
+        ipcExec.execute(() -> {
+            if (gen != bindGen) return;
+            int uid = KeyBridgeVerifier.getVerifiedPackageUid(ctx, KeyBridgeLogic.COMPANION_PACKAGE);
+            if (uid < Process.FIRST_APPLICATION_UID || uid != expectedUid) {
+                mainHandler.post(() -> {
+                    if (gen != bindGen) return;
+                    AppLogStore.append("", AppLogStore.CAT_EVENT, LOG_SOURCE,
+                        "Rejected companion connection: signature verification failed");
+                    unbindNowMain(false);
+                    notifyStatusListeners();
+                });
                 return;
             }
+            if (gen != bindGen) return;
 
-            unlinkServiceDeathMain();
-            IBinder.DeathRecipient dr = () -> mainHandler.post(() -> {
-                if (serviceBinder == service) {
-                    onTransportLostMain("binder_died");
-                }
-            });
+            KeyBridgeProtocol.ServiceProxy proxy = new KeyBridgeProtocol.ServiceProxy(service);
+            KeyBridgeProtocol.RegisterReply rep;
             try {
-                service.linkToDeath(dr, 0);
-            } catch (RemoteException dead) {
-                onTransportLostMain("dead_on_connect");
+                rep = proxy.registerSession(callbackStub, scopeId, role, flags, rules, rules.length);
+            } catch (Throwable t) {
+                mainHandler.post(() -> {
+                    if (gen != bindGen) return;
+                    AppLogStore.append("", AppLogStore.CAT_EVENT, LOG_SOURCE,
+                        "registerSession failed: " + t.getClass().getSimpleName());
+                    recoverFromTransportErrorMain("register_failed");
+                });
                 return;
             }
 
-            serviceBinder = service;
-            serviceDeathRecipient = dr;
-            serviceProxy = proxy;
-            sessionToken = rep.sessionToken;
-            lastStatusFlags = rep.statusFlags;
-
-            if (activeHost != null) {
-                nudgeWindowStateChanged(activeHost);
+            if (rep == null || rep.protocolVersion != KeyBridgeLogic.PROTOCOL_VERSION || rep.sessionToken <= 0) {
+                mainHandler.post(() -> {
+                    if (gen != bindGen) return;
+                    AppLogStore.append("", AppLogStore.CAT_EVENT, LOG_SOURCE,
+                        "Companion rejected session registration");
+                    unbindNowMain(false);
+                    notifyStatusListeners();
+                });
+                return;
             }
-            notifyStatusListeners();
-        } catch (Throwable t) {
-            AppLogStore.append("", AppLogStore.CAT_EVENT, LOG_SOURCE,
-                "registerSession failed: " + t.getClass().getSimpleName());
+
+            mainHandler.post(() -> completeSessionRegistrationMain(gen, uid, service, proxy, rep));
+        });
+    }
+
+    private void completeSessionRegistrationMain(
+            int gen,
+            int uid,
+            IBinder service,
+            KeyBridgeProtocol.ServiceProxy proxy,
+            KeyBridgeProtocol.RegisterReply rep) {
+        if (gen != bindGen || !bindRequested || appCtx == null) {
+            unregisterQuietlyAsync(proxy, rep.sessionToken);
+            return;
+        }
+        if (!shouldBindToCompanion(appCtx)) {
+            unregisterQuietlyAsync(proxy, rep.sessionToken);
             unbindNowMain(false);
             notifyStatusListeners();
+            return;
         }
+
+        unlinkServiceDeathMain();
+        IBinder.DeathRecipient dr = () -> mainHandler.post(() -> {
+            if (serviceBinder == service) {
+                recoverFromTransportErrorMain("binder_died");
+            }
+        });
+        try {
+            service.linkToDeath(dr, 0);
+        } catch (RemoteException | RuntimeException dead) {
+            unregisterQuietlyAsync(proxy, rep.sessionToken);
+            recoverFromTransportErrorMain("dead_on_connect");
+            return;
+        }
+
+        boundCompanionUid = uid;
+        serviceBinder = service;
+        serviceDeathRecipient = dr;
+        serviceProxy = proxy;
+        sessionToken = rep.sessionToken;
+        lastKeySeq = 0L;
+        lastStatusFlags = rep.statusFlags;
+        rebindAttempts = 0;
+
+        /* Sync latest host state in case activeHost or config changed while registerSession ran off-main. */
+        if (activeHost != null) {
+            pushHostStateMain();
+            nudgeWindowStateChanged(activeHost);
+        } else {
+            pushInactiveStateMain();
+        }
+        notifyStatusListeners();
+    }
+
+    private void unregisterQuietlyAsync(KeyBridgeProtocol.ServiceProxy proxy, int tok) {
+        if (proxy == null || tok <= 0) return;
+        ipcExec.execute(() -> {
+            try {
+                proxy.unregisterSession(tok);
+            } catch (Throwable ignored) {}
+        });
+    }
+
+    private void recoverFromTransportErrorMain(String reason) {
+        onTransportLostMain(reason);
+        unbindNowMain(false);
+        Context ctx = appCtx;
+        if ((activeHost != null || !statusListeners.isEmpty())
+                && ctx != null
+                && rebindAttempts < MAX_REBIND_ATTEMPTS) {
+            long delay = REBIND_BASE_DELAY_MS << rebindAttempts;
+            rebindAttempts++;
+            mainHandler.removeCallbacks(rebindTask);
+            mainHandler.postDelayed(rebindTask, delay);
+        }
+    }
+
+    private void rebindIfNeededMain() {
+        if (bindRequested || appCtx == null) return;
+        if (activeHost == null && statusListeners.isEmpty()) return;
+        if (!shouldBindToCompanion(appCtx)) {
+            notifyStatusListeners();
+            return;
+        }
+        ensureBoundMain(appCtx);
     }
 
     private void onTransportLostMain(String reason) {
@@ -464,6 +598,7 @@ public final class KeyBridgeClient {
         serviceProxy = null;
         serviceBinder = null;
         sessionToken = 0;
+        lastKeySeq = 0L;
         lastStatusFlags = 0;
         verifiedCallbackUid = -1;
         if (wasActiveSession && activeHost != null) {
@@ -481,11 +616,11 @@ public final class KeyBridgeClient {
         int scopeId = KeyBridgeLogic.scopeToId(PrefsStore.getKeyBridgeScope(appCtx));
         int role = activeHost != null ? activeHost.getKeyBridgeRole() : KeyBridgeLogic.HOST_ROLE_NONE;
         int flags = activeHost != null ? activeHost.getKeyBridgeHostFlags() : 0;
-        int[] rules = KeyBridgeLogic.packCustomRules(PrefsStore.getKeybindings(appCtx));
+        int[] rules = KeybindingLogic.packCustomRules(PrefsStore.getKeybindings(appCtx));
         try {
             serviceProxy.updateHostState(sessionToken, scopeId, role, flags, rules, rules.length);
-        } catch (RemoteException e) {
-            onTransportLostMain("update_state_failed");
+        } catch (RemoteException | RuntimeException e) {
+            recoverFromTransportErrorMain("update_state_failed");
         }
     }
 
@@ -494,15 +629,23 @@ public final class KeyBridgeClient {
         try {
             serviceProxy.updateHostState(
                 sessionToken, KeyBridgeLogic.SCOPE_OFF, KeyBridgeLogic.HOST_ROLE_NONE, 0, null, 0);
-        } catch (RemoteException e) {
-            onTransportLostMain("push_inactive_failed");
+        } catch (RemoteException | RuntimeException e) {
+            recoverFromTransportErrorMain("push_inactive_failed");
         }
     }
 
-    private void dispatchIncomingKeyMain(int tok, KeyEvent ev, boolean syntheticRelease) {
+    private void dispatchIncomingKeyMain(int tok, long seq, KeyEvent ev, boolean syntheticRelease) {
         if (tok != sessionToken || sessionToken <= 0) return;
+        if (!syntheticRelease && seq <= lastKeySeq) return;
+        if (seq > lastKeySeq) lastKeySeq = seq;
         KeyBridgeHost host = activeHost;
         if (host == null) return;
+        if (!syntheticRelease
+                && ev.getAction() == KeyEvent.ACTION_DOWN
+                && ev.getEventTime() > 0L
+                && ev.getEventTime() < activeHostAttachedAtMs) {
+            return;
+        }
         if (!syntheticRelease && (host.getKeyBridgeHostFlags() & KeyBridgeLogic.HOST_FLAG_ACTIVE) == 0) {
             return;
         }
@@ -527,6 +670,9 @@ public final class KeyBridgeClient {
 
     private void unbindNowMain(boolean sendUnregister) {
         cancelIdleUnbindMain();
+        mainHandler.removeCallbacks(rebindTask);
+        bindGen++;
+        boolean wasActiveSession = sessionToken > 0;
         if (sendUnregister && serviceProxy != null && sessionToken > 0) {
             try {
                 serviceProxy.unregisterSession(sessionToken);
@@ -536,6 +682,7 @@ public final class KeyBridgeClient {
         serviceProxy = null;
         serviceBinder = null;
         sessionToken = 0;
+        lastKeySeq = 0L;
         lastStatusFlags = 0;
         boundCompanionUid = -1;
         verifiedCallbackUid = -1;
@@ -546,6 +693,9 @@ public final class KeyBridgeClient {
             } catch (Throwable ignored) {}
         } else {
             bindRequested = false;
+        }
+        if (wasActiveSession && activeHost != null) {
+            activeHost.onKeyBridgeDisconnected();
         }
     }
 

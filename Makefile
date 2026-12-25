@@ -444,23 +444,23 @@ apk: android-bins
 	JAVA_HOME="$(JAVA_HOME)" \
 	BUILD_TOOLS="$(BUILD_TOOLS)" \
 		./tools/sign-apk.sh build/aligned.apk build/oronix.apk
-	@if "$(BUILD_TOOLS)/aapt2" dump permissions build/oronix.apk | grep -q 'BIND_ACCESSIBILITY_SERVICE' || \
-	    "$(BUILD_TOOLS)/aapt2" dump xmltree build/oronix.apk --file AndroidManifest.xml | grep -qE 'BIND_ACCESSIBILITY_SERVICE|AccessibilityService'; then \
+	@set -e; \
+	perms="$$("$(BUILD_TOOLS)/aapt2" dump permissions build/oronix.apk)"; \
+	manifest="$$("$(BUILD_TOOLS)/aapt2" dump xmltree build/oronix.apk --file AndroidManifest.xml)"; \
+	if printf '%s\n' "$$perms" | grep -q 'BIND_ACCESSIBILITY_SERVICE' || \
+	   printf '%s\n' "$$manifest" | grep -qE 'BIND_ACCESSIBILITY_SERVICE|AccessibilityService'; then \
 		echo "ERROR: build/oronix.apk must not contain BIND_ACCESSIBILITY_SERVICE or AccessibilityService"; exit 1; \
 	fi
 	@ls -lh build/oronix.apk
 
 keybridge-apk:
 	@rm -rf build/keybridge build/oronix-keybridge.apk
-	@mkdir -p build/keybridge/dep build/keybridge/classes build/keybridge/dex build/keybridge/gen
+	@mkdir -p build/keybridge/classes build/keybridge/dex build/keybridge/gen
 	"$(BUILD_TOOLS)/aapt2" compile --dir keybridge/res -o build/keybridge/res.zip
 	"$(BUILD_TOOLS)/aapt2" link -o build/keybridge/base.apk -I "$(ANDROID_JAR)" \
 		--manifest keybridge/AndroidManifest.xml --java build/keybridge/gen build/keybridge/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
-		-d build/keybridge/dep \
-		app/java/today/honkai/oronix/input/KeybindingLogic.java
-	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
-		-classpath "$(ANDROID_JAR):build/keybridge/dep" -d build/keybridge/classes \
+		-classpath "$(ANDROID_JAR)" -d build/keybridge/classes \
 		app/java/today/honkai/oronix/input/KeyBridgeLogic.java \
 		app/java/today/honkai/oronix/input/KeyBridgeVerifier.java \
 		app/java/today/honkai/oronix/input/KeyBridgeProtocol.java \
@@ -468,7 +468,7 @@ keybridge-apk:
 		build/keybridge/gen/today/honkai/oronix/keybridge/R.java
 	@rm -f build/keybridge/classes/today/honkai/oronix/keybridge/R.class build/keybridge/classes/today/honkai/oronix/keybridge/R\$$*.class
 	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" $(D8_MODE_FLAGS) --min-api 29 \
-		--lib "$(ANDROID_JAR)" --classpath build/keybridge/dep --output build/keybridge/dex $$(find build/keybridge/classes -name '*.class' | sort)
+		--lib "$(ANDROID_JAR)" --output build/keybridge/dex $$(find build/keybridge/classes -name '*.class' | sort)
 	python3 -c 'import os, sys, zipfile; \
 		base, dex = sys.argv[1:3]; \
 		tmp = base + ".tmp"; \
@@ -485,13 +485,20 @@ keybridge-apk:
 	JAVA_HOME="$(JAVA_HOME)" \
 	BUILD_TOOLS="$(BUILD_TOOLS)" \
 		./tools/sign-apk.sh build/keybridge/aligned.apk build/oronix-keybridge.apk
-	@if "$(BUILD_TOOLS)/aapt2" dump permissions build/oronix-keybridge.apk | grep -q 'uses-permission'; then \
+	@set -e; \
+	perms="$$("$(BUILD_TOOLS)/aapt2" dump permissions build/oronix-keybridge.apk)"; \
+	if printf '%s\n' "$$perms" | grep -q 'uses-permission'; then \
 		echo "ERROR: build/oronix-keybridge.apk must declare ZERO uses-permission"; \
-		"$(BUILD_TOOLS)/aapt2" dump permissions build/oronix-keybridge.apk; exit 1; \
-	fi
-	@if ! "$(BUILD_TOOLS)/aapt2" dump xmltree build/oronix-keybridge.apk --file res/xml/key_bridge_accessibility.xml | grep -qE 'canRetrieveWindowContent.*=false'; then \
+		printf '%s\n' "$$perms"; exit 1; \
+	fi; \
+	a11y_xml="$$("$(BUILD_TOOLS)/aapt2" dump xmltree build/oronix-keybridge.apk --file res/xml/key_bridge_accessibility.xml)"; \
+	if ! printf '%s\n' "$$a11y_xml" | grep -qE 'canRetrieveWindowContent.*=false'; then \
 		echo "ERROR: build/oronix-keybridge.apk must have canRetrieveWindowContent=false"; \
-		"$(BUILD_TOOLS)/aapt2" dump xmltree build/oronix-keybridge.apk --file res/xml/key_bridge_accessibility.xml; exit 1; \
+		printf '%s\n' "$$a11y_xml"; exit 1; \
+	fi; \
+	if ! printf '%s\n' "$$a11y_xml" | grep -qE 'canRequestFilterKeyEvents.*=true'; then \
+		echo "ERROR: build/oronix-keybridge.apk must have canRequestFilterKeyEvents=true"; \
+		printf '%s\n' "$$a11y_xml"; exit 1; \
 	fi
 	@python3 -c 'import os, sys, zipfile; \
 		p = sys.argv[1]; \

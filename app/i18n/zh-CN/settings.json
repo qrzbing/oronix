@@ -301,6 +301,7 @@
   "setsec.kb_scope_all_confirm_title": "启用拦截全部实体按键？",
   "setsec.kb_scope_all_sub": "在 Oronix 全屏时直通全部非系统实体按键（分屏/自由多窗自动降级为仅系统快捷键；系统保留键始终不受影响）",
   "setsec.kb_scope_all_title": "全部实体按键（仅全屏）",
+  "setsec.kb_scope_clamped_hint": "已被 KeyBridge 伴侣限制为「%s」。如需使用扩展桌面按键或全部实体按键，请打开 KeyBridge 调高允许的最大拦截范围。",
   "setsec.kb_scope_ext_sub": "额外拦截独立 Esc（修复平板 Esc 触发返回/退全屏）、Ctrl+Space、F1–F12、CapsLock、Menu、SysRq、Pause、ScrollLock、Search 及 Alt+* 组合键",
   "setsec.kb_scope_ext_title": "扩展桌面按键",
   "setsec.kb_scope_off_sub": "关闭 · Oronix 永不绑定 KeyBridge 伴侣服务（零后台唤醒）",

@@ -301,6 +301,7 @@
   "setsec.kb_scope_all_confirm_title": "Intercept All Hardware Keys?",
   "setsec.kb_scope_all_sub": "Routes all non-system hardware keys while Oronix is fullscreen (auto-downgrades to Shortcuts Only in split-screen/freeform; permanent system keys remain untouched)",
   "setsec.kb_scope_all_title": "All Hardware Keys (Fullscreen Only)",
+  "setsec.kb_scope_clamped_hint": "Clamped to \"%s\" by KeyBridge Companion. Open KeyBridge to raise its Maximum Allowed Scope if you want Extended or All keys.",
   "setsec.kb_scope_ext_sub": "Adds bare Esc (fixes tablet Back/exit-fullscreen hijack), Ctrl+Space, F1–F12, CapsLock, Menu, SysRq, Pause, ScrollLock, Search, and Alt+* combinations",
   "setsec.kb_scope_ext_title": "Extended Desktop Keys",
   "setsec.kb_scope_off_sub": "Disabled · Oronix never binds to the KeyBridge companion service (zero background overhead)",

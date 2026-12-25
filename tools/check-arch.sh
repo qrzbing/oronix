@@ -314,23 +314,53 @@ fi
 # 7. Manifest & Accessibility hygiene (main APK & KeyBridge companion)
 # ---------------------------------------------------------------------------
 c7_err=0
-if grep -qE 'BIND_ACCESSIBILITY_SERVICE|AccessibilityService' app/AndroidManifest.xml; then
-    fail "app/AndroidManifest.xml must NOT declare AccessibilityService or BIND_ACCESSIBILITY_SERVICE"
-    c7_err=1
-fi
-if [ ! -f keybridge/AndroidManifest.xml ]; then
-    fail "Missing keybridge/AndroidManifest.xml"
-    c7_err=1
-elif grep -q '<uses-permission' keybridge/AndroidManifest.xml; then
-    fail "keybridge/AndroidManifest.xml must declare ZERO <uses-permission> entries"
-    c7_err=1
-fi
-if [ ! -f keybridge/res/xml/key_bridge_accessibility.xml ]; then
-    fail "Missing keybridge/res/xml/key_bridge_accessibility.xml"
-    c7_err=1
-elif ! grep -q 'android:canRetrieveWindowContent="false"' keybridge/res/xml/key_bridge_accessibility.xml; then
-    fail "keybridge/res/xml/key_bridge_accessibility.xml must set android:canRetrieveWindowContent=\"false\""
-    c7_err=1
+c7_out="$(python3 - <<'PY'
+import sys
+import xml.etree.ElementTree as ET
+
+ANDROID_NS = "{http://schemas.android.com/apk/res/android}"
+errs = []
+
+try:
+    main_root = ET.parse("app/AndroidManifest.xml").getroot()
+    for elem in main_root.iter():
+        if "AccessibilityService" in elem.tag:
+            errs.append("app/AndroidManifest.xml must NOT declare AccessibilityService element")
+        for k, v in elem.attrib.items():
+            if "BIND_ACCESSIBILITY_SERVICE" in v or "AccessibilityService" in v:
+                errs.append(f"app/AndroidManifest.xml must NOT reference {v} in {elem.tag}@{k}")
+except Exception as e:
+    errs.append(f"Failed to parse app/AndroidManifest.xml: {e}")
+
+try:
+    kb_root = ET.parse("keybridge/AndroidManifest.xml").getroot()
+    for elem in kb_root.iter():
+        local = elem.tag.split("}", 1)[-1]
+        if local in ("uses-permission", "uses-permission-sdk-23"):
+            errs.append(f"keybridge/AndroidManifest.xml must declare ZERO <{local}> entries")
+except Exception as e:
+    errs.append(f"Failed to parse keybridge/AndroidManifest.xml: {e}")
+
+try:
+    a11y_root = ET.parse("keybridge/res/xml/key_bridge_accessibility.xml").getroot()
+    if a11y_root.tag.split("}", 1)[-1] != "accessibility-service":
+        errs.append("keybridge/res/xml/key_bridge_accessibility.xml root must be <accessibility-service>")
+    if a11y_root.attrib.get(ANDROID_NS + "canRetrieveWindowContent") != "false":
+        errs.append('keybridge/res/xml/key_bridge_accessibility.xml must set android:canRetrieveWindowContent="false"')
+    if a11y_root.attrib.get(ANDROID_NS + "canRequestFilterKeyEvents") != "true":
+        errs.append('keybridge/res/xml/key_bridge_accessibility.xml must set android:canRequestFilterKeyEvents="true"')
+except Exception as e:
+    errs.append(f"Failed to parse keybridge/res/xml/key_bridge_accessibility.xml: {e}")
+
+for err in errs:
+    print(err)
+sys.exit(1 if errs else 0)
+PY
+)" || c7_err=1
+if [ -n "$c7_out" ]; then
+    while IFS= read -r m; do
+        fail "$m"
+    done <<< "$c7_out"
 fi
 if [ "$c7_err" -eq 0 ]; then
     pass "7. Manifest & Accessibility hygiene (main zero-a11y, companion zero-permission & canRetrieveWindowContent=false)"

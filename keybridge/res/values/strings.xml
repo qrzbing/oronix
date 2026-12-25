@@ -22,6 +22,15 @@
     <string name="status_host_missing">Not installed</string>
     <string name="status_host_missing_sub">Install Oronix (today.honkai.oronix) signed with the same key.</string>
 
+    <string name="scope_ceiling_title">Maximum Allowed Scope</string>
+    <string name="scope_ceiling_sub">Enforced locally by KeyBridge; Oronix cannot raise this limit via IPC.</string>
+    <string name="scope_opt_shortcuts_title">System Shortcuts (Default)</string>
+    <string name="scope_opt_shortcuts_sub">Only OS-hijacked shortcuts (Super/Win, Alt+Tab/F4/Space/Esc/`, Ctrl+Esc, Ctrl+Alt+Del) and valid custom shortcuts. Plain typing is never intercepted.</string>
+    <string name="scope_opt_extended_title">Extended Desktop Keys</string>
+    <string name="scope_opt_extended_sub">Also allows Esc, Ctrl+Space, F1–F12, CapsLock, Menu, SysRq, Pause, ScrollLock, Search, and Alt+*.</string>
+    <string name="scope_opt_all_title">All Hardware Keys</string>
+    <string name="scope_opt_all_sub">Opt-in required. Because canRetrieveWindowContent=\"false\" precludes window-bounds inspection, this trusts Oronix in split-screen when fullscreen is reported. Permanent system keys remain untouched.</string>
+
     <string name="privacy_title">Privacy &amp; Isolation Guarantees</string>
     <string name="privacy_body">• Zero Android permissions (no INTERNET, no storage, no overlay).\n• canRetrieveWindowContent is permanently false — cannot read screen text, passwords, or view trees.\n• Only communicates with signature-verified Oronix while Oronix is confirmed in the foreground.\n• Volume, Power, Home, Back, Recents, Media, and Brightness keys are never intercepted.</string>
 

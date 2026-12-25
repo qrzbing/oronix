@@ -127,6 +127,9 @@ final class KeyRecorderDialog implements KeyBridgeHost {
     private final KeybindingLogic.Config currentConfig;
     private final KeybindingLogic.Action action;
     private final KeybindingLogic.RuntimeState recorderRt = new KeybindingLogic.RuntimeState();
+    private final KeyBridgeLogic.ModWatermark modWatermark = new KeyBridgeLogic.ModWatermark();
+    private final KeyBridgeLogic.ModWatermark.ModResolution modRes =
+        new KeyBridgeLogic.ModWatermark.ModResolution();
 
     private final int amberBg;
     private final int amberFg;
@@ -362,6 +365,7 @@ final class KeyRecorderDialog implements KeyBridgeHost {
         modifierHeldAtMs = 0L;
         sawNonModDuringHold = false;
         recorderRt.reset();
+        modWatermark.reset();
     }
 
     private void handleWindowFocusChanged(boolean hasWindowFocus) {
@@ -413,10 +417,13 @@ final class KeyRecorderDialog implements KeyBridgeHost {
         }
 
         boolean isDown = evAction == KeyEvent.ACTION_DOWN;
+        long evTime = ev.getEventTime() > 0L ? ev.getEventTime() : SystemClock.uptimeMillis();
         int rawSideMods = WaylandKeyboardController.extractRawSideMods(ev);
         int rawLockMods = WaylandKeyboardController.extractRawLockMods(ev, ev.getScanCode(), keyCode);
+        modWatermark.resolve(evTime, rawEvdev, isDown, rawSideMods, rawLockMods, false, modRes);
         KeybindingLogic.EvalResult res = recorderRt.evaluateRemapOnly(
-            currentConfig, rawEvdev, isDown, ev.getRepeatCount(), rawSideMods, rawLockMods);
+            currentConfig, rawEvdev, isDown, ev.getRepeatCount(),
+            modRes.evalRawSideMods, modRes.evalRawLockMods);
 
         if (res.kind != KeybindingLogic.EvalResult.Kind.FORWARD) {
             return true;

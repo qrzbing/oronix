@@ -844,6 +844,50 @@ public final class KeybindingLogicTest {
             "virtual Ctrl forces pre-IME on physical C");
         check(!virtRt.shouldForcePreIme(Config.DEFAULT, 46 /* C */, 0, KeybindingLogic.MOD_SHIFT, 0),
             "virtual Shift alone does not force pre-IME on physical C");
+
+        /* 5. P2-4: Remapped modifier cross-channel race (Binder Tab DOWN arrives before InputChannel RightAlt DOWN) */
+        Config rAltToSuper = Config.DEFAULT.withRemap(KeybindingLogic.EVDEV_ALT_R, KeybindingLogic.EVDEV_META_L);
+        RuntimeState raceRt = new RuntimeState();
+        EvalResult racedTab = raceRt.evaluate(
+            rAltToSuper, KeybindingLogic.EVDEV_TAB, true, 0, KeybindingLogic.RAW_ALT_R, 0, 0, 0);
+        check(racedTab.kind == EvalResult.Kind.FORWARD
+            && racedTab.evdev == KeybindingLogic.EVDEV_TAB
+            && racedTab.depressedMods == KeybindingLogic.MOD_SUPER,
+            "raced RightAlt(->Super)+Tab synthesizes MOD_SUPER before RightAlt DOWN arrives");
+        /* Stale RightAlt UP carrying RAW_ALT_R does not re-synthesize MOD_SUPER */
+        EvalResult staleRAltUp = raceRt.evaluate(
+            rAltToSuper, KeybindingLogic.EVDEV_ALT_R, false, 0, KeybindingLogic.RAW_ALT_R, 0, 0, 0);
+        check(staleRAltUp.kind == EvalResult.Kind.FORWARD
+            && staleRAltUp.evdev == KeybindingLogic.EVDEV_META_L
+            && staleRAltUp.depressedMods == 0,
+            "RightAlt UP with stale RAW_ALT_R does not synthesize MOD_SUPER");
+
+        /* Raced RightAlt(->Super)+Space triggers EXT_START_MENU bound to Super+Space */
+        Config rAltSuperMenu = rAltToSuper.withAction(
+            Action.EXT_START_MENU, KeyChord.of(KeybindingLogic.MOD_SUPER, KeybindingLogic.EVDEV_SPACE));
+        RuntimeState raceMenuRt = new RuntimeState();
+        EvalResult racedMenu = raceMenuRt.evaluate(
+            rAltSuperMenu, KeybindingLogic.EVDEV_SPACE, true, 0,
+            KeybindingLogic.RAW_ALT_R, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        check(racedMenu.kind == EvalResult.Kind.HOST_ACTION && racedMenu.action == Action.EXT_START_MENU,
+            "raced RightAlt(->Super)+Space triggers Super+Space host action");
+
+        /* Raced RightCtrl(->RightAlt)+Tab synthesizes MOD_ALT */
+        Config rCtrlToAlt = Config.DEFAULT.withRemap(KeybindingLogic.EVDEV_CTRL_R, KeybindingLogic.EVDEV_ALT_R);
+        RuntimeState raceCtrlRt = new RuntimeState();
+        EvalResult racedCtrlTab = raceCtrlRt.evaluate(
+            rCtrlToAlt, KeybindingLogic.EVDEV_TAB, true, 0, KeybindingLogic.RAW_CTRL_R, 0, 0, 0);
+        check(racedCtrlTab.kind == EvalResult.Kind.FORWARD
+            && racedCtrlTab.depressedMods == KeybindingLogic.MOD_ALT,
+            "raced RightCtrl(->Alt)+Tab synthesizes MOD_ALT before RightCtrl DOWN arrives");
+
+        /* Raced RightAlt(->Esc)+Tab suppresses MOD_ALT and synthesizes nothing */
+        Config rAltToEsc = Config.DEFAULT.withRemap(KeybindingLogic.EVDEV_ALT_R, KeybindingLogic.EVDEV_ESC);
+        RuntimeState raceEscRt = new RuntimeState();
+        EvalResult racedEscTab = raceEscRt.evaluate(
+            rAltToEsc, KeybindingLogic.EVDEV_TAB, true, 0, KeybindingLogic.RAW_ALT_R, 0, 0, 0);
+        check(racedEscTab.kind == EvalResult.Kind.FORWARD && racedEscTab.depressedMods == 0,
+            "raced RightAlt(->Esc)+Tab suppresses MOD_ALT");
     }
 
     public static void main(String[] args) {

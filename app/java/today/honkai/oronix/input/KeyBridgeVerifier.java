@@ -6,6 +6,7 @@ import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.Signature;
 import android.content.pm.SigningInfo;
+import android.os.Binder;
 import android.os.Build;
 import android.os.Process;
 import java.security.MessageDigest;
@@ -21,7 +22,12 @@ public final class KeyBridgeVerifier {
         if (ctx == null || pkg == null || pkg.isEmpty()) return false;
         PackageManager pm = ctx.getPackageManager();
         if (pm == null) return false;
-        return getApplicationInfoCompat(pm, pkg) != null;
+        final long ident = Binder.clearCallingIdentity();
+        try {
+            return getApplicationInfoCompat(pm, pkg) != null;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
     }
 
     public static int getVerifiedPackageUid(Context ctx, String expectedPkg) {
@@ -30,11 +36,16 @@ public final class KeyBridgeVerifier {
         if (selfPkg == null || selfPkg.isEmpty() || selfPkg.equals(expectedPkg)) return -1;
         PackageManager pm = ctx.getPackageManager();
         if (pm == null) return -1;
-        ApplicationInfo ai = getApplicationInfoCompat(pm, expectedPkg);
-        if (ai == null || ai.uid < Process.FIRST_APPLICATION_UID || ai.uid == Process.myUid()) {
-            return -1;
+        final long ident = Binder.clearCallingIdentity();
+        try {
+            ApplicationInfo ai = getApplicationInfoCompat(pm, expectedPkg);
+            if (ai == null || ai.uid < Process.FIRST_APPLICATION_UID || ai.uid == Process.myUid()) {
+                return -1;
+            }
+            return verifySignatures(pm, selfPkg, expectedPkg) ? ai.uid : -1;
+        } finally {
+            Binder.restoreCallingIdentity(ident);
         }
-        return verifySignatures(pm, selfPkg, expectedPkg) ? ai.uid : -1;
     }
 
     public static boolean verifyInstalledPackage(Context ctx, String expectedPkg) {
@@ -53,22 +64,27 @@ public final class KeyBridgeVerifier {
         PackageManager pm = ctx.getPackageManager();
         if (pm == null) return false;
 
-        String[] pkgs;
+        final long ident = Binder.clearCallingIdentity();
         try {
-            pkgs = pm.getPackagesForUid(callingUid);
-        } catch (Throwable ignored) {
-            return false;
-        }
-        if (pkgs == null || pkgs.length != 1 || !expectedPkg.equals(pkgs[0])) {
-            return false;
-        }
+            String[] pkgs;
+            try {
+                pkgs = pm.getPackagesForUid(callingUid);
+            } catch (Throwable ignored) {
+                return false;
+            }
+            if (pkgs == null || pkgs.length != 1 || !expectedPkg.equals(pkgs[0])) {
+                return false;
+            }
 
-        ApplicationInfo ai = getApplicationInfoCompat(pm, expectedPkg);
-        if (ai == null || ai.uid != callingUid) {
-            return false;
-        }
+            ApplicationInfo ai = getApplicationInfoCompat(pm, expectedPkg);
+            if (ai == null || ai.uid != callingUid) {
+                return false;
+            }
 
-        return verifySignatures(pm, selfPkg, expectedPkg);
+            return verifySignatures(pm, selfPkg, expectedPkg);
+        } finally {
+            Binder.restoreCallingIdentity(ident);
+        }
     }
 
     private static boolean verifySignatures(PackageManager pm, String selfPkg, String expectedPkg) {
@@ -76,19 +92,27 @@ public final class KeyBridgeVerifier {
             if (pm.checkSignatures(selfPkg, expectedPkg) != PackageManager.SIGNATURE_MATCH) {
                 return false;
             }
-            PackageInfo selfPi = getSigningPackageInfoCompat(pm, selfPkg);
-            if (selfPi == null) return false;
-            SigningInfo signingInfo = selfPi.signingInfo;
-            if (signingInfo == null) return false;
-            Signature[] signers = signingInfo.getApkContentsSigners();
-            if (signers == null || signers.length != 1 || signers[0] == null) {
+            byte[] selfDigest = singleSignerSha256(pm, selfPkg);
+            byte[] peerDigest = singleSignerSha256(pm, expectedPkg);
+            if (selfDigest == null || peerDigest == null) {
                 return false;
             }
-            byte[] mySha256 = MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray());
-            return pm.hasSigningCertificate(expectedPkg, mySha256, PackageManager.CERT_INPUT_SHA256);
+            return MessageDigest.isEqual(selfDigest, peerDigest);
         } catch (Throwable ignored) {
             return false;
         }
+    }
+
+    private static byte[] singleSignerSha256(PackageManager pm, String pkg) throws Exception {
+        PackageInfo pi = getSigningPackageInfoCompat(pm, pkg);
+        if (pi == null) return null;
+        SigningInfo signingInfo = pi.signingInfo;
+        if (signingInfo == null) return null;
+        Signature[] signers = signingInfo.getApkContentsSigners();
+        if (signers == null || signers.length != 1 || signers[0] == null) {
+            return null;
+        }
+        return MessageDigest.getInstance("SHA-256").digest(signers[0].toByteArray());
     }
 
     private static ApplicationInfo getApplicationInfoCompat(PackageManager pm, String pkg) {

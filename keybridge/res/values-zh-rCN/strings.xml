@@ -22,6 +22,15 @@
     <string name="status_host_missing">未安装</string>
     <string name="status_host_missing_sub">请安装同一签名构建的 Oronix（today.honkai.oronix）。</string>
 
+    <string name="scope_ceiling_title">允许的最大拦截范围</string>
+    <string name="scope_ceiling_sub">由 KeyBridge 本地强制限制，Oronix 无法通过 IPC 自行提权。</string>
+    <string name="scope_opt_shortcuts_title">仅系统快捷键（默认）</string>
+    <string name="scope_opt_shortcuts_sub">仅允许系统常劫持的快捷键（Super/Win、Alt+Tab/F4/Space/Esc/`、Ctrl+Esc、Ctrl+Alt+Del）及合法自定义快捷键，永不拦截普通打字。</string>
+    <string name="scope_opt_extended_title">扩展桌面按键</string>
+    <string name="scope_opt_extended_sub">额外允许独立 Esc、Ctrl+Space、F1–F12、CapsLock、Menu、SysRq、Pause、ScrollLock、Search 与 Alt+*。</string>
+    <string name="scope_opt_all_title">全部实体按键</string>
+    <string name="scope_opt_all_sub">需在伴侣端主动开启。由于 canRetrieveWindowContent=\"false\" 无法检查窗口边界，此模式在分屏场景下需信任 Oronix 上报的全屏状态；系统保留键始终不受影响。</string>
+
     <string name="privacy_title">隐私与隔离保证</string>
     <string name="privacy_body">• 零 Android 权限（无网络权限 INTERNET、无存储权限、无悬浮窗权限）。\n• 永久声明 canRetrieveWindowContent="false"——无法读取屏幕文字、密码或视图树。\n• 仅在确认 Oronix 处于前台时，与同签名验证通过的 Oronix 主进程通信。\n• 永不拦截音量、电源、Home、返回、多任务、媒体与亮度等系统保留键。</string>
 

@@ -73,8 +73,32 @@ public final class KeyBridgeLogicTest {
         check(KeyBridgeLogic.scopeFromId(KeyBridgeLogic.SCOPE_OFF).equals("off"), "scopeFromId 0");
         check(KeyBridgeLogic.scopeFromId(KeyBridgeLogic.SCOPE_SHORTCUTS).equals("shortcuts"), "scopeFromId 1");
         check(KeyBridgeLogic.scopeFromId(KeyBridgeLogic.SCOPE_EXTENDED).equals("extended"), "scopeFromId 2");
-        check(KeyBridgeLogic.scopeFromId(KeyBridgeLogic.SCOPE_ALL).equals("all"), "scopeFromId 3");
+        check(KeyBridgeLogic.scopeFromId(KeyBridgeLogic.SCOPE_ALL).equals("all"), "scopeFromId all");
         check(KeyBridgeLogic.scopeFromId(99).equals("shortcuts"), "scopeFromId invalid -> shortcuts");
+
+        check(KeyBridgeLogic.HOST_FLAG_VALID_MASK == 0x1F, "HOST_FLAG_VALID_MASK is 0x1F");
+        check(KeyBridgeLogic.clampMaxAllowedScope(-1) == KeyBridgeLogic.SCOPE_SHORTCUTS, "clampMax -1 -> SHORTCUTS");
+        check(KeyBridgeLogic.clampMaxAllowedScope(KeyBridgeLogic.SCOPE_OFF) == KeyBridgeLogic.SCOPE_SHORTCUTS,
+            "clampMax OFF -> SHORTCUTS");
+        check(KeyBridgeLogic.clampMaxAllowedScope(KeyBridgeLogic.SCOPE_SHORTCUTS) == KeyBridgeLogic.SCOPE_SHORTCUTS,
+            "clampMax SHORTCUTS");
+        check(KeyBridgeLogic.clampMaxAllowedScope(KeyBridgeLogic.SCOPE_EXTENDED) == KeyBridgeLogic.SCOPE_EXTENDED,
+            "clampMax EXTENDED");
+        check(KeyBridgeLogic.clampMaxAllowedScope(KeyBridgeLogic.SCOPE_ALL) == KeyBridgeLogic.SCOPE_ALL,
+            "clampMax ALL");
+        check(KeyBridgeLogic.clampMaxAllowedScope(99) == KeyBridgeLogic.SCOPE_ALL, "clampMax 99 -> ALL");
+
+        int sf = KeyBridgeLogic.packStatusFlags(true, true, false,
+            KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.SCOPE_SHORTCUTS);
+        check((sf & KeyBridgeLogic.STATUS_A11Y_CONNECTED) != 0, "statusFlags connected bit");
+        check((sf & KeyBridgeLogic.STATUS_A11Y_CONFIRMED) != 0, "statusFlags confirmed bit");
+        check((sf & KeyBridgeLogic.STATUS_A11Y_FULLSCREEN) == 0, "statusFlags fullscreen bit clear");
+        check(KeyBridgeLogic.statusMaxAllowedScope(sf) == KeyBridgeLogic.SCOPE_EXTENDED,
+            "statusMaxAllowedScope round-trip EXTENDED");
+        check(KeyBridgeLogic.statusEffectiveScope(sf) == KeyBridgeLogic.SCOPE_SHORTCUTS,
+            "statusEffectiveScope round-trip SHORTCUTS");
+        check(KeyBridgeLogic.statusMaxAllowedScope(0) == KeyBridgeLogic.SCOPE_SHORTCUTS,
+            "statusMaxAllowedScope defaults to SHORTCUTS when bits unset");
 
         String pkg = KeyBridgeLogic.COMPANION_PACKAGE;
         String cls = KeyBridgeLogic.COMPANION_A11Y_SERVICE_CLASS;
@@ -132,8 +156,34 @@ public final class KeyBridgeLogicTest {
         check(KeyBridgeLogic.isExcludedSourceOrDevice(
             KEYCODE_A, 5, KeyBridgeLogic.SOURCE_GAMEPAD | 0x101),
             "combined keyboard+gamepad source excluded");
-        check(!KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, 0x101),
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, KeyBridgeLogic.SOURCE_MOUSE),
+            "SOURCE_MOUSE excluded");
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, KeyBridgeLogic.SOURCE_MOUSE_RELATIVE),
+            "SOURCE_MOUSE_RELATIVE excluded");
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, KeyBridgeLogic.SOURCE_STYLUS),
+            "SOURCE_STYLUS excluded");
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, KeyBridgeLogic.SOURCE_BLUETOOTH_STYLUS),
+            "SOURCE_BLUETOOTH_STYLUS excluded");
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(
+            KEYCODE_A, 5, KeyBridgeLogic.SOURCE_KEYBOARD | KeyBridgeLogic.SOURCE_MOUSE),
+            "combined keyboard+mouse source excluded");
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(
+            KEYCODE_A, 5, KeyBridgeLogic.SOURCE_KEYBOARD | KeyBridgeLogic.SOURCE_STYLUS),
+            "combined keyboard+stylus source excluded");
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, 0x201 /* SOURCE_DPAD only */),
+            "non-keyboard DPAD source excluded");
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(
+            KeyBridgeLogic.KEYCODE_STYLUS_BUTTON_TAIL, 5, KeyBridgeLogic.SOURCE_KEYBOARD),
+            "stylus tail button (311) excluded even on keyboard source");
+        check(KeyBridgeLogic.isExcludedSourceOrDevice(
+            KeyBridgeLogic.KEYCODE_OPLUS_PENCIL_BTN1, 5, KeyBridgeLogic.SOURCE_KEYBOARD),
+            "Oplus pencil button (756) excluded even on keyboard source");
+        check(!KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, KeyBridgeLogic.SOURCE_KEYBOARD),
             "physical keyboard device allowed");
+        check(!KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, KeyBridgeLogic.SOURCE_KEYBOARD | 0x201),
+            "physical keyboard+DPAD source allowed");
+        check(!KeyBridgeLogic.isExcludedSourceOrDevice(KEYCODE_A, 5, 0),
+            "unknown source (0) on physical device allowed");
 
         st.onKey(true, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.ACTION_DOWN,
             KeyBridgeLogic.VIRTUAL_KEYBOARD_DEVICE_ID, KeyBridgeLogic.KEYCODE_META_LEFT,
@@ -144,6 +194,18 @@ public final class KeyBridgeLogicTest {
             7, KeyBridgeLogic.KEYCODE_TAB, 15, KeyBridgeLogic.META_ALT_ON, 0,
             KeyBridgeLogic.SOURCE_GAMEPAD, 100L, null, 0, dec);
         check(dec.disposition == InterceptorState.RESULT_PASS_THROUGH, "gamepad source never intercepted");
+
+        st.onKey(true, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.ACTION_DOWN,
+            8, 125 /* KEYCODE_FORWARD */, 159, 0, 0, KeyBridgeLogic.SOURCE_MOUSE, 100L, null, 0, dec);
+        check(dec.disposition == InterceptorState.RESULT_PASS_THROUGH, "mouse side button never intercepted");
+
+        st.onKey(true, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.ACTION_DOWN,
+            9, KeyBridgeLogic.KEYCODE_STYLUS_BUTTON_TAIL, 0, 0, 0, KeyBridgeLogic.SOURCE_KEYBOARD, 100L, null, 0, dec);
+        check(dec.disposition == InterceptorState.RESULT_PASS_THROUGH, "stylus tail button 311 never intercepted");
+
+        st.onKey(true, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.ACTION_DOWN,
+            9, KeyBridgeLogic.KEYCODE_OPLUS_PENCIL_BTN1, 0, 0, 0, KeyBridgeLogic.SOURCE_STYLUS, 100L, null, 0, dec);
+        check(dec.disposition == InterceptorState.RESULT_PASS_THROUGH, "stylus eraser 756 never intercepted");
     }
 
     private static void testEffectiveScopeAndInterceptionRules() {
@@ -153,55 +215,69 @@ public final class KeyBridgeLogicTest {
 
         /* Inactive or OFF */
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_OFF, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, true) == KeyBridgeLogic.SCOPE_OFF,
-            "requested OFF -> OFF");
+            KeyBridgeLogic.SCOPE_OFF, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, true)
+            == KeyBridgeLogic.SCOPE_OFF, "requested OFF -> OFF");
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_NONE, active, true) == KeyBridgeLogic.SCOPE_OFF,
-            "HOST_ROLE_NONE -> OFF");
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_OFF, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, true)
+            == KeyBridgeLogic.SCOPE_OFF, "ceiling OFF -> OFF");
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, 0, true) == KeyBridgeLogic.SCOPE_OFF,
-            "inactive host -> OFF");
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_NONE, active, true)
+            == KeyBridgeLogic.SCOPE_OFF, "HOST_ROLE_NONE -> OFF");
+        check(KeyBridgeLogic.resolveEffectiveScope(
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, 0, true)
+            == KeyBridgeLogic.SCOPE_OFF, "inactive host -> OFF");
 
-        /* ALL requires fullscreen AND non-multi-window */
+        /* Companion-owned maxAllowedScope ceiling enforcement (P0-1) */
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, true) == KeyBridgeLogic.SCOPE_ALL,
-            "ALL allowed when fullscreen & non-multi-window");
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_SHORTCUTS, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, true)
+            == KeyBridgeLogic.SCOPE_SHORTCUTS, "ceiling SHORTCUTS clamps requested ALL even in fullscreen");
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, false) == KeyBridgeLogic.SCOPE_SHORTCUTS,
-            "ALL downgrades to SHORTCUTS when not confirmed fullscreen");
+            KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.SCOPE_SHORTCUTS, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, true)
+            == KeyBridgeLogic.SCOPE_SHORTCUTS, "ceiling SHORTCUTS clamps requested EXTENDED");
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, active | mw, true) == KeyBridgeLogic.SCOPE_SHORTCUTS,
-            "ALL downgrades to SHORTCUTS in multi-window");
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_SHORTCUTS, KeyBridgeLogic.HOST_ROLE_RECORDER, active, true)
+            == KeyBridgeLogic.SCOPE_SHORTCUTS, "ceiling SHORTCUTS clamps RECORDER (no escalation bypass)");
+        check(KeyBridgeLogic.resolveEffectiveScope(
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, true)
+            == KeyBridgeLogic.SCOPE_EXTENDED, "ceiling EXTENDED clamps requested ALL in fullscreen");
+        check(KeyBridgeLogic.resolveEffectiveScope(
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.HOST_ROLE_WAYLAND, active | mw, false)
+            == KeyBridgeLogic.SCOPE_EXTENDED, "ceiling EXTENDED treats requested ALL as EXTENDED in multi-window");
 
-        /* EXTENDED stays EXTENDED in multi-window */
+        /* ALL requires fullscreen AND non-multi-window AND companion ceiling ALL */
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.HOST_ROLE_WAYLAND, active | mw, false)
-            == KeyBridgeLogic.SCOPE_EXTENDED,
-            "EXTENDED stays EXTENDED in multi-window");
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, true)
+            == KeyBridgeLogic.SCOPE_ALL, "ALL allowed when fullscreen, non-multi-window & ceiling ALL");
+        check(KeyBridgeLogic.resolveEffectiveScope(
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, active, false)
+            == KeyBridgeLogic.SCOPE_SHORTCUTS, "ALL downgrades to SHORTCUTS when not confirmed fullscreen");
+        check(KeyBridgeLogic.resolveEffectiveScope(
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_WAYLAND, active | mw, true)
+            == KeyBridgeLogic.SCOPE_SHORTCUTS, "ALL downgrades to SHORTCUTS in multi-window");
+
+        /* EXTENDED stays EXTENDED in multi-window when ceiling permits */
+        check(KeyBridgeLogic.resolveEffectiveScope(
+            KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.HOST_ROLE_WAYLAND, active | mw, false)
+            == KeyBridgeLogic.SCOPE_EXTENDED, "EXTENDED stays EXTENDED in multi-window");
 
         /* Start Menu caps scope to SHORTCUTS so typing/Esc/Enter hit EditText */
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_TOUCHPAD, active | startMenu, true)
-            == KeyBridgeLogic.SCOPE_SHORTCUTS,
-            "Start Menu caps ALL to SHORTCUTS");
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_TOUCHPAD, active | startMenu, true)
+            == KeyBridgeLogic.SCOPE_SHORTCUTS, "Start Menu caps ALL to SHORTCUTS");
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.HOST_ROLE_TOUCHPAD, active | startMenu, true)
-            == KeyBridgeLogic.SCOPE_SHORTCUTS,
-            "Start Menu caps EXTENDED to SHORTCUTS");
+            KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_TOUCHPAD, active | startMenu, true)
+            == KeyBridgeLogic.SCOPE_SHORTCUTS, "Start Menu caps EXTENDED to SHORTCUTS");
 
-        /* Recorder uses EXTENDED whenever requested != OFF */
+        /* Recorder uses min(EXTENDED, maxAllowedScope) whenever requested != OFF */
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_SHORTCUTS, KeyBridgeLogic.HOST_ROLE_RECORDER, active, false)
-            == KeyBridgeLogic.SCOPE_EXTENDED,
-            "RECORDER upgrades SHORTCUTS to EXTENDED");
+            KeyBridgeLogic.SCOPE_SHORTCUTS, KeyBridgeLogic.SCOPE_EXTENDED, KeyBridgeLogic.HOST_ROLE_RECORDER, active, false)
+            == KeyBridgeLogic.SCOPE_EXTENDED, "RECORDER elevates SHORTCUTS to EXTENDED when ceiling permits");
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_RECORDER, active | mw, false)
-            == KeyBridgeLogic.SCOPE_EXTENDED,
-            "RECORDER caps ALL to EXTENDED");
+            KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_RECORDER, active | mw, false)
+            == KeyBridgeLogic.SCOPE_EXTENDED, "RECORDER caps ALL to EXTENDED");
         check(KeyBridgeLogic.resolveEffectiveScope(
-            KeyBridgeLogic.SCOPE_OFF, KeyBridgeLogic.HOST_ROLE_RECORDER, active, true)
-            == KeyBridgeLogic.SCOPE_OFF,
-            "RECORDER respects OFF");
+            KeyBridgeLogic.SCOPE_OFF, KeyBridgeLogic.SCOPE_ALL, KeyBridgeLogic.HOST_ROLE_RECORDER, active, true)
+            == KeyBridgeLogic.SCOPE_OFF, "RECORDER respects OFF");
 
         /* SCOPE_SHORTCUTS rules */
         check(KeyBridgeLogic.shouldInterceptDown(
@@ -304,7 +380,7 @@ public final class KeyBridgeLogicTest {
         check(KeyBridgeLogic.evdevToAndroidKeyCode(KeybindingLogic.EVDEV_ESC) == KeyBridgeLogic.KEYCODE_ESCAPE, "evdev Esc");
         check(KeyBridgeLogic.evdevToAndroidKeyCode(999) == 0, "unknown evdev -> 0");
 
-        int[] defaultRules = KeyBridgeLogic.packCustomRules(Config.DEFAULT);
+        int[] defaultRules = KeybindingLogic.packCustomRules(Config.DEFAULT);
         check(defaultRules.length == 3, "default config packs all 3 host actions");
 
         /* Default UNLOCK_POINTER is Ctrl+Alt+G -> must match in SCOPE_SHORTCUTS */
@@ -322,7 +398,7 @@ public final class KeyBridgeLogicTest {
         Config custom = Config.DEFAULT
             .withAction(Action.UNLOCK_POINTER, KeyChord.DISABLED)
             .withAction(Action.EXT_CYCLE_WINDOW, KeyChord.of(KeybindingLogic.MOD_CTRL, 22 /* U */));
-        int[] customRules = KeyBridgeLogic.packCustomRules(custom);
+        int[] customRules = KeybindingLogic.packCustomRules(custom);
         check(customRules.length == 2, "disabled action skipped when packing custom rules");
         check(KeyBridgeLogic.shouldInterceptDown(
             KeyBridgeLogic.SCOPE_SHORTCUTS, KEYCODE_U, KeyBridgeLogic.META_CTRL_ON, customRules, customRules.length),
@@ -335,6 +411,54 @@ public final class KeyBridgeLogicTest {
             KeyBridgeLogic.SCOPE_SHORTCUTS, KEYCODE_G,
             KeyBridgeLogic.META_CTRL_ON | KeyBridgeLogic.META_ALT_ON, customRules, customRules.length),
             "disabled Ctrl+Alt+G no longer intercepted in SHORTCUTS");
+
+        /* P0-1 #3: isValidCustomRule blocks bare alphanumeric/Enter/Shift-only/out-of-range smuggling */
+        check(!KeyBridgeLogic.isValidCustomRule(0), "rule 0 invalid");
+        check(!KeyBridgeLogic.isValidCustomRule(KEYCODE_A), "bare A rule invalid");
+        check(!KeyBridgeLogic.isValidCustomRule((KeyBridgeLogic.RULE_MOD_SHIFT << 16) | KEYCODE_A),
+            "Shift+A rule invalid");
+        check(!KeyBridgeLogic.isValidCustomRule(KEYCODE_ENTER), "bare Enter rule invalid");
+        check(!KeyBridgeLogic.isValidCustomRule(KeyBridgeLogic.KEYCODE_SPACE), "bare Space rule invalid");
+        check(!KeyBridgeLogic.isValidCustomRule(KeyBridgeLogic.KEYCODE_ESCAPE), "bare Esc rule invalid");
+        check(!KeyBridgeLogic.isValidCustomRule((KeyBridgeLogic.RULE_MOD_CTRL << 16) | 1025),
+            "keyCode > 1024 rule invalid");
+        check(!KeyBridgeLogic.isValidCustomRule((KeyBridgeLogic.RULE_MOD_CTRL << 16) | KeyBridgeLogic.KEYCODE_HOME),
+            "Ctrl+HOME permanent system key rule invalid");
+        check(KeyBridgeLogic.packRule(KEYCODE_A, 0, false) == 0, "packRule rejects bare A");
+        check(KeyBridgeLogic.packRule(KEYCODE_A, KeyBridgeLogic.RULE_MOD_SHIFT, false) == 0,
+            "packRule rejects Shift+A");
+        check(KeyBridgeLogic.packRule(KEYCODE_ENTER, 0, false) == 0, "packRule rejects bare Enter");
+
+        /* Standalone allowed host keys (F1..F12, MENU, BREAK) are valid without modifiers */
+        for (int f = KeyBridgeLogic.KEYCODE_F1; f <= KeyBridgeLogic.KEYCODE_F12; f++) {
+            int r = KeyBridgeLogic.packRule(f, 0, false);
+            check(r != 0 && KeyBridgeLogic.isValidCustomRule(r), "standalone F-key " + f + " valid");
+        }
+        check(KeyBridgeLogic.isValidCustomRule(KeyBridgeLogic.packRule(KeyBridgeLogic.KEYCODE_MENU, 0, false)),
+            "standalone MENU valid");
+        check(KeyBridgeLogic.isValidCustomRule(KeyBridgeLogic.packRule(KeyBridgeLogic.KEYCODE_BREAK, 0, false)),
+            "standalone BREAK valid");
+
+        /* Even forged raw customRules array passed directly to shouldInterceptDown is rejected */
+        int[] forgedRules = {
+            KEYCODE_A,
+            (KeyBridgeLogic.RULE_MOD_SHIFT << 16) | KEYCODE_A,
+            KEYCODE_ENTER,
+            (KeyBridgeLogic.RULE_MOD_CTRL << 16) | KeyBridgeLogic.KEYCODE_BACK
+        };
+        check(!KeyBridgeLogic.shouldInterceptDown(
+            KeyBridgeLogic.SCOPE_SHORTCUTS, KEYCODE_A, 0, forgedRules, forgedRules.length),
+            "forged bare A rule rejected by matchesCustomRule");
+        check(!KeyBridgeLogic.shouldInterceptDown(
+            KeyBridgeLogic.SCOPE_SHORTCUTS, KEYCODE_A, KeyBridgeLogic.META_SHIFT_ON, forgedRules, forgedRules.length),
+            "forged Shift+A rule rejected by matchesCustomRule");
+        check(!KeyBridgeLogic.shouldInterceptDown(
+            KeyBridgeLogic.SCOPE_SHORTCUTS, KEYCODE_ENTER, 0, forgedRules, forgedRules.length),
+            "forged bare Enter rule rejected by matchesCustomRule");
+        check(!KeyBridgeLogic.shouldInterceptDown(
+            KeyBridgeLogic.SCOPE_SHORTCUTS, KeyBridgeLogic.KEYCODE_BACK, KeyBridgeLogic.META_CTRL_ON,
+            forgedRules, forgedRules.length),
+            "forged Ctrl+BACK rule rejected");
     }
 
     private static void testWindowGateTransitions() {
@@ -354,9 +478,15 @@ public final class KeyBridgeLogicTest {
             "Volume OSD in UNKNOWN preserves UNKNOWN");
         check(gate.getState() == WindowGate.GateState.UNKNOWN, "Volume OSD never promotes UNKNOWN");
 
-        /* Oronix fullscreen enters CONFIRMED_ORONIX (even with windowId == -1) */
+        /* P0-1 #2: Spoofed/unattached Oronix event with windowId < 0 must NOT promote from UNKNOWN */
         check(!gate.onWindowStateChanged(KeyBridgeLogic.MAIN_PACKAGE, "WaylandActivity", true, -1, imePkg),
-            "entering Oronix does not close gate");
+            "spoofed windowId=-1 in UNKNOWN does not report close");
+        check(gate.getState() == WindowGate.GateState.UNKNOWN && !gate.isConfirmedOronix(),
+            "spoofed windowId=-1 NEVER promotes UNKNOWN to CONFIRMED_ORONIX");
+
+        /* Real Oronix fullscreen event (windowId >= 0, including View.sendAccessibilityEvent SurfaceView nudge) enters CONFIRMED_ORONIX */
+        check(!gate.onWindowStateChanged(KeyBridgeLogic.MAIN_PACKAGE, "android.view.SurfaceView", true, 15, imePkg),
+            "entering Oronix with windowId >= 0 does not close gate");
         check(gate.isConfirmedOronix() && gate.isConfirmedFullScreen(), "Oronix fullscreen confirmed");
 
         /* IME non-fullscreen overlay preserves CONFIRMED_ORONIX & fullscreen */
@@ -376,12 +506,24 @@ public final class KeyBridgeLogicTest {
             "Oronix non-fullscreen stays confirmed");
         check(gate.isConfirmedOronix() && !gate.isConfirmedFullScreen(), "Oronix confirmed non-fullscreen");
 
+        /* Spoofed windowId=-1 while non-fullscreen must NOT escalate confirmedFullScreen to true */
+        check(!gate.onWindowStateChanged(KeyBridgeLogic.MAIN_PACKAGE, "WaylandActivity", true, -1, imePkg),
+            "spoofed windowId=-1 ignored while non-fullscreen");
+        check(gate.isConfirmedOronix() && !gate.isConfirmedFullScreen(),
+            "spoofed windowId=-1 cannot escalate confirmedFullScreen");
+
         /* Back to fullscreen, then SystemUI notification shade closes gate */
         gate.onWindowStateChanged(KeyBridgeLogic.MAIN_PACKAGE, "WaylandActivity", true, 24, imePkg);
         check(gate.onWindowStateChanged("com.android.systemui", "NotificationShade", false, 25, imePkg),
             "SystemUI notification shade closes gate and triggers flush");
         check(gate.getState() == WindowGate.GateState.CONFIRMED_OTHER && !gate.isConfirmedFullScreen(),
             "gate is CONFIRMED_OTHER after shade");
+
+        /* Spoofed windowId=-1 while CONFIRMED_OTHER must NOT promote back to Oronix */
+        check(!gate.onWindowStateChanged(KeyBridgeLogic.MAIN_PACKAGE, "WaylandActivity", true, -1, imePkg),
+            "spoofed windowId=-1 in OTHER ignored");
+        check(gate.getState() == WindowGate.GateState.CONFIRMED_OTHER && !gate.isConfirmedOronix(),
+            "spoofed windowId=-1 NEVER promotes CONFIRMED_OTHER");
 
         /* IME overlay while CONFIRMED_OTHER must NEVER promote to Oronix */
         check(!gate.onWindowStateChanged(imePkg, "SoftInputWindow", false, 26, imePkg),
@@ -577,20 +719,34 @@ public final class KeyBridgeLogicTest {
         check(rt.computeCurrentEffectiveLocked(capsToCtrl, KeybindingLogic.LOCK_CAPS) == 0,
             "computeCurrentEffectiveLocked strips CapsLock when remapped");
 
-        /* 3. syntheticRelease strips released modifier key's own side-mod bit */
+        /* 3. P1-5: syntheticRelease carries zeroed (0, 0) metaState and must strip ONLY selfModBit,
+         * preserving held InputChannel modifiers (Ctrl) and lock LEDs (LOCK_NUM) without advancing watermark time */
         wm.reset();
         int ctrlAndSuper = KeybindingLogic.RAW_CTRL_L | KeybindingLogic.RAW_SUPER_L;
-        wm.resolve(100L, KeybindingLogic.EVDEV_META_L, true, ctrlAndSuper, 0, false, res);
-        wm.resolve(110L, KeybindingLogic.EVDEV_META_L, false, ctrlAndSuper, 0, true, res);
+        wm.resolve(100L, KeybindingLogic.EVDEV_META_L, true, ctrlAndSuper, KeybindingLogic.LOCK_NUM, false, res);
+        wm.resolve(110L, KeybindingLogic.EVDEV_META_L, false, 0, 0, true, res);
         check(res.evalRawSideMods == KeybindingLogic.RAW_CTRL_L && !res.needsPostModSync,
-            "syntheticRelease strips RAW_SUPER_L while keeping RAW_CTRL_L");
-        check(wm.getLastRawSideMods() == KeybindingLogic.RAW_CTRL_L,
-            "watermark state also strips RAW_SUPER_L");
+            "syntheticRelease(0,0) strips ONLY RAW_SUPER_L while keeping RAW_CTRL_L");
+        check(res.evalRawLockMods == KeybindingLogic.LOCK_NUM,
+            "syntheticRelease(0,0) preserves LOCK_NUM");
+        check(wm.getLastRawSideMods() == KeybindingLogic.RAW_CTRL_L
+            && wm.getLastRawLockMods() == KeybindingLogic.LOCK_NUM,
+            "watermark preserves RAW_CTRL_L and LOCK_NUM after syntheticRelease(0,0)");
+        check(wm.getLastModEventTimeMs() == 100L,
+            "syntheticRelease does not advance lastModEventTimeMs");
 
-        /* Stale-timestamp syntheticRelease also strips modifier from watermark */
-        wm.resolve(105L, KeybindingLogic.EVDEV_CTRL_L, false, ctrlAndSuper, 0, true, res);
-        check(res.evalRawSideMods == 0 && wm.getLastRawSideMods() == 0,
-            "older-timestamp syntheticRelease strips RAW_CTRL_L from watermark");
+        /* Synthetic release of non-modifier (Tab) with (0, 0) keeps both RAW_CTRL_L and LOCK_NUM */
+        wm.resolve(115L, KeybindingLogic.EVDEV_TAB, false, 0, 0, true, res);
+        check(res.evalRawSideMods == KeybindingLogic.RAW_CTRL_L
+            && res.evalRawLockMods == KeybindingLogic.LOCK_NUM,
+            "non-modifier syntheticRelease(0,0) preserves held RAW_CTRL_L and LOCK_NUM");
+
+        /* Synthetic release of Ctrl with (0, 0) strips RAW_CTRL_L while still keeping LOCK_NUM */
+        wm.resolve(105L, KeybindingLogic.EVDEV_CTRL_L, false, 0, 0, true, res);
+        check(res.evalRawSideMods == 0 && wm.getLastRawSideMods() == 0
+            && res.evalRawLockMods == KeybindingLogic.LOCK_NUM
+            && wm.getLastRawLockMods() == KeybindingLogic.LOCK_NUM,
+            "older-timestamp syntheticRelease(0,0) strips RAW_CTRL_L and keeps LOCK_NUM");
     }
 
     public static void main(String[] args) {

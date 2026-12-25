@@ -911,6 +911,9 @@ public final class TouchpadControllerActivity extends Activity
         }
         return false;
     }
+    @Override public boolean isKeyHostActive() {
+        return resumed && hasWindowFocus() && !isStartMenuOpen() && isAlive();
+    }
 
     @Override public int getKeyBridgeRole() { return KeyBridgeLogic.HOST_ROLE_TOUCHPAD; }
 
@@ -933,7 +936,11 @@ public final class TouchpadControllerActivity extends Activity
             if (keyboard != null && keyboard.dispatchBridgedStartMenuModalKeyEvent(ev, syntheticRelease)) {
                 return true;
             }
-            return !syntheticRelease && startMenu != null && startMenu.dispatchKeyEvent(ev);
+            if (syntheticRelease) return true;
+            if (startMenu != null && startMenu.dispatchKeyEvent(ev)) {
+                return true;
+            }
+            return super.dispatchKeyEvent(ev);
         }
         return keyboard != null && keyboard.dispatchBridgedKeyEvent(ev, syntheticRelease);
     }
@@ -948,7 +955,8 @@ public final class TouchpadControllerActivity extends Activity
         if (!isAlive()) return;
         long nowMs = SystemClock.uptimeMillis();
         int prevWinId = activeWinId;
-        if (activeWinId > 0 && activeWinId != winId) {
+        if (prevWinId > 0 && prevWinId != winId) {
+            if (keyboard != null) keyboard.resetForModalOverlay();
             mouseController.releaseAllButtons((int) nowMs, true);
             if (stylusController != null) stylusController.onActiveWindowChanging(nowMs);
             trackpadAdapter.cancelActiveGesture(nowMs);

@@ -106,6 +106,9 @@ public final class WaylandInputController {
         @Override public int getKeyContextFlags() {
             return pointer.isPointerLockedOrCaptured() ? KeybindingLogic.CTX_POINTER_LOCKED : 0;
         }
+        @Override public boolean isKeyHostActive() {
+            return act.isKeyBridgeActive();
+        }
     };
 
     private final KeyBridgeHost keyBridgeHost = new KeyBridgeHost() {
@@ -215,9 +218,8 @@ public final class WaylandInputController {
 
     public void onResume() {
         pointer.onResume();
-        if (act.isKeyBridgeActive()) {
-            KeyBridgeClient.getInstance().attachHost(act, keyBridgeHost);
-        }
+        /* KeyBridge host attach happens exclusively in onWindowFocusGained(), which WaylandActivity
+         * invokes from both onResume() (when already focused) and onWindowFocusChanged(true). */
     }
 
     public void onPause() {

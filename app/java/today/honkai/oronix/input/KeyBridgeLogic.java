@@ -43,11 +43,21 @@ public final class KeyBridgeLogic {
     public static final int HOST_FLAG_EXTERNAL_DISPLAY = 1 << 2;
     public static final int HOST_FLAG_POINTER_LOCKED = 1 << 3;
     public static final int HOST_FLAG_START_MENU_OPEN = 1 << 4;
+    public static final int HOST_FLAG_VALID_MASK =
+        HOST_FLAG_ACTIVE
+        | HOST_FLAG_MULTI_WINDOW
+        | HOST_FLAG_EXTERNAL_DISPLAY
+        | HOST_FLAG_POINTER_LOCKED
+        | HOST_FLAG_START_MENU_OPEN; /* 0x1F */
 
-    /* Companion status flags. */
+    /* Companion status flags (low 3 bits = booleans, bits 3..4 = maxAllowedScope, bits 5..6 = effectiveScope). */
     public static final int STATUS_A11Y_CONNECTED = 1 << 0;
     public static final int STATUS_A11Y_CONFIRMED = 1 << 1;
     public static final int STATUS_A11Y_FULLSCREEN = 1 << 2;
+    public static final int STATUS_MAX_SCOPE_SHIFT = 3;
+    public static final int STATUS_MAX_SCOPE_MASK = 0x3 << STATUS_MAX_SCOPE_SHIFT;
+    public static final int STATUS_EFF_SCOPE_SHIFT = 5;
+    public static final int STATUS_EFF_SCOPE_MASK = 0x3 << STATUS_EFF_SCOPE_SHIFT;
 
     /* Bridged key-event flags. */
     public static final int BRIDGE_FLAG_SYNTHETIC_RELEASE = 1 << 0;
@@ -60,13 +70,21 @@ public final class KeyBridgeLogic {
     public static final int RULE_SUPPORTS_SHIFT_REVERSE = 16;
     public static final int RULE_MOD_MASK = RULE_MOD_SHIFT | RULE_MOD_CTRL | RULE_MOD_ALT | RULE_MOD_META;
     public static final int MAX_CUSTOM_RULES = 8;
+    public static final int MAX_KEYCODE = 1024;
 
     /* Pure-JVM copies of AOSP KeyEvent / InputDevice numeric constants. */
     public static final int ACTION_DOWN = 0;
     public static final int ACTION_UP = 1;
     public static final int VIRTUAL_KEYBOARD_DEVICE_ID = -1;
+    public static final int SOURCE_KEYBOARD = 0x00000101;
     public static final int SOURCE_GAMEPAD = 0x00000401;
+    public static final int SOURCE_MOUSE = 0x00002002;
+    public static final int SOURCE_STYLUS = 0x00004002;
+    public static final int SOURCE_BLUETOOTH_STYLUS = 0x0000C002;
+    public static final int SOURCE_MOUSE_RELATIVE = 0x00020004;
     public static final int SOURCE_JOYSTICK = 0x01000010;
+    public static final int KEYCODE_STYLUS_BUTTON_TAIL = 311;
+    public static final int KEYCODE_OPLUS_PENCIL_BTN1 = 756;
     public static final int META_SHIFT_ON = 0x00000001;
     public static final int META_ALT_ON = 0x00000002;
     public static final int META_CTRL_ON = 0x00001000;
@@ -154,6 +172,40 @@ public final class KeyBridgeLogic {
         if (SCOPE_KEY_EXTENDED.equals(norm)) return SCOPE_EXTENDED;
         if (SCOPE_KEY_ALL.equals(norm)) return SCOPE_ALL;
         return SCOPE_SHORTCUTS;
+    }
+
+    public static int clampMaxAllowedScope(int scope) {
+        if (scope <= SCOPE_SHORTCUTS) return SCOPE_SHORTCUTS;
+        if (scope >= SCOPE_ALL) return SCOPE_ALL;
+        return scope;
+    }
+
+    public static int packStatusFlags(
+            boolean a11yConnected,
+            boolean a11yConfirmed,
+            boolean a11yFullscreen,
+            int maxAllowedScope,
+            int activeEffectiveScope) {
+        int s = 0;
+        if (a11yConnected) s |= STATUS_A11Y_CONNECTED;
+        if (a11yConfirmed) s |= STATUS_A11Y_CONFIRMED;
+        if (a11yFullscreen) s |= STATUS_A11Y_FULLSCREEN;
+        int ceiling = clampMaxAllowedScope(maxAllowedScope);
+        int eff = (activeEffectiveScope >= SCOPE_OFF && activeEffectiveScope <= SCOPE_ALL)
+            ? activeEffectiveScope : SCOPE_OFF;
+        s |= (ceiling & 0x3) << STATUS_MAX_SCOPE_SHIFT;
+        s |= (eff & 0x3) << STATUS_EFF_SCOPE_SHIFT;
+        return s;
+    }
+
+    public static int statusMaxAllowedScope(int statusFlags) {
+        int v = (statusFlags & STATUS_MAX_SCOPE_MASK) >>> STATUS_MAX_SCOPE_SHIFT;
+        return (v >= SCOPE_SHORTCUTS && v <= SCOPE_ALL) ? v : SCOPE_SHORTCUTS;
+    }
+
+    public static int statusEffectiveScope(int statusFlags) {
+        int v = (statusFlags & STATUS_EFF_SCOPE_MASK) >>> STATUS_EFF_SCOPE_SHIFT;
+        return (v >= SCOPE_OFF && v <= SCOPE_ALL) ? v : SCOPE_OFF;
     }
 
     /* ======================== SETTINGS PARSER ======================== */
@@ -308,11 +360,30 @@ public final class KeyBridgeLogic {
         }
     }
 
+    public static boolean isStandaloneAllowedKeyCode(int keyCode) {
+        return (keyCode >= KEYCODE_F1 && keyCode <= KEYCODE_F12)
+            || keyCode == KEYCODE_MENU
+            || keyCode == KEYCODE_BREAK;
+    }
+
+    public static boolean isValidCustomRule(int packed) {
+        if (packed == 0) return false;
+        int keyCode = unpackRuleKeyCode(packed);
+        if (keyCode < 1 || keyCode > MAX_KEYCODE) return false;
+        if (isPermanentSystemKey(keyCode)) return false;
+        int ruleMods = unpackRuleMods(packed);
+        if ((ruleMods & (RULE_MOD_CTRL | RULE_MOD_ALT | RULE_MOD_META)) != 0) {
+            return true;
+        }
+        return isStandaloneAllowedKeyCode(keyCode);
+    }
+
     public static int packRule(int keyCode, int ruleMods, boolean supportsShiftReverse) {
-        if (keyCode <= 0 || keyCode > 0xFFFF || isPermanentSystemKey(keyCode)) return 0;
+        if (keyCode < 1 || keyCode > MAX_KEYCODE || isPermanentSystemKey(keyCode)) return 0;
         int flags = ruleMods & RULE_MOD_MASK;
         if (supportsShiftReverse) flags |= RULE_SUPPORTS_SHIFT_REVERSE;
-        return (flags << 16) | (keyCode & 0xFFFF);
+        int packed = (flags << 16) | (keyCode & 0xFFFF);
+        return isValidCustomRule(packed) ? packed : 0;
     }
 
     public static int unpackRuleKeyCode(int rule) {
@@ -325,41 +396,6 @@ public final class KeyBridgeLogic {
 
     public static boolean ruleSupportsShiftReverse(int rule) {
         return ((rule >>> 16) & RULE_SUPPORTS_SHIFT_REVERSE) != 0;
-    }
-
-    /**
-     * Packs up to {@link #MAX_CUSTOM_RULES} configured host shortcuts from
-     * {@link KeybindingLogic.Action#values()}, skipping disabled or unmapped chords.
-     */
-    public static int[] packCustomRules(KeybindingLogic.Config cfg) {
-        KeybindingLogic.Config effective = cfg != null ? cfg : KeybindingLogic.Config.DEFAULT;
-        int[] tmp = new int[MAX_CUSTOM_RULES];
-        int count = 0;
-        for (KeybindingLogic.Action action : KeybindingLogic.Action.values()) {
-            if (count >= MAX_CUSTOM_RULES) break;
-            KeybindingLogic.KeyChord chord = effective.chordFor(action);
-            if (chord == null || chord.isDisabled()) continue;
-            int kc = evdevToAndroidKeyCode(chord.evdev);
-            if (kc <= 0 || isPermanentSystemKey(kc)) continue;
-            int mods = 0;
-            if ((chord.mods & KeybindingLogic.MOD_SHIFT) != 0) mods |= RULE_MOD_SHIFT;
-            if ((chord.mods & KeybindingLogic.MOD_CTRL) != 0)  mods |= RULE_MOD_CTRL;
-            if ((chord.mods & KeybindingLogic.MOD_ALT) != 0)   mods |= RULE_MOD_ALT;
-            if ((chord.mods & KeybindingLogic.MOD_SUPER) != 0) mods |= RULE_MOD_META;
-            int packed = packRule(kc, mods, action.supportsShiftReverse);
-            if (packed == 0) continue;
-            boolean dup = false;
-            for (int i = 0; i < count; i++) {
-                if (tmp[i] == packed) {
-                    dup = true;
-                    break;
-                }
-            }
-            if (!dup) tmp[count++] = packed;
-        }
-        int[] out = new int[count];
-        System.arraycopy(tmp, 0, out, 0, count);
-        return out;
     }
 
     /* ======================== ALLOWLIST & EXCLUSION ======================== */
@@ -404,9 +440,15 @@ public final class KeyBridgeLogic {
 
     public static boolean isExcludedSourceOrDevice(int keyCode, int deviceId, int source) {
         if (keyCode <= 0) return true;
+        if (keyCode == KEYCODE_STYLUS_BUTTON_TAIL || keyCode == KEYCODE_OPLUS_PENCIL_BTN1) return true;
         if (deviceId == VIRTUAL_KEYBOARD_DEVICE_ID) return true;
+        if (source != 0 && (source & SOURCE_KEYBOARD) != SOURCE_KEYBOARD) return true;
         if ((source & SOURCE_GAMEPAD) == SOURCE_GAMEPAD) return true;
         if ((source & SOURCE_JOYSTICK) == SOURCE_JOYSTICK) return true;
+        if ((source & SOURCE_MOUSE) == SOURCE_MOUSE) return true;
+        if ((source & SOURCE_MOUSE_RELATIVE) == SOURCE_MOUSE_RELATIVE) return true;
+        if ((source & SOURCE_STYLUS) == SOURCE_STYLUS) return true;
+        if ((source & SOURCE_BLUETOOTH_STYLUS) == SOURCE_BLUETOOTH_STYLUS) return true;
         return false;
     }
 
@@ -450,6 +492,11 @@ public final class KeyBridgeLogic {
             boolean wasOronix = (state == GateState.CONFIRMED_ORONIX);
 
             if (MAIN_PACKAGE.equals(pkg)) {
+                if (windowId < 0) {
+                    /* Reject synthetic/unattached AccessibilityEvents (UNDEFINED_WINDOW_ID < 0).
+                     * Real View.sendAccessibilityEvent() nudges from attached views get windowId >= 0. */
+                    return false;
+                }
                 state = GateState.CONFIRMED_ORONIX;
                 confirmedFullScreen = isFullScreen;
                 return false;
@@ -486,26 +533,33 @@ public final class KeyBridgeLogic {
     /* ======================== SCOPE RESOLUTION & MATCHING ======================== */
 
     public static int resolveEffectiveScope(
-            int requestedScope, int hostRole, int hostFlags, boolean a11yConfirmedFullScreen) {
+            int requestedScope,
+            int maxAllowedScope,
+            int hostRole,
+            int hostFlags,
+            boolean a11yConfirmedFullScreen) {
         if (requestedScope <= SCOPE_OFF || requestedScope > SCOPE_ALL) return SCOPE_OFF;
+        if (maxAllowedScope <= SCOPE_OFF) return SCOPE_OFF;
+        int ceiling = Math.min(maxAllowedScope, SCOPE_ALL);
         if (hostRole == HOST_ROLE_NONE || (hostFlags & HOST_FLAG_ACTIVE) == 0) return SCOPE_OFF;
 
         if (hostRole == HOST_ROLE_RECORDER) {
-            /* Recorder dialog is never fullscreen on all ROMs; cap at EXTENDED for safe chord capture. */
-            return SCOPE_EXTENDED;
+            /* Recorder dialog is never fullscreen on all ROMs; cap at EXTENDED and companion ceiling. */
+            return Math.min(SCOPE_EXTENDED, ceiling);
         }
 
+        int clampedReq = Math.min(requestedScope, ceiling);
         if ((hostFlags & HOST_FLAG_START_MENU_OPEN) != 0) {
             /* Start Menu search EditText needs typing/Esc/Enter/Backspace via InputChannel. */
-            return Math.min(requestedScope, SCOPE_SHORTCUTS);
+            return Math.min(clampedReq, SCOPE_SHORTCUTS);
         }
 
-        if (requestedScope == SCOPE_ALL) {
+        if (clampedReq == SCOPE_ALL) {
             boolean safeFullscreen = a11yConfirmedFullScreen && (hostFlags & HOST_FLAG_MULTI_WINDOW) == 0;
             return safeFullscreen ? SCOPE_ALL : SCOPE_SHORTCUTS;
         }
 
-        return requestedScope;
+        return clampedReq;
     }
 
     public static boolean shouldInterceptDown(
@@ -562,7 +616,7 @@ public final class KeyBridgeLogic {
         int evMods = canonicalRuleMods(metaState);
         for (int i = 0; i < limit; i++) {
             int rule = packedCustomRules[i];
-            if (rule == 0) continue;
+            if (!isValidCustomRule(rule)) continue;
             if ((rule & 0xFFFF) != keyCode) continue;
             int ruleMods = (rule >>> 16) & RULE_MOD_MASK;
             if (evMods == ruleMods) return true;
@@ -820,6 +874,24 @@ public final class KeyBridgeLogic {
             return lastRawLockMods;
         }
 
+        private static final int WM_EVDEV_CTRL_L  = 29;
+        private static final int WM_EVDEV_SHIFT_L = 42;
+        private static final int WM_EVDEV_SHIFT_R = 54;
+        private static final int WM_EVDEV_ALT_L   = 56;
+        private static final int WM_EVDEV_CTRL_R  = 97;
+        private static final int WM_EVDEV_ALT_R   = 100;
+        private static final int WM_EVDEV_META_L  = 125;
+        private static final int WM_EVDEV_META_R  = 126;
+
+        private static final int WM_RAW_SHIFT_L = 1 << 0;
+        private static final int WM_RAW_SHIFT_R = 1 << 1;
+        private static final int WM_RAW_CTRL_L  = 1 << 2;
+        private static final int WM_RAW_CTRL_R  = 1 << 3;
+        private static final int WM_RAW_ALT_L   = 1 << 4;
+        private static final int WM_RAW_ALT_R   = 1 << 5;
+        private static final int WM_RAW_SUPER_L = 1 << 6;
+        private static final int WM_RAW_SUPER_R = 1 << 7;
+
         public void resolve(
                 long eventTimeMs,
                 int rawEvdev,
@@ -830,18 +902,11 @@ public final class KeyBridgeLogic {
                 ModResolution out) {
             int selfModBit = rawSideModBitForEvdev(rawEvdev);
             if (syntheticRelease) {
+                /* Synthetic release events carry zeroed metaState (0, 0); never overwrite live
+                 * InputChannel modifiers or lock LEDs — only strip the released modifier itself. */
                 lastRawSideMods &= ~selfModBit;
-                if (lastModEventTimeMs == Long.MIN_VALUE || eventTimeMs <= 0L || eventTimeMs >= lastModEventTimeMs) {
-                    int stripped = rawSideMods & ~selfModBit;
-                    if (eventTimeMs > 0L) lastModEventTimeMs = eventTimeMs;
-                    lastRawSideMods = stripped;
-                    lastRawLockMods = rawLockMods;
-                    out.evalRawSideMods = stripped;
-                    out.evalRawLockMods = rawLockMods;
-                } else {
-                    out.evalRawSideMods = lastRawSideMods;
-                    out.evalRawLockMods = lastRawLockMods;
-                }
+                out.evalRawSideMods = lastRawSideMods;
+                out.evalRawLockMods = lastRawLockMods;
                 out.needsPostModSync = false;
                 out.syncRawSideMods = lastRawSideMods;
                 out.syncRawLockMods = lastRawLockMods;
@@ -890,15 +955,15 @@ public final class KeyBridgeLogic {
 
         private static int rawSideModBitForEvdev(int evdev) {
             switch (evdev) {
-                case KeybindingLogic.EVDEV_SHIFT_L: return KeybindingLogic.RAW_SHIFT_L;
-                case KeybindingLogic.EVDEV_SHIFT_R: return KeybindingLogic.RAW_SHIFT_R;
-                case KeybindingLogic.EVDEV_CTRL_L:  return KeybindingLogic.RAW_CTRL_L;
-                case KeybindingLogic.EVDEV_CTRL_R:  return KeybindingLogic.RAW_CTRL_R;
-                case KeybindingLogic.EVDEV_ALT_L:   return KeybindingLogic.RAW_ALT_L;
-                case KeybindingLogic.EVDEV_ALT_R:   return KeybindingLogic.RAW_ALT_R;
-                case KeybindingLogic.EVDEV_META_L:  return KeybindingLogic.RAW_SUPER_L;
-                case KeybindingLogic.EVDEV_META_R:  return KeybindingLogic.RAW_SUPER_R;
-                default:                            return 0;
+                case WM_EVDEV_SHIFT_L: return WM_RAW_SHIFT_L;
+                case WM_EVDEV_SHIFT_R: return WM_RAW_SHIFT_R;
+                case WM_EVDEV_CTRL_L:  return WM_RAW_CTRL_L;
+                case WM_EVDEV_CTRL_R:  return WM_RAW_CTRL_R;
+                case WM_EVDEV_ALT_L:   return WM_RAW_ALT_L;
+                case WM_EVDEV_ALT_R:   return WM_RAW_ALT_R;
+                case WM_EVDEV_META_L:  return WM_RAW_SUPER_L;
+                case WM_EVDEV_META_R:  return WM_RAW_SUPER_R;
+                default:               return 0;
             }
         }
     }

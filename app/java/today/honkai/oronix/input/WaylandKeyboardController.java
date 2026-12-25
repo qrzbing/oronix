@@ -218,6 +218,14 @@ public final class WaylandKeyboardController {
         bridgedPressedCount = 0;
     }
 
+    private boolean isBridgedPressed(int rawEvdev) {
+        if (rawEvdev <= 0) return false;
+        for (int i = 0; i < bridgedPressedCount; i++) {
+            if (bridgedPressedEvdev[i] == rawEvdev) return true;
+        }
+        return false;
+    }
+
     private void trackBridgedPressed(int rawEvdev) {
         if (rawEvdev <= 0) return;
         for (int i = 0; i < bridgedPressedCount; i++) {
@@ -292,7 +300,7 @@ public final class WaylandKeyboardController {
             KeybindingLogic.EvalResult res = runtimeState.evaluate(
                 cfg, rawEvdev, false, 0,
                 modRes.evalRawSideMods, modRes.evalRawLockMods, virtualMods, contextFlags);
-            if (res.kind == KeybindingLogic.EvalResult.Kind.FORWARD && wid > 0) {
+            if (res.kind == KeybindingLogic.EvalResult.Kind.FORWARD && wid > 0 && host.isKeyHostActive()) {
                 WaylandServer.key(wid, t, res.evdev, 0, res.depressedMods, res.lockedMods);
             }
         }
@@ -496,6 +504,7 @@ public final class WaylandKeyboardController {
 
         boolean isDown = action == KeyEvent.ACTION_DOWN;
         if (syntheticRelease) isDown = false;
+        boolean wasBridgedPressed = syntheticRelease && isBridgedPressed(rawEvdev);
 
         KeybindingLogic.Config cfg = host.getKeybindingConfig();
         int scan = ev.getScanCode();
@@ -512,7 +521,10 @@ public final class WaylandKeyboardController {
             modRes.evalRawSideMods, modRes.evalRawLockMods, virtualMods, contextFlags);
 
         if (res.kind == KeybindingLogic.EvalResult.Kind.HOST_ACTION) {
-            if (syntheticRelease) return true;
+            if (syntheticRelease) {
+                untrackBridgedPressed(rawEvdev);
+                return true;
+            }
             if (res.action == KeybindingLogic.Action.UNLOCK_POINTER) {
                 host.onEscapePointerConstraint(evTime);
                 return true;
@@ -542,6 +554,12 @@ public final class WaylandKeyboardController {
             else untrackBridgedPressed(rawEvdev);
         } else if (!isDown) {
             untrackBridgedPressed(rawEvdev);
+        }
+
+        /* Never let a stale/redundant synthetic release call WaylandServer.key() and re-focus
+         * an unfocused Wayland surface (nativeKey() calls focus_win_keyboard()). */
+        if (syntheticRelease && (!wasBridgedPressed || !host.isKeyHostActive())) {
+            return true;
         }
 
         if (wid <= 0) {

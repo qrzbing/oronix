@@ -30,7 +30,7 @@ public final class KeyBridgeProtocol {
     public static final int TX_CB_KEY_EVENT = IBinder.FIRST_CALL_TRANSACTION;        /* oneway, 60B payload */
     public static final int TX_CB_STATE_CHANGED = IBinder.FIRST_CALL_TRANSACTION + 1;/* oneway */
 
-    private static final int MAX_KEYCODE = 1024;
+    private static final int MAX_KEYCODE = KeyBridgeLogic.MAX_KEYCODE;
     private static final int MAX_SCANCODE = 65535;
 
     private KeyBridgeProtocol() {}
@@ -114,7 +114,7 @@ public final class KeyBridgeProtocol {
                         IBinder cbBinder = data.readStrongBinder();
                         int reqScope = data.readInt();
                         int hostRole = data.readInt();
-                        int hostFlags = data.readInt();
+                        int hostFlags = data.readInt() & KeyBridgeLogic.HOST_FLAG_VALID_MASK;
                         int ruleCount = data.readInt();
                         if (ruleCount < 0 || ruleCount > KeyBridgeLogic.MAX_CUSTOM_RULES) {
                             throw new IllegalArgumentException("Invalid customRuleCount: " + ruleCount);
@@ -140,7 +140,7 @@ public final class KeyBridgeProtocol {
                         int sessionToken = data.readInt();
                         int reqScope = data.readInt();
                         int hostRole = data.readInt();
-                        int hostFlags = data.readInt();
+                        int hostFlags = data.readInt() & KeyBridgeLogic.HOST_FLAG_VALID_MASK;
                         int ruleCount = data.readInt();
                         if (sessionToken <= 0 || ruleCount < 0 || ruleCount > KeyBridgeLogic.MAX_CUSTOM_RULES) {
                             return true;
@@ -310,15 +310,15 @@ public final class KeyBridgeProtocol {
                         int keyCode = data.readInt();
                         int scanCode = data.readInt();
                         int metaState = data.readInt();
-                        int evFlags = data.readInt();
                         int repeatCount = data.readInt();
+                        int evFlags = data.readInt();
                         int deviceId = data.readInt();
                         int source = data.readInt();
                         int bridgeFlags = data.readInt();
                         long downTime = data.readLong();
                         long eventTime = data.readLong();
 
-                        if (sessionToken <= 0) return true;
+                        if (sessionToken <= 0 || seq <= 0) return true;
                         if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return true;
                         if (keyCode < 1 || keyCode > MAX_KEYCODE) return true;
                         if (scanCode < 0 || scanCode > MAX_SCANCODE) return true;
@@ -383,8 +383,8 @@ public final class KeyBridgeProtocol {
                 data.writeInt(keyCode);
                 data.writeInt(scanCode);
                 data.writeInt(metaState);
-                data.writeInt(evFlags);
                 data.writeInt(repeatCount);
+                data.writeInt(evFlags);
                 data.writeInt(deviceId);
                 data.writeInt(source);
                 data.writeInt(bridgeFlags);

@@ -63,7 +63,25 @@ public final class KeyBridgeIpcService extends Service {
     };
 
     @Override
+    public void onCreate() {
+        super.onCreate();
+        KeyBridgeHub.getInstance().init(this);
+    }
+
+    @Override
     public IBinder onBind(Intent intent) {
         return stub;
+    }
+
+    @Override
+    public boolean onUnbind(Intent intent) {
+        KeyBridgeHub.getInstance().clearSessionOnUnbind();
+        return super.onUnbind(intent);
+    }
+
+    @Override
+    public void onDestroy() {
+        KeyBridgeHub.getInstance().clearSessionOnUnbind();
+        super.onDestroy();
     }
 }
