@@ -293,6 +293,7 @@ test-java:
 			app/java/today/honkai/oronix/input/GamepadLogic.java \
 			app/java/today/honkai/oronix/input/GraphicsTabletLogic.java \
 			app/java/today/honkai/oronix/input/ImePolicyLogic.java \
+			app/java/today/honkai/oronix/input/KeybindingLogic.java \
 			app/java/today/honkai/oronix/input/ModifierRailLogic.java \
 			app/java/today/honkai/oronix/input/TrackpadLogic.java \
 			app/java/today/honkai/oronix/input/WaylandInputLogic.java \
@@ -326,6 +327,7 @@ test-java:
 			app/test/today/honkai/oronix/input/GamepadLogicTest.java \
 			app/test/today/honkai/oronix/input/GraphicsTabletLogicTest.java \
 			app/test/today/honkai/oronix/input/ImePolicyLogicTest.java \
+			app/test/today/honkai/oronix/input/KeybindingLogicTest.java \
 			app/test/today/honkai/oronix/input/ModifierRailLogicTest.java \
 			app/test/today/honkai/oronix/input/TrackpadLogicTest.java \
 			app/test/today/honkai/oronix/input/WaylandInputLogicTest.java \
@@ -359,6 +361,7 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.GamepadLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.GraphicsTabletLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.ImePolicyLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.KeybindingLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.ModifierRailLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.TrackpadLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.WaylandInputLogicTest && \

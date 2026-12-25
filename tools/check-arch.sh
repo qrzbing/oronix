@@ -256,6 +256,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/input/GamepadLogic.java"
     "$JAVA_ROOT/input/GraphicsTabletLogic.java"
     "$JAVA_ROOT/input/ImePolicyLogic.java"
+    "$JAVA_ROOT/input/KeybindingLogic.java"
     "$JAVA_ROOT/input/ModifierRailLogic.java"
     "$JAVA_ROOT/input/TrackpadLogic.java"
     "$JAVA_ROOT/input/WaylandInputLogic.java"
