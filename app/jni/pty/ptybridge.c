@@ -343,6 +343,7 @@ static char **build_child_envp(const char *pulse_server, int has_bus,
         if (child_env_set(&e, "DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/0/bus", 1) != 0) goto oom;
         /* PortalBridge does not run org.a11y.Bus / at-spi-bus-launcher. */
         if (child_env_set(&e, "NO_AT_BRIDGE", "1", 0) != 0) goto oom;
+        if (child_env_set(&e, "GTK_A11Y", "none", 0) != 0) goto oom;
     } else {
         child_env_unset(&e, "DBUS_SESSION_BUS_ADDRESS");
     }

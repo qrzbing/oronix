@@ -29,6 +29,27 @@ public final class FlakeAssetSync {
 
     private FlakeAssetSync() {}
 
+    /** Creates the starter local.nix template if absent; never overwrites an existing file or symlink. */
+    public static void ensureDefaultLocalNix(Context ctx, Instance inst) {
+        if (ctx == null || inst == null) return;
+        File rootfs = inst.rootfsDir();
+        if (!new File(rootfs, "usr/bin/nix").exists()) return;
+        ensureDefaultLocalNix(ctx, new File(rootfs, MirrorLogic.FLAKE_DIR_PATH.substring(1)));
+    }
+
+    /** Creates the starter local.nix template if absent; never overwrites an existing file or symlink. */
+    static void ensureDefaultLocalNix(Context ctx, File flakeDir) {
+        if (ctx == null || flakeDir == null) return;
+        File localFile = new File(flakeDir, "local.nix");
+        if (PosixFs.existsLstat(localFile)) return;
+        byte[] assetBytes = PosixFs.readAssetBytes(ctx, "nix/local.nix");
+        if (assetBytes == null) return;
+        try {
+            flakeDir.mkdirs();
+            try (FileOutputStream out = new FileOutputStream(localFile)) { out.write(assetBytes); }
+        } catch (Throwable ignored) {}
+    }
+
     /** Installs or upgrades an untouched flake.lock while preserving any user-edited lock file. */
     static void syncBundledFlakeLock(Context ctx, File flakeDir) {
         if (ctx == null || flakeDir == null) return;
@@ -70,6 +91,7 @@ public final class FlakeAssetSync {
                 try (FileOutputStream out = new FileOutputStream(flakeFile)) { out.write(assetBytes); }
                 PosixFs.writeTextIfChanged(marker, assetSha + "\n");
                 syncBundledFlakeLock(ctx, flakeDir);
+                ensureDefaultLocalNix(ctx, flakeDir);
                 return assetSha;
             }
             String curSha = PosixFs.fileSha256(flakeFile);
@@ -83,6 +105,7 @@ public final class FlakeAssetSync {
             }
         } catch (Throwable ignored) {}
         syncBundledFlakeLock(ctx, flakeDir);
+        ensureDefaultLocalNix(ctx, flakeDir);
         return assetSha;
     }
 
@@ -123,6 +146,7 @@ public final class FlakeAssetSync {
         PosixFs.writeTextIfChanged(new File(flakeDir, FLAKE_TEMPLATE_MARKER), assetSha + "\n");
         new File(flakeDir, FLAKE_DISMISSED_MARKER).delete();
         syncBundledFlakeLock(ctx, flakeDir);
+        ensureDefaultLocalNix(ctx, flakeDir);
     }
 
     public static void dismissFlakeTemplateUpdate(Context ctx, Instance inst) {

@@ -1,6 +1,7 @@
 package today.honkai.oronix.ui;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -39,7 +40,10 @@ import today.honkai.oronix.S;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.distro.AppCatalog;
+import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 
 /** Direct text editor for an instance's Nix config files (nix.conf, nix.local.conf, flake.nix, etc.). */
@@ -64,6 +68,7 @@ public final class ConfigEditorActivity extends OronixActivity {
     private TextView noteTv;
     private EditText editor;
     private TextView saveBtn;
+    private TextView applyBtn;
 
     static void open(Activity act, String instId, String path) {
         Intent i = new Intent(act, ConfigEditorActivity.class);
@@ -74,7 +79,7 @@ public final class ConfigEditorActivity extends OronixActivity {
 
     @Override
     protected boolean canAutoRecreate() {
-        return !dirty;
+        return !dirty && !hasActiveProgress();
     }
 
     @Override
@@ -89,6 +94,7 @@ public final class ConfigEditorActivity extends OronixActivity {
             return;
         }
 
+        FlakeAssetSync.ensureDefaultLocalNix(this, inst);
         tabs.addAll(MirrorLogic.defaultConfigFiles());
 
         LinearLayout root = new LinearLayout(this);
@@ -202,7 +208,19 @@ public final class ConfigEditorActivity extends OronixActivity {
             }
             saveCurrent(true);
         });
-        bottomBar.addView(saveBtn, UiKit.lpMatchWrap(this, 0, 0));
+        bottomBar.addView(saveBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        applyBtn = UiKit.text(this, I18n.t(S.cfg_apply_btn), 14f, Color.WHITE, UiKit.SANS_MED);
+        applyBtn.setGravity(Gravity.CENTER);
+        applyBtn.setMinimumHeight(dp(42));
+        applyBtn.setBackground(UiKit.rippleRound(this, p.accent, p.accentPressed, 14f));
+        applyBtn.setClickable(true);
+        applyBtn.setFocusable(true);
+        applyBtn.setVisibility(View.GONE);
+        applyBtn.setOnClickListener(v -> applyFlakeConfig());
+        LinearLayout.LayoutParams alp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        alp.setMarginStart(dp(10));
+        bottomBar.addView(applyBtn, alp);
         root.addView(bottomBar, UiKit.lpMatchWrap(this, 0, 0));
 
         setContentView(root);
@@ -407,11 +425,26 @@ public final class ConfigEditorActivity extends OronixActivity {
         else unregisterBackCallback();
     }
 
+    private void applyFlakeConfig() {
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null) return;
+        if (dirty && !saveCurrent(false)) return;
+        Context appCtx = getApplicationContext();
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.cfg_applying),
+            I18n.t(S.common_preparing), true, I18n.t(S.inst_op_failed_short),
+            (cancel, l) -> InstanceProvisioner.installRuntimeBase(appCtx, inst, cancel, l),
+            () -> {
+                AppCatalog.invalidate(inst.id);
+                Toast.makeText(this, I18n.t(S.cfg_applied), Toast.LENGTH_LONG).show();
+            }, null, null);
+    }
+
     private void updateMeta() {
         Instance inst = InstanceStore.find(this, instanceId);
         if (currentPath == null) {
             pathTv.setText(I18n.t(S.cfg_no_file));
             noteTv.setVisibility(View.GONE);
+            updateBottomButtons(false);
             return;
         }
         pathTv.setText(fileExists ? currentPath : I18n.t(S.cfg_path_new, currentPath));
@@ -421,6 +454,8 @@ public final class ConfigEditorActivity extends OronixActivity {
             note = I18n.t(S.cfg_note_managed);
         } else if (MirrorLogic.NIX_LOCAL_CONF_PATH.equals(currentPath)) {
             note = I18n.t(S.cfg_note_nix_local);
+        } else if (MirrorLogic.FLAKE_LOCAL_NIX_PATH.equals(currentPath)) {
+            note = I18n.t(S.cfg_note_local_nix);
         } else if (MirrorLogic.FLAKE_NIX_PATH.equals(currentPath)) {
             note = I18n.t(S.cfg_note_flake);
         }
@@ -429,6 +464,22 @@ public final class ConfigEditorActivity extends OronixActivity {
         } else {
             noteTv.setText(note);
             noteTv.setVisibility(View.VISIBLE);
+        }
+        boolean showApply = inst != null
+            && (MirrorLogic.FLAKE_LOCAL_NIX_PATH.equals(currentPath) || MirrorLogic.FLAKE_NIX_PATH.equals(currentPath))
+            && new File(inst.rootfsDir(), "usr/bin/nix").exists();
+        updateBottomButtons(showApply);
+    }
+
+    private void updateBottomButtons(boolean showApply) {
+        if (applyBtn == null || saveBtn == null) return;
+        applyBtn.setVisibility(showApply ? View.VISIBLE : View.GONE);
+        if (showApply) {
+            saveBtn.setTextColor(p.textPrimary);
+            saveBtn.setBackground(UiKit.rippleRound(this, p.surfaceMuted, p.surfacePressed, 14f));
+        } else {
+            saveBtn.setTextColor(Color.WHITE);
+            saveBtn.setBackground(UiKit.rippleRound(this, p.accent, p.accentPressed, 14f));
         }
     }
 

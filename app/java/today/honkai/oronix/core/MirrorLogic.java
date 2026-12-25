@@ -34,6 +34,7 @@ public final class MirrorLogic {
     public static final String NIX_LOCAL_CONF_PATH = "/etc/nix/nix.local.conf";
     public static final String FLAKE_DIR_PATH = "/etc/oronix/flake";
     public static final String FLAKE_NIX_PATH = FLAKE_DIR_PATH + "/flake.nix";
+    public static final String FLAKE_LOCAL_NIX_PATH = FLAKE_DIR_PATH + "/local.nix";
     static final String DBUS_SESSION_CONF_PATH = "/etc/dbus-1/session.conf";
     public static final String NIX_PROFILES_ROOT = "/nix/var/nix/profiles/oronix";
     public static final String NIX_GCROOTS_ROOT = "/nix/var/nix/gcroots/oronix";
@@ -788,14 +789,27 @@ public final class MirrorLogic {
     public static final String EXTERNAL_PANVK_GL_TOKEN = "-oronix-opengl-driver-panvk-";
 
     /**
-     * Evaluates the instance flake once and pins runtime outputs directly under the shared /nix GC roots.
-     * Preserves an externally installed Flake GPU driver {@code opengl-driver} GC root across runtime refreshes.
+     * Two-phase zero-compilation instance runtime/config builder:
+     * 1. Dry-run and verify every derivation to be built is an audited Oronix runtime/config glue derivation
+     *    (falling back cleanly without {@code #config} for legacy custom flakes that omit it), then pre-fetch
+     *    all binary paths strictly with {@code --option max-jobs 0}.
+     * 2. Assemble the glue derivations with {@code --max-jobs 1 --offline} (never combining {@code --max-jobs 1}
+     *    with {@code --option fallback true}) and atomically pin GC roots under {@code $GC}, preserving an
+     *    externally installed Flake GPU driver {@code opengl-driver} across refreshes.
      */
     public static String buildRuntimeInstallCmd(String safeId) {
+        return buildRuntimeInstallCmd(safeId, false);
+    }
+
+    public static String buildRuntimeInstallCmd(String safeId, boolean forceRelaxTimeouts) {
         String gcDir = GuestConfigLogic.shQuote(NIX_GCROOTS_ROOT + "/" + safeId);
+        String timeoutOpts = forceRelaxTimeouts
+            ? (" --option connect-timeout " + NixCommonLogic.FLAKE_FETCH_CONNECT_TIMEOUT_SEC
+                + " --option stalled-download-timeout " + NixCommonLogic.FLAKE_FETCH_STALLED_TIMEOUT_SEC)
+            : "";
         return "set -eu\n"
-            + "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
-            + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt\n"
+            + "set -f\n"
+            + NixCommonLogic.NIX_ENV_PREFIX + "\n"
             + "GC=" + gcDir + "\n"
             + "mkdir -p \"$GC\"\n"
             + "KEEP_EXT_GL=0\n"
@@ -805,32 +819,110 @@ public final class MirrorLogic {
             + "    *" + EXTERNAL_TURNIP_GL_TOKEN + "*|*" + EXTERNAL_PANVK_GL_TOKEN + "*) KEEP_EXT_GL=1 ;;\n"
             + "  esac\n"
             + "fi\n"
-            + "if [ \"$KEEP_EXT_GL\" -eq 1 ]; then\n"
-            + "  OUT=$(nix build --max-jobs 1 --no-link --print-out-paths"
-            + " path:" + FLAKE_DIR_PATH + "#runtime"
-            + " path:" + FLAKE_DIR_PATH + "#fonts-conf)\n"
-            + "  set -- $OUT\n"
+            + "run_nix() {\n"
+            + "  if [ \"$KEEP_EXT_GL\" -eq 1 ] && [ \"$HAS_CONFIG\" -eq 1 ]; then\n"
+            + "    nix build \"$@\" path:" + FLAKE_DIR_PATH + "#runtime path:" + FLAKE_DIR_PATH + "#fonts-conf path:" + FLAKE_DIR_PATH + "#config\n"
+            + "  elif [ \"$KEEP_EXT_GL\" -eq 1 ]; then\n"
+            + "    nix build \"$@\" path:" + FLAKE_DIR_PATH + "#runtime path:" + FLAKE_DIR_PATH + "#fonts-conf\n"
+            + "  elif [ \"$HAS_CONFIG\" -eq 1 ]; then\n"
+            + "    nix build \"$@\" path:" + FLAKE_DIR_PATH + "#runtime path:" + FLAKE_DIR_PATH + "#opengl-driver path:" + FLAKE_DIR_PATH + "#fonts-conf path:" + FLAKE_DIR_PATH + "#config\n"
+            + "  else\n"
+            + "    nix build \"$@\" path:" + FLAKE_DIR_PATH + "#runtime path:" + FLAKE_DIR_PATH + "#opengl-driver path:" + FLAKE_DIR_PATH + "#fonts-conf\n"
+            + "  fi\n"
+            + "}\n"
+            + "HAS_CONFIG=1\n"
+            + "set +e\n"
+            + "DRY=$(run_nix --dry-run --no-link --option flake-registry '' --option always-allow-substitutes true" + timeoutOpts + " 2>&1)\n"
+            + "RC=$?\n"
+            + "set -e\n"
+            + "if [ \"$RC\" -ne 0 ]; then\n"
+            + "  case \"$DRY\" in\n"
+            + "    *\"does not provide attribute\"*\"config\"*)\n"
+            + "      HAS_CONFIG=0\n"
+            + "      set +e\n"
+            + "      DRY=$(run_nix --dry-run --no-link --option flake-registry '' --option always-allow-substitutes true" + timeoutOpts + " 2>&1)\n"
+            + "      RC=$?\n"
+            + "      set -e\n"
+            + "      ;;\n"
+            + "  esac\n"
+            + "fi\n"
+            + "if [ \"$RC\" -ne 0 ]; then\n"
+            + "  printf '%s\\n' \"$DRY\" >&2\n"
+            + "  exit \"$RC\"\n"
+            + "fi\n"
+            + "MODE=none\n"
+            + "FETCH_LIST=\"\"\n"
+            + "NL='\n'\n"
+            + "OLD_IFS=$IFS\n"
+            + "IFS=$NL\n"
+            + "for LINE in $DRY; do\n"
+            + "  IFS=$OLD_IFS\n"
+            + "  case \"$LINE\" in\n"
+            + "    \"this derivation will be built:\"|\"these \"*\" derivations will be built:\") MODE=build ;;\n"
+            + "    \"this path will be fetched\"*|\"these \"*\" paths will be fetched\"*) MODE=fetch ;;\n"
+            + "    \"  /nix/store/\"*)\n"
+            + "      P=${LINE#  }\n"
+            + "      BASE=${P#/nix/store/}\n"
+            + "      case \"$BASE\" in */*|*\" \"*) echo \"invalid store path: $P\" >&2; exit 1 ;; esac\n"
+            + "      if [ \"$MODE\" = build ]; then\n"
+            + "        NAME=${BASE#*-}\n"
+            + "        case \"$NAME\" in\n"
+            + "          oronix-runtime.drv|oronix-opengl-driver.drv|oronix-fonts.conf.drv|oronix-config.drv|oronix-nix-ld-libraries.drv|oronix-alsa-pulse.drv|builder.pl.drv) ;;\n"
+            + "          *) echo \"refusing on-device compilation of $P (prebuilt cache miss; check mirrors or local.nix packages)\" >&2; exit 1 ;;\n"
+            + "        esac\n"
+            + "      elif [ \"$MODE\" = fetch ]; then\n"
+            + "        FETCH_LIST=\"$FETCH_LIST$P$NL\"\n"
+            + "      fi\n"
+            + "      ;;\n"
+            + "    *) MODE=none ;;\n"
+            + "  esac\n"
+            + "  IFS=$NL\n"
+            + "done\n"
+            + "IFS=$OLD_IFS\n"
+            + "if [ -n \"$FETCH_LIST\" ]; then\n"
+            + "  set --\n"
+            + "  IFS=$NL\n"
+            + "  for P in $FETCH_LIST; do\n"
+            + "    [ -n \"$P\" ] && set -- \"$@\" \"$P\"\n"
+            + "  done\n"
+            + "  IFS=$OLD_IFS\n"
+            + "  if [ \"$#\" -gt 0 ]; then\n"
+            + "    nix-store -r --option max-jobs 0 --option always-allow-substitutes true \"$@\" >/dev/null\n"
+            + "  fi\n"
+            + "fi\n"
+            + "OUT=$(run_nix --max-jobs 1 --offline --no-link --print-out-paths --option flake-registry '')\n"
+            + "set -- $OUT\n"
+            + "if [ \"$KEEP_EXT_GL\" -eq 1 ] && [ \"$HAS_CONFIG\" -eq 1 ]; then\n"
+            + "  [ \"$#\" -eq 3 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
+            + "  ln -sfn \"$1\" \"$GC/runtime\"\n"
+            + "  ln -sfn \"$2\" \"$GC/fonts-conf\"\n"
+            + "  ln -sfn \"$3\" \"$GC/config\"\n"
+            + "elif [ \"$KEEP_EXT_GL\" -eq 1 ]; then\n"
             + "  [ \"$#\" -eq 2 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
             + "  ln -sfn \"$1\" \"$GC/runtime\"\n"
             + "  ln -sfn \"$2\" \"$GC/fonts-conf\"\n"
+            + "  rm -f \"$GC/config\"\n"
+            + "elif [ \"$HAS_CONFIG\" -eq 1 ]; then\n"
+            + "  [ \"$#\" -eq 4 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
+            + "  ln -sfn \"$1\" \"$GC/runtime\"\n"
+            + "  ln -sfn \"$2\" \"$GC/opengl-driver\"\n"
+            + "  ln -sfn \"$3\" \"$GC/fonts-conf\"\n"
+            + "  ln -sfn \"$4\" \"$GC/config\"\n"
             + "else\n"
-            + "  OUT=$(nix build --max-jobs 1 --no-link --print-out-paths"
-            + " path:" + FLAKE_DIR_PATH + "#runtime"
-            + " path:" + FLAKE_DIR_PATH + "#opengl-driver"
-            + " path:" + FLAKE_DIR_PATH + "#fonts-conf)\n"
-            + "  set -- $OUT\n"
             + "  [ \"$#\" -eq 3 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
             + "  ln -sfn \"$1\" \"$GC/runtime\"\n"
             + "  ln -sfn \"$2\" \"$GC/opengl-driver\"\n"
             + "  ln -sfn \"$3\" \"$GC/fonts-conf\"\n"
+            + "  rm -f \"$GC/config\"\n"
             + "fi\n";
     }
 
     public static List<ConfigFileSpec> defaultConfigFiles() {
         List<ConfigFileSpec> out = new ArrayList<>();
-        out.add(new ConfigFileSpec("nix.conf", NIX_CONF_PATH));
-        out.add(new ConfigFileSpec("nix.local.conf", NIX_LOCAL_CONF_PATH));
+        out.add(new ConfigFileSpec("local.nix", FLAKE_LOCAL_NIX_PATH));
         out.add(new ConfigFileSpec("flake.nix", FLAKE_NIX_PATH));
+        out.add(new ConfigFileSpec("nix.local.conf", NIX_LOCAL_CONF_PATH));
+        out.add(new ConfigFileSpec("nix.conf", NIX_CONF_PATH));
         return out;
     }
 
@@ -866,7 +958,8 @@ public final class MirrorLogic {
         "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b",
         "1fd3c6ed1c5fa78ec7a127ead5b4738c5b3eec1d03ffee8795ba617a33238bdc",
         "8f069ceb519cf3ea44454382729096593e49dd5c416ec03160e38b349f0a0f2e",
-        "aaa38731b49b4ec4ba82626813a2114dca787a8620b8d60a245a05adaab166ad"
+        "aaa38731b49b4ec4ba82626813a2114dca787a8620b8d60a245a05adaab166ad",
+        "924f5904b670361b5181b588d14c460429b4b38ecb0639a416203be04c037eed"
     ));
     /* SHA-256 digests of previously shipped app/assets/nix/flake.lock templates (for untouched-file detection). */
     private static final List<String> LEGACY_FLAKE_LOCK_SHAS = Collections.unmodifiableList(Arrays.asList(

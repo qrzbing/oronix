@@ -415,6 +415,7 @@ static void test_child_env_and_builder(void) {
     assert(strcmp(find_env_val(envp, "ALSOFT_DRIVERS", &cnt), "pulse,null") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "DBUS_SESSION_BUS_ADDRESS", &cnt), "unix:path=/run/user/0/bus") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "NO_AT_BRIDGE", &cnt), "1") == 0 && cnt == 1);
+    assert(strcmp(find_env_val(envp, "GTK_A11Y", &cnt), "none") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "DISPLAY", &cnt), ":3") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "_JAVA_AWT_WM_NONREPARENTING", &cnt), "1") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "VK_DRIVER_FILES", &cnt), "/run/opengl-driver/icd.json") == 0 && cnt == 1);
@@ -442,16 +443,18 @@ static void test_child_env_and_builder(void) {
     assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "1") == 0 && cnt == 1);
     pty_test_free_child_envp(envp);
 
-    /* Case D: overwrite=0 preserves explicit pre-existing APPIMAGE_EXTRACT_AND_RUN=0 */
+    /* Case D: overwrite=0 preserves explicit pre-existing APPIMAGE_EXTRACT_AND_RUN=0 and GTK_A11Y */
     char *override_env[] = {
         "PATH=/usr/bin:/bin",
         "APPIMAGE_EXTRACT_AND_RUN=0",
+        "GTK_A11Y=atspi",
         NULL,
     };
     environ = override_env;
-    envp = pty_test_build_child_envp("", 0, "", "");
+    envp = pty_test_build_child_envp("", 1, "", "");
     assert(envp != NULL);
     assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "0") == 0 && cnt == 1);
+    assert(strcmp(find_env_val(envp, "GTK_A11Y", &cnt), "atspi") == 0 && cnt == 1);
     pty_test_free_child_envp(envp);
 
     environ = saved_environ;

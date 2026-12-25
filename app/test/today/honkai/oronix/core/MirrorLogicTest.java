@@ -10,11 +10,9 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
-import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
-import java.util.Map;
 import java.util.Set;
 import javax.xml.parsers.DocumentBuilder;
 import javax.xml.parsers.DocumentBuilderFactory;
@@ -56,19 +54,6 @@ public final class MirrorLogicTest {
             }
         }
         return out;
-    }
-
-    private static String extractFlakeFontsConfXml(String flakeText) {
-        String marker = "fonts-conf = pkgs.writeText \"oronix-fonts.conf\" ''";
-        int start = flakeText.indexOf(marker);
-        check(start >= 0, "flake.nix defines fonts-conf");
-        int bodyStart = flakeText.indexOf('\n', start);
-        check(bodyStart >= 0, "flake.nix fonts-conf has newline");
-        int end = flakeText.indexOf("'';", bodyStart + 1);
-        check(end > bodyStart, "flake.nix fonts-conf closes multiline string");
-        String raw = flakeText.substring(bodyStart + 1, end);
-        /* Replace Nix interpolation so host XML parser inspects the exact generated document. */
-        return raw.replace("${pkgs.fontconfig.out}", "/nix/store/fontconfig-out").trim() + "\n";
     }
 
     private static void verifyFontRejectRules(Document doc, String label) {
@@ -126,56 +111,6 @@ public final class MirrorLogicTest {
             && matchedGenerics.contains("monospace"), label + ": preserves generic family match rules");
     }
 
-    private static void verifyFontsConfDocument(Document doc, String label) {
-        Element root = doc.getDocumentElement();
-        verifyFontRejectRules(doc, label);
-
-        /* Verify Windows Office metric-compatible fallback aliases use binding="same" + <accept>. */
-        Map<String, List<String>> expectedAliases = new LinkedHashMap<>();
-        expectedAliases.put("Calibri", Arrays.asList("Carlito", "Noto Sans", "Roboto", "Noto Sans CJK SC"));
-        expectedAliases.put("Cambria", Arrays.asList("Caladea", "Noto Serif", "Noto Serif CJK SC"));
-        expectedAliases.put("Arial", Arrays.asList("Liberation Sans", "Noto Sans", "Roboto", "Noto Sans CJK SC"));
-        expectedAliases.put("Helvetica", Arrays.asList("Liberation Sans", "Noto Sans", "Roboto", "Noto Sans CJK SC"));
-        expectedAliases.put("Times New Roman", Arrays.asList("Liberation Serif", "Noto Serif", "Noto Serif CJK SC"));
-        expectedAliases.put("Times", Arrays.asList("Liberation Serif", "Noto Serif", "Noto Serif CJK SC"));
-        expectedAliases.put("Courier New", Arrays.asList(
-            "Liberation Mono", "DejaVu Sans Mono", "Droid Sans Mono", "Noto Sans Mono", "Noto Sans Mono CJK SC"));
-        expectedAliases.put("Courier", Arrays.asList(
-            "Liberation Mono", "DejaVu Sans Mono", "Droid Sans Mono", "Noto Sans Mono", "Noto Sans Mono CJK SC"));
-
-        Map<String, List<String>> actualAccepts = new LinkedHashMap<>();
-        boolean hasMonospacePreferCjk = false;
-        for (Element al : childElements(root, "alias")) {
-            List<Element> fams = childElements(al, "family");
-            check(!fams.isEmpty(), label + ": alias has <family>");
-            String fam = fams.get(0).getTextContent().trim();
-            List<Element> accepts = childElements(al, "accept");
-            if (!accepts.isEmpty()) {
-                check("same".equals(al.getAttribute("binding")), label + ": alias " + fam + " uses binding=same");
-                check(childElements(al, "prefer").isEmpty(), label + ": alias " + fam + " uses <accept> not <prefer>");
-                List<String> targets = new ArrayList<>();
-                for (Element tf : childElements(accepts.get(0), "family")) {
-                    targets.add(tf.getTextContent().trim());
-                }
-                actualAccepts.put(fam, targets);
-            } else if ("monospace".equals(fam)) {
-                List<Element> prefers = childElements(al, "prefer");
-                if (!prefers.isEmpty()) {
-                    for (Element pf : childElements(prefers.get(0), "family")) {
-                        if ("Noto Sans CJK SC".equals(pf.getTextContent().trim())) hasMonospacePreferCjk = true;
-                    }
-                }
-            }
-        }
-        for (Map.Entry<String, List<String>> e : expectedAliases.entrySet()) {
-            check(e.getValue().equals(actualAccepts.get(e.getKey())),
-                label + ": alias " + e.getKey() + " -> " + e.getValue() + " (got " + actualAccepts.get(e.getKey()) + ")");
-        }
-        check(hasMonospacePreferCjk, label + ": preserves monospace CJK prefer alias");
-
-        verifyGenericFontMatches(doc, label);
-    }
-
     private static void verifyRuntimeInstallBranches(String rtCmd) {
         if (!new File("/bin/sh").canExecute()) return;
         Path tmp = null;
@@ -184,18 +119,54 @@ public final class MirrorLogicTest {
             Path binDir = Files.createDirectory(tmp.resolve("bin"));
             Path gcDir = tmp.resolve("gc");
             Path logFile = tmp.resolve("nix-args.log");
+            Path fetchLog = tmp.resolve("nix-store-args.log");
             Path fakeNix = binDir.resolve("nix");
+            Path fakeNixStore = binDir.resolve("nix-store");
             String stub = "#!/bin/sh\n"
                 + "printf '%s\\n' \"$*\" >> " + GuestConfigLogic.shQuote(logFile.toString()) + "\n"
+                + "IS_DRY=0\n"
+                + "HAS_CFG_ARG=0\n"
+                + "for arg in \"$@\"; do\n"
+                + "  [ \"$arg\" = '--dry-run' ] && IS_DRY=1\n"
+                + "  case \"$arg\" in *#config) HAS_CFG_ARG=1 ;; esac\n"
+                + "done\n"
+                + "if [ \"$IS_DRY\" -eq 1 ]; then\n"
+                + "  if [ \"${FAKE_NIX_MODE:-ok}\" = 'no-config' ] && [ \"$HAS_CFG_ARG\" -eq 1 ]; then\n"
+                + "    echo \"error: flake 'path:/etc/oronix/flake' does not provide attribute 'packages.aarch64-linux.config'\" >&2\n"
+                + "    exit 1\n"
+                + "  fi\n"
+                + "  if [ \"${FAKE_NIX_MODE:-ok}\" = 'syntax-err' ]; then\n"
+                + "    echo \"error: syntax error, unexpected '}' at local.nix:5:1\" >&2\n"
+                + "    exit 1\n"
+                + "  fi\n"
+                + "  if [ \"${FAKE_NIX_MODE:-ok}\" = 'bad-drv' ]; then\n"
+                + "    echo 'these 2 derivations will be built:' >&2\n"
+                + "    echo '  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-runtime.drv' >&2\n"
+                + "    echo '  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-mesa-26.3.2.drv' >&2\n"
+                + "    exit 0\n"
+                + "  fi\n"
+                + "  echo 'these 2 derivations will be built:' >&2\n"
+                + "  echo '  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-runtime.drv' >&2\n"
+                + "  echo '  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-oronix-config.drv' >&2\n"
+                + "  echo 'this path will be fetched (1.00 MiB download, 2.00 MiB unpacked):' >&2\n"
+                + "  echo '  /nix/store/cccccccccccccccccccccccccccccccc-bash-5.3' >&2\n"
+                + "  exit 0\n"
+                + "fi\n"
                 + "for arg in \"$@\"; do\n"
                 + "  case \"$arg\" in\n"
                 + "    *#runtime) printf '/nix/store/11111111111111111111111111111111-oronix-runtime\\n' ;;\n"
                 + "    *#opengl-driver) printf '/nix/store/22222222222222222222222222222222-oronix-opengl-driver\\n' ;;\n"
                 + "    *#fonts-conf) printf '/nix/store/33333333333333333333333333333333-oronix-fonts.conf\\n' ;;\n"
+                + "    *#config) printf '/nix/store/44444444444444444444444444444444-oronix-config\\n' ;;\n"
                 + "  esac\n"
                 + "done\n";
             Files.write(fakeNix, stub.getBytes(StandardCharsets.UTF_8));
             fakeNix.toFile().setExecutable(true);
+            String storeStub = "#!/bin/sh\n"
+                + "printf '%s\\n' \"$*\" >> " + GuestConfigLogic.shQuote(fetchLog.toString()) + "\n"
+                + "exit 0\n";
+            Files.write(fakeNixStore, storeStub.getBytes(StandardCharsets.UTF_8));
+            fakeNixStore.toFile().setExecutable(true);
 
             String testScript = rtCmd.replace("'/nix/var/nix/gcroots/oronix/nix-2'",
                 GuestConfigLogic.shQuote(gcDir.toString()));
@@ -204,48 +175,80 @@ public final class MirrorLogicTest {
             Process syn = new ProcessBuilder("/bin/sh", "-n", "-c", testScript).start();
             check(syn.waitFor() == 0, "buildRuntimeInstallCmd passes POSIX sh syntax check");
 
-            /* Branch 1: fresh GC dir -> builds and links all 3 outputs */
-            runTestShell(testScript, binDir);
+            /* Branch 1: fresh GC dir -> dry-run, nix-store -r --option max-jobs 0, --max-jobs 1 --offline, links all 4 */
+            check(runTestShellRc(testScript, binDir, "ok") == 0, "fresh install succeeds");
             check("/nix/store/11111111111111111111111111111111-oronix-runtime".equals(
                     Files.readSymbolicLink(gcDir.resolve("runtime")).toString())
                 && "/nix/store/22222222222222222222222222222222-oronix-opengl-driver".equals(
                     Files.readSymbolicLink(gcDir.resolve("opengl-driver")).toString())
                 && "/nix/store/33333333333333333333333333333333-oronix-fonts.conf".equals(
-                    Files.readSymbolicLink(gcDir.resolve("fonts-conf")).toString()),
-                "fresh install links runtime, opengl-driver, and fonts-conf");
+                    Files.readSymbolicLink(gcDir.resolve("fonts-conf")).toString())
+                && "/nix/store/44444444444444444444444444444444-oronix-config".equals(
+                    Files.readSymbolicLink(gcDir.resolve("config")).toString()),
+                "fresh install links runtime, opengl-driver, fonts-conf, and config");
             String log1 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
-            check(log1.contains("#runtime") && log1.contains("#opengl-driver") && log1.contains("#fonts-conf"),
-                "fresh install invokes nix build on all 3 targets");
+            String fl1 = new String(Files.readAllBytes(fetchLog), StandardCharsets.UTF_8);
+            check(log1.contains("#runtime") && log1.contains("#opengl-driver")
+                && log1.contains("#fonts-conf") && log1.contains("#config")
+                && log1.contains("--max-jobs 1 --offline"),
+                "fresh install invokes two-phase nix build on all 4 targets");
+            check(fl1.contains("-r --option max-jobs 0") && fl1.contains("/nix/store/cccccccccccccccccccccccccccccccc-bash-5.3"),
+                "fresh install pre-fetches binary deps strictly with max-jobs 0");
 
-            /* Branch 2: external Flake Turnip opengl-driver GC root -> preserves opengl-driver and builds only 2 targets */
+            /* Branch 2: external Flake Turnip opengl-driver GC root -> preserves opengl-driver and links 3 outputs */
             String extTurnipTarget = "/nix/store/99999999999999999999999999999999-oronix-opengl-driver-turnip-standard-v27.0.0";
             Files.deleteIfExists(gcDir.resolve("opengl-driver"));
             Files.createSymbolicLink(gcDir.resolve("opengl-driver"), Paths.get(extTurnipTarget));
             Files.deleteIfExists(logFile);
 
-            runTestShell(testScript, binDir);
+            check(runTestShellRc(testScript, binDir, "ok") == 0, "external Turnip refresh succeeds");
             check(extTurnipTarget.equals(Files.readSymbolicLink(gcDir.resolve("opengl-driver")).toString())
                 && "/nix/store/11111111111111111111111111111111-oronix-runtime".equals(
                     Files.readSymbolicLink(gcDir.resolve("runtime")).toString())
                 && "/nix/store/33333333333333333333333333333333-oronix-fonts.conf".equals(
-                    Files.readSymbolicLink(gcDir.resolve("fonts-conf")).toString()),
-                "runtime refresh preserves external Turnip opengl-driver GC root");
+                    Files.readSymbolicLink(gcDir.resolve("fonts-conf")).toString())
+                && "/nix/store/44444444444444444444444444444444-oronix-config".equals(
+                    Files.readSymbolicLink(gcDir.resolve("config")).toString()),
+                "runtime refresh preserves external Turnip opengl-driver GC root and links config");
             String log2 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
-            check(log2.contains("#runtime") && log2.contains("#fonts-conf") && !log2.contains("#opengl-driver"),
+            check(log2.contains("#runtime") && log2.contains("#fonts-conf") && log2.contains("#config")
+                && !log2.contains("#opengl-driver"),
                 "runtime refresh with external Turnip skips building local #opengl-driver");
 
-            /* Branch 3: external Flake PanVK opengl-driver GC root -> preserves opengl-driver and builds only 2 targets */
+            /* Branch 3: external Flake PanVK opengl-driver GC root -> preserves opengl-driver and links 3 outputs */
             String extPanvkTarget = "/nix/store/88888888888888888888888888888888-oronix-opengl-driver-panvk-universal-panvk-kbase-v26.3.1";
             Files.deleteIfExists(gcDir.resolve("opengl-driver"));
             Files.createSymbolicLink(gcDir.resolve("opengl-driver"), Paths.get(extPanvkTarget));
             Files.deleteIfExists(logFile);
 
-            runTestShell(testScript, binDir);
+            check(runTestShellRc(testScript, binDir, "ok") == 0, "external PanVK refresh succeeds");
             check(extPanvkTarget.equals(Files.readSymbolicLink(gcDir.resolve("opengl-driver")).toString()),
                 "runtime refresh preserves external PanVK opengl-driver GC root");
             String log3 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
-            check(log3.contains("#runtime") && log3.contains("#fonts-conf") && !log3.contains("#opengl-driver"),
+            check(log3.contains("#runtime") && log3.contains("#fonts-conf") && log3.contains("#config")
+                && !log3.contains("#opengl-driver"),
                 "runtime refresh with external PanVK skips building local #opengl-driver");
+
+            /* Branch 4: legacy custom flake.nix without #config -> falls back cleanly and removes stale $GC/config */
+            Files.deleteIfExists(gcDir.resolve("opengl-driver"));
+            Files.deleteIfExists(logFile);
+            check(runTestShellRc(testScript, binDir, "no-config") == 0, "legacy custom flake without #config succeeds");
+            check(!Files.exists(gcDir.resolve("config"), java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                && "/nix/store/22222222222222222222222222222222-oronix-opengl-driver".equals(
+                    Files.readSymbolicLink(gcDir.resolve("opengl-driver")).toString()),
+                "legacy custom flake removes stale config GC root and links 3 outputs");
+
+            /* Branch 5: syntax error in local.nix fails immediately without retrying */
+            Files.deleteIfExists(logFile);
+            check(runTestShellRc(testScript, binDir, "syntax-err") != 0, "syntax error exits non-zero");
+            String logSyn = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
+            check(logSyn.split("\n").length == 1, "syntax error fails on first dry-run without retrying");
+
+            /* Branch 6: unapproved on-device compilation (e.g. mesa.drv) is refused before offline build */
+            Files.deleteIfExists(logFile);
+            check(runTestShellRc(testScript, binDir, "bad-drv") != 0, "unapproved drv refused");
+            String logBad = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
+            check(!logBad.contains("--max-jobs 1"), "unapproved drv never reaches --max-jobs 1 build");
         } catch (Exception e) {
             throw new AssertionError("FAIL: runtime install branch test: " + e.getMessage(), e);
         } finally {
@@ -253,13 +256,15 @@ public final class MirrorLogicTest {
         }
     }
 
-    private static void runTestShell(String script, Path binDir) throws Exception {
+    private static int runTestShellRc(String script, Path binDir, String mode) throws Exception {
         ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
         String oldPath = pb.environment().getOrDefault("PATH", "/usr/bin:/bin");
         pb.environment().put("PATH", binDir.toString() + ":" + oldPath);
+        pb.environment().put("FAKE_NIX_MODE", mode);
+        pb.redirectErrorStream(true);
         Process p = pb.start();
-        int rc = p.waitFor();
-        check(rc == 0, "runtime install script exited " + rc);
+        p.getInputStream().readAllBytes();
+        return p.waitFor();
     }
 
     private static void deleteRec(File f) {
@@ -400,9 +405,11 @@ public final class MirrorLogicTest {
         check(MirrorLogic.isManagedMirrorPath("/etc/nix/nix.conf"), "nix.conf managed");
         check(!MirrorLogic.isManagedMirrorPath("/etc/nix/nix.local.conf"), "nix.local.conf not managed");
         List<MirrorLogic.ConfigFileSpec> presets = MirrorLogic.defaultConfigFiles();
-        check(presets.size() == 3 && presets.get(0).path.equals("/etc/nix/nix.conf")
-            && presets.get(1).path.equals("/etc/nix/nix.local.conf")
-            && presets.get(2).path.equals("/etc/oronix/flake/flake.nix"), "nix config presets");
+        check(presets.size() == 4
+            && presets.get(0).path.equals("/etc/oronix/flake/local.nix")
+            && presets.get(1).path.equals("/etc/oronix/flake/flake.nix")
+            && presets.get(2).path.equals("/etc/nix/nix.local.conf")
+            && presets.get(3).path.equals("/etc/nix/nix.conf"), "nix config presets");
 
         /* 7. GZIP magic check, default UA, shared /nix mapping, and runtime install command */
         check(MirrorLogic.isGzipHeader(new byte[]{ 0x1f, (byte) 0x8b, 0x08 }, 3), "accepts gzip magic");
@@ -420,12 +427,17 @@ public final class MirrorLogicTest {
         check(MirrorLogic.nixInstanceGcRootPath("nix-2", "runtime").equals("/nix/var/nix/gcroots/oronix/nix-2/runtime"),
             "instance gcroot path");
         String rtCmd = MirrorLogic.buildRuntimeInstallCmd("nix-2");
-        check(rtCmd.contains("--max-jobs 1") && rtCmd.contains("path:/etc/oronix/flake#runtime")
+        check(rtCmd.contains("--max-jobs 1 --offline") && !rtCmd.contains("--option fallback true")
+            && rtCmd.contains("path:/etc/oronix/flake#runtime")
             && rtCmd.contains("path:/etc/oronix/flake#opengl-driver")
             && rtCmd.contains("path:/etc/oronix/flake#fonts-conf")
+            && rtCmd.contains("path:/etc/oronix/flake#config")
             && rtCmd.contains(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN)
             && rtCmd.contains(MirrorLogic.EXTERNAL_PANVK_GL_TOKEN)
             && rtCmd.contains("/nix/var/nix/gcroots/oronix/nix-2"), "runtime install command");
+        String rtCmdRelax = MirrorLogic.buildRuntimeInstallCmd("nix-2", true);
+        check(rtCmdRelax.contains("--option connect-timeout 15 --option stalled-download-timeout 30"),
+            "runtime install relaxed timeouts");
         verifyRuntimeInstallBranches(rtCmd);
 
         /* 8. Nix channel URL, primary substituter, and ABI->system mapping */
@@ -663,6 +675,7 @@ public final class MirrorLogicTest {
         String preBox64WineFlakeSha = "7e18c3e7c723925c9956dc13a60eb2f6f3fe190ae7e9e5808bec283d7132fa4b";
         String v1Box64WineFlakeSha = "1fd3c6ed1c5fa78ec7a127ead5b4738c5b3eec1d03ffee8795ba617a33238bdc";
         String preSlimFlakeSha = "aaa38731b49b4ec4ba82626813a2114dca787a8620b8d60a245a05adaab166ad";
+        String v056FlakeSha = "924f5904b670361b5181b588d14c460429b4b38ecb0639a416203be04c037eed";
         String shippedLockSha = "430e339874da2e6fd3989a8dbbb09331fbc026bf5bf5fda5bba4ad9ab2b4843f";
         check(MirrorLogic.isKnownFlakeTemplateSha(preFontsFlakeSha, ""),
             "recognizes pre-fonts-fallback flake template sha");
@@ -674,6 +687,8 @@ public final class MirrorLogicTest {
             "recognizes 068b836 box64-wine flake template sha");
         check(MirrorLogic.isKnownFlakeTemplateSha(preSlimFlakeSha, ""),
             "recognizes 824-line pre-slim flake template sha");
+        check(MirrorLogic.isKnownFlakeTemplateSha(v056FlakeSha, ""),
+            "recognizes v0.5.6 inline flake template sha");
         check(MirrorLogic.isKnownFlakeLockSha(shippedLockSha, ""),
             "recognizes shipped legacy flake.lock sha");
         check(MirrorLogic.isKnownFlakeLockSha(curNew, curNew)
@@ -702,21 +717,25 @@ public final class MirrorLogicTest {
             File flakeFile = new File("app/assets/nix/flake.nix");
             check(flakeFile.isFile(), "app/assets/nix/flake.nix exists");
             String flakeText = new String(Files.readAllBytes(flakeFile.toPath()), StandardCharsets.UTF_8);
-            check(!flakeText.contains("box64-wine") && !flakeText.contains("oronix-packages")
-                    && !flakeText.contains("hasTurnip") && !flakeText.contains("turnip-oronix"),
-                "slimmed local flake.nix omits box64-wine and local turnip, keeping nixpkgs as its sole input");
-            String flakeFontsXml = extractFlakeFontsConfXml(flakeText);
-            Document flakeFontsDoc = parseFontsConfXml(flakeFontsXml, "flake.nix fonts-conf");
-            verifyFontsConfDocument(flakeFontsDoc, "flake.nix fonts-conf");
-            check(flakeFontsXml.contains("<dir>~/.nix-profile/share/fonts</dir>")
-                && flakeFontsXml.contains("<dir>~/.local/state/oronix/runtime/share/fonts</dir>"),
-                "flake.nix fonts-conf includes non-root ~/ font directories");
+            check(flakeText.contains("github:NixOS/nixpkgs/nixos-unstable")
+                    && flakeText.contains("github:qrzbing/oronix-packages")
+                    && flakeText.contains("inputs.nixpkgs.follows = \"nixpkgs\"")
+                    && flakeText.contains("oronix-packages.lib.mkInstance")
+                    && flakeText.contains("./local.nix")
+                    && !flakeText.contains("box64-wine") && !flakeText.contains("hasTurnip"),
+                "thin flake.nix delegates to oronix-packages.lib.mkInstance and loads ./local.nix");
 
-            int rtIdx = flakeText.indexOf("runtime = pkgs.buildEnv");
-            check(rtIdx >= 0, "flake.nix defines runtime");
-            String rtBlock = flakeText.substring(rtIdx);
-            check(rtBlock.contains("carlito") && rtBlock.contains("caladea") && rtBlock.contains("liberation_ttf"),
-                "flake.nix runtime bundles lightweight metric-compatible Office fonts");
+            File localNixFile = new File("app/assets/nix/local.nix");
+            check(localNixFile.isFile(), "app/assets/nix/local.nix starter template exists");
+            String localNixText = new String(Files.readAllBytes(localNixFile.toPath()), StandardCharsets.UTF_8);
+            check(localNixText.contains("{ pkgs, lib, ... }:") && localNixText.contains("apps ="),
+                "local.nix is a valid commented NixOS-style module starter");
+
+            File lockFile = new File("app/assets/nix/flake.lock");
+            check(lockFile.isFile(), "app/assets/nix/flake.lock exists");
+            String lockText = new String(Files.readAllBytes(lockFile.toPath()), StandardCharsets.UTF_8);
+            List<NixCommonLogic.LockedGithubInput> lockedInputs = NixCommonLogic.parseFlakeLockGithubInputs(lockText);
+            check(lockedInputs.size() == 2, "bundled flake.lock pins both nixpkgs and oronix-packages");
 
             File guestFsSync = new File("app/java/today/honkai/oronix/distro/GuestFsSync.java");
             check(guestFsSync.isFile(), "GuestFsSync.java exists");
@@ -730,10 +749,15 @@ public final class MirrorLogicTest {
             int nixProfEnd = gfsText.indexOf("private static final String[] GLIBC_PROBE_BINS", nixProfStart);
             check(nixProfStart >= 0 && nixProfEnd > nixProfStart, "GuestFsSync defines NIX_PROFILE_SH");
             String nixProfBlock = gfsText.substring(nixProfStart, nixProfEnd);
-            check(nixProfBlock.contains("export APPIMAGE_EXTRACT_AND_RUN=\\\"${APPIMAGE_EXTRACT_AND_RUN:-1}\\\"\\n"),
-                "GuestFsSync.NIX_PROFILE_SH exports APPIMAGE_EXTRACT_AND_RUN with override preservation");
-            check(gfsText.contains("FlakeAssetSync.syncBundledFlakeLock(ctx, flakeDir)"),
-                "GuestFsSync.syncInstanceFlake tracks/syncs untouched flake.lock");
+            check(nixProfBlock.contains("ORONIX_CONFIG_DIR")
+                && nixProfBlock.contains("profile.d/*.sh")
+                && nixProfBlock.contains("GSETTINGS_BACKEND=\\\"${GSETTINGS_BACKEND:-keyfile}\\\"\\n")
+                && nixProfBlock.contains("GTK_A11Y=\\\"${GTK_A11Y:-none}\\\"\\n")
+                && nixProfBlock.contains("export APPIMAGE_EXTRACT_AND_RUN=\\\"${APPIMAGE_EXTRACT_AND_RUN:-1}\\\"\\n"),
+                "GuestFsSync.NIX_PROFILE_SH sources Nix config profile.d and preserves Stage-0 fallback defaults");
+            check(gfsText.contains("FlakeAssetSync.syncBundledFlakeLock(ctx, flakeDir)")
+                && gfsText.contains("FlakeAssetSync.ensureDefaultLocalNix(ctx, flakeDir)"),
+                "GuestFsSync.syncInstanceFlake syncs flake.lock and starter local.nix");
         } catch (Exception e) {
             throw new AssertionError("FAIL: reading flake.nix / GuestFsSync.java: " + e.getMessage(), e);
         }

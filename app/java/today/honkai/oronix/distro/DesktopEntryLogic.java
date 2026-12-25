@@ -283,11 +283,43 @@ public final class DesktopEntryLogic {
         return "";
     }
 
+    /**
+     * Deterministic, collision-free, path-safe hook filename stem matching
+     * {@code oronix-packages.lib.mkInstance}'s {@code sanitizeAppHookId}:
+     * ASCII lowercase, allowed input chars {@code [a-z0-9._:-]} (1..128, not {@code "."} or {@code ".."}),
+     * escaping {@code "_"} to {@code "__"} first and {@code ":"} to {@code "_c_"}.
+     * Returns {@code ""} if {@code raw} is null or invalid.
+     */
+    public static String sanitizeAppHookId(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (s.isEmpty() || ".".equals(s) || "..".equals(s) || s.length() > 128) return "";
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')
+                || c == '.' || c == '_' || c == ':' || c == '-';
+            if (!ok) return "";
+            if (c == '_') sb.append("__");
+            else if (c == ':') sb.append("_c_");
+            else sb.append(c);
+        }
+        return sb.toString();
+    }
+
     public static String extractExecLine(String script, String fallback) {
         if (script == null || script.isEmpty()) return fallback != null ? fallback : "";
         int nl = script.lastIndexOf('\n');
         String last = nl >= 0 ? script.substring(nl + 1) : script;
-        return last.startsWith("exec ") ? last.substring(5) : (fallback != null ? fallback : "");
+        if (!last.startsWith("exec ")) return fallback != null ? fallback : "";
+        String cmd = last.substring(5);
+        if (cmd.endsWith(" \"$@\"")) {
+            cmd = cmd.substring(0, cmd.length() - 5);
+        } else {
+            int idx = cmd.indexOf(" \"$@\" ");
+            if (idx >= 0) cmd = cmd.substring(0, idx) + cmd.substring(idx + 5);
+        }
+        return cmd;
     }
 
     /** Paseo forwards unknown argv flags to its CLI parser; pass Chromium flags via PASEO_ELECTRON_FLAGS instead. */
@@ -488,10 +520,43 @@ public final class DesktopEntryLogic {
             sb.append("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");
         }
 
+        String baseHookId = sanitizeAppHookId(execBase);
+        String keyHookId = sanitizeAppHookId(key);
+        boolean hasAppHook = !baseHookId.isEmpty() || !keyHookId.isEmpty();
+        if (hasAppHook) {
+            sb.append("_oronix_cfg_dir=''\n")
+                .append("if [ -n \"${ORONIX_CONFIG_DIR:-}\" ] && [ -d \"$ORONIX_CONFIG_DIR/apps/overrides\" ]; then\n")
+                .append("  _oronix_cfg_dir=\"$ORONIX_CONFIG_DIR\"\n")
+                .append("elif [ -n \"${HOME:-}\" ] && [ -d \"$HOME/.local/state/oronix/config/apps/overrides\" ]; then\n")
+                .append("  _oronix_cfg_dir=\"$HOME/.local/state/oronix/config\"\n")
+                .append("elif [ -d /root/.local/state/oronix/config/apps/overrides ]; then\n")
+                .append("  _oronix_cfg_dir=/root/.local/state/oronix/config\n")
+                .append("fi\n")
+                .append("ORONIX_APP_WORKDIR=''\n")
+                .append("ORONIX_APP_EXTRA_ARGS=''\n")
+                .append("if [ -n \"$_oronix_cfg_dir\" ]; then\n")
+                .append("  _oronix_hook_phase=env\n");
+            if (!baseHookId.isEmpty()) {
+                sb.append("  [ -r \"$_oronix_cfg_dir/apps/overrides/").append(baseHookId)
+                    .append(".sh\" ] && . \"$_oronix_cfg_dir/apps/overrides/").append(baseHookId).append(".sh\"\n");
+            }
+            if (!keyHookId.isEmpty() && !keyHookId.equals(baseHookId)) {
+                sb.append("  [ -r \"$_oronix_cfg_dir/apps/overrides/").append(keyHookId)
+                    .append(".sh\" ] && . \"$_oronix_cfg_dir/apps/overrides/").append(keyHookId).append(".sh\"\n");
+            }
+            sb.append("  unset _oronix_hook_phase\n")
+                .append("fi\n");
+        }
+
         if (extraEnv != null && !extraEnv.trim().isEmpty()) {
             for (String line : extraEnv.split("\\r?\\n")) {
                 String t = line.trim();
                 if (t.isEmpty() || t.startsWith("#")) continue;
+                String unsetKey = parseExtraEnvUnsetKey(t);
+                if (unsetKey != null) {
+                    sb.append("unset ").append(unsetKey).append('\n');
+                    continue;
+                }
                 int eq = t.indexOf('=');
                 if (eq <= 0) continue;
                 String k = t.substring(0, eq).trim();
@@ -555,12 +620,53 @@ public final class DesktopEntryLogic {
             }
         }
 
-        if (workDir != null && !workDir.trim().isEmpty()) {
-            sb.append("cd ").append(GuestConfigLogic.shQuote(workDir.trim())).append(" 2>/dev/null || true\n");
+        String cleanWorkDir = workDir != null ? workDir.trim() : "";
+        if (hasAppHook) {
+            if (!cleanWorkDir.isEmpty()) {
+                sb.append("if [ -n \"${ORONIX_APP_WORKDIR:-}\" ]; then\n")
+                    .append("  cd \"$ORONIX_APP_WORKDIR\" 2>/dev/null || true\n")
+                    .append("else\n")
+                    .append("  cd ").append(GuestConfigLogic.shQuote(cleanWorkDir)).append(" 2>/dev/null || true\n")
+                    .append("fi\n");
+            } else {
+                sb.append("if [ -n \"${ORONIX_APP_WORKDIR:-}\" ]; then\n")
+                    .append("  cd \"$ORONIX_APP_WORKDIR\" 2>/dev/null || true\n")
+                    .append("fi\n");
+            }
+            sb.append("if [ -n \"$_oronix_cfg_dir\" ]; then\n")
+                .append("  _oronix_hook_phase=pre\n");
+            if (!baseHookId.isEmpty()) {
+                sb.append("  [ -r \"$_oronix_cfg_dir/apps/overrides/").append(baseHookId)
+                    .append(".sh\" ] && . \"$_oronix_cfg_dir/apps/overrides/").append(baseHookId).append(".sh\"\n");
+            }
+            if (!keyHookId.isEmpty() && !keyHookId.equals(baseHookId)) {
+                sb.append("  [ -r \"$_oronix_cfg_dir/apps/overrides/").append(keyHookId)
+                    .append(".sh\" ] && . \"$_oronix_cfg_dir/apps/overrides/").append(keyHookId).append(".sh\"\n");
+            }
+            sb.append("  unset _oronix_hook_phase\n")
+                .append("fi\n")
+                .append("set --\n")
+                .append("if [ -n \"${ORONIX_APP_EXTRA_ARGS:-}\" ]; then\n")
+                .append("  eval \"set -- $ORONIX_APP_EXTRA_ARGS\"\n")
+                .append("fi\n")
+                .append("unset _oronix_cfg_dir ORONIX_APP_WORKDIR ORONIX_APP_EXTRA_ARGS\n");
+        } else if (!cleanWorkDir.isEmpty()) {
+            sb.append("cd ").append(GuestConfigLogic.shQuote(cleanWorkDir)).append(" 2>/dev/null || true\n");
         }
 
-        String mergedExtra = (recipeArgs.toString()
-            + (extraArgs != null && !extraArgs.trim().isEmpty() ? (" " + extraArgs.trim()) : "")).trim();
+        String rArgs = recipeArgs.toString().trim();
+        String uArgs = extraArgs != null ? extraArgs.trim() : "";
+        StringBuilder mergedSb = new StringBuilder();
+        if (!rArgs.isEmpty()) mergedSb.append(rArgs);
+        if (hasAppHook) {
+            if (mergedSb.length() > 0) mergedSb.append(' ');
+            mergedSb.append("\"$@\"");
+        }
+        if (!uArgs.isEmpty()) {
+            if (mergedSb.length() > 0) mergedSb.append(' ');
+            mergedSb.append(uArgs);
+        }
+        String mergedExtra = mergedSb.toString();
         String cmd = execClean.trim();
         if (!mergedExtra.isEmpty()) {
             if (cmd.endsWith(" --")) {
@@ -631,12 +737,28 @@ public final class DesktopEntryLogic {
         return false;
     }
 
+    private static String parseExtraEnvUnsetKey(String t) {
+        if (t == null || t.isEmpty()) return null;
+        String cand = null;
+        if (t.charAt(0) == '!') {
+            cand = t.substring(1).trim();
+        } else if (t.startsWith("unset") && t.length() > 5 && Character.isWhitespace(t.charAt(5))) {
+            cand = t.substring(5).trim();
+        }
+        return (cand != null && ENV_KEY.matcher(cand).matches()) ? cand : null;
+    }
+
     private static String findEnvValue(String extraEnv, String key) {
         if (extraEnv == null || extraEnv.isEmpty()) return null;
         String found = null;
         for (String line : extraEnv.split("\\r?\\n")) {
             String t = line.trim();
             if (t.isEmpty() || t.startsWith("#")) continue;
+            String unsetKey = parseExtraEnvUnsetKey(t);
+            if (unsetKey != null) {
+                if (key.equals(unsetKey)) found = null;
+                continue;
+            }
             int eq = t.indexOf('=');
             if (eq > 0 && key.equals(t.substring(0, eq).trim())) found = t.substring(eq + 1).trim();
         }
@@ -676,19 +798,8 @@ public final class DesktopEntryLogic {
 
     private static boolean isForcedX11Env(String extraEnv) {
         if (extraEnv == null || extraEnv.isEmpty()) return false;
-        for (String line : extraEnv.split("\\r?\\n")) {
-            String t = line.trim();
-            if (t.isEmpty() || t.startsWith("#")) continue;
-            int eq = t.indexOf('=');
-            if (eq <= 0) continue;
-            String k = t.substring(0, eq).trim();
-            String v = t.substring(eq + 1).trim();
-            if (("GDK_BACKEND".equals(k) && "x11".equals(v))
-                || ("QT_QPA_PLATFORM".equals(k) && "xcb".equals(v))
-                || ("SDL_VIDEODRIVER".equals(k) && "x11".equals(v))) {
-                return true;
-            }
-        }
-        return false;
+        return "x11".equals(findEnvValue(extraEnv, "GDK_BACKEND"))
+            || "xcb".equals(findEnvValue(extraEnv, "QT_QPA_PLATFORM"))
+            || "x11".equals(findEnvValue(extraEnv, "SDL_VIDEODRIVER"));
     }
 }

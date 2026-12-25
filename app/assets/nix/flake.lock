@@ -16,9 +16,30 @@
         "type": "github"
       }
     },
+    "oronix-packages": {
+      "inputs": {
+        "nixpkgs": [
+          "nixpkgs"
+        ]
+      },
+      "locked": {
+        "lastModified": 1798187717,
+        "narHash": "sha256-IIEnn+ukuvIbAHcJCV1NrnxZFHunxNYjD76F04M3WbI=",
+        "owner": "qrzbing",
+        "repo": "oronix-packages",
+        "rev": "aa98c4a4dcfa3b47daa5f778e2a8b28e8fcf5196",
+        "type": "github"
+      },
+      "original": {
+        "owner": "qrzbing",
+        "repo": "oronix-packages",
+        "type": "github"
+      }
+    },
     "root": {
       "inputs": {
-        "nixpkgs": "nixpkgs"
+        "nixpkgs": "nixpkgs",
+        "oronix-packages": "oronix-packages"
       }
     }
   },

@@ -192,18 +192,27 @@ public class JsonStream {
     public long readLongOrSkip() throws IOException {
         int b = peekNonWs();
         if ((b >= '0' && b <= '9') || b == '-') {
-            StringBuilder sb = new StringBuilder(20);
-            while (true) {
-                int c = peekNonWsRaw();
-                if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
-                    sb.append((char) c);
-                    pos++;
-                } else break;
-            }
-            try { return Long.parseLong(sb.toString()); } catch (NumberFormatException e) { return 0L; }
+            String raw = readNumberRaw();
+            try { return Long.parseLong(raw); } catch (NumberFormatException e) { return 0L; }
         }
         skipValue(0);
         return 0L;
+    }
+
+    public String readNumberRaw() throws IOException {
+        int b = peekNonWs();
+        if (!((b >= '0' && b <= '9') || b == '-')) {
+            throw new IOException("expected number got " + (b < 0 ? "EOF" : ("'" + (char) b + "'")));
+        }
+        StringBuilder sb = new StringBuilder(24);
+        while (true) {
+            int c = peekNonWsRaw();
+            if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+                sb.append((char) c);
+                pos++;
+            } else break;
+        }
+        return sb.toString();
     }
 
     public double readDoubleOrSkip() throws IOException {

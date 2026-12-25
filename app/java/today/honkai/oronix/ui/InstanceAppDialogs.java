@@ -12,9 +12,11 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.distro.AppCatalog;
@@ -199,6 +201,20 @@ final class InstanceAppDialogs {
             cur.compatSandbox, inst.effectiveCompatSandbox(act));
         box.addView(sField.root, UiKit.lpMatchWrap(act, 12, 0));
 
+        UiKit.StyledDialog[] dlgRef = new UiKit.StyledDialog[1];
+        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
+            TextView nixBtn = UiKit.text(act, I18n.t(S.inst_app_edit_local_nix_btn), 12.5f, p.accentText, UiKit.SANS_MED);
+            nixBtn.setBackground(UiKit.rippleRound(act, p.accentSoft, p.accentPressed, 12f));
+            nixBtn.setPadding(dp(act, 12), dp(act, 9), dp(act, 12), dp(act, 9));
+            nixBtn.setClickable(true);
+            nixBtn.setFocusable(true);
+            nixBtn.setOnClickListener(v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                ConfigEditorActivity.open(act, inst.id, MirrorLogic.FLAKE_LOCAL_NIX_PATH);
+            });
+            box.addView(nixBtn, UiKit.lpMatchWrap(act, 12, 0));
+        }
+
         ScrollView sv = UiKit.cappedScrollView(act, 0.68f);
         sv.addView(box);
 
@@ -211,6 +227,7 @@ final class InstanceAppDialogs {
         ChoiceField<String> finalBackMode = backModeField;
 
         UiKit.StyledDialog sd = UiKit.styledDialog(act, p, app.name, sv);
+        dlgRef[0] = sd;
         sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
         sd.addSecondaryAction(p, I18n.t(S.inst_app_preview_btn), () -> {
             String rKey = finalRecipe != null ? finalRecipe.get() : base.recipe;

@@ -606,11 +606,15 @@ public final class InstanceDetailActivity extends OronixActivity {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_open_terminal));
         pm.getMenu().add(0, 13, 1, I18n.t(S.inst_menu_open_files));
-        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
+        boolean hasNix = new File(inst.rootfsDir(), "usr/bin/nix").exists();
+        if (hasNix) {
             pm.getMenu().add(0, 6, 2, I18n.t(S.inst_cd_store));
             pm.getMenu().add(0, 10, 3, I18n.t(S.inst_menu_apply_tpl));
         }
-        pm.getMenu().add(0, 9, 5, I18n.t(S.inst_menu_update_runtime));
+        pm.getMenu().add(0, 9, 4, I18n.t(S.inst_menu_update_runtime));
+        if (hasNix) {
+            pm.getMenu().add(0, 14, 5, I18n.t(S.inst_menu_update_config_pkg));
+        }
         pm.getMenu().add(0, 8, 6, I18n.t(S.inst_menu_edit_config));
         pm.getMenu().add(0, 2, 7, I18n.t(S.tasks_menu_logs));
         pm.getMenu().add(0, 3, 8, I18n.t(S.inst_menu_shortcut_perm));
@@ -623,6 +627,7 @@ public final class InstanceDetailActivity extends OronixActivity {
             else if (id == 6) StoreActivity.open(this, inst.id);
             else if (id == 10) showApplyTemplateDialog(inst);
             else if (id == 9) installRuntimeBase(inst);
+            else if (id == 14) updateOronixConfigInput(inst);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
             else if (id == 2) {
                 Intent i = new Intent(this, LogActivity.class);
@@ -710,13 +715,31 @@ public final class InstanceDetailActivity extends OronixActivity {
     }
 
     private void installRuntimeBase(Instance inst) {
-        runProgress(I18n.t(S.inst_runtime_updating), (cancel, l) -> InstanceProvisioner.installRuntimeBase(getApplicationContext(), inst, l), () -> {
-            AppCatalog.invalidate(inst.id);
-            iconMap.clear();
-            refreshHero();
-            scanApps(true);
-            Toast.makeText(this, I18n.t(S.inst_runtime_updated), Toast.LENGTH_SHORT).show();
-        });
+        Context appCtx = getApplicationContext();
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.inst_runtime_updating),
+            I18n.t(S.common_preparing), true, I18n.t(S.inst_op_failed_short),
+            (cancel, l) -> InstanceProvisioner.installRuntimeBase(appCtx, inst, cancel, l),
+            () -> {
+                AppCatalog.invalidate(inst.id);
+                iconMap.clear();
+                refreshHero();
+                scanApps(true);
+                Toast.makeText(this, I18n.t(S.inst_runtime_updated), Toast.LENGTH_SHORT).show();
+            }, null, null);
+    }
+
+    private void updateOronixConfigInput(Instance inst) {
+        Context appCtx = getApplicationContext();
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.inst_config_pkg_updating),
+            I18n.t(S.common_preparing), true, I18n.t(S.inst_op_failed_short),
+            (cancel, l) -> InstanceProvisioner.updateOronixConfigInput(appCtx, inst, cancel, l),
+            () -> {
+                AppCatalog.invalidate(inst.id);
+                iconMap.clear();
+                refreshHero();
+                scanApps(true);
+                Toast.makeText(this, I18n.t(S.inst_config_pkg_updated), Toast.LENGTH_LONG).show();
+            }, null, null);
     }
 
     private void confirmReset(Instance inst) {
