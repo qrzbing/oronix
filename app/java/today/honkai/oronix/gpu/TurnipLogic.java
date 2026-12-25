@@ -191,6 +191,10 @@ public final class TurnipLogic {
      * Adreno Turnip retains Custom-first ordering; {@code custom}, {@code system}, and {@code off}
      * modes never reorder.
      */
+    public static boolean shouldPreferSysVkBeforeCustomHost(String family) {
+        return isPanvkHostDriver(family, "", "");
+    }
+
     public static boolean shouldPreferSysVkBeforeCustomHost(String hostGpuMode,
                                                             boolean autoSysVkEligible,
                                                             String hostFamily,
@@ -617,12 +621,12 @@ public final class TurnipLogic {
         }
     }
 
-    static final class DriverAsset {
-        final String variant, slug, name, url, sha256, tag, date, flakeAttr, openglDriverAttr;
-        final long size;
+    public static final class DriverAsset {
+        public final String variant, slug, name, url, sha256, tag, date, flakeAttr, openglDriverAttr;
+        public final long size;
 
-        DriverAsset(String variant, String slug, String name, String url, String sha256,
-                    long size, String tag, String date, String flakeAttr, String openglDriverAttr) {
+        public DriverAsset(String variant, String slug, String name, String url, String sha256,
+                           long size, String tag, String date, String flakeAttr, String openglDriverAttr) {
             this.variant = nn(variant); this.slug = nn(slug); this.name = nn(name);
             this.url = nn(url); this.sha256 = nn(sha256); this.size = Math.max(0L, size);
             this.tag = nn(tag); this.date = nn(date);
@@ -630,12 +634,12 @@ public final class TurnipLogic {
         }
     }
 
-    static final class VariantRelease {
-        final String variant, tag, date, slug, flakeAttr, openglDriverAttr;
-        final DriverAsset host, guest;
+    public static final class VariantRelease {
+        public final String variant, tag, date, slug, flakeAttr, openglDriverAttr;
+        public final DriverAsset host, guest;
 
-        VariantRelease(String variant, String tag, String date, String slug,
-                       String flakeAttr, String openglDriverAttr, DriverAsset host, DriverAsset guest) {
+        public VariantRelease(String variant, String tag, String date, String slug,
+                              String flakeAttr, String openglDriverAttr, DriverAsset host, DriverAsset guest) {
             this.variant = nn(variant); this.tag = nn(tag); this.date = nn(date);
             this.slug = nn(slug); this.flakeAttr = nn(flakeAttr); this.openglDriverAttr = nn(openglDriverAttr);
             this.host = host; this.guest = guest;
@@ -1816,14 +1820,14 @@ public final class TurnipLogic {
 
     public static final class InstalledGuestInfo {
         public final String family;
-        final String slug, tag;
+        public final String slug, tag;
         public final boolean isFlakeTurnip;
 
-        InstalledGuestInfo(String slug, String tag, boolean isFlakeTurnip) {
+        public InstalledGuestInfo(String slug, String tag, boolean isFlakeTurnip) {
             this(FAMILY_TURNIP, slug, tag, isFlakeTurnip);
         }
 
-        InstalledGuestInfo(String family, String slug, String tag, boolean isFlakeTurnip) {
+        public InstalledGuestInfo(String family, String slug, String tag, boolean isFlakeTurnip) {
             this.family = !nn(family).isEmpty() ? family.toLowerCase(Locale.US) : FAMILY_TURNIP;
             this.slug = nn(slug); this.tag = nn(tag); this.isFlakeTurnip = isFlakeTurnip;
         }
@@ -1912,5 +1916,312 @@ public final class TurnipLogic {
             return new String[]{ rest.substring(0, lastDash), rest.substring(lastDash + 1) };
         }
         return new String[]{ rest, "" };
+    }
+
+    /* ======================== 6. ONE-TAP GPU SETUP & MULTI-INSTANCE SYNC PLANNER ======================== */
+
+    public enum OneTapActionType {
+        UP_TO_DATE,
+        INSTALL_RECOMMENDED,
+        SYNC_AND_UPDATE,
+        UNSUPPORTED_DEVICE,
+        HOST_DISABLED,
+        NO_CATALOG
+    }
+
+    public static final class InstanceGpuCandidate {
+        public final String instanceId;
+        public final String instanceName;
+        public final boolean isNix;
+        public final String baseProfile;
+        public final boolean hasCustomVkIcd;
+        public final boolean isRunning;
+        public final InstalledGuestInfo installedGuest;
+
+        public InstanceGpuCandidate(String instanceId,
+                                    String instanceName,
+                                    boolean isNix,
+                                    String baseProfile,
+                                    boolean hasCustomVkIcd,
+                                    boolean isRunning,
+                                    InstalledGuestInfo installedGuest) {
+            this.instanceId = nn(instanceId);
+            this.instanceName = nn(instanceName);
+            this.isNix = isNix;
+            this.baseProfile = nn(baseProfile);
+            this.hasCustomVkIcd = hasCustomVkIcd;
+            this.isRunning = isRunning;
+            this.installedGuest = installedGuest;
+        }
+    }
+
+    public static final class InstanceGpuPlanItem {
+        public final String instanceId;
+        public final String instanceName;
+        public final boolean defaultSelected;
+        public final boolean needsAction;
+        public final boolean isUpdate;
+        public final boolean isRunning;
+        public final String currentSummary;
+        public final String targetTag;
+        public final String targetAttr;
+        public final String skipReason;
+
+        public InstanceGpuPlanItem(String instanceId,
+                                   String instanceName,
+                                   boolean defaultSelected,
+                                   boolean needsAction,
+                                   boolean isUpdate,
+                                   boolean isRunning,
+                                   String currentSummary,
+                                   String targetTag,
+                                   String targetAttr,
+                                   String skipReason) {
+            this.instanceId = nn(instanceId);
+            this.instanceName = nn(instanceName);
+            this.defaultSelected = defaultSelected;
+            this.needsAction = needsAction;
+            this.isUpdate = isUpdate;
+            this.isRunning = isRunning;
+            this.currentSummary = nn(currentSummary);
+            this.targetTag = nn(targetTag);
+            this.targetAttr = nn(targetAttr);
+            this.skipReason = nn(skipReason);
+        }
+    }
+
+    public static final class OneTapGpuPlan {
+        public final OneTapActionType actionType;
+        public final String familyId;
+        public final String familyDisplayName;
+        public final String targetVariant;
+        public final DriverAsset targetHostAsset;
+        public final VariantRelease targetGuestRelease;
+        public final boolean needsHostAction;
+        public final boolean hostActionIsUpdate;
+        public final boolean hostAlreadySysVk;
+        public final List<InstanceGpuPlanItem> instanceItems;
+        public final int defaultSelectedInstanceCount;
+        public final int runningSelectedInstanceCount;
+        public final boolean hasAnyUpdate;
+        public final boolean hasAnyMissing;
+
+        public OneTapGpuPlan(OneTapActionType actionType,
+                             String familyId,
+                             String familyDisplayName,
+                             String targetVariant,
+                             DriverAsset targetHostAsset,
+                             VariantRelease targetGuestRelease,
+                             boolean needsHostAction,
+                             boolean hostActionIsUpdate,
+                             boolean hostAlreadySysVk,
+                             List<InstanceGpuPlanItem> instanceItems,
+                             int defaultSelectedInstanceCount,
+                             int runningSelectedInstanceCount,
+                             boolean hasAnyUpdate,
+                             boolean hasAnyMissing) {
+            this.actionType = actionType != null ? actionType : OneTapActionType.UNSUPPORTED_DEVICE;
+            this.familyId = nn(familyId);
+            this.familyDisplayName = nn(familyDisplayName);
+            this.targetVariant = nn(targetVariant);
+            this.targetHostAsset = targetHostAsset;
+            this.targetGuestRelease = targetGuestRelease;
+            this.needsHostAction = needsHostAction;
+            this.hostActionIsUpdate = hostActionIsUpdate;
+            this.hostAlreadySysVk = hostAlreadySysVk;
+            this.instanceItems = immList(instanceItems);
+            this.defaultSelectedInstanceCount = Math.max(0, defaultSelectedInstanceCount);
+            this.runningSelectedInstanceCount = Math.max(0, runningSelectedInstanceCount);
+            this.hasAnyUpdate = hasAnyUpdate;
+            this.hasAnyMissing = hasAnyMissing;
+        }
+    }
+
+    /**
+     * Pure-JVM planner for one-tap Host + multi-instance Guest GPU driver installation and sync.
+     * Respects {@code hostGpuMode} ({@code off} / {@code system} / {@code auto} / {@code custom}),
+     * Mali/PanVK System Vulkan precedence in {@code auto} mode, custom {@code vkIcd} opt-out,
+     * non-Nix exclusion, and CLI-instance opt-in defaults.
+     */
+    public static OneTapGpuPlan planOneTapGpu(DeviceRecommendation rec,
+                                              DriverCatalog catalog,
+                                              String hostGpuMode,
+                                              boolean hasHostFile,
+                                              String hostFamily,
+                                              String hostVariant,
+                                              String hostTag,
+                                              boolean hostTripped,
+                                              boolean sysVkEligibleAndActive,
+                                              List<InstanceGpuCandidate> instances) {
+        if (rec == null || !rec.isSupported()) {
+            return new OneTapGpuPlan(
+                OneTapActionType.UNSUPPORTED_DEVICE, "", "", "",
+                null, null, false, false, false,
+                Collections.emptyList(), 0, 0, false, false);
+        }
+
+        String recFamId = rec.family.trim().toLowerCase(Locale.US);
+        DriverFamily catFam = catalog != null ? catalog.family(recFamId) : null;
+        String famDisp = catFam != null ? catFam.displayName : familyShortName(recFamId);
+        String normMode = GuestConfigLogic.normalizeHostGpuMode(hostGpuMode);
+
+        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(normMode)) {
+            return new OneTapGpuPlan(
+                OneTapActionType.HOST_DISABLED, recFamId, famDisp, rec.variant,
+                null, null, false, false, false,
+                Collections.emptyList(), 0, 0, false, false);
+        }
+
+        if (catalog == null || catFam == null) {
+            return new OneTapGpuPlan(
+                OneTapActionType.NO_CATALOG, recFamId, famDisp, rec.variant,
+                null, null, false, false, false,
+                Collections.emptyList(), 0, 0, false, false);
+        }
+
+        /* Resolve recommended variant (or catalog fallback order) to latest Host + Guest release. */
+        VariantRelease targetRelease = null;
+        String resolvedVariant = rec.variant;
+        List<String> order = variantFallbackOrder(catFam, rec.variant);
+        for (String cand : order) {
+            VariantRelease vr = catFam.latestFor(cand);
+            if (vr != null && (vr.host != null || (vr.guest != null && isValidOpenGlDriverAttr(vr.openglDriverAttr)))) {
+                targetRelease = vr;
+                resolvedVariant = cand;
+                break;
+            }
+        }
+        if (targetRelease == null) {
+            return new OneTapGpuPlan(
+                OneTapActionType.NO_CATALOG, recFamId, famDisp, rec.variant,
+                null, null, false, false, false,
+                Collections.emptyList(), 0, 0, false, false);
+        }
+
+        DriverAsset targetHostAsset = targetRelease.host;
+        VariantRelease targetGuestRelease = (targetRelease.guest != null
+            && isValidOpenGlDriverAttr(targetRelease.openglDriverAttr)) ? targetRelease : null;
+
+        String targetHostTag = targetHostAsset != null
+            ? (!targetHostAsset.tag.isEmpty() ? targetHostAsset.tag : targetRelease.tag) : "";
+        String targetGuestTag = targetGuestRelease != null
+            ? (!targetGuestRelease.tag.isEmpty() ? targetGuestRelease.tag
+                : (targetGuestRelease.guest != null ? targetGuestRelease.guest.tag : "")) : "";
+        String targetGuestAttr = targetGuestRelease != null ? targetGuestRelease.openglDriverAttr : "";
+        String targetSlug = targetGuestRelease != null ? targetGuestRelease.slug : "";
+        if (targetSlug.isEmpty()) {
+            VariantInfo vi = catFam.findVariant(resolvedVariant);
+            if (vi != null) targetSlug = vi.slug;
+        }
+
+        /* Host action planning. */
+        boolean needsHostAction = false;
+        boolean hostActionIsUpdate = false;
+        boolean hostAlreadySysVk = false;
+
+        if (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(normMode)) {
+            needsHostAction = false;
+            hostAlreadySysVk = true;
+        } else if (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(normMode)
+                && shouldPreferSysVkBeforeCustomHost(recFamId)
+                && sysVkEligibleAndActive) {
+            needsHostAction = false;
+            hostAlreadySysVk = true;
+        } else {
+            String hFam = nn(hostFamily).trim().toLowerCase(Locale.US);
+            String hVar = nn(hostVariant).trim();
+            String hTag = nn(hostTag).trim();
+            boolean sameFamily = !hFam.isEmpty() && hFam.equals(recFamId);
+            boolean sameVariant = !hVar.isEmpty() && hVar.equalsIgnoreCase(resolvedVariant);
+            boolean sameTag = !hTag.isEmpty() && !targetHostTag.isEmpty() && hTag.equals(targetHostTag);
+            if (hasHostFile && !hostTripped && sameFamily && sameVariant && sameTag) {
+                needsHostAction = false;
+            } else if (targetHostAsset != null) {
+                needsHostAction = true;
+                hostActionIsUpdate = hasHostFile && sameFamily && sameVariant && !sameTag;
+            }
+        }
+
+        /* Per-instance Guest classification. */
+        List<InstanceGpuPlanItem> items = new ArrayList<>();
+        int defaultSelectedCount = 0;
+        int runningSelectedCount = 0;
+        boolean anySelectedUpdate = false;
+        boolean anySelectedMissing = false;
+
+        if (instances != null) {
+            for (InstanceGpuCandidate c : instances) {
+                if (c == null) continue;
+                String currentSummary = c.installedGuest != null ? c.installedGuest.displayName(catalog) : "";
+                if (!c.isNix) {
+                    items.add(new InstanceGpuPlanItem(
+                        c.instanceId, c.instanceName, false, false, false, c.isRunning,
+                        currentSummary, targetGuestTag, targetGuestAttr, "non_nix"));
+                    continue;
+                }
+                if (c.hasCustomVkIcd) {
+                    items.add(new InstanceGpuPlanItem(
+                        c.instanceId, c.instanceName, false, false, false, c.isRunning,
+                        currentSummary, targetGuestTag, targetGuestAttr, "custom_icd"));
+                    continue;
+                }
+                if (targetGuestRelease == null) {
+                    items.add(new InstanceGpuPlanItem(
+                        c.instanceId, c.instanceName, false, false, false, c.isRunning,
+                        currentSummary, "", "", ""));
+                    continue;
+                }
+
+                boolean sameFam = c.installedGuest != null && recFamId.equalsIgnoreCase(c.installedGuest.family);
+                boolean sameSlug = c.installedGuest != null
+                    && !targetSlug.isEmpty() && targetSlug.equalsIgnoreCase(c.installedGuest.slug);
+                boolean sameTag = c.installedGuest != null
+                    && !targetGuestTag.isEmpty() && targetGuestTag.equals(c.installedGuest.tag);
+
+                if (sameFam && sameSlug && sameTag) {
+                    items.add(new InstanceGpuPlanItem(
+                        c.instanceId, c.instanceName, false, false, false, c.isRunning,
+                        currentSummary, targetGuestTag, targetGuestAttr, "up_to_date"));
+                    continue;
+                }
+
+                boolean isCliProfile = GuestConfigLogic.BASE_PROFILE_CLI.equals(
+                    GuestConfigLogic.normalizeBaseProfile(c.baseProfile));
+                if (isCliProfile && c.installedGuest == null) {
+                    items.add(new InstanceGpuPlanItem(
+                        c.instanceId, c.instanceName, false, true, false, c.isRunning,
+                        currentSummary, targetGuestTag, targetGuestAttr, "cli"));
+                    continue;
+                }
+
+                boolean isUpdate = c.installedGuest != null && sameFam && sameSlug;
+                items.add(new InstanceGpuPlanItem(
+                    c.instanceId, c.instanceName, true, true, isUpdate, c.isRunning,
+                    currentSummary, targetGuestTag, targetGuestAttr, ""));
+                defaultSelectedCount++;
+                if (c.isRunning) runningSelectedCount++;
+                if (isUpdate) anySelectedUpdate = true;
+                else anySelectedMissing = true;
+            }
+        }
+
+        boolean hasAnyUpdate = hostActionIsUpdate || anySelectedUpdate;
+        boolean hasAnyMissing = (needsHostAction && !hostActionIsUpdate) || anySelectedMissing;
+
+        OneTapActionType actionType;
+        if (!needsHostAction && defaultSelectedCount == 0) {
+            actionType = OneTapActionType.UP_TO_DATE;
+        } else if (hostActionIsUpdate || anySelectedUpdate || (hasHostFile && defaultSelectedCount > 0)) {
+            actionType = OneTapActionType.SYNC_AND_UPDATE;
+        } else {
+            actionType = OneTapActionType.INSTALL_RECOMMENDED;
+        }
+
+        return new OneTapGpuPlan(
+            actionType, recFamId, famDisp, resolvedVariant,
+            targetHostAsset, targetGuestRelease,
+            needsHostAction, hostActionIsUpdate, hostAlreadySysVk,
+            items, defaultSelectedCount, runningSelectedCount,
+            hasAnyUpdate, hasAnyMissing);
     }
 }

@@ -321,12 +321,14 @@ test-java:
 		"$$JAVAC_BIN" --release 11 -Xlint:deprecation -d build/test-classes \
 			build/gen/today/honkai/oronix/S.java \
 			app/java/today/honkai/oronix/I18n.java \
+			app/java/today/honkai/oronix/core/ComponentHubLogic.java \
 			app/java/today/honkai/oronix/core/GithubMirrorPolicy.java \
 			app/java/today/honkai/oronix/core/GuestConfigLogic.java \
 			app/java/today/honkai/oronix/core/JsonStream.java \
 			app/java/today/honkai/oronix/core/MirrorLogic.java \
 			app/java/today/honkai/oronix/core/NixCommonLogic.java \
 			app/java/today/honkai/oronix/core/TarGzLogic.java \
+			app/java/today/honkai/oronix/core/UpdateManifestLogic.java \
 			app/java/today/honkai/oronix/distro/AppCompatLogic.java \
 			app/java/today/honkai/oronix/distro/DesktopEntryLogic.java \
 			app/java/today/honkai/oronix/store/NixStoreLogic.java \
@@ -363,11 +365,13 @@ test-java:
 			app/java/today/honkai/oronix/display/WindowTaskMatcher.java \
 			app/java/today/honkai/oronix/ui/SettingsSearchLogic.java \
 			app/test/today/honkai/oronix/I18nTest.java \
+			app/test/today/honkai/oronix/core/ComponentHubLogicTest.java \
 			app/test/today/honkai/oronix/core/GithubMirrorPolicyTest.java \
 			app/test/today/honkai/oronix/core/GuestConfigLogicTest.java \
 			app/test/today/honkai/oronix/core/MirrorLogicTest.java \
 			app/test/today/honkai/oronix/core/NixCommonLogicTest.java \
 			app/test/today/honkai/oronix/core/TarGzLogicTest.java \
+			app/test/today/honkai/oronix/core/UpdateManifestLogicTest.java \
 			app/test/today/honkai/oronix/distro/AppCompatLogicTest.java \
 			app/test/today/honkai/oronix/distro/DesktopEntryLogicTest.java \
 			app/test/today/honkai/oronix/store/NixStoreLogicTest.java \
@@ -402,11 +406,13 @@ test-java:
 			app/test/today/honkai/oronix/display/WindowTaskMatcherTest.java \
 			app/test/today/honkai/oronix/ui/SettingsSearchLogicTest.java && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.I18nTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.ComponentHubLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GithubMirrorPolicyTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GuestConfigLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.MirrorLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.NixCommonLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.TarGzLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.UpdateManifestLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.distro.AppCompatLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.distro.DesktopEntryLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.store.NixStoreLogicTest && \

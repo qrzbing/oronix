@@ -174,6 +174,7 @@ public final class TurnipLogicTest {
         testJsonDrivenDeviceRulesAndFallback();
         testFlakeCommandsAndGcRootParsing();
         testGuestVariantOrderingAndMismatchGuard();
+        testPlanOneTapGpu();
 
         System.out.println("TurnipLogicTest: " + passed + " checks passed");
     }
@@ -1393,5 +1394,246 @@ public final class TurnipLogicTest {
             if (kids != null) for (File k : kids) deleteRec(k);
         }
         f.delete();
+    }
+
+    private static void testPlanOneTapGpu() throws Exception {
+        /* 1. 1-arg SysVk-first helper matches PanVK/Mali vs Adreno policy */
+        check(TurnipLogic.shouldPreferSysVkBeforeCustomHost(TurnipLogic.FAMILY_PANVK),
+            "1-arg shouldPreferSysVkBeforeCustomHost true for panvk");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(TurnipLogic.FAMILY_TURNIP),
+            "1-arg shouldPreferSysVkBeforeCustomHost false for turnip");
+        check(!TurnipLogic.shouldPreferSysVkBeforeCustomHost(""),
+            "1-arg shouldPreferSysVkBeforeCustomHost false for empty");
+
+        /* Multi-family catalog with both Turnip (Adreno) and PanVK (Mali) */
+        String multiCatalogJson = SAMPLE_DRIVERS_JSON.substring(0, SAMPLE_DRIVERS_JSON.lastIndexOf('}'))
+            + ",\n"
+            + "  \"families\": {\n"
+            + "    \"panvk\": {\n"
+            + "      \"displayName\": { \"en\": \"PanVK (Mali)\", \"zh-CN\": \"PanVK (Mali)\" },\n"
+            + "      \"upstreamRepo\": \"qrzbing/oronix-packages\",\n"
+            + "      \"libPrefix\": \"libvulkan_panfrost\",\n"
+            + "      \"icdFileName\": \"panfrost_icd.aarch64.json\",\n"
+            + "      \"kernelDevice\": \"/dev/mali0\",\n"
+            + "      \"variants\": {\n"
+            + "        \"Universal\": {\n"
+            + "          \"slug\": \"universal\",\n"
+            + "          \"flakeAttr\": \"panvk-universal\",\n"
+            + "          \"openglDriverAttr\": \"opengl-driver-panvk-universal\",\n"
+            + "          \"description\": { \"en\": \"Mali Valhall / CSF\" },\n"
+            + "          \"fallbackOrder\": [\"Universal\"]\n"
+            + "        }\n"
+            + "      },\n"
+            + "      \"latest\": {\n"
+            + "        \"Universal\": {\n"
+            + "          \"tag\": \"panvk-v26.3.1\", \"date\": \"2026-12-23\", \"slug\": \"universal\",\n"
+            + "          \"flakeAttr\": \"panvk-universal\", \"openglDriverAttr\": \"opengl-driver-panvk-universal\",\n"
+            + "          \"host\": {\"name\": \"PanVK-v26.3.1.zip\", \"url\": \"https://github.com/qrzbing/oronix-packages/releases/download/panvk-v26.3.1/PanVK-v26.3.1.zip\", \"sha256\": \"" + SHA_H_STD_NEW + "\", \"size\": 2100000, \"tag\": \"panvk-v26.3.1\", \"date\": \"2026-12-23\"},\n"
+            + "          \"guest\": {\"name\": \"PanVK-v26.3.1-Linux.zip\", \"url\": \"https://github.com/qrzbing/oronix-packages/releases/download/panvk-v26.3.1/PanVK-v26.3.1-Linux.zip\", \"sha256\": \"" + SHA_G_STD_NEW + "\", \"size\": 2900000, \"tag\": \"panvk-v26.3.1\", \"date\": \"2026-12-23\"}\n"
+            + "        }\n"
+            + "      }\n"
+            + "    }\n"
+            + "  }\n"
+            + "}\n";
+        TurnipLogic.DriverCatalog catalog = TurnipLogic.parseDriversCatalog(multiCatalogJson, false);
+        TurnipLogic.DeviceRecommendation recAdreno = TurnipLogic.DeviceRecommendation.supported(
+            TurnipLogic.FAMILY_TURNIP, "Standard");
+        TurnipLogic.DeviceRecommendation recPanvk = TurnipLogic.DeviceRecommendation.supported(
+            TurnipLogic.FAMILY_PANVK, "Universal");
+
+        /* 2. UNSUPPORTED_DEVICE cases */
+        TurnipLogic.OneTapGpuPlan pNullRec = TurnipLogic.planOneTapGpu(
+            null, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO, false, "", "", "", false, false, Collections.emptyList());
+        check(pNullRec.actionType == TurnipLogic.OneTapActionType.UNSUPPORTED_DEVICE, "null rec -> UNSUPPORTED_DEVICE");
+
+        TurnipLogic.OneTapGpuPlan pUnknown = TurnipLogic.planOneTapGpu(
+            TurnipLogic.DeviceRecommendation.unknown(), catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            false, "", "", "", false, false, Collections.emptyList());
+        check(pUnknown.actionType == TurnipLogic.OneTapActionType.UNSUPPORTED_DEVICE, "UNKNOWN rec -> UNSUPPORTED_DEVICE");
+
+        TurnipLogic.OneTapGpuPlan pUnsup = TurnipLogic.planOneTapGpu(
+            TurnipLogic.DeviceRecommendation.unsupported("powervr", "Unsupported PowerVR"), catalog,
+            GuestConfigLogic.HOST_GPU_MODE_AUTO, false, "", "", "", false, false, Collections.emptyList());
+        check(pUnsup.actionType == TurnipLogic.OneTapActionType.UNSUPPORTED_DEVICE, "UNSUPPORTED_KNOWN -> UNSUPPORTED_DEVICE");
+
+        /* 3. HOST_DISABLED even when catalog is null */
+        TurnipLogic.OneTapGpuPlan pOff = TurnipLogic.planOneTapGpu(
+            recAdreno, null, GuestConfigLogic.HOST_GPU_MODE_OFF, false, "", "", "", false, false, Collections.emptyList());
+        check(pOff.actionType == TurnipLogic.OneTapActionType.HOST_DISABLED && !pOff.needsHostAction,
+            "HOST_GPU_MODE_OFF -> HOST_DISABLED");
+
+        /* 4. NO_CATALOG cases */
+        TurnipLogic.OneTapGpuPlan pNoCat = TurnipLogic.planOneTapGpu(
+            recAdreno, null, GuestConfigLogic.HOST_GPU_MODE_AUTO, false, "", "", "", false, false, Collections.emptyList());
+        check(pNoCat.actionType == TurnipLogic.OneTapActionType.NO_CATALOG, "null catalog -> NO_CATALOG");
+
+        TurnipLogic.OneTapGpuPlan pMissingFam = TurnipLogic.planOneTapGpu(
+            TurnipLogic.DeviceRecommendation.supported("nonexistent_gpu", "Std"), catalog,
+            GuestConfigLogic.HOST_GPU_MODE_AUTO, false, "", "", "", false, false, Collections.emptyList());
+        check(pMissingFam.actionType == TurnipLogic.OneTapActionType.NO_CATALOG, "missing family -> NO_CATALOG");
+
+        /* 5. Adreno fresh device with mixed instances (Desktop running, CLI, custom ICD, non-Nix) */
+        List<TurnipLogic.InstanceGpuCandidate> mixedInstances = Arrays.asList(
+            new TurnipLogic.InstanceGpuCandidate("nix-1", "Desktop 1", true, GuestConfigLogic.BASE_PROFILE_DESKTOP, false, true, null),
+            new TurnipLogic.InstanceGpuCandidate("nix-2", "CLI Box", true, GuestConfigLogic.BASE_PROFILE_CLI, false, false, null),
+            new TurnipLogic.InstanceGpuCandidate("nix-3", "Custom ICD", true, GuestConfigLogic.BASE_PROFILE_DESKTOP, true, false, null),
+            new TurnipLogic.InstanceGpuCandidate("root-1", "Ubuntu", false, GuestConfigLogic.BASE_PROFILE_DESKTOP, false, false, null)
+        );
+        TurnipLogic.OneTapGpuPlan pFresh = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            false, "", "", "", false, false, mixedInstances);
+        check(pFresh.actionType == TurnipLogic.OneTapActionType.INSTALL_RECOMMENDED
+            && TurnipLogic.FAMILY_TURNIP.equals(pFresh.familyId)
+            && "Standard".equals(pFresh.targetVariant)
+            && pFresh.targetHostAsset != null && pFresh.targetGuestRelease != null
+            && pFresh.needsHostAction && !pFresh.hostActionIsUpdate && !pFresh.hostAlreadySysVk
+            && pFresh.defaultSelectedInstanceCount == 1 && pFresh.runningSelectedInstanceCount == 1
+            && pFresh.hasAnyMissing && !pFresh.hasAnyUpdate
+            && pFresh.instanceItems.size() == 4,
+            "Adreno fresh device plans Host + Desktop only, excludes CLI/custom_icd/non_nix");
+        check(pFresh.instanceItems.get(0).defaultSelected && pFresh.instanceItems.get(0).needsAction
+            && !pFresh.instanceItems.get(0).isUpdate && pFresh.instanceItems.get(0).skipReason.isEmpty()
+            && "opengl-driver-turnip-standard".equals(pFresh.instanceItems.get(0).targetAttr),
+            "desktop candidate selected for install");
+        check(!pFresh.instanceItems.get(1).defaultSelected && pFresh.instanceItems.get(1).needsAction
+            && "cli".equals(pFresh.instanceItems.get(1).skipReason),
+            "CLI candidate without guest defaults unchecked with skipReason=cli");
+        check(!pFresh.instanceItems.get(2).defaultSelected && !pFresh.instanceItems.get(2).needsAction
+            && "custom_icd".equals(pFresh.instanceItems.get(2).skipReason),
+            "custom vkIcd candidate excluded with skipReason=custom_icd");
+        check(!pFresh.instanceItems.get(3).defaultSelected && !pFresh.instanceItems.get(3).needsAction
+            && "non_nix".equals(pFresh.instanceItems.get(3).skipReason),
+            "non-Nix candidate excluded with skipReason=non_nix");
+
+        /* 6. Adreno host up-to-date + new desktop instance missing guest -> SYNC_AND_UPDATE */
+        TurnipLogic.InstalledGuestInfo curGuest = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "standard", "v27.0.0-20261223-r2", true);
+        TurnipLogic.InstalledGuestInfo oldGuest = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "standard", "v26.0.0-20260101", true);
+
+        TurnipLogic.OneTapGpuPlan pSyncNew = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", false, false,
+            Arrays.asList(
+                new TurnipLogic.InstanceGpuCandidate("nix-1", "Desk Old", true, "desktop", false, false, curGuest),
+                new TurnipLogic.InstanceGpuCandidate("nix-2", "Desk New", true, "desktop", false, false, null)
+            ));
+        check(pSyncNew.actionType == TurnipLogic.OneTapActionType.SYNC_AND_UPDATE
+            && !pSyncNew.needsHostAction && pSyncNew.defaultSelectedInstanceCount == 1
+            && pSyncNew.hasAnyMissing && !pSyncNew.hasAnyUpdate
+            && "up_to_date".equals(pSyncNew.instanceItems.get(0).skipReason)
+            && pSyncNew.instanceItems.get(1).defaultSelected,
+            "Host up-to-date + new desktop instance -> SYNC_AND_UPDATE");
+
+        /* 7. Adreno host outdated + CLI instance WITH existing outdated Guest -> both selected as updates */
+        TurnipLogic.OneTapGpuPlan pOutdated = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v26.0.0-20260101", false, false,
+            Collections.singletonList(
+                new TurnipLogic.InstanceGpuCandidate("cli-gpu", "CLI With GPU", true, "cli", false, false, oldGuest)
+            ));
+        check(pOutdated.actionType == TurnipLogic.OneTapActionType.SYNC_AND_UPDATE
+            && pOutdated.needsHostAction && pOutdated.hostActionIsUpdate
+            && pOutdated.defaultSelectedInstanceCount == 1
+            && pOutdated.instanceItems.get(0).defaultSelected && pOutdated.instanceItems.get(0).isUpdate
+            && pOutdated.hasAnyUpdate && !pOutdated.hasAnyMissing,
+            "Host outdated + CLI with existing Guest both planned as updates");
+
+        /* 8. Adreno host breaker tripped -> needsHostAction=true even with matching tag */
+        TurnipLogic.OneTapGpuPlan pTripped = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", true, false,
+            Collections.singletonList(
+                new TurnipLogic.InstanceGpuCandidate("nix-1", "Desk", true, "desktop", false, false, curGuest)
+            ));
+        check(pTripped.needsHostAction && !pTripped.hostActionIsUpdate
+            && pTripped.actionType == TurnipLogic.OneTapActionType.INSTALL_RECOMMENDED,
+            "tripped Host triggers reinstall");
+
+        /* 9. All up-to-date -> UP_TO_DATE (even with unchecked CLI instance) */
+        TurnipLogic.OneTapGpuPlan pAllOk = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", false, false,
+            Arrays.asList(
+                new TurnipLogic.InstanceGpuCandidate("nix-1", "Desk", true, "desktop", false, false, curGuest),
+                new TurnipLogic.InstanceGpuCandidate("nix-2", "CLI", true, "cli", false, false, null)
+            ));
+        check(pAllOk.actionType == TurnipLogic.OneTapActionType.UP_TO_DATE
+            && !pAllOk.needsHostAction && pAllOk.defaultSelectedInstanceCount == 0
+            && !pAllOk.hasAnyUpdate && !pAllOk.hasAnyMissing,
+            "Host + Desktop up-to-date with unchecked CLI -> UP_TO_DATE");
+
+        /* 10. Mali/PanVK in AUTO mode respects SysVk-first precedence */
+        TurnipLogic.InstalledGuestInfo curPanvk = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_PANVK, "universal", "panvk-v26.3.1", true);
+        TurnipLogic.OneTapGpuPlan pMaliSysVk = TurnipLogic.planOneTapGpu(
+            recPanvk, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            false, "", "", "", false, true,
+            Collections.singletonList(
+                new TurnipLogic.InstanceGpuCandidate("mali-1", "Mali Desk", true, "desktop", false, false, null)
+            ));
+        check(!pMaliSysVk.needsHostAction && pMaliSysVk.hostAlreadySysVk
+            && pMaliSysVk.defaultSelectedInstanceCount == 1
+            && pMaliSysVk.actionType == TurnipLogic.OneTapActionType.INSTALL_RECOMMENDED,
+            "Mali AUTO + sysVkEligibleAndActive skips Host install and installs Guest");
+
+        TurnipLogic.OneTapGpuPlan pMaliSysVkUpToDate = TurnipLogic.planOneTapGpu(
+            recPanvk, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            false, "", "", "", false, true,
+            Collections.singletonList(
+                new TurnipLogic.InstanceGpuCandidate("mali-1", "Mali Desk", true, "desktop", false, false, curPanvk)
+            ));
+        check(pMaliSysVkUpToDate.actionType == TurnipLogic.OneTapActionType.UP_TO_DATE
+            && !pMaliSysVkUpToDate.needsHostAction && pMaliSysVkUpToDate.hostAlreadySysVk,
+            "Mali AUTO + SysVk + Guest up-to-date -> UP_TO_DATE");
+
+        TurnipLogic.OneTapGpuPlan pMaliNoSysVk = TurnipLogic.planOneTapGpu(
+            recPanvk, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            false, "", "", "", false, false, Collections.emptyList());
+        check(pMaliNoSysVk.needsHostAction && !pMaliNoSysVk.hostAlreadySysVk
+            && pMaliNoSysVk.actionType == TurnipLogic.OneTapActionType.INSTALL_RECOMMENDED,
+            "Mali AUTO without SysVk needs Host PanVK install");
+
+        TurnipLogic.OneTapGpuPlan pMaliCustom = TurnipLogic.planOneTapGpu(
+            recPanvk, catalog, GuestConfigLogic.HOST_GPU_MODE_CUSTOM,
+            false, "", "", "", false, true, Collections.emptyList());
+        check(pMaliCustom.needsHostAction && !pMaliCustom.hostAlreadySysVk,
+            "Mali CUSTOM mode still plans Host install even when SysVk is active");
+
+        /* 11. HOST_GPU_MODE_SYSTEM skips Host action even on Adreno and still plans Guest sync */
+        TurnipLogic.OneTapGpuPlan pSysMode = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_SYSTEM,
+            false, "", "", "", false, false,
+            Collections.singletonList(
+                new TurnipLogic.InstanceGpuCandidate("nix-1", "Desk", true, "desktop", false, false, oldGuest)
+            ));
+        check(!pSysMode.needsHostAction && pSysMode.hostAlreadySysVk
+            && pSysMode.defaultSelectedInstanceCount == 1
+            && pSysMode.actionType == TurnipLogic.OneTapActionType.SYNC_AND_UPDATE,
+            "HOST_GPU_MODE_SYSTEM sets hostAlreadySysVk=true and still syncs outdated Guest");
+
+        /* 12. Variant fallbackOrder resolution when recommended variant is absent from latest */
+        String fallbackCatalogJson = "{\n"
+            + "  \"schemaVersion\": 1,\n"
+            + "  \"variants\": {\n"
+            + "    \"8G2-OneUI\": { \"slug\": \"8g2-oneui\", \"fallbackOrder\": [\"8G2-OneUI\", \"Standard\"] },\n"
+            + "    \"Standard\": { \"slug\": \"standard\", \"fallbackOrder\": [\"Standard\"] }\n"
+            + "  },\n"
+            + "  \"latest\": {\n"
+            + "    \"Standard\": {\n"
+            + "      \"tag\": \"v27.0.0\", \"date\": \"2026-12-23\", \"slug\": \"standard\",\n"
+            + "      \"flakeAttr\": \"turnip-standard\", \"openglDriverAttr\": \"opengl-driver-turnip-standard\",\n"
+            + "      \"host\": {\"name\": \"Turnip.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0/Turnip.zip\", \"sha256\": \"" + SHA_H_STD_NEW + "\", \"size\": 1000, \"tag\": \"v27.0.0\"},\n"
+            + "      \"guest\": {\"name\": \"Turnip-Linux.zip\", \"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0/Turnip-Linux.zip\", \"sha256\": \"" + SHA_G_STD_NEW + "\", \"size\": 1000, \"tag\": \"v27.0.0\"}\n"
+            + "    }\n"
+            + "  }\n"
+            + "}\n";
+        TurnipLogic.DriverCatalog fbCatalog = TurnipLogic.parseDriversCatalog(fallbackCatalogJson, false);
+        TurnipLogic.OneTapGpuPlan pFallback = TurnipLogic.planOneTapGpu(
+            TurnipLogic.DeviceRecommendation.supported(TurnipLogic.FAMILY_TURNIP, "8G2-OneUI"),
+            fbCatalog, GuestConfigLogic.HOST_GPU_MODE_AUTO, false, "", "", "", false, false, Collections.emptyList());
+        check(pFallback.actionType == TurnipLogic.OneTapActionType.INSTALL_RECOMMENDED
+            && "Standard".equals(pFallback.targetVariant) && pFallback.targetHostAsset != null,
+            "planOneTapGpu resolves variant fallbackOrder when primary variant missing in latest");
     }
 }

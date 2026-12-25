@@ -272,6 +272,8 @@ public final class ConfigBundleLogic {
         public String githubMirrorMode;
         public String githubCustomMirror;
         public String userAgent;
+        public Boolean autoCheckUpdates;
+        public Boolean updatesWifiOnly;
 
         /* Sensitive / opt-in fields */
         public String proxy;
@@ -285,7 +287,8 @@ public final class ConfigBundleLogic {
 
         public boolean hasSafeFields() {
             if (mirror != null || syncMirrors != null || githubMirrorMode != null
-                    || githubCustomMirror != null || userAgent != null) {
+                    || githubCustomMirror != null || userAgent != null
+                    || autoCheckUpdates != null || updatesWifiOnly != null) {
                 return true;
             }
             for (MirrorLogic.ExtraCacheSpec c : extraCaches) {
@@ -621,6 +624,8 @@ public final class ConfigBundleLogic {
             String ua = MirrorLogic.sanitizeHeaderValue(n.userAgent);
             if (!ua.isEmpty()) w.fieldStr("userAgent", ua);
         }
+        if (n.autoCheckUpdates != null) w.fieldBool("autoCheckUpdates", n.autoCheckUpdates);
+        if (n.updatesWifiOnly != null) w.fieldBool("updatesWifiOnly", n.updatesWifiOnly);
         if (n.proxy != null && !n.proxy.isEmpty()) {
             String px = GuestConfigLogic.normalizeProxySpec(n.proxy);
             if (px != null && !px.isEmpty()) w.fieldStr("proxy", px);
@@ -1167,6 +1172,8 @@ public final class ConfigBundleLogic {
             else if ("githubMirrorMode".equals(k) && js.peekNonWs() == '"') n.githubMirrorMode = normalizeGithubMirrorMode(js.readString());
             else if ("githubCustomMirror".equals(k) && js.peekNonWs() == '"') n.githubCustomMirror = MirrorLogic.normalizeUrl(js.readString());
             else if ("userAgent".equals(k) && js.peekNonWs() == '"') n.userAgent = MirrorLogic.sanitizeHeaderValue(js.readString());
+            else if ("autoCheckUpdates".equals(k)) n.autoCheckUpdates = readNullableBool(js);
+            else if ("updatesWifiOnly".equals(k)) n.updatesWifiOnly = readNullableBool(js);
             else if ("proxy".equals(k) && js.peekNonWs() == '"') {
                 String px = GuestConfigLogic.normalizeProxySpec(js.readString());
                 if (px != null) n.proxy = px;

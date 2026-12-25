@@ -42,6 +42,7 @@ public final class ConfigBundleLogicTest {
         testMalformedAndOversizedRejection();
         testFilenameAndLabelHelpers();
         testCrossStageIntegration();
+        testUpdatePrefsRoundTripAndLegacyCompat();
 
         System.out.println("ConfigBundleLogicTest: ALL " + passed + " CHECKS PASSED");
     }
@@ -620,5 +621,70 @@ public final class ConfigBundleLogicTest {
         check(specOn.packages.size() == 2 && "my-flake".equals(specOn.packages.get(1).sourceId)
             && !specOn.packages.get(1).allowLocalBuild,
             "with allowNetworkAndSources, known custom Nix source package restored with allowLocalBuild=false");
+    }
+
+    private static void testUpdatePrefsRoundTripAndLegacyCompat() throws Exception {
+        check(ConfigBundleLogic.SCHEMA_VERSION == 1, "SCHEMA_VERSION remains 1");
+
+        /* 1. All boolean combinations + partial presence round-trip cleanly as Safe fields */
+        Boolean[][] pairs = {
+            { Boolean.TRUE, Boolean.TRUE },
+            { Boolean.TRUE, Boolean.FALSE },
+            { Boolean.FALSE, Boolean.TRUE },
+            { Boolean.FALSE, Boolean.FALSE },
+            { Boolean.FALSE, null },
+            { null, Boolean.TRUE }
+        };
+        for (int i = 0; i < pairs.length; i++) {
+            ConfigBundleLogic.ConfigBundle b = new ConfigBundleLogic.ConfigBundle();
+            b.kind = ConfigBundleLogic.KIND_BACKUP;
+            b.globalSettings.networkAndMirrors.autoCheckUpdates = pairs[i][0];
+            b.globalSettings.networkAndMirrors.updatesWifiOnly = pairs[i][1];
+
+            check(b.globalSettings.networkAndMirrors.hasSafeFields(), "update prefs count as safe fields #" + i);
+            check(!b.globalSettings.networkAndMirrors.hasSensitiveFields(), "update prefs are NOT sensitive #" + i);
+            check(!ConfigBundleLogic.inspectRisks(b).hasSensitiveItems(), "update prefs trigger zero risk items #" + i);
+
+            ConfigBundleLogic.ImportOptions defOpts = ConfigBundleLogic.ImportOptions.defaultFor(b);
+            check(defOpts.applyNetworkAndMirrors && !defOpts.allowNetworkAndSources,
+                "default ImportOptions applies safe networkAndMirrors while keeping sensitive opt-in false #" + i);
+
+            String json = ConfigBundleLogic.serialize(b);
+            check(json.contains("\"schemaVersion\": 1"), "serialized schemaVersion == 1 #" + i);
+            check(!json.contains("skippedVersions") && !json.contains("lastUpdateCheckMs"),
+                "ephemeral update state never serialized #" + i);
+
+            ConfigBundleLogic.ConfigBundle parsed = ConfigBundleLogic.parseJson(json, false);
+            ConfigBundleLogic.NetworkAndMirrorsSettings pn = parsed.globalSettings.networkAndMirrors;
+            check((pairs[i][0] == null ? pn.autoCheckUpdates == null : pairs[i][0].equals(pn.autoCheckUpdates))
+                && (pairs[i][1] == null ? pn.updatesWifiOnly == null : pairs[i][1].equals(pn.updatesWifiOnly)),
+                "autoCheckUpdates / updatesWifiOnly round-tripped #" + i);
+        }
+
+        /* 2. Legacy v1 backup JSON omitting both fields parses cleanly with null values; unknown machine-local keys ignored */
+        String legacyV1Json = "{\n"
+            + "  \"schemaVersion\": 1,\n"
+            + "  \"format\": \"oronix-config\",\n"
+            + "  \"kind\": \"backup\",\n"
+            + "  \"globalSettings\": {\n"
+            + "    \"networkAndMirrors\": {\n"
+            + "      \"mirror\": \"tuna\",\n"
+            + "      \"syncMirrors\": true,\n"
+            + "      \"skippedVersions\": \"oronix=600\",\n"
+            + "      \"lastUpdateCheckMs\": 1766654400000\n"
+            + "    }\n"
+            + "  },\n"
+            + "  \"instances\": []\n"
+            + "}";
+        ConfigBundleLogic.ConfigBundle legacy = ConfigBundleLogic.parseJson(legacyV1Json, false);
+        check("tuna".equals(legacy.globalSettings.networkAndMirrors.mirror)
+            && Boolean.TRUE.equals(legacy.globalSettings.networkAndMirrors.syncMirrors)
+            && legacy.globalSettings.networkAndMirrors.autoCheckUpdates == null
+            && legacy.globalSettings.networkAndMirrors.updatesWifiOnly == null,
+            "legacy v1 backup without update prefs parses with null autoCheckUpdates/updatesWifiOnly");
+        String reser = ConfigBundleLogic.serialize(legacy);
+        check(!reser.contains("autoCheckUpdates") && !reser.contains("updatesWifiOnly")
+            && !reser.contains("skippedVersions") && !reser.contains("lastUpdateCheckMs"),
+            "null update prefs and ignored machine-local keys are omitted from serialization");
     }
 }
