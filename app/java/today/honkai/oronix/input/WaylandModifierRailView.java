@@ -444,13 +444,45 @@ public final class WaylandModifierRailView extends FrameLayout {
         binder.syncSlotVisuals();
         collapsedPill.setAlpha((anyActive || padOn) ? 0.94f : 0.78f);
 
+        clampAndPosition(true);
         post(() -> clampAndPosition(false));
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        if (w > 0 && h > 0) post(() -> clampAndPosition(false));
+        if (w > 0 && h > 0) {
+            FrameLayout root = host.getRailRoot();
+            if (root != null && root.getWidth() > 0 && root.getHeight() > 0) {
+                applyClampedPosition(root, w, h);
+            }
+            post(() -> clampAndPosition(false));
+        }
+    }
+
+    private void applyClampedPosition(FrameLayout root, int vw, int vh) {
+        int rw = root.getWidth(), rh = root.getHeight();
+        if (rw <= 0 || rh <= 0 || vw <= 0 || vh <= 0) return;
+        int minTop = root.getPaddingTop() + host.dp(48);
+        int bottomPad = Math.max(root.getPaddingBottom(), imeLiftPx);
+        int maxBottom = rh - bottomPad - host.dp(12);
+        int marginX = (expandedStrip.getVisibility() == View.VISIBLE) ? host.dp(6) : host.dp(2);
+        int leftBound = root.getPaddingLeft() + marginX;
+        int rightBound = Math.max(leftBound, rw - root.getPaddingRight() - marginX - vw);
+        float tx = logic.isDockRight() ? rightBound : leftBound;
+        int maxY = Math.max(minTop, maxBottom - vh);
+        float ty = minTop + (maxY - minTop) * logic.getYFraction();
+        ty = Math.max(minTop, Math.min(maxY, ty));
+
+        setTranslationX(tx);
+        setTranslationY(ty);
+        invalidate();
+        root.invalidate();
+        root.postInvalidateOnAnimation();
+
+        int l = Math.round(tx);
+        int t = Math.round(ty);
+        host.setRailGestureExclusionRect(new Rect(l, t, l + vw, t + vh));
     }
 
     public void clampAndPosition(boolean forceMeasure) {
@@ -488,21 +520,6 @@ public final class WaylandModifierRailView extends FrameLayout {
         }
         if (vw <= 0 || vh <= 0) return;
 
-        int marginX = (expandedStrip.getVisibility() == View.VISIBLE) ? host.dp(6) : host.dp(2);
-        int leftBound = root.getPaddingLeft() + marginX;
-        int rightBound = Math.max(leftBound, rw - root.getPaddingRight() - marginX - vw);
-        float tx = logic.isDockRight() ? rightBound : leftBound;
-
-        int minY = minTop;
-        int maxY = Math.max(minY, maxBottom - vh);
-        float ty = minY + (maxY - minY) * logic.getYFraction();
-        ty = Math.max(minY, Math.min(maxY, ty));
-
-        setTranslationX(tx);
-        setTranslationY(ty);
-
-        int l = Math.round(tx);
-        int t = Math.round(ty);
-        host.setRailGestureExclusionRect(new Rect(l, t, l + vw, t + vh));
+        applyClampedPosition(root, vw, vh);
     }
 }
