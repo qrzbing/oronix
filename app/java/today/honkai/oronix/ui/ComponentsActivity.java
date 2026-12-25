@@ -94,9 +94,20 @@ public final class ComponentsActivity extends OronixActivity {
             hostPart = I18n.t(S.main_set_gpu_host_none);
         }
 
-        String guestPart = g.guestTurnipCount > 0
-            ? I18n.t(S.main_set_gpu_guest_ratio, g.guestTurnipCount, g.totalInstanceCount)
-            : I18n.t(S.main_set_gpu_guest_none);
+        String guestPart;
+        if (g.globalDefaultGuest != null) {
+            String defName = g.globalDefaultGuest.displayName(null);
+            if (g.totalInstanceCount > 0) {
+                guestPart = I18n.t(S.turnip_gpu_summary_guest_default_ratio,
+                    defName, g.guestTurnipCount, g.totalInstanceCount);
+            } else {
+                guestPart = I18n.t(S.turnip_gpu_summary_guest_default, defName);
+            }
+        } else if (g.guestTurnipCount > 0) {
+            guestPart = I18n.t(S.main_set_gpu_guest_ratio, g.guestTurnipCount, g.totalInstanceCount);
+        } else {
+            guestPart = I18n.t(S.main_set_gpu_guest_none);
+        }
         return I18n.t(S.main_set_gpu_drivers_sub, hostPart, guestPart);
     }
 

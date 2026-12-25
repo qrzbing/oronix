@@ -227,16 +227,28 @@ public final class InstanceSettingsActivity extends OronixActivity {
         });
 
         /* 3. Graphics, Display & Compatibility */
-        TurnipLogic.InstalledGuestInfo guestTurnip = TurnipStore.readInstalledGuestTurnip(this, inst);
         String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(this)).trim();
         String turnipSub;
         if (!customIcd.isEmpty()) {
             turnipSub = I18n.t(S.inst_set_turnip_custom_icd, customIcd);
-        } else if (guestTurnip != null) {
-            turnipSub = I18n.t(S.inst_set_turnip_active,
-                guestTurnip.isFlakeTurnip ? guestTurnip.displayName(null) : I18n.t(S.turnip_guest_legacy_local));
         } else {
-            turnipSub = I18n.t(S.main_set_guest_turnip_empty);
+            String guestMode = inst.effectiveGuestGpuMode(this);
+            TurnipLogic.InstalledGuestInfo guestTurnip = TurnipStore.readInstalledGuestTurnip(this, inst);
+            if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(guestMode)) {
+                turnipSub = I18n.t(S.inst_set_turnip_mode_mesa);
+            } else if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(guestMode)) {
+                String drv = guestTurnip != null
+                    ? guestTurnip.displayName(null)
+                    : I18n.t(S.inst_set_turnip_mode_mesa);
+                turnipSub = I18n.t(S.inst_set_turnip_mode_default, drv);
+            } else if (guestTurnip != null) {
+                String drv = (guestTurnip.isFlakeTurnip || guestTurnip.isCustomLocal)
+                    ? guestTurnip.displayName(null)
+                    : I18n.t(S.turnip_guest_legacy_local);
+                turnipSub = I18n.t(S.inst_set_turnip_mode_pinned, drv);
+            } else {
+                turnipSub = I18n.t(S.inst_set_turnip_mode_mesa);
+            }
         }
 
         String globalVk = PrefsStore.getVkIcd(this);

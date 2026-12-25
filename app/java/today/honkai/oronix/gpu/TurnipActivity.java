@@ -21,8 +21,12 @@ import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.BufferedOutputStream;
 import java.io.File;
+import java.io.FileOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -57,16 +61,19 @@ import today.honkai.oronix.ui.UiKit;
 
 /**
  * Unified GPU Drivers page combining:
- * 1. Recommended One-Tap Setup / Multi-Instance Sync Update card ({@link TurnipLogic#planOneTapGpu}).
+ * 1. Recommended One-Tap Setup / Global Default Sync & Update card ({@link TurnipLogic#planOneTapGpu}).
  * 2. Host GPU Driver (Android Bionic): mode switch, SHA-256 verified downloads, local .so/.zip import,
  *    circuit breakers, and collapsible version/history browser.
- * 3. Guest GPU Drivers (Linux glibc via {@code oronix-packages} Nix Flake): focused instance or
- *    global multi-instance overview with per-instance update pills, variant catalog, and Reset to Mesa.
+ * 3. Guest GPU Drivers (Linux glibc via {@code oronix-packages}): Global Default management,
+ *    symmetric version/history browser, local Linux .so/.zip offline Nix repack import, and
+ *    per-instance 3-state mode switcher ({@code default} / {@code pinned} / {@code mesa}).
  */
 public final class TurnipActivity extends OronixActivity {
     private static final String EXTRA_IS_HOST = "is_host";
     private static final String EXTRA_INSTANCE_ID = "instance_id";
-    private static final int REQ_PICK_FILE = 401;
+    private static final String STATE_PENDING_GUEST_IMPORT_INST = "pending_guest_import_inst";
+    private static final int REQ_PICK_HOST_FILE = 401;
+    private static final int REQ_PICK_GUEST_FILE = 402;
 
     private static final int HOST_IDLE = 1, HOST_RESTARTED_OK = 2, HOST_RESTART_FAILED = 3, HOST_WINDOWS_OPEN = 4;
 
@@ -94,9 +101,14 @@ public final class TurnipActivity extends OronixActivity {
         final TurnipStore.InstalledHostInfo activeHostInfo;
         final String liveWaylandGpuLabel;
         final List<Instance> nixInsts;
+        final TurnipLogic.InstalledGuestInfo globalDefaultGuest;
         final Map<String, TurnipLogic.InstalledGuestInfo> guestById;
+        final Map<String, String> guestModeById;
         final List<TurnipLogic.InstanceGpuCandidate> candidates;
         final TurnipLogic.InstalledGuestInfo focusedGuest;
+        final String focusedGuestMode;
+        final boolean focusedHasPerInstanceDriver;
+        final boolean focusedHasNix;
 
         LocalGpuState(File hostFile, String hostSummary, boolean hasHostFile,
                       TurnipStore.TurnipMeta hostMeta, String hostBlockedErr, String sysBlockedErr,
@@ -104,9 +116,14 @@ public final class TurnipActivity extends OronixActivity {
                       String hostMetaFamily, String hostMetaVariant, String hostMetaTag,
                       TurnipStore.InstalledHostInfo activeHostInfo, String liveWaylandGpuLabel,
                       List<Instance> nixInsts,
+                      TurnipLogic.InstalledGuestInfo globalDefaultGuest,
                       Map<String, TurnipLogic.InstalledGuestInfo> guestById,
+                      Map<String, String> guestModeById,
                       List<TurnipLogic.InstanceGpuCandidate> candidates,
-                      TurnipLogic.InstalledGuestInfo focusedGuest) {
+                      TurnipLogic.InstalledGuestInfo focusedGuest,
+                      String focusedGuestMode,
+                      boolean focusedHasPerInstanceDriver,
+                      boolean focusedHasNix) {
             this.hostFile = hostFile;
             this.hostSummary = hostSummary != null ? hostSummary : "";
             this.hasHostFile = hasHostFile;
@@ -121,15 +138,35 @@ public final class TurnipActivity extends OronixActivity {
             this.activeHostInfo = activeHostInfo;
             this.liveWaylandGpuLabel = liveWaylandGpuLabel != null ? liveWaylandGpuLabel : "";
             this.nixInsts = nixInsts != null ? nixInsts : Collections.emptyList();
+            this.globalDefaultGuest = globalDefaultGuest;
             this.guestById = guestById != null ? guestById : Collections.emptyMap();
+            this.guestModeById = guestModeById != null ? guestModeById : Collections.emptyMap();
             this.candidates = candidates != null ? candidates : Collections.emptyList();
             this.focusedGuest = focusedGuest;
+            this.focusedGuestMode = focusedGuestMode != null ? focusedGuestMode : GuestConfigLogic.GUEST_GPU_MODE_DEFAULT;
+            this.focusedHasPerInstanceDriver = focusedHasPerInstanceDriver;
+            this.focusedHasNix = focusedHasNix;
         }
 
         static LocalGpuState empty() {
             return new LocalGpuState(null, "", false, null, "", "",
                 false, false, "", "", "", null, "",
-                Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), null);
+                Collections.emptyList(), null, Collections.emptyMap(), Collections.emptyMap(),
+                Collections.emptyList(), null, GuestConfigLogic.GUEST_GPU_MODE_DEFAULT, false, false);
+        }
+    }
+
+    private static final class StagedLocalGuestImport {
+        final File tmpFile;
+        final String displayName;
+        final String detectedFamily;
+        final long sizeBytes;
+
+        StagedLocalGuestImport(File tmpFile, String displayName, String detectedFamily, long sizeBytes) {
+            this.tmpFile = tmpFile;
+            this.displayName = displayName != null ? displayName : "";
+            this.detectedFamily = detectedFamily != null ? detectedFamily : "";
+            this.sizeBytes = Math.max(0L, sizeBytes);
         }
     }
 
@@ -137,10 +174,12 @@ public final class TurnipActivity extends OronixActivity {
     private final AtomicInteger fetchGen = new AtomicInteger();
     private final AtomicInteger localGen = new AtomicInteger();
 
-    private boolean focusHost, isArm64, loading, fromCache, familyInitialized, variantInitialized;
-    private boolean hostCatalogExpanded, opRunning, localStateLoaded;
+    private boolean focusHost, isArm64, loading, fromCache, familyInitialized, variantInitialized, guestVariantInitialized;
+    private boolean hostCatalogExpanded, guestCatalogExpanded, opRunning, localStateLoaded;
     private int pendingScrollY = -1;
-    private String instanceId, gpuRenderer = "", loadError = "", selectedFamily = "", selectedVariant = "";
+    private String instanceId, pendingGuestImportInstId, gpuRenderer = "", loadError = "";
+    private String selectedFamily = "", selectedVariant = "", selectedGuestVariant = "";
+    private volatile File trackedGuestImportTmp;
     private TurnipLogic.DeviceRecommendation recommendation = TurnipLogic.DeviceRecommendation.unknown();
     private LocalGpuState localState = LocalGpuState.empty();
     private String lastNetSig = "";
@@ -164,6 +203,10 @@ public final class TurnipActivity extends OronixActivity {
         focusHost = in != null && in.getBooleanExtra(EXTRA_IS_HOST, false);
         instanceId = (!focusHost && in != null) ? in.getStringExtra(EXTRA_INSTANCE_ID) : null;
         hostCatalogExpanded = focusHost;
+        guestCatalogExpanded = !focusHost;
+        if (savedInstanceState != null) {
+            pendingGuestImportInstId = savedInstanceState.getString(STATE_PENDING_GUEST_IMPORT_INST);
+        }
         if (instanceId != null && InstanceStore.find(this, instanceId) == null) {
             Toast.makeText(this, I18n.t(S.common_instance_not_found), Toast.LENGTH_SHORT).show();
             finish();
@@ -194,6 +237,14 @@ public final class TurnipActivity extends OronixActivity {
     }
 
     @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        if (pendingGuestImportInstId != null) {
+            outState.putString(STATE_PENDING_GUEST_IMPORT_INST, pendingGuestImportInstId);
+        }
+    }
+
+    @Override
     protected void onOronixResume() {
         if (isArm64) refreshLocalStateAsync();
         String sig = currentNetSig();
@@ -210,6 +261,11 @@ public final class TurnipActivity extends OronixActivity {
         fetchGen.incrementAndGet();
         localGen.incrementAndGet();
         if (fetchCancel != null) fetchCancel.cancel();
+        File tmp = trackedGuestImportTmp;
+        if (tmp != null && !opRunning) {
+            trackedGuestImportTmp = null;
+            tmp.delete();
+        }
         super.onDestroy();
     }
 
@@ -242,34 +298,50 @@ public final class TurnipActivity extends OronixActivity {
         TurnipStore.InstalledHostInfo activeHostInfo = TurnipStore.readActiveHostDriver(app);
         String liveWaylandGpuLabel = WaylandServer.isRunning() ? WaylandServer.gpuStatusLabel(app) : "";
 
+        TurnipLogic.InstalledGuestInfo globalDefaultGuest = TurnipStore.readGlobalDefaultGuestDriver(app);
         List<Instance> nixInsts = new ArrayList<>();
         for (Instance i : InstanceStore.list(app)) {
             if (i != null && new File(i.rootfsDir(), "usr/bin/nix").exists()) nixInsts.add(i);
         }
         Map<String, TurnipLogic.InstalledGuestInfo> guestById = new HashMap<>(nixInsts.size());
+        Map<String, String> guestModeById = new HashMap<>(nixInsts.size());
         List<TurnipLogic.InstanceGpuCandidate> candidates = new ArrayList<>(nixInsts.size());
         String globalVkIcd = PrefsStore.getVkIcd(app);
         for (Instance item : nixInsts) {
             String customIcd = (item.vkIcd != null ? item.vkIcd : globalVkIcd).trim();
+            String mode = item.effectiveGuestGpuMode(app);
             TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(app, item);
             guestById.put(item.id, gi);
+            guestModeById.put(item.id, mode);
             candidates.add(new TurnipLogic.InstanceGpuCandidate(
                 item.id, item.name, true, item.effectiveBaseProfile(),
-                !customIcd.isEmpty(), LinuxService.isRunning(item.id), gi));
+                !customIcd.isEmpty(), LinuxService.isRunning(item.id), gi, mode));
         }
         TurnipLogic.InstalledGuestInfo focusedGuest = null;
+        String focusedGuestMode = GuestConfigLogic.GUEST_GPU_MODE_DEFAULT;
+        boolean focusedHasPerInstanceDriver = false;
+        boolean focusedHasNix = false;
         if (focusInstanceId != null && !focusInstanceId.isEmpty()) {
+            Instance fi = InstanceStore.find(app, focusInstanceId);
             if (guestById.containsKey(focusInstanceId)) {
                 focusedGuest = guestById.get(focusInstanceId);
-            } else {
-                Instance fi = InstanceStore.find(app, focusInstanceId);
-                if (fi != null) focusedGuest = TurnipStore.readInstalledGuestTurnip(app, fi);
+                focusedGuestMode = guestModeById.get(focusInstanceId);
+                focusedHasNix = true;
+            } else if (fi != null) {
+                focusedGuest = TurnipStore.readInstalledGuestTurnip(app, fi);
+                focusedGuestMode = fi.effectiveGuestGpuMode(app);
+                focusedHasNix = new File(fi.rootfsDir(), "usr/bin/nix").exists();
+            }
+            if (fi != null) {
+                focusedHasPerInstanceDriver = TurnipStore.hasPerInstanceGuestDriver(app, fi);
             }
         }
         return new LocalGpuState(
             hostFile, hostSummary, hasHostFile, hostMeta, hostBlockedErr, sysBlockedErr,
             autoSysVkEligible, hasSysVkFeature, hostMetaFamily, hostMetaVariant, hostMetaTag,
-            activeHostInfo, liveWaylandGpuLabel, nixInsts, guestById, candidates, focusedGuest);
+            activeHostInfo, liveWaylandGpuLabel, nixInsts, globalDefaultGuest,
+            guestById, guestModeById, candidates, focusedGuest, focusedGuestMode,
+            focusedHasPerInstanceDriver, focusedHasNix);
     }
 
     private ScrollView pageScrollView() {
@@ -377,18 +449,17 @@ public final class TurnipActivity extends OronixActivity {
                 && sysBlockedErr.isEmpty();
 
             List<Instance> nixInsts = ls.nixInsts;
-            Map<String, TurnipLogic.InstalledGuestInfo> guestById = ls.guestById;
             List<TurnipLogic.InstanceGpuCandidate> candidates = ls.candidates;
             TurnipLogic.InstalledGuestInfo focusedGuest = ls.focusedGuest;
 
             if (catalog != null && localStateLoaded) {
-                initSelectedFamilyIfNeeded(hostMeta, focusedGuest);
+                initSelectedFamilyIfNeeded(hostMeta, focusedGuest != null ? focusedGuest : ls.globalDefaultGuest);
             }
 
             TurnipLogic.OneTapGpuPlan plan = TurnipLogic.planOneTapGpu(
                 recommendation, catalog, hostMode, hasHostFile,
                 ls.hostMetaFamily, ls.hostMetaVariant, ls.hostMetaTag,
-                hostTripped, sysVkEligibleAndActive, candidates);
+                hostTripped, sysVkEligibleAndActive, candidates, ls.globalDefaultGuest);
 
             /* Section 1: Top Primary Path — Recommended One-Tap Setup / Sync Update */
             boolean catalogCardRendered = renderOneTapSection(form, plan, nixInsts);
@@ -397,8 +468,8 @@ public final class TurnipActivity extends OronixActivity {
             catalogCardRendered = renderHostSection(form, ls, hostSummary, hasHostFile, hostMeta,
                 hostBlockedErr, sysBlockedErr, hostMode, catalogCardRendered);
 
-            /* Section 3: Guest GPU Drivers (Linux Instances · oronix-packages) */
-            renderGuestSection(form, inst, focusedGuest, ls.activeHostInfo, nixInsts, guestById, catalogCardRendered);
+            /* Section 3: Guest GPU Drivers (Linux · Global Default + Per-Instance) */
+            renderGuestSection(form, inst, ls, catalogCardRendered);
         } finally {
             restoreScrollPosition(sv, savedScrollY);
         }
@@ -442,14 +513,37 @@ public final class TurnipActivity extends OronixActivity {
                     lines.append(I18n.t(S.turnip_onetap_line_host_ready));
                 }
                 lines.append('\n');
-                if (plan.defaultSelectedInstanceCount > 0 && plan.targetGuestRelease != null) {
-                    lines.append(I18n.p(S.turnip_onetap_line_guest_count_one, S.turnip_onetap_line_guest_count_other,
-                        plan.defaultSelectedInstanceCount, plan.defaultSelectedInstanceCount,
-                        plan.targetVariant, plan.targetGuestRelease.tag));
+                if (plan.needsGlobalGuestAction && plan.targetGuestRelease != null) {
+                    if (plan.defaultFollowingInstanceCount > 0) {
+                        lines.append(I18n.p(
+                            plan.globalGuestActionIsUpdate
+                                ? S.turnip_onetap_line_guest_default_update_cover_one
+                                : S.turnip_onetap_line_guest_default_install_cover_one,
+                            plan.globalGuestActionIsUpdate
+                                ? S.turnip_onetap_line_guest_default_update_cover_other
+                                : S.turnip_onetap_line_guest_default_install_cover_other,
+                            plan.defaultFollowingInstanceCount,
+                            plan.targetVariant, plan.targetGuestRelease.tag, plan.defaultFollowingInstanceCount));
+                    } else {
+                        lines.append(I18n.t(
+                            plan.globalGuestActionIsUpdate
+                                ? S.turnip_onetap_line_guest_default_update
+                                : S.turnip_onetap_line_guest_default_install,
+                            plan.targetVariant, plan.targetGuestRelease.tag));
+                    }
+                } else if (plan.hasCustomGlobalGuest) {
+                    lines.append(I18n.t(S.turnip_onetap_line_guest_default_custom,
+                        plan.currentGlobalGuestSummary.isEmpty()
+                            ? I18n.t(S.turnip_pill_local) : plan.currentGlobalGuestSummary));
                 } else if (nixInsts.isEmpty()) {
                     lines.append(I18n.t(S.turnip_onetap_line_guest_none));
                 } else {
-                    lines.append(I18n.t(S.turnip_onetap_line_guest_ready));
+                    lines.append(I18n.t(S.turnip_onetap_line_guest_default_ready));
+                }
+                if (plan.pinnedOutdatedInstanceCount > 0) {
+                    lines.append('\n').append(I18n.p(
+                        S.turnip_onetap_line_guest_pinned_one, S.turnip_onetap_line_guest_pinned_other,
+                        plan.pinnedOutdatedInstanceCount));
                 }
 
                 TextView sumTv = UiKit.text(this, lines.toString(), 13f, p.textSecondary, UiKit.SANS);
@@ -543,82 +637,162 @@ public final class TurnipActivity extends OronixActivity {
         }
         box.addView(hostCard, UiKit.lpMatchWrap(this, 0, 0));
 
-        /* Guest instances block */
-        TextView guestHdr = UiKit.text(this, I18n.t(S.turnip_onetap_dlg_guest_hdr), 12.5f, p.textSecondary, UiKit.SANS_MED);
-        guestHdr.setPadding(dp(2), dp(14), dp(2), dp(6));
-        box.addView(guestHdr);
+        /* Global Default Guest Driver block */
+        TextView globalGuestHdr = UiKit.text(this, I18n.t(S.turnip_onetap_dlg_guest_default_hdr), 12.5f, p.textSecondary, UiKit.SANS_MED);
+        globalGuestHdr.setPadding(dp(2), dp(14), dp(2), dp(6));
+        box.addView(globalGuestHdr);
 
-        LinearLayout guestCard = UiKit.groupedCard(this, p);
-        guestCard.setBackground(UiKit.roundRect(this, p.bg, 12f));
-        guestCard.setPadding(dp(12), dp(8), dp(12), dp(8));
+        LinearLayout globalGuestCard = UiKit.groupedCard(this, p);
+        globalGuestCard.setBackground(UiKit.roundRect(this, p.bg, 12f));
+        globalGuestCard.setPadding(dp(12), dp(10), dp(12), dp(10));
 
-        final List<CheckBox> guestChecks = new ArrayList<>(plan.instanceItems.size());
-        final List<TurnipLogic.InstanceGpuPlanItem> guestItems = new ArrayList<>(plan.instanceItems.size());
+        final CheckBox globalGuestCb;
+        if (plan.needsGlobalGuestAction && plan.targetGuestRelease != null) {
+            globalGuestCb = new CheckBox(this);
+            globalGuestCb.setText(I18n.t(plan.globalGuestActionIsUpdate
+                ? S.turnip_onetap_dlg_guest_default_update_cb
+                : S.turnip_onetap_dlg_guest_default_install_cb,
+                plan.targetVariant, plan.targetGuestRelease.tag));
+            globalGuestCb.setTextColor(p.textPrimary);
+            globalGuestCb.setTextSize(13.5f);
+            globalGuestCb.setChecked(true);
+            globalGuestCard.addView(globalGuestCb, UiKit.lpMatchWrap(this, 0, 0));
 
-        if (plan.instanceItems.isEmpty()) {
-            TextView emptyTv = UiKit.text(this, I18n.t(S.turnip_onetap_line_guest_none), 13f, p.textTertiary, UiKit.SANS);
-            emptyTv.setPadding(dp(2), dp(4), dp(2), dp(4));
-            guestCard.addView(emptyTv);
+            String ggSub = plan.defaultFollowingInstanceCount > 0
+                ? I18n.p(S.turnip_onetap_dlg_guest_default_sub_cover_one,
+                    S.turnip_onetap_dlg_guest_default_sub_cover_other,
+                    plan.defaultFollowingInstanceCount)
+                : I18n.t(S.turnip_onetap_dlg_guest_default_sub);
+            TextView ggMetaTv = UiKit.text(this, ggSub, 11.5f, p.textTertiary, UiKit.SANS);
+            ggMetaTv.setLineSpacing(dp(1.5f), 1f);
+            ggMetaTv.setPadding(dp(32), dp(2), dp(4), 0);
+            globalGuestCard.addView(ggMetaTv);
         } else {
+            globalGuestCb = null;
+            String note;
+            int noteColor;
+            if (plan.hasCustomGlobalGuest) {
+                note = I18n.t(S.turnip_onetap_dlg_guest_default_custom_note,
+                    plan.currentGlobalGuestSummary.isEmpty()
+                        ? I18n.t(S.turnip_pill_local) : plan.currentGlobalGuestSummary);
+                noteColor = p.textSecondary;
+            } else if (nixInsts.isEmpty()) {
+                note = I18n.t(S.turnip_onetap_line_guest_none);
+                noteColor = p.textTertiary;
+            } else {
+                note = I18n.t(S.turnip_onetap_dlg_guest_default_ready_note);
+                noteColor = p.greenPillText;
+            }
+            TextView ggReadyTv = UiKit.text(this, note, 13f, noteColor, UiKit.SANS_MED);
+            ggReadyTv.setPadding(dp(2), dp(2), dp(2), dp(2));
+            globalGuestCard.addView(ggReadyTv);
+        }
+        box.addView(globalGuestCard, UiKit.lpMatchWrap(this, 0, 0));
+
+        /* Instances block */
+        final List<CheckBox> switchChecks = new ArrayList<>(plan.instanceItems.size());
+        final List<TurnipLogic.InstanceGpuPlanItem> switchItems = new ArrayList<>(plan.instanceItems.size());
+
+        if (!plan.instanceItems.isEmpty()) {
+            TextView instHdr = UiKit.text(this, I18n.t(S.turnip_onetap_dlg_instances_hdr), 12.5f, p.textSecondary, UiKit.SANS_MED);
+            instHdr.setPadding(dp(2), dp(14), dp(2), dp(6));
+            box.addView(instHdr);
+
+            LinearLayout instCard = UiKit.groupedCard(this, p);
+            instCard.setBackground(UiKit.roundRect(this, p.bg, 12f));
+            instCard.setPadding(dp(12), dp(8), dp(12), dp(8));
+
             for (int i = 0; i < plan.instanceItems.size(); i++) {
                 TurnipLogic.InstanceGpuPlanItem item = plan.instanceItems.get(i);
-                if (i > 0) guestCard.addView(UiKit.hairline(this, p, 4));
+                if (i > 0) instCard.addView(UiKit.hairline(this, p, 4));
 
                 LinearLayout itemRow = new LinearLayout(this);
                 itemRow.setOrientation(LinearLayout.VERTICAL);
                 itemRow.setPadding(0, dp(6), 0, dp(6));
 
-                boolean isCustomIcd = "custom_icd".equals(item.skipReason);
-                boolean isUpToDate = "up_to_date".equals(item.skipReason);
-                boolean isCli = "cli".equals(item.skipReason);
-                boolean selectable = !isCustomIcd && !isUpToDate && !"non_nix".equals(item.skipReason)
-                    && item.needsAction && !item.targetAttr.isEmpty();
+                if ("follows_default".equals(item.skipReason)) {
+                    TextView nameTv = UiKit.text(this, item.instanceName, 13.5f, p.textPrimary, UiKit.SANS_MED);
+                    nameTv.setPadding(dp(4), 0, dp(4), 0);
+                    itemRow.addView(nameTv);
 
-                CheckBox cb = new CheckBox(this);
-                cb.setText(isCli ? I18n.t(S.turnip_onetap_dlg_inst_cli_tag, item.instanceName) : item.instanceName);
-                cb.setTextSize(13.5f);
-                cb.setTextColor(selectable ? p.textPrimary : p.textTertiary);
-                cb.setEnabled(selectable);
-                cb.setChecked(selectable && item.defaultSelected);
-                itemRow.addView(cb, UiKit.lpMatchWrap(this, 0, 0));
+                    String detail = I18n.t(S.turnip_onetap_dlg_inst_follows_default);
+                    if (item.isRunning) {
+                        detail += " · " + I18n.t(S.turnip_onetap_dlg_inst_running_note);
+                    }
+                    TextView subTv = UiKit.text(this, detail, 11.5f, p.greenPillText, UiKit.SANS);
+                    subTv.setLineSpacing(dp(1.5f), 1f);
+                    subTv.setPadding(dp(4), dp(2), dp(4), 0);
+                    itemRow.addView(subTv);
+                } else if (item.switchToDefault && item.needsAction) {
+                    boolean isCli = "cli".equals(item.skipReason);
+                    boolean isMesaOptOut = "mesa_opt_out".equals(item.skipReason);
+                    boolean isCustomLocal = "custom_local".equals(item.skipReason);
 
-                String detail;
-                int detailColor = p.textSecondary;
-                if (isCustomIcd) {
-                    detail = I18n.t(S.turnip_onetap_dlg_inst_custom_icd);
-                    detailColor = p.textTertiary;
-                } else if (isUpToDate) {
-                    detail = I18n.t(S.turnip_onetap_dlg_inst_uptodate,
-                        item.currentSummary.isEmpty() ? plan.targetVariant : item.currentSummary);
-                    detailColor = p.greenPillText;
-                } else if (!selectable) {
-                    detail = I18n.t(S.turnip_onetap_dlg_inst_no_guest);
-                    detailColor = p.textTertiary;
-                } else if (isCli) {
-                    detail = I18n.t(S.turnip_onetap_dlg_inst_cli_sub, plan.targetVariant, item.targetTag);
-                } else if (!item.currentSummary.isEmpty()) {
-                    String tgt = item.isUpdate ? item.targetTag : (plan.targetVariant + " · " + item.targetTag);
-                    detail = I18n.t(S.turnip_onetap_dlg_inst_update_sub, item.currentSummary, tgt);
+                    CheckBox cb = new CheckBox(this);
+                    cb.setText(isCli ? I18n.t(S.turnip_onetap_dlg_inst_cli_tag, item.instanceName) : item.instanceName);
+                    cb.setTextSize(13.5f);
+                    cb.setTextColor(p.textPrimary);
+                    cb.setChecked(item.defaultSelected);
+                    itemRow.addView(cb, UiKit.lpMatchWrap(this, 0, 0));
+
+                    String detail;
+                    if (isCli) {
+                        detail = I18n.t(S.turnip_onetap_dlg_inst_switch_cli_sub);
+                    } else if (isMesaOptOut) {
+                        detail = I18n.t(S.turnip_onetap_dlg_inst_switch_mesa_sub);
+                    } else if (isCustomLocal) {
+                        detail = I18n.t(S.turnip_onetap_dlg_inst_switch_custom_sub,
+                            item.currentSummary.isEmpty() ? I18n.t(S.turnip_pill_local) : item.currentSummary);
+                    } else if (!item.currentSummary.isEmpty()) {
+                        detail = I18n.t(S.turnip_onetap_dlg_inst_switch_pinned_sub, item.currentSummary);
+                    } else {
+                        detail = I18n.t(S.turnip_onetap_dlg_inst_switch_default_sub);
+                    }
+                    if (item.isRunning) {
+                        detail += "\n" + I18n.t(S.turnip_onetap_dlg_inst_running_note);
+                    }
+                    TextView subTv = UiKit.text(this, detail, 11.5f, p.textSecondary, UiKit.SANS);
+                    subTv.setLineSpacing(dp(1.5f), 1f);
+                    subTv.setPadding(dp(32), dp(1), dp(4), 0);
+                    itemRow.addView(subTv);
+
+                    switchChecks.add(cb);
+                    switchItems.add(item);
                 } else {
-                    detail = I18n.t(S.turnip_onetap_dlg_inst_install_sub, plan.targetVariant, item.targetTag);
-                }
-                if (selectable && item.isRunning) {
-                    detail += "\n" + I18n.t(S.turnip_onetap_dlg_inst_running_note);
+                    boolean isCustomIcd = "custom_icd".equals(item.skipReason);
+                    boolean isUpToDate = "up_to_date".equals(item.skipReason);
+
+                    CheckBox cb = new CheckBox(this);
+                    cb.setText(item.instanceName);
+                    cb.setTextSize(13.5f);
+                    cb.setTextColor(p.textTertiary);
+                    cb.setEnabled(false);
+                    cb.setChecked(false);
+                    itemRow.addView(cb, UiKit.lpMatchWrap(this, 0, 0));
+
+                    String detail;
+                    int detailColor = p.textTertiary;
+                    if (isCustomIcd) {
+                        detail = I18n.t(S.turnip_onetap_dlg_inst_custom_icd);
+                    } else if (isUpToDate) {
+                        String sum = item.currentSummary.isEmpty() ? plan.targetVariant : item.currentSummary;
+                        detail = GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(item.guestGpuMode)
+                            ? I18n.t(S.turnip_onetap_dlg_inst_pinned_uptodate, sum)
+                            : I18n.t(S.turnip_onetap_dlg_inst_uptodate, sum);
+                        detailColor = p.greenPillText;
+                    } else {
+                        detail = I18n.t(S.turnip_onetap_dlg_inst_no_guest);
+                    }
+                    TextView subTv = UiKit.text(this, detail, 11.5f, detailColor, UiKit.SANS);
+                    subTv.setLineSpacing(dp(1.5f), 1f);
+                    subTv.setPadding(dp(32), dp(1), dp(4), 0);
+                    itemRow.addView(subTv);
                 }
 
-                TextView subTv = UiKit.text(this, detail, 11.5f, detailColor, UiKit.SANS);
-                subTv.setLineSpacing(dp(1.5f), 1f);
-                subTv.setPadding(dp(32), dp(1), dp(4), 0);
-                itemRow.addView(subTv);
-
-                guestCard.addView(itemRow, UiKit.lpMatchWrap(this, 0, 0));
-                if (selectable) {
-                    guestChecks.add(cb);
-                    guestItems.add(item);
-                }
+                instCard.addView(itemRow, UiKit.lpMatchWrap(this, 0, 0));
             }
+            box.addView(instCard, UiKit.lpMatchWrap(this, 0, 0));
         }
-        box.addView(guestCard, UiKit.lpMatchWrap(this, 0, 0));
 
         ScrollView sv = UiKit.cappedScrollView(this, 0.62f);
         sv.addView(box);
@@ -630,8 +804,9 @@ public final class TurnipActivity extends OronixActivity {
 
         final LinearLayout[] primaryBtnRef = { null };
         Runnable refreshPrimaryState = () -> {
-            int selCount = (hostCb != null && hostCb.isChecked()) ? 1 : 0;
-            for (CheckBox cb : guestChecks) if (cb.isChecked()) selCount++;
+            int selCount = (hostCb != null && hostCb.isChecked() ? 1 : 0)
+                + (globalGuestCb != null && globalGuestCb.isChecked() ? 1 : 0);
+            for (CheckBox cb : switchChecks) if (cb.isChecked()) selCount++;
             LinearLayout btn = primaryBtnRef[0];
             if (btn == null) return;
             btn.setAlpha(selCount > 0 ? 1f : 0.45f);
@@ -646,46 +821,49 @@ public final class TurnipActivity extends OronixActivity {
 
         LinearLayout primaryBtn = sd.addPrimaryAction(p, I18n.t(S.turnip_onetap_dlg_start_btn, 0), () -> {
             boolean doHost = hostCb != null && hostCb.isChecked();
+            boolean doGlobalGuest = globalGuestCb != null && globalGuestCb.isChecked();
             Map<String, Instance> byId = new HashMap<>(nixInsts.size());
             for (Instance item : nixInsts) byId.put(item.id, item);
 
-            List<Instance> chosenGuests = new ArrayList<>();
-            for (int i = 0; i < guestChecks.size(); i++) {
-                if (guestChecks.get(i).isChecked()) {
-                    Instance found = byId.get(guestItems.get(i).instanceId);
-                    if (found == null) found = InstanceStore.find(this, guestItems.get(i).instanceId);
-                    if (found != null) chosenGuests.add(found);
+            List<Instance> switchTargets = new ArrayList<>();
+            for (int i = 0; i < switchChecks.size(); i++) {
+                if (switchChecks.get(i).isChecked()) {
+                    Instance found = byId.get(switchItems.get(i).instanceId);
+                    if (found == null) found = InstanceStore.find(this, switchItems.get(i).instanceId);
+                    if (found != null) switchTargets.add(found);
                 }
             }
-            if (!doHost && chosenGuests.isEmpty()) {
+            if (!doHost && !doGlobalGuest && switchTargets.isEmpty()) {
                 Toast.makeText(this, I18n.t(S.turnip_onetap_dlg_nothing_selected), Toast.LENGTH_SHORT).show();
                 return;
             }
             sd.dismiss();
-            executeOneTapPlan(plan, doHost, chosenGuests);
+            executeOneTapPlan(plan, doHost, doGlobalGuest, switchTargets);
         });
         primaryBtnRef[0] = primaryBtn;
 
         if (hostCb != null) hostCb.setOnCheckedChangeListener((b, ch) -> refreshPrimaryState.run());
-        for (CheckBox cb : guestChecks) cb.setOnCheckedChangeListener((b, ch) -> refreshPrimaryState.run());
+        if (globalGuestCb != null) globalGuestCb.setOnCheckedChangeListener((b, ch) -> refreshPrimaryState.run());
+        for (CheckBox cb : switchChecks) cb.setOnCheckedChangeListener((b, ch) -> refreshPrimaryState.run());
         refreshPrimaryState.run();
         sd.show();
     }
 
-    private void executeOneTapPlan(TurnipLogic.OneTapGpuPlan plan, boolean doHost, List<Instance> guestTargets) {
+    private void executeOneTapPlan(TurnipLogic.OneTapGpuPlan plan, boolean doHost,
+                                   boolean doGlobalGuest, List<Instance> switchTargets) {
         Context app = getApplicationContext();
-        int totalSteps = (doHost ? 1 : 0) + guestTargets.size();
+        int totalSteps = (doHost ? 1 : 0) + (doGlobalGuest ? 1 : 0) + switchTargets.size();
         if (totalSteps <= 0) return;
 
         TurnipLogic.DriverFamily fam = catalog != null ? catalog.family(plan.familyId) : null;
         String hostRepo = fam != null ? fam.upstreamRepo : TurnipLogic.TURNIP_DEFAULT_REPO;
-        String targetAttr = plan.targetGuestRelease != null ? plan.targetGuestRelease.openglDriverAttr : "";
 
         AtomicBoolean hostSucceeded = new AtomicBoolean(false);
+        AtomicBoolean globalGuestSucceeded = new AtomicBoolean(false);
         AtomicInteger hostState = new AtomicInteger(HOST_IDLE);
         AtomicReference<String> liveGpu = new AtomicReference<>("");
         AtomicInteger completedCount = new AtomicInteger(0);
-        AtomicInteger guestOkCount = new AtomicInteger(0);
+        AtomicInteger switchedOkCount = new AtomicInteger(0);
         AtomicInteger runningGuestUpdated = new AtomicInteger(0);
         List<String> errs = Collections.synchronizedList(new ArrayList<>());
 
@@ -718,19 +896,54 @@ public final class TurnipActivity extends OronixActivity {
                     }
                 }
 
-                for (Instance inst : guestTargets) {
+                if (doGlobalGuest && plan.targetGuestRelease != null) {
                     if (cancel.isCancelled()) throw new HttpClient.CancelledException();
                     int curStep = ++step;
                     int basePct = ((curStep - 1) * 100) / totalSteps;
                     int span = Math.max(1, 100 / totalSteps);
                     try {
-                        InstanceProvisioner.installGuestTurnipFromFlake(app, inst, targetAttr, cancel, (stage, subPct) -> {
-                            int overall = Math.min(98, basePct + (Math.max(0, subPct) * span) / 100);
-                            progress.onStage(
-                                totalSteps == 1 ? stage : I18n.t(S.turnip_flake_batch_progress, curStep, totalSteps, inst.name, stage),
-                                Math.max(1, overall));
-                        });
-                        guestOkCount.incrementAndGet();
+                        InstanceProvisioner.installGuestDriverLatest(
+                            app, null, plan.familyId, plan.targetGuestRelease, cancel, (stage, subPct) -> {
+                                int overall = Math.min(98, basePct + (Math.max(0, subPct) * span) / 100);
+                                progress.onStage(
+                                    totalSteps == 1 ? stage : I18n.t(S.turnip_onetap_stage_guest_default, curStep, totalSteps, stage),
+                                    Math.max(1, overall));
+                            });
+                        globalGuestSucceeded.set(true);
+                        completedCount.incrementAndGet();
+                        for (TurnipLogic.InstanceGpuPlanItem it : plan.instanceItems) {
+                            if ("follows_default".equals(it.skipReason) && it.isRunning) {
+                                runningGuestUpdated.incrementAndGet();
+                            }
+                        }
+                    } catch (HttpClient.CancelledException ce) {
+                        throw ce;
+                    } catch (Throwable e) {
+                        if (totalSteps == 1) {
+                            throw (e instanceof Exception) ? (Exception) e : new Exception(e.getMessage(), e);
+                        }
+                        String em = e.getMessage() != null ? e.getMessage() : e.toString();
+                        errs.add("• " + I18n.t(S.turnip_guest_global_default_label) + ": " + em);
+                    }
+                }
+
+                for (Instance inst : switchTargets) {
+                    if (cancel.isCancelled()) throw new HttpClient.CancelledException();
+                    int curStep = ++step;
+                    int basePct = ((curStep - 1) * 100) / totalSteps;
+                    int span = Math.max(1, 100 / totalSteps);
+                    try {
+                        progress.onStage(
+                            I18n.t(S.turnip_onetap_stage_switch_default, curStep, totalSteps, inst.name),
+                            Math.max(1, basePct));
+                        InstanceProvisioner.setInstanceGuestGpuMode(
+                            app, inst, GuestConfigLogic.GUEST_GPU_MODE_DEFAULT, cancel, (stage, subPct) -> {
+                                int overall = Math.min(98, basePct + (Math.max(0, subPct) * span) / 100);
+                                progress.onStage(
+                                    totalSteps == 1 ? stage : I18n.t(S.turnip_flake_batch_progress, curStep, totalSteps, inst.name, stage),
+                                    Math.max(1, overall));
+                            });
+                        switchedOkCount.incrementAndGet();
                         completedCount.incrementAndGet();
                         if (LinuxService.isRunning(inst.id)) {
                             runningGuestUpdated.incrementAndGet();
@@ -757,12 +970,16 @@ public final class TurnipActivity extends OronixActivity {
         }, () -> {
             setResult(RESULT_OK);
             if (!plan.familyId.isEmpty()) selectedFamily = plan.familyId;
-            if (!plan.targetVariant.isEmpty()) selectedVariant = plan.targetVariant;
+            if (!plan.targetVariant.isEmpty()) {
+                if (hostSucceeded.get()) selectedVariant = plan.targetVariant;
+                if (globalGuestSucceeded.get()) selectedGuestVariant = plan.targetVariant;
+            }
             refreshLocalStateAsync();
 
             boolean hasRunningGuest = runningGuestUpdated.get() > 0;
             String runningSuffix = hasRunningGuest ? ("\n\n" + I18n.t(S.turnip_onetap_done_running_note)) : "";
             int hs = hostState.get();
+            boolean anyGuestDone = globalGuestSucceeded.get() || switchedOkCount.get() > 0;
 
             if (!errs.isEmpty()) {
                 String msg = I18n.t(S.turnip_onetap_done_partial, completedCount.get(), errs.size(),
@@ -781,19 +998,25 @@ public final class TurnipActivity extends OronixActivity {
                 promptRestartWayland(I18n.t(S.turnip_updated_host_title),
                     I18n.t(S.turnip_updated_host_msg) + runningSuffix);
             } else if (hostSucceeded.get() && hs == HOST_RESTARTED_OK) {
-                String msg = guestOkCount.get() > 0
-                    ? I18n.t(S.turnip_onetap_done_host_guest_toast, liveGpu.get(), guestOkCount.get())
+                String msg = anyGuestDone
+                    ? I18n.t(S.turnip_onetap_done_host_guest_default_toast, liveGpu.get())
                     : I18n.t(S.turnip_host_live_toast, liveGpu.get());
                 if (hasRunningGuest) msg += " · " + I18n.t(S.turnip_onetap_done_running_note);
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
-            } else if (hostSucceeded.get() && guestOkCount.get() == 0 && plan.targetHostAsset != null) {
+            } else if (hostSucceeded.get() && !anyGuestDone && plan.targetHostAsset != null) {
                 Toast.makeText(this, I18n.t(S.turnip_installed_host_next,
                     I18n.t(S.turnip_installed_toast, plan.targetHostAsset.tag, plan.targetVariant)),
                     Toast.LENGTH_LONG).show();
             } else {
-                String msg = guestOkCount.get() > 0 && plan.targetGuestRelease != null
-                    ? I18n.t(S.turnip_flake_batch_done, plan.targetVariant, guestOkCount.get())
-                    : I18n.t(S.turnip_onetap_done_toast);
+                String msg;
+                if (globalGuestSucceeded.get() && plan.targetGuestRelease != null) {
+                    msg = I18n.t(S.turnip_onetap_done_guest_default_toast,
+                        plan.targetVariant + " · " + plan.targetGuestRelease.tag);
+                } else if (switchedOkCount.get() > 0) {
+                    msg = I18n.t(S.turnip_onetap_done_switched_toast, switchedOkCount.get());
+                } else {
+                    msg = I18n.t(S.turnip_onetap_done_toast);
+                }
                 if (hasRunningGuest) msg += " · " + I18n.t(S.turnip_onetap_done_running_note);
                 Toast.makeText(this, msg, Toast.LENGTH_LONG).show();
             }
@@ -871,7 +1094,7 @@ public final class TurnipActivity extends OronixActivity {
                     () -> confirmDownloadHost(updateFam, updateAsset));
             }
 
-            card.nav(I18n.t(S.turnip_import_custom), I18n.t(S.turnip_import_custom_sub), this::openFilePicker);
+            card.nav(I18n.t(S.turnip_import_custom), I18n.t(S.turnip_import_custom_sub), this::openHostFilePicker);
 
             if (hasFile && !blockedErr.isEmpty()) {
                 card.nav(I18n.t(S.turnip_reset_breaker), I18n.t(S.turnip_reset_breaker_sub), () -> {
@@ -1078,22 +1301,22 @@ public final class TurnipActivity extends OronixActivity {
 
     /* ======================== SECTION 3: GUEST GPU DRIVERS ======================== */
 
-    private void renderGuestSection(FormBuilder form, Instance inst, TurnipLogic.InstalledGuestInfo installed,
-                                    TurnipStore.InstalledHostInfo hostInfo,
-                                    List<Instance> nixInsts,
-                                    Map<String, TurnipLogic.InstalledGuestInfo> guestById,
-                                    boolean catalogCardShown) {
+    private void renderGuestSection(FormBuilder form, Instance inst, LocalGpuState ls, boolean catalogCardShown) {
+        TurnipLogic.InstalledGuestInfo focusedGuest = ls.focusedGuest;
+        TurnipStore.InstalledHostInfo hostInfo = ls.activeHostInfo;
+        List<Instance> nixInsts = ls.nixInsts;
+        Map<String, TurnipLogic.InstalledGuestInfo> guestById = ls.guestById;
         String hostFam = hostInfo != null ? hostInfo.family : "";
         String hostVar = hostInfo != null ? hostInfo.variant : "";
         boolean[] globalMismatched = new boolean[nixInsts.size()];
 
         if (inst != null) {
             String instCustomIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(this)).trim();
-            if (isArm64 && instCustomIcd.isEmpty() && installed != null) {
-                String gv = installed.variantName(catalog);
+            if (isArm64 && instCustomIcd.isEmpty() && focusedGuest != null) {
+                String gv = focusedGuest.variantName(catalog);
                 if (!gv.isEmpty()) {
                     TurnipLogic.VariantMismatch m = TurnipLogic.evaluateVariantMismatch(
-                        recommendation, hostFam, hostVar, installed.family, gv);
+                        recommendation, hostFam, hostVar, focusedGuest.family, gv);
                     if (m.hostGuestMismatch || m.guestNotRecommended) {
                         form.banner(TurnipLogic.formatMismatchSummary(m), p.dangerSoft, p.danger, 12, 0);
                     }
@@ -1101,11 +1324,34 @@ public final class TurnipActivity extends OronixActivity {
             }
         } else {
             Map<String, List<String>> groupedWarns = new LinkedHashMap<>();
+            boolean globalDefaultMismatched = false;
+            if (isArm64 && ls.globalDefaultGuest != null) {
+                String gv = ls.globalDefaultGuest.variantName(catalog);
+                if (!gv.isEmpty()) {
+                    TurnipLogic.VariantMismatch m = TurnipLogic.evaluateVariantMismatch(
+                        recommendation, hostFam, hostVar, ls.globalDefaultGuest.family, gv);
+                    if (m.hostGuestMismatch || m.guestNotRecommended) {
+                        globalDefaultMismatched = true;
+                        String summary = TurnipLogic.formatMismatchSummary(m);
+                        if (!summary.isEmpty()) {
+                            groupedWarns.computeIfAbsent(summary, k -> new ArrayList<>())
+                                .add(I18n.t(S.turnip_guest_global_default_label));
+                        }
+                    }
+                }
+            }
             for (int i = 0; i < nixInsts.size(); i++) {
                 Instance item = nixInsts.get(i);
-                TurnipLogic.InstalledGuestInfo gi = guestById.get(item.id);
                 String itemCustomIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
-                if (isArm64 && itemCustomIcd.isEmpty() && gi != null) {
+                if (!itemCustomIcd.isEmpty()) continue;
+                String mode = ls.guestModeById.get(item.id);
+                if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(mode)) {
+                    globalMismatched[i] = globalDefaultMismatched;
+                    continue;
+                }
+                if (!GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(mode)) continue;
+                TurnipLogic.InstalledGuestInfo gi = guestById.get(item.id);
+                if (isArm64 && gi != null) {
                     String gv = gi.variantName(catalog);
                     if (!gv.isEmpty()) {
                         TurnipLogic.VariantMismatch m = TurnipLogic.evaluateVariantMismatch(
@@ -1131,84 +1377,229 @@ public final class TurnipActivity extends OronixActivity {
             }
         }
 
-        String guestSectionTitle = inst != null
-            ? I18n.t(S.turnip_sec_guest_driver_inst, inst.name)
-            : I18n.t(S.turnip_sec_guest_drivers);
+        if (inst != null) {
+            renderFocusedGuestSection(form, inst, ls, catalogCardShown);
+        } else {
+            renderGlobalGuestSection(form, ls, globalMismatched, catalogCardShown);
+        }
+    }
 
-        form.section(guestSectionTitle, card -> {
-            if (inst != null) {
-                String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(this)).trim();
-                if (!customIcd.isEmpty()) {
-                    String subTxt = I18n.t(S.turnip_guest_custom_icd_sub, customIcd)
-                        + (installed != null ? ("\n" + I18n.t(S.turnip_guest_flake_pinned, installed.displayName(catalog))) : "");
-                    card.info(I18n.t(S.turnip_guest_custom_icd_title), subTxt,
-                        UiKit.pill(this, I18n.t(S.turnip_pill_custom_icd), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
-                } else if (installed != null) {
-                    String disp = installed.isFlakeTurnip ? installed.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local);
-                    String attrNote = installed.isFlakeTurnip && !installed.slug.isEmpty()
-                        ? ("oronix-packages#opengl-driver-" + installed.familyPrefix() + "-" + installed.slug) : "/run/opengl-driver";
-                    card.info(disp, I18n.t(S.turnip_guest_flake_pinned, attrNote),
-                        UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 22, 11f, 999f));
-                } else {
-                    card.info(I18n.t(S.turnip_not_configured), I18n.t(S.turnip_using_mesa),
-                        UiKit.pill(this, I18n.t(S.turnip_pill_not_installed), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+    private void renderGlobalGuestSection(FormBuilder form, LocalGpuState ls,
+                                          boolean[] globalMismatched, boolean catalogCardShown) {
+        List<Instance> nixInsts = ls.nixInsts;
+        TurnipLogic.InstalledGuestInfo globalDef = ls.globalDefaultGuest;
+
+        /* Card 1: Global Default Guest Driver */
+        form.section(I18n.t(S.turnip_sec_guest_global_default), card -> {
+            if (nixInsts.isEmpty() && globalDef == null) {
+                card.info(I18n.t(S.turnip_guest_global_no_instances),
+                    I18n.t(S.turnip_guest_global_no_instances_sub),
+                    UiKit.pill(this, I18n.t(S.turnip_pill_not_set), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+            } else if (globalDef != null) {
+                String srcNote = globalDef.isCustomLocal
+                    ? I18n.t(S.turnip_guest_global_source_local)
+                    : I18n.t(S.turnip_guest_global_source_nix);
+                View pill = globalDef.isCustomLocal
+                    ? UiKit.pill(this, I18n.t(S.turnip_pill_local), p.accentSoft, p.accentText, 0, 22, 11f, 999f)
+                    : UiKit.pill(this, I18n.t(S.turnip_pill_active), p.greenPill, p.greenPillText, 0, 22, 11f, 999f);
+                card.info(globalDef.displayName(catalog),
+                    I18n.t(S.turnip_guest_global_active_sub, srcNote), pill);
+            } else {
+                card.info(I18n.t(S.turnip_not_configured),
+                    I18n.t(S.turnip_guest_global_unset_sub),
+                    UiKit.pill(this, I18n.t(S.turnip_pill_not_set), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+            }
+
+            if (catalog != null && globalDef != null) {
+                TurnipLogic.VariantRelease updVr = catalog.findGuestUpdateAcrossFamilies(globalDef);
+                if (updVr != null) {
+                    TurnipLogic.DriverFamily instFam = catalog.family(globalDef.family);
+                    card.row(I18n.t(S.turnip_update_available, updVr.tag),
+                        I18n.t(S.turnip_update_sub, globalDef.tag, updVr.variant, updVr.openglDriverAttr),
+                        UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 28, 12f, 999f),
+                        () -> confirmInstallGuestLatest(null, instFam, updVr));
                 }
-                TurnipLogic.VariantRelease updVr = findGuestUpdate(installed);
-                if (updVr != null && catalog != null) {
+            }
+
+            if (!nixInsts.isEmpty()) {
+                card.nav(I18n.t(S.turnip_import_guest_global), I18n.t(S.turnip_import_guest_sub),
+                    () -> openGuestFilePicker(null));
+            } else {
+                card.info(I18n.t(S.turnip_import_guest_global), I18n.t(S.turnip_import_guest_need_nix_sub))
+                    .lastRow().setTitleColor(p.textTertiary);
+            }
+
+            if (globalDef != null) {
+                card.action(I18n.t(S.turnip_clear_global_default), I18n.t(S.turnip_clear_global_default_sub),
+                    true, this::confirmClearGlobalDefault);
+            }
+
+            String gToggleLabel = (guestCatalogExpanded ? "▾ " : "▸ ")
+                + I18n.t(guestCatalogExpanded ? S.turnip_browse_host_versions_hide : S.turnip_browse_host_versions_expand);
+            card.row(I18n.t(S.turnip_browse_guest_versions), I18n.t(S.turnip_browse_guest_versions_sub),
+                UiKit.pill(this, gToggleLabel,
+                    guestCatalogExpanded ? p.accentSoft : p.surfaceMuted,
+                    guestCatalogExpanded ? p.accentText : p.textSecondary, 0, 26, 11.5f, 999f),
+                () -> {
+                    guestCatalogExpanded = !guestCatalogExpanded;
+                    render();
+                });
+        });
+
+        if (guestCatalogExpanded) {
+            renderGuestVersionBrowser(form, null, ls, catalogCardShown);
+        }
+
+        /* Card 2: Instances Guest GPU Status */
+        if (!nixInsts.isEmpty()) {
+            String globalDisp = globalDef != null ? globalDef.displayName(catalog) : I18n.t(S.turnip_mode_mesa_short);
+            form.section(I18n.t(S.turnip_sec_guest_instances), card -> {
+                for (int i = 0; i < nixInsts.size(); i++) {
+                    Instance item = nixInsts.get(i);
+                    TurnipLogic.InstalledGuestInfo gi = ls.guestById.get(item.id);
+                    String mode = ls.guestModeById.get(item.id);
+                    if (mode == null) mode = GuestConfigLogic.GUEST_GPU_MODE_DEFAULT;
+                    String customIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
+                    TurnipLogic.VariantRelease updVr = null;
+                    String itemSub;
+                    if (!customIcd.isEmpty()) {
+                        itemSub = I18n.t(S.inst_set_turnip_custom_icd, customIcd);
+                    } else if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(mode)) {
+                        itemSub = I18n.t(S.turnip_guest_inst_follows_default, globalDisp);
+                    } else if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(mode)) {
+                        itemSub = I18n.t(S.turnip_mode_mesa_short);
+                    } else {
+                        String pDisp = gi != null
+                            ? ((gi.isFlakeTurnip || gi.isCustomLocal) ? gi.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local))
+                            : I18n.t(S.turnip_mode_mesa_short);
+                        itemSub = I18n.t(S.turnip_guest_inst_pinned, pDisp);
+                        if (catalog != null && gi != null) {
+                            updVr = catalog.findGuestUpdateAcrossFamilies(gi);
+                        }
+                    }
+                    if (updVr != null) {
+                        itemSub += I18n.t(S.turnip_guest_item_update_suffix, updVr.tag);
+                    }
+                    if (globalMismatched[i]) {
+                        itemSub += I18n.t(S.turnip_variant_mismatch_badge);
+                    }
+                    if (updVr != null) {
+                        LinearLayout trail = new LinearLayout(this);
+                        trail.setOrientation(LinearLayout.HORIZONTAL);
+                        trail.setGravity(Gravity.CENTER_VERTICAL);
+                        trail.addView(UiKit.pill(this, I18n.t(S.turnip_pill_update_avail),
+                            p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+                        trail.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 6, 0, 0, 0));
+                        card.row(item.name, itemSub, trail,
+                            () -> startActivity(TurnipActivity.intent(this, false, item.id)));
+                    } else {
+                        card.nav(item.name, itemSub,
+                            () -> startActivity(TurnipActivity.intent(this, false, item.id)));
+                    }
+                }
+            });
+        }
+
+        String footer = I18n.t(S.turnip_footer_guest_global);
+        if (!hostCatalogExpanded) footer += "\n" + I18n.t(S.turnip_footer_host);
+        form.footer(footer);
+    }
+
+    private void renderFocusedGuestSection(FormBuilder form, Instance inst, LocalGpuState ls, boolean catalogCardShown) {
+        TurnipLogic.InstalledGuestInfo installed = ls.focusedGuest;
+        String focusedMode = ls.focusedGuestMode;
+        String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(this)).trim();
+
+        form.section(I18n.t(S.turnip_sec_guest_driver_inst, inst.name), card -> {
+            if (!customIcd.isEmpty()) {
+                String subTxt = I18n.t(S.turnip_guest_custom_icd_sub, customIcd)
+                    + (installed != null ? ("\n" + I18n.t(S.turnip_guest_flake_pinned, installed.displayName(catalog))) : "");
+                card.info(I18n.t(S.turnip_guest_custom_icd_title), subTxt,
+                    UiKit.pill(this, I18n.t(S.turnip_pill_custom_icd), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+            } else if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(focusedMode)) {
+                if (installed != null) {
+                    card.info(installed.displayName(catalog),
+                        I18n.t(S.turnip_guest_inst_status_default_active),
+                        UiKit.pill(this, I18n.t(S.turnip_pill_follows_default), p.greenPill, p.greenPillText, 0, 22, 11f, 999f));
+                } else {
+                    card.info(I18n.t(S.turnip_mode_mesa_short),
+                        I18n.t(S.turnip_guest_inst_status_default_unset),
+                        UiKit.pill(this, I18n.t(S.turnip_pill_follows_default), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+                }
+            } else if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(focusedMode)) {
+                card.info(I18n.t(S.turnip_mode_mesa_short),
+                    I18n.t(S.turnip_guest_inst_status_mesa),
+                    UiKit.pill(this, I18n.t(S.turnip_pill_mesa), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+            } else if (installed != null) {
+                String disp = (installed.isFlakeTurnip || installed.isCustomLocal)
+                    ? installed.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local);
+                String sub;
+                if (installed.isCustomLocal) {
+                    sub = I18n.t(S.turnip_guest_inst_status_pinned_local);
+                } else {
+                    String attrNote = installed.isFlakeTurnip && !installed.slug.isEmpty()
+                        ? ("oronix-packages#opengl-driver-" + installed.familyPrefix() + "-" + installed.slug)
+                        : "/run/opengl-driver";
+                    sub = I18n.t(S.turnip_guest_flake_pinned, attrNote);
+                }
+                card.info(disp, sub,
+                    UiKit.pill(this, I18n.t(S.turnip_pill_pinned), p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+            } else {
+                card.info(I18n.t(S.turnip_not_configured), I18n.t(S.turnip_using_mesa),
+                    UiKit.pill(this, I18n.t(S.turnip_pill_not_set), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
+            }
+
+            if (customIcd.isEmpty()) {
+                card.nav(I18n.t(S.turnip_guest_mode_title),
+                    guestModeSubtitle(focusedMode, ls.globalDefaultGuest),
+                    guestModeShortLabel(focusedMode),
+                    () -> showInstanceGuestModeDialog(inst, focusedMode, ls));
+            }
+
+            if (customIcd.isEmpty() && GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(focusedMode)
+                    && catalog != null && installed != null) {
+                TurnipLogic.VariantRelease updVr = catalog.findGuestUpdateAcrossFamilies(installed);
+                if (updVr != null) {
                     TurnipLogic.DriverFamily instFam = catalog.family(installed.family);
                     card.row(I18n.t(S.turnip_update_available, updVr.tag),
                         I18n.t(S.turnip_update_sub, installed.tag, updVr.variant, updVr.openglDriverAttr),
                         UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 28, 12f, 999f),
-                        () -> confirmInstallGuestFlake(inst, instFam, updVr));
-                }
-                if (installed != null) {
-                    card.action(I18n.t(S.turnip_reset_mesa), I18n.t(S.turnip_reset_mesa_sub), true,
-                        () -> confirmResetGuestToMesa(inst));
-                }
-            } else {
-                int activeCount = 0;
-                for (Instance item : nixInsts) if (guestById.get(item.id) != null) activeCount++;
-                if (nixInsts.isEmpty()) {
-                    card.info(I18n.t(S.turnip_guest_global_no_instances),
-                        I18n.t(S.turnip_guest_global_no_instances_sub),
-                        UiKit.pill(this, I18n.t(S.turnip_pill_not_installed), p.surfaceMuted, p.textSecondary, 0, 22, 11f, 999f));
-                } else {
-                    card.info(I18n.t(S.turnip_guest_global_count, activeCount, nixInsts.size()),
-                        I18n.t(S.turnip_sub_guest_flake_global),
-                        UiKit.pill(this, activeCount + "/" + nixInsts.size(),
-                            activeCount > 0 ? p.greenPill : p.surfaceMuted,
-                            activeCount > 0 ? p.greenPillText : p.textSecondary, 0, 22, 11f, 999f));
-                    for (int i = 0; i < nixInsts.size(); i++) {
-                        Instance item = nixInsts.get(i);
-                        TurnipLogic.InstalledGuestInfo gi = guestById.get(item.id);
-                        String customIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
-                        TurnipLogic.VariantRelease updVr = customIcd.isEmpty() ? findGuestUpdate(gi) : null;
-                        String itemSub = !customIcd.isEmpty() ? I18n.t(S.inst_set_turnip_custom_icd, customIcd)
-                            : (gi != null ? (gi.isFlakeTurnip ? gi.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local))
-                                : I18n.t(S.turnip_using_mesa));
-                        if (updVr != null) {
-                            itemSub += I18n.t(S.turnip_guest_item_update_suffix, updVr.tag);
-                        }
-                        if (globalMismatched[i]) itemSub += I18n.t(S.turnip_variant_mismatch_badge);
-                        if (updVr != null) {
-                            LinearLayout trail = new LinearLayout(this);
-                            trail.setOrientation(LinearLayout.HORIZONTAL);
-                            trail.setGravity(Gravity.CENTER_VERTICAL);
-                            trail.addView(UiKit.pill(this, I18n.t(S.turnip_pill_update_avail),
-                                p.accentSoft, p.accentText, 0, 22, 11f, 999f));
-                            trail.addView(UiKit.chevron(this, p), UiKit.lpWrap(this, 6, 0, 0, 0));
-                            card.row(item.name, itemSub, trail,
-                                () -> startActivity(TurnipActivity.intent(this, false, item.id)));
-                        } else {
-                            card.nav(item.name, itemSub,
-                                () -> startActivity(TurnipActivity.intent(this, false, item.id)));
-                        }
-                    }
+                        () -> confirmInstallGuestLatest(inst, instFam, updVr));
                 }
             }
+
+            if (ls.focusedHasNix) {
+                card.nav(I18n.t(S.turnip_import_guest_inst, inst.name), I18n.t(S.turnip_import_guest_sub),
+                    () -> openGuestFilePicker(inst.id));
+            } else {
+                card.info(I18n.t(S.turnip_import_guest_inst, inst.name), I18n.t(S.turnip_err_no_nix_instance))
+                    .lastRow().setTitleColor(p.textTertiary);
+            }
+
+            String gToggleLabel = (guestCatalogExpanded ? "▾ " : "▸ ")
+                + I18n.t(guestCatalogExpanded ? S.turnip_browse_host_versions_hide : S.turnip_browse_host_versions_expand);
+            card.row(I18n.t(S.turnip_browse_guest_versions), I18n.t(S.turnip_browse_guest_versions_sub),
+                UiKit.pill(this, gToggleLabel,
+                    guestCatalogExpanded ? p.accentSoft : p.surfaceMuted,
+                    guestCatalogExpanded ? p.accentText : p.textSecondary, 0, 26, 11.5f, 999f),
+                () -> {
+                    guestCatalogExpanded = !guestCatalogExpanded;
+                    render();
+                });
         });
 
-        addCatalogHeader(I18n.t(S.turnip_sec_guest_catalog), "oronix-packages");
+        if (guestCatalogExpanded) {
+            renderGuestVersionBrowser(form, inst, ls, catalogCardShown);
+        }
+
+        String footer = I18n.t(S.turnip_footer_guest_global);
+        if (!hostCatalogExpanded) footer += "\n" + I18n.t(S.turnip_footer_host);
+        form.footer(footer);
+    }
+
+    private void renderGuestVersionBrowser(FormBuilder form, Instance targetInstOrNull,
+                                           LocalGpuState ls, boolean catalogCardShown) {
+        addCatalogHeader(I18n.t(S.turnip_sec_guest_versions), "oronix-packages");
         if (catalog == null) {
             if (!catalogCardShown) ensureCatalogReadyCard(form);
             return;
@@ -1219,55 +1610,292 @@ public final class TurnipActivity extends OronixActivity {
         if (fam == null) return;
         String famRecVar = recommendedVariantForFamily(fam);
 
-        String installedVar = (inst != null && installed != null && fam.id.equals(installed.family))
-            ? installed.variantName(catalog) : "";
-        List<TurnipLogic.VariantRelease> guestVars = fam.orderedGuestVariants(famRecVar, installedVar);
-        form.card(0, card -> {
-            if (guestVars.isEmpty()) {
-                card.info(I18n.t(S.turnip_no_matching_releases), null);
-                return;
-            }
-            for (TurnipLogic.VariantRelease vr : guestVars) {
-                boolean isRec = famRecVar != null && !famRecVar.isEmpty() && vr.variant.equalsIgnoreCase(famRecVar);
-                boolean matchesHost = !hostFam.isEmpty() && !hostVar.isEmpty()
-                    && fam.id.equals(hostFam) && vr.variant.equalsIgnoreCase(hostVar);
-                String rowTitle = isRec ? I18n.t(S.turnip_chip_rec, vr.variant) : vr.variant;
-                String desc = fam.variantDescription(vr.variant);
-                String tagDate = vr.date.isEmpty() ? vr.tag : I18n.t(S.turnip_tag_date, vr.tag, vr.date);
-                StringBuilder subSb = new StringBuilder();
-                if (!desc.isEmpty()) subSb.append(desc).append('\n');
-                subSb.append(tagDate).append(" · oronix-packages#").append(vr.openglDriverAttr);
-                if (matchesHost) subSb.append('\n').append(I18n.t(S.turnip_matches_host_note));
-                String rowSub = subSb.toString();
-                boolean sameSlug = inst != null && installed != null && installed.isFlakeTurnip
-                    && fam.id.equals(installed.family) && vr.slug.equals(installed.slug);
-                View trailing = (sameSlug && vr.tag.equals(installed.tag))
-                    ? UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 24, 11.5f, 999f)
-                    : (sameSlug
-                        ? UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 26, 11.5f, 999f)
-                        : downloadIcon());
-                card.row(rowTitle, rowSub, trailing, () -> {
-                    if (inst != null) confirmInstallGuestFlake(inst, fam, vr);
-                    else openGuestInstancePicker(fam, vr);
-                });
-                if (isRec) card.lastRow().setTitleColor(p.accentText);
-            }
-        });
+        TurnipStore.InstalledHostInfo hostInfo = ls.activeHostInfo;
+        String hostFam = hostInfo != null ? hostInfo.family : "";
+        String hostVar = hostInfo != null ? hostInfo.variant : "";
 
-        String footer = I18n.t(S.turnip_footer_guest_flake);
-        if (!hostCatalogExpanded) footer += "\n" + I18n.t(S.turnip_footer_host);
-        form.footer(footer);
+        TurnipLogic.InstalledGuestInfo refGuest = targetInstOrNull != null ? ls.focusedGuest : ls.globalDefaultGuest;
+        TurnipLogic.InstalledGuestInfo matchRef = targetInstOrNull != null
+            ? (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(ls.focusedGuestMode) ? ls.focusedGuest : null)
+            : ls.globalDefaultGuest;
+
+        List<String> gVariants = fam.guestVariantNames();
+        if (!guestVariantInitialized) {
+            guestVariantInitialized = true;
+            String installedVar = (refGuest != null && fam.id.equals(refGuest.family))
+                ? refGuest.variantName(catalog) : "";
+            selectedGuestVariant = TurnipLogic.pickDefaultVariant(fam, installedVar, famRecVar, gVariants);
+        }
+        if (!selectedGuestVariant.isEmpty() && !gVariants.contains(selectedGuestVariant)) selectedGuestVariant = "";
+
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips = new LinearLayout(this);
+        chips.setOrientation(LinearLayout.HORIZONTAL);
+        chips.setPadding(dp(2), 0, dp(2), dp(10));
+        chips.addView(guestVariantChip(I18n.t(S.turnip_chip_all), ""));
+        for (String v : gVariants) {
+            chips.addView(guestVariantChip(v.equals(famRecVar) ? I18n.t(S.turnip_chip_rec, v) : v, v),
+                UiKit.lpWrap(this, 8, 0, 0, 0));
+        }
+        hsv.addView(chips);
+        form.addView(hsv, 0);
+
+        if (selectedGuestVariant.isEmpty()) {
+            TurnipLogic.ReleaseEntry newest = fam.releases.isEmpty() ? null : fam.releases.get(0);
+            String installedVar = (matchRef != null && fam.id.equals(matchRef.family))
+                ? matchRef.variantName(catalog) : "";
+            List<TurnipLogic.VariantRelease> orderedLatest = fam.orderedGuestVariants(famRecVar, installedVar);
+            boolean hasNewestAssets = newest != null && !newest.guestAssets.isEmpty();
+
+            if (!orderedLatest.isEmpty() || hasNewestAssets) {
+                String hdrText;
+                if (newest != null) {
+                    hdrText = newest.date.isEmpty()
+                        ? I18n.t(S.turnip_latest_hdr, newest.tag)
+                        : I18n.t(S.turnip_latest_hdr_date, newest.tag, newest.date);
+                } else {
+                    hdrText = I18n.t(S.turnip_latest_hdr, orderedLatest.get(0).tag);
+                }
+                form.addView(miniHeader(hdrText, 4), 0)
+                    .card(0, card -> {
+                        List<String> shownVars = new ArrayList<>();
+                        for (TurnipLogic.VariantRelease vr : orderedLatest) {
+                            shownVars.add(vr.variant);
+                            addGuestLatestVariantRow(card, fam, vr, newest != null ? newest.tag : "",
+                                famRecVar, hostFam, hostVar, matchRef, targetInstOrNull);
+                        }
+                        if (hasNewestAssets) {
+                            for (TurnipLogic.DriverAsset a : newest.guestAssets) {
+                                if (shownVars.contains(a.variant)) continue;
+                                String desc = fam.variantDescription(a.variant)
+                                    + (a.variant.equals(famRecVar) ? I18n.t(S.turnip_rec_suffix) : "")
+                                    + " · " + formatSize(a.size);
+                                addGuestAssetRow(card, fam, a, a.variant, desc, matchRef, targetInstOrNull, false);
+                            }
+                        }
+                    });
+            }
+            if (fam.releases.size() > 1) {
+                List<TurnipLogic.ReleaseEntry> hist = new ArrayList<>();
+                for (int i = 1; i < fam.releases.size(); i++) {
+                    if (!fam.releases.get(i).guestAssets.isEmpty()) hist.add(fam.releases.get(i));
+                }
+                if (!hist.isEmpty()) {
+                    form.addView(miniHeader(I18n.t(S.turnip_history_hdr), 14), 0)
+                        .card(0, card -> {
+                            for (TurnipLogic.ReleaseEntry r : hist) {
+                                boolean cur = matchRef != null && !matchRef.isCustomLocal
+                                    && fam.id.equals(matchRef.family) && r.tag.equals(matchRef.tag);
+                                int vn = r.guestAssets.size();
+                                String rSub = (r.date.isEmpty() ? "" : (r.date + " · "))
+                                    + I18n.p(S.turnip_variants_one, S.turnip_variants_other, vn, vn)
+                                    + (cur ? I18n.t(S.turnip_installed_variant, matchRef.variantName(catalog)) : "");
+                                card.nav(r.tag, rSub, () -> showGuestReleaseVariantsDialog(fam, r, targetInstOrNull));
+                            }
+                        });
+                }
+            }
+        } else {
+            String vDesc = fam.variantDescription(selectedGuestVariant);
+            form.addView(miniHeader(vDesc.isEmpty() ? selectedGuestVariant : (selectedGuestVariant + " · " + vDesc), 4), 0)
+                .card(0, card -> {
+                    int shown = 0;
+                    for (TurnipLogic.ReleaseEntry r : fam.releases) {
+                        TurnipLogic.DriverAsset a = r.findGuestAsset(selectedGuestVariant);
+                        if (a == null) continue;
+                        boolean isFirst = (shown++ == 0);
+                        String rSub = (isFirst ? I18n.t(S.turnip_latest_prefix) : "")
+                            + (r.date.isEmpty() ? "" : (r.date + " · ")) + formatSize(a.size);
+                        addGuestAssetRow(card, fam, a, r.tag, rSub, matchRef, targetInstOrNull, isFirst);
+                    }
+                    if (shown == 0) {
+                        TurnipLogic.VariantRelease fallbackVr = fam.latestFor(selectedGuestVariant);
+                        if (fallbackVr != null && fallbackVr.guest != null) {
+                            String rSub = I18n.t(S.turnip_latest_prefix)
+                                + (fallbackVr.date.isEmpty() ? "" : (fallbackVr.date + " · "))
+                                + formatSize(fallbackVr.guest.size);
+                            addGuestAssetRow(card, fam, fallbackVr.guest, fallbackVr.tag, rSub,
+                                matchRef, targetInstOrNull, true);
+                        } else {
+                            card.info(I18n.t(S.turnip_no_matching_releases), null);
+                        }
+                    }
+                });
+        }
     }
 
-    private TurnipLogic.VariantRelease findGuestUpdate(TurnipLogic.InstalledGuestInfo installed) {
-        if (installed == null || !installed.isFlakeTurnip || catalog == null) return null;
-        TurnipLogic.DriverFamily instFam = catalog.family(installed.family);
-        TurnipLogic.VariantRelease vr = instFam != null ? instFam.latestFor(installed.variantName(catalog)) : null;
-        if (vr != null && vr.guest != null && TurnipLogic.isValidOpenGlDriverAttr(vr.openglDriverAttr)
-                && !vr.tag.isEmpty() && !vr.tag.equals(installed.tag)) {
-            return vr;
+    private void addGuestLatestVariantRow(FormBuilder.CardBuilder card, TurnipLogic.DriverFamily fam,
+                                          TurnipLogic.VariantRelease vr, String newestTag,
+                                          String famRecVar, String hostFam, String hostVar,
+                                          TurnipLogic.InstalledGuestInfo matchRef,
+                                          Instance targetInstOrNull) {
+        boolean isRec = famRecVar != null && !famRecVar.isEmpty() && vr.variant.equalsIgnoreCase(famRecVar);
+        boolean matchesHost = !hostFam.isEmpty() && !hostVar.isEmpty()
+            && fam.id.equals(hostFam) && vr.variant.equalsIgnoreCase(hostVar);
+        String desc = fam.variantDescription(vr.variant);
+        StringBuilder subSb = new StringBuilder();
+        if (!desc.isEmpty()) subSb.append(desc);
+        if (isRec) subSb.append(I18n.t(S.turnip_rec_suffix));
+        if (!vr.tag.isEmpty() && !vr.tag.equals(newestTag)) {
+            if (subSb.length() > 0) subSb.append(" · ");
+            subSb.append(vr.tag);
         }
-        return null;
+        if (vr.guest != null && vr.guest.size > 0) {
+            if (subSb.length() > 0) subSb.append(" · ");
+            subSb.append(formatSize(vr.guest.size));
+        }
+        if (matchesHost) {
+            if (subSb.length() > 0) subSb.append('\n');
+            subSb.append(I18n.t(S.turnip_matches_host_note));
+        }
+        String vrTag = !vr.tag.isEmpty() ? vr.tag : (vr.guest != null ? vr.guest.tag : "");
+        boolean sameSlug = matchRef != null && !matchRef.isCustomLocal && matchRef.isFlakeTurnip
+            && fam.id.equals(matchRef.family) && vr.slug.equals(matchRef.slug);
+        View trailing = (sameSlug && vrTag.equals(matchRef.tag))
+            ? UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 24, 11.5f, 999f)
+            : (sameSlug
+                ? UiKit.pill(this, I18n.t(S.common_update), p.accentSoft, p.accentText, R.drawable.ic_download, 26, 11.5f, 999f)
+                : downloadIcon());
+        card.row(vr.variant, subSb.toString(), trailing,
+            () -> confirmInstallGuestLatest(targetInstOrNull, fam, vr));
+        if (isRec) card.lastRow().setTitleColor(p.accentText);
+    }
+
+    private void addGuestAssetRow(FormBuilder.CardBuilder card, TurnipLogic.DriverFamily fam,
+                                  TurnipLogic.DriverAsset asset, String title, String subtitle,
+                                  TurnipLogic.InstalledGuestInfo matchRef,
+                                  Instance targetInstOrNull, boolean allowLatestFastPath) {
+        boolean installed = matchRef != null && !matchRef.isCustomLocal
+            && fam.id.equals(matchRef.family)
+            && asset.tag.equals(matchRef.tag)
+            && asset.variant.equalsIgnoreCase(matchRef.variantName(catalog));
+        View trailing = installed
+            ? UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 24, 11.5f, 999f)
+            : downloadIcon();
+        TurnipLogic.VariantRelease latestVr = allowLatestFastPath ? fam.latestFor(asset.variant) : null;
+        boolean useLatest = allowLatestFastPath && isLatestMatchingAsset(latestVr, asset);
+        card.row(title, subtitle, trailing, () -> {
+            if (useLatest) confirmInstallGuestLatest(targetInstOrNull, fam, latestVr);
+            else confirmInstallGuestAsset(targetInstOrNull, fam, asset);
+        });
+    }
+
+    private static boolean isLatestMatchingAsset(TurnipLogic.VariantRelease vr, TurnipLogic.DriverAsset asset) {
+        if (vr == null || asset == null || vr.guest == null) return false;
+        if (!TurnipLogic.isValidOpenGlDriverAttr(vr.openglDriverAttr)) return false;
+        String vrTag = !vr.tag.isEmpty() ? vr.tag : vr.guest.tag;
+        if (!vrTag.isEmpty() && !asset.tag.isEmpty()) {
+            return vrTag.equals(asset.tag) && vr.variant.equalsIgnoreCase(asset.variant);
+        }
+        return !vr.guest.sha256.isEmpty() && vr.guest.sha256.equalsIgnoreCase(asset.sha256);
+    }
+
+    private void showGuestReleaseVariantsDialog(TurnipLogic.DriverFamily fam, TurnipLogic.ReleaseEntry rel,
+                                                Instance targetInstOrNull) {
+        String title = rel.date.isEmpty() ? rel.tag : I18n.t(S.turnip_tag_date, rel.tag, rel.date);
+        String famRecVar = recommendedVariantForFamily(fam);
+        SelectionDialog.Builder sb = SelectionDialog.builder(this, p, title);
+        for (int i = 0; i < rel.guestAssets.size(); i++) {
+            TurnipLogic.DriverAsset a = rel.guestAssets.get(i);
+            String desc = fam != null ? fam.variantDescription(a.variant) : "";
+            String sub = (desc.isEmpty() ? "" : (desc + " · ")) + formatSize(a.size);
+            if (a.variant.equals(famRecVar)) {
+                sb.addOption(SelectionDialog.Option.withBadge(Integer.toString(i), a.variant, sub,
+                    I18n.t(S.main_recommended_badge, a.variant), p.accentSoft, p.accentText));
+            } else {
+                sb.addOption(Integer.toString(i), a.variant, sub);
+            }
+        }
+        sb.onSelectIndex(idx -> {
+            TurnipLogic.DriverAsset chosen = rel.guestAssets.get(idx);
+            TurnipLogic.VariantRelease latestVr = fam != null ? fam.latestFor(chosen.variant) : null;
+            if (isLatestMatchingAsset(latestVr, chosen)) {
+                confirmInstallGuestLatest(targetInstOrNull, fam, latestVr);
+            } else {
+                confirmInstallGuestAsset(targetInstOrNull, fam, chosen);
+            }
+        }).show();
+    }
+
+    private String guestModeShortLabel(String mode) {
+        if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(mode)) return I18n.t(S.turnip_mode_pinned_short);
+        if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(mode)) return I18n.t(S.turnip_mode_mesa_short);
+        return I18n.t(S.turnip_mode_default_short);
+    }
+
+    private String guestModeSubtitle(String mode, TurnipLogic.InstalledGuestInfo globalDef) {
+        if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(mode)) {
+            return I18n.t(S.turnip_mode_mesa_opt_sub);
+        }
+        if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(mode)) {
+            return I18n.t(S.turnip_mode_pinned_opt_sub);
+        }
+        if (globalDef != null) {
+            return I18n.t(S.turnip_mode_default_opt_sub_set, globalDef.displayName(catalog));
+        }
+        return I18n.t(S.turnip_mode_default_opt_sub_unset);
+    }
+
+    private void showInstanceGuestModeDialog(Instance inst, String curMode, LocalGpuState ls) {
+        SelectionDialog.Builder sb = SelectionDialog.builder(this, p, I18n.t(S.turnip_guest_mode_title));
+        String defaultSub = ls.globalDefaultGuest != null
+            ? I18n.t(S.turnip_mode_default_opt_sub_set, ls.globalDefaultGuest.displayName(catalog))
+            : I18n.t(S.turnip_mode_default_opt_sub_unset);
+        sb.addOption(GuestConfigLogic.GUEST_GPU_MODE_DEFAULT, I18n.t(S.turnip_mode_default_short), defaultSub);
+        sb.addOption(GuestConfigLogic.GUEST_GPU_MODE_MESA, I18n.t(S.turnip_mode_mesa_short),
+            I18n.t(S.turnip_mode_mesa_opt_sub));
+        if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(curMode)) {
+            String drv = ls.focusedGuest != null
+                ? ((ls.focusedGuest.isFlakeTurnip || ls.focusedGuest.isCustomLocal)
+                    ? ls.focusedGuest.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local))
+                : I18n.t(S.turnip_mode_mesa_short);
+            sb.addOption(GuestConfigLogic.GUEST_GPU_MODE_PINNED,
+                I18n.t(S.turnip_mode_pinned_opt, drv), I18n.t(S.turnip_mode_pinned_opt_sub));
+        }
+        sb.selectedKey(curMode).onSelect(opt -> {
+            String chosen = opt.key;
+            if (curMode.equals(chosen)) return;
+            if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(chosen)
+                    || GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(chosen)) {
+                applyInstanceGuestMode(inst, chosen, ls.focusedHasPerInstanceDriver);
+            }
+        }).show();
+    }
+
+    private void applyInstanceGuestMode(Instance inst, String chosenMode, boolean hasPinnedDriver) {
+        Context app = getApplicationContext();
+        String modeLabel = guestModeShortLabel(chosenMode);
+        if (!hasPinnedDriver) {
+            if (opRunning) return;
+            opRunning = true;
+            AsyncActionRunner.runAsync(this, () -> {
+                InstanceProvisioner.setInstanceGuestGpuMode(app, inst, chosenMode, null, null);
+                UpdateHubStore.refreshSnapshotAsync(app);
+                return Boolean.TRUE;
+            }, ok -> {
+                opRunning = false;
+                setResult(RESULT_OK);
+                refreshLocalStateAsync();
+                Toast.makeText(this, I18n.t(S.turnip_guest_mode_changed_toast, modeLabel), Toast.LENGTH_SHORT).show();
+            }, err -> {
+                opRunning = false;
+                refreshLocalStateAsync();
+                AsyncActionRunner.showError(this, p, I18n.t(S.turnip_op_failed), err);
+            });
+            return;
+        }
+        runOp(I18n.t(S.turnip_op_switch_mode), true, (cancel, progress) -> {
+            try {
+                InstanceProvisioner.setInstanceGuestGpuMode(app, inst, chosenMode, cancel, progress);
+            } finally {
+                UpdateHubStore.refreshSnapshotAsync(app);
+            }
+        }, () -> {
+            setResult(RESULT_OK);
+            refreshLocalStateAsync();
+            Toast.makeText(this, I18n.t(S.turnip_guest_mode_changed_toast, modeLabel), Toast.LENGTH_LONG).show();
+        });
     }
 
     /* ======================== SHARED UI HELPERS ======================== */
@@ -1358,6 +1986,8 @@ public final class TurnipActivity extends OronixActivity {
                     selectedFamily = fam.id;
                     selectedVariant = "";
                     variantInitialized = false;
+                    selectedGuestVariant = "";
+                    guestVariantInitialized = false;
                     render();
                 }
             });
@@ -1377,6 +2007,19 @@ public final class TurnipActivity extends OronixActivity {
         chip.setClickable(true);
         chip.setFocusable(true);
         chip.setOnClickListener(v -> { if (!sel) { selectedVariant = value; render(); } });
+        return chip;
+    }
+
+    private LinearLayout guestVariantChip(String label, String value) {
+        boolean sel = value.equals(selectedGuestVariant);
+        LinearLayout chip = UiKit.pill(this, label, sel ? p.accentSoft : p.surfaceMuted,
+            sel ? p.accentText : p.textSecondary, 0, 30, 12.5f, 999f);
+        chip.setBackground(UiKit.rippleRound(this, sel ? p.accentSoft : p.surfaceMuted,
+            sel ? p.accentPressed : p.surfacePressed, 999f));
+        chip.setPadding(dp(12), dp(4), dp(12), dp(4));
+        chip.setClickable(true);
+        chip.setFocusable(true);
+        chip.setOnClickListener(v -> { if (!sel) { selectedGuestVariant = value; render(); } });
         return chip;
     }
 
@@ -1482,6 +2125,12 @@ public final class TurnipActivity extends OronixActivity {
             return "";
         }
         LocalGpuState ls = localState;
+        if (ls.globalDefaultGuest != null && famId.equals(ls.globalDefaultGuest.family)) {
+            String gv = ls.globalDefaultGuest.variantName(catalog);
+            if (!gv.isEmpty() && !gv.equalsIgnoreCase(candidateHostVariant)) {
+                return gv;
+            }
+        }
         for (Instance item : ls.nixInsts) {
             String customIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
             if (!customIcd.isEmpty()) continue;
@@ -1541,13 +2190,32 @@ public final class TurnipActivity extends OronixActivity {
     }
 
     @SuppressWarnings("deprecation")
-    private void openFilePicker() {
+    private void openHostFilePicker() {
         try {
             Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             i.addCategory(Intent.CATEGORY_OPENABLE);
             i.setType("*/*");
-            startActivityForResult(i, REQ_PICK_FILE);
+            startActivityForResult(i, REQ_PICK_HOST_FILE);
         } catch (Throwable t) {
+            Toast.makeText(this, I18n.t(S.ssh_err_picker), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void openGuestFilePicker(String targetInstIdOrNull) {
+        if ((targetInstIdOrNull == null || targetInstIdOrNull.isEmpty()) && localState.nixInsts.isEmpty()) {
+            UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_guest_global_no_instances),
+                I18n.t(S.turnip_guest_global_no_instances_sub), I18n.t(S.common_ok), false, null);
+            return;
+        }
+        pendingGuestImportInstId = (targetInstIdOrNull != null && !targetInstIdOrNull.isEmpty()) ? targetInstIdOrNull : null;
+        try {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("*/*");
+            startActivityForResult(i, REQ_PICK_GUEST_FILE);
+        } catch (Throwable t) {
+            pendingGuestImportInstId = null;
             Toast.makeText(this, I18n.t(S.ssh_err_picker), Toast.LENGTH_LONG).show();
         }
     }
@@ -1556,26 +2224,40 @@ public final class TurnipActivity extends OronixActivity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
-        if (req != REQ_PICK_FILE || res != RESULT_OK || data == null || data.getData() == null) return;
-        Uri uri = data.getData();
-        String displayName = "";
-        try (Cursor c = getContentResolver().query(uri, new String[]{ OpenableColumns.DISPLAY_NAME }, null, null, null)) {
-            if (c != null && c.moveToFirst() && c.getString(0) != null) displayName = c.getString(0).trim();
-        } catch (Throwable ignored) {}
-        String finalName = displayName;
+        if (req == REQ_PICK_HOST_FILE) {
+            if (res != RESULT_OK || data == null || data.getData() == null) return;
+            handleHostImportUri(data.getData());
+        } else if (req == REQ_PICK_GUEST_FILE) {
+            String targetInstId = pendingGuestImportInstId;
+            pendingGuestImportInstId = null;
+            if (res != RESULT_OK || data == null || data.getData() == null) return;
+            handleGuestImportUri(data.getData(), targetInstId);
+        }
+    }
+
+    private void handleHostImportUri(Uri uri) {
         Context app = getApplicationContext();
         AtomicInteger hs = new AtomicInteger(HOST_IDLE);
         AtomicReference<String> lg = new AtomicReference<>("");
         runOp(I18n.t(S.turnip_op_imp_host), false, (cancel, progress) -> {
+            String displayName = queryUriDisplayName(app, uri);
             progress.onStage(I18n.t(S.turnip_stage_verify_save), 40);
-            try (InputStream in = getContentResolver().openInputStream(uri)) {
-                TurnipStore.importHostTurnipStream(app, in, finalName);
+            try (InputStream in = app.getContentResolver().openInputStream(uri)) {
+                TurnipStore.importHostTurnipStream(app, in, displayName);
             }
             WaylandServer.clearCachedGpuFlags();
             hs.set(evaluateAndMaybeRestartWayland(app, progress));
             lg.set(WaylandServer.gpuStatusLabel(app));
             progress.onStage(I18n.t(S.turnip_stage_done), 100);
         }, () -> onHostDriverChanged(hs.get(), lg.get(), I18n.t(S.turnip_imported_host)));
+    }
+
+    private static String queryUriDisplayName(Context app, Uri uri) {
+        if (app == null || uri == null) return "";
+        try (Cursor c = app.getContentResolver().query(uri, new String[]{ OpenableColumns.DISPLAY_NAME }, null, null, null)) {
+            if (c != null && c.moveToFirst() && c.getString(0) != null) return c.getString(0).trim();
+        } catch (Throwable ignored) {}
+        return "";
     }
 
     private void confirmRemoveHost() {
@@ -1646,9 +2328,17 @@ public final class TurnipActivity extends OronixActivity {
         sd.show();
     }
 
-    /* ======================== GUEST ACTIONS (FLAKE INSTALL & RESET TO MESA) ======================== */
+    /* ======================== GUEST ACTIONS (LATEST / HISTORICAL / LOCAL IMPORT / CLEAR) ======================== */
 
-    private void confirmInstallGuestFlake(Instance inst, TurnipLogic.DriverFamily fam, TurnipLogic.VariantRelease vr) {
+    private void confirmInstallGuestLatest(Instance targetInstOrNull, TurnipLogic.DriverFamily fam,
+                                           TurnipLogic.VariantRelease vr) {
+        if (vr == null) return;
+        if (targetInstOrNull == null && localState.nixInsts.isEmpty()) {
+            UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_guest_global_no_instances),
+                I18n.t(S.turnip_guest_global_no_instances_sub), I18n.t(S.common_ok), false, null);
+            return;
+        }
+        String famId = fam != null ? fam.id : TurnipLogic.FAMILY_TURNIP;
         StringBuilder msg = new StringBuilder();
         TurnipStore.InstalledHostInfo hostInfo = isArm64 ? localState.activeHostInfo : null;
         String hostFam = hostInfo != null ? hostInfo.family : "";
@@ -1656,104 +2346,284 @@ public final class TurnipActivity extends OronixActivity {
         String varWarn = installVariantWarning(false, fam, vr.variant, hostFam, hostVar);
         String warn = joinWarnings(driverWarningForFamily(fam), varWarn);
         if (!warn.isEmpty()) msg.append(warn).append("\n\n");
+
+        String targetLbl = targetInstOrNull != null
+            ? I18n.t(S.turnip_target_pinned_inst, targetInstOrNull.name)
+            : I18n.t(S.turnip_target_global_default);
         String desc = fam != null ? fam.variantDescription(vr.variant) : "";
         String varLabel = desc.isEmpty() ? vr.variant : (vr.variant + " (" + desc + ")");
         String tagDate = vr.date.isEmpty() ? vr.tag : I18n.t(S.turnip_tag_date, vr.tag, vr.date);
-        msg.append(I18n.t(S.turnip_flake_confirm_msg, inst.name, tagDate, varLabel,
+        msg.append(I18n.t(S.turnip_guest_latest_confirm_msg, targetLbl, tagDate, varLabel,
             NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL + "#" + vr.openglDriverAttr));
 
         UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_flake_confirm_title), msg.toString(),
-            I18n.t(S.common_install), recommendation.isUnsupportedKnown() || !varWarn.isEmpty(),
-            () -> runGuestFlakeInstall(Collections.singletonList(inst), vr));
+            I18n.t(S.common_install), recommendation.isUnsupportedKnown() || !varWarn.isEmpty(), () -> {
+                Context app = getApplicationContext();
+                runOp(I18n.t(S.turnip_op_flake_install), true, (cancel, progress) -> {
+                    try {
+                        InstanceProvisioner.installGuestDriverLatest(app, targetInstOrNull, famId, vr, cancel, progress);
+                    } finally {
+                        UpdateHubStore.refreshSnapshotAsync(app);
+                    }
+                }, () -> {
+                    setResult(RESULT_OK);
+                    selectedFamily = famId;
+                    selectedGuestVariant = vr.variant;
+                    refreshLocalStateAsync();
+                    String targetShort = targetInstOrNull != null
+                        ? targetInstOrNull.name : I18n.t(S.turnip_guest_global_default_label);
+                    Toast.makeText(this,
+                        I18n.t(S.turnip_guest_installed_toast_target, targetShort, vr.variant + " · " + vr.tag),
+                        Toast.LENGTH_LONG).show();
+                });
+            });
     }
 
-    private void openGuestInstancePicker(TurnipLogic.DriverFamily fam, TurnipLogic.VariantRelease vr) {
-        LocalGpuState ls = localState;
-        List<Instance> nixInsts = ls.nixInsts;
-        if (nixInsts.isEmpty()) {
+    private void confirmInstallGuestAsset(Instance targetInstOrNull, TurnipLogic.DriverFamily fam,
+                                          TurnipLogic.DriverAsset asset) {
+        if (asset == null) return;
+        if (targetInstOrNull == null && localState.nixInsts.isEmpty()) {
             UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_guest_global_no_instances),
                 I18n.t(S.turnip_guest_global_no_instances_sub), I18n.t(S.common_ok), false, null);
             return;
         }
-        if (nixInsts.size() == 1) { confirmInstallGuestFlake(nixInsts.get(0), fam, vr); return; }
-        List<SelectionDialog.Option> opts = new ArrayList<>(nixInsts.size());
-        boolean[] checked = new boolean[nixInsts.size()];
-        for (int i = 0; i < nixInsts.size(); i++) {
-            Instance inst = nixInsts.get(i);
-            TurnipLogic.InstalledGuestInfo gi = ls.guestById.get(inst.id);
-            opts.add(SelectionDialog.Option.of(inst.id, inst.name,
-                gi != null ? gi.displayName(catalog) : I18n.t(S.turnip_using_mesa)));
-            checked[i] = true;
-        }
-        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? ls.activeHostInfo : null;
+        String famId = fam != null ? fam.id : TurnipLogic.FAMILY_TURNIP;
+        String effProxy = targetInstOrNull != null ? targetInstOrNull.effectiveProxy(this) : PrefsStore.getProxy(this);
+        String mirrorMode = PrefsStore.getGithubMirrorMode(this);
+        String customMirror = PrefsStore.getGithubCustomMirror(this);
+
+        StringBuilder msg = new StringBuilder();
+        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? localState.activeHostInfo : null;
         String hostFam = hostInfo != null ? hostInfo.family : "";
         String hostVar = hostInfo != null ? hostInfo.variant : "";
-        String varWarn = installVariantWarning(false, fam, vr.variant, hostFam, hostVar);
+        String varWarn = installVariantWarning(false, fam, asset.variant, hostFam, hostVar);
         String warn = joinWarnings(driverWarningForFamily(fam), varWarn);
-        SelectionDialog.showMultiChoice(this, p, I18n.t(S.turnip_flake_pick_instances_title, vr.variant),
-            warn.isEmpty() ? null : warn, opts, checked, I18n.t(S.common_install), chosenFlags -> {
-                List<Instance> chosen = new ArrayList<>();
-                for (int i = 0; i < nixInsts.size(); i++) if (chosenFlags[i]) chosen.add(nixInsts.get(i));
-                if (!chosen.isEmpty()) runGuestFlakeInstall(chosen, vr);
+        if (!warn.isEmpty()) msg.append(warn).append("\n\n");
+
+        String targetLbl = targetInstOrNull != null
+            ? I18n.t(S.turnip_target_pinned_inst, targetInstOrNull.name)
+            : I18n.t(S.turnip_target_global_default);
+        String desc = fam != null ? fam.variantDescription(asset.variant) : "";
+        String tagDate = asset.date.isEmpty() ? asset.tag : I18n.t(S.turnip_tag_date, asset.tag, asset.date);
+        msg.append(I18n.t(S.turnip_dl_target, targetLbl)).append('\n')
+            .append(I18n.t(S.turnip_dl_version, tagDate)).append('\n')
+            .append(I18n.t(S.turnip_dl_variant, asset.variant, desc)).append('\n')
+            .append(I18n.t(S.turnip_dl_file, asset.name, formatSize(asset.size))).append('\n');
+        if (asset.sha256.length() >= 12) msg.append("SHA-256: ").append(asset.sha256.substring(0, 12)).append("…\n");
+        if (GithubMirrorPolicy.GH_MIRROR_MODE_CUSTOM.equals(mirrorMode) && !customMirror.isEmpty()) {
+            msg.append(I18n.t(S.turnip_dl_mirror, customMirror)).append('\n');
+        } else if (GithubMirrorPolicy.shouldPreferCnMirror(mirrorMode, I18n.isChinese(), effProxy)) {
+            msg.append(I18n.t(S.turnip_dl_mirror_auto)).append('\n');
+        }
+        msg.append('\n').append(I18n.t(S.turnip_guest_asset_confirm_msg));
+
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_guest_asset_confirm_title), msg.toString(),
+            I18n.t(S.turnip_dl_btn), recommendation.isUnsupportedKnown() || !varWarn.isEmpty(), () -> {
+                Context app = getApplicationContext();
+                runOp(I18n.t(S.turnip_op_guest_asset_install), true, (cancel, progress) -> {
+                    try {
+                        InstanceProvisioner.installGuestDriverFromAsset(app, targetInstOrNull, famId, asset, cancel, progress);
+                    } finally {
+                        UpdateHubStore.refreshSnapshotAsync(app);
+                    }
+                }, () -> {
+                    setResult(RESULT_OK);
+                    selectedFamily = famId;
+                    if (!asset.variant.isEmpty()) selectedGuestVariant = asset.variant;
+                    refreshLocalStateAsync();
+                    String targetShort = targetInstOrNull != null
+                        ? targetInstOrNull.name : I18n.t(S.turnip_guest_global_default_label);
+                    Toast.makeText(this,
+                        I18n.t(S.turnip_guest_installed_toast_target, targetShort, asset.variant + " · " + asset.tag),
+                        Toast.LENGTH_LONG).show();
+                });
             });
     }
 
-    private void runGuestFlakeInstall(List<Instance> targets, TurnipLogic.VariantRelease vr) {
-        Context app = getApplicationContext();
-        List<Instance> okList = new ArrayList<>();
-        List<String> errs = new ArrayList<>();
-        int total = targets.size();
+    private void confirmClearGlobalDefault() {
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_confirm_clear_global_title),
+            I18n.t(S.turnip_confirm_clear_global_msg), I18n.t(S.common_remove), true, () -> {
+                Context app = getApplicationContext();
+                runOp(I18n.t(S.turnip_op_clear_global), false, (cancel, progress) -> {
+                    progress.onStage(I18n.t(S.turnip_stage_rm), 50);
+                    InstanceProvisioner.clearGlobalDefaultGuestDriver(app);
+                    UpdateHubStore.refreshSnapshotAsync(app);
+                    progress.onStage(I18n.t(S.turnip_stage_done), 100);
+                }, () -> {
+                    setResult(RESULT_OK);
+                    refreshLocalStateAsync();
+                    Toast.makeText(this, I18n.t(S.turnip_cleared_global_toast), Toast.LENGTH_LONG).show();
+                });
+            });
+    }
 
-        runOp(I18n.t(S.turnip_op_flake_install), true, (cancel, progress) -> {
-            for (int i = 0; i < total; i++) {
-                if (cancel.isCancelled()) throw new HttpClient.CancelledException();
-                Instance inst = targets.get(i);
-                int idx = i, basePct = (i * 100) / total, span = Math.max(1, 100 / total);
-                try {
-                    InstanceProvisioner.installGuestTurnipFromFlake(app, inst, vr.openglDriverAttr, cancel, (stage, subPct) -> {
-                        int overall = Math.min(99, basePct + (Math.max(0, subPct) * span) / 100);
-                        progress.onStage(total == 1 ? stage : I18n.t(S.turnip_flake_batch_progress, idx + 1, total, inst.name, stage),
-                            Math.max(1, overall));
-                    });
-                    okList.add(inst);
-                } catch (HttpClient.CancelledException ce) {
-                    throw ce;
-                } catch (Throwable e) {
-                    String em = e.getMessage() != null ? e.getMessage() : e.toString();
-                    if (total == 1) throw (e instanceof Exception) ? (Exception) e : new Exception(em, e);
-                    errs.add("• " + inst.name + ": " + em);
-                }
+    private void deleteGuestImportTmp(File tmp) {
+        if (tmp == null) return;
+        if (trackedGuestImportTmp == tmp) trackedGuestImportTmp = null;
+        tmp.delete();
+    }
+
+    private void handleGuestImportUri(Uri uri, String targetInstId) {
+        if (opRunning) return;
+        Instance targetInst = null;
+        if (targetInstId != null && !targetInstId.isEmpty()) {
+            targetInst = InstanceStore.find(this, targetInstId);
+            if (targetInst == null) {
+                Toast.makeText(this, I18n.t(S.common_instance_not_found), Toast.LENGTH_SHORT).show();
+                return;
             }
-            progress.onStage(I18n.t(S.turnip_stage_done), 100);
+        }
+        final Instance finalTarget = targetInst;
+        Context app = getApplicationContext();
+        opRunning = true;
+        AtomicReference<File> stagedRef = new AtomicReference<>();
+
+        AsyncActionRunner.runWithProgress(this, p,
+            I18n.t(S.turnip_op_imp_guest_prepare), I18n.t(S.turnip_stage_verify_save),
+            true, I18n.t(S.turnip_op_failed),
+            (cancel, progress) -> {
+                String displayName = queryUriDisplayName(app, uri);
+                File tmp = new File(app.getCacheDir(),
+                    "guest-import-" + System.currentTimeMillis() + "-" + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
+                stagedRef.set(tmp);
+                trackedGuestImportTmp = tmp;
+                boolean ok = false;
+                try {
+                    long total = 0L;
+                    try (InputStream in = app.getContentResolver().openInputStream(uri)) {
+                        if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
+                        try (OutputStream out = new BufferedOutputStream(new FileOutputStream(tmp), 65536)) {
+                            byte[] buf = new byte[65536];
+                            int n;
+                            while ((n = in.read(buf)) > 0) {
+                                cancel.check();
+                                total += n;
+                                if (total > TurnipLogic.TURNIP_MAX_BYTES) {
+                                    throw new IOException(I18n.t(S.distro_err_turnip_too_large));
+                                }
+                                out.write(buf, 0, n);
+                            }
+                        }
+                    }
+                    if (total == 0L) throw new IOException(I18n.t(S.distro_err_file_empty));
+                    cancel.check();
+                    progress.onStage(I18n.t(S.turnip_stage_extract), 75);
+                    String detectedFam = InstanceProvisioner.inspectLocalGuestDriverFamily(tmp, displayName);
+                    cancel.check();
+                    ok = true;
+                    return new StagedLocalGuestImport(tmp, displayName, detectedFam, total);
+                } finally {
+                    if (!ok) deleteGuestImportTmp(tmp);
+                }
+            },
+            staged -> {
+                opRunning = false;
+                if (staged == null || staged.tmpFile == null) return;
+                if (!isAlive()) {
+                    deleteGuestImportTmp(staged.tmpFile);
+                    return;
+                }
+                if (!staged.detectedFamily.isEmpty()) {
+                    confirmImportLocalGuestFile(finalTarget, staged.tmpFile, staged.displayName,
+                        staged.sizeBytes, staged.detectedFamily);
+                } else {
+                    showGuestImportFamilyDialog(finalTarget, staged.tmpFile, staged.displayName, staged.sizeBytes);
+                }
+            },
+            () -> {
+                opRunning = false;
+                deleteGuestImportTmp(stagedRef.get());
+                Toast.makeText(this, I18n.t(S.turnip_op_cancelled), Toast.LENGTH_SHORT).show();
+            },
+            err -> {
+                opRunning = false;
+                deleteGuestImportTmp(stagedRef.get());
+                AsyncActionRunner.showError(this, p, I18n.t(S.turnip_op_failed), err);
+            });
+    }
+
+    private void confirmImportLocalGuestFile(Instance targetInstOrNull, File tmpFile, String displayName,
+                                             long sizeBytes, String family) {
+        String targetLbl = targetInstOrNull != null
+            ? I18n.t(S.turnip_target_pinned_inst, targetInstOrNull.name)
+            : I18n.t(S.turnip_target_global_default);
+        String shownName = !displayName.isEmpty() ? displayName : tmpFile.getName();
+        String famLabel = TurnipLogic.FAMILY_PANVK.equals(family)
+            ? I18n.t(S.turnip_import_guest_family_panvk)
+            : I18n.t(S.turnip_import_guest_family_turnip);
+        String msg = I18n.t(S.turnip_import_guest_confirm_msg,
+            targetLbl, shownName, formatSize(sizeBytes), famLabel);
+
+        TextView msgTv = UiKit.text(this, msg, 14f, p.textSecondary, UiKit.SANS);
+        msgTv.setLineSpacing(dp(3), 1f);
+        msgTv.setPadding(dp(2), 0, dp(2), 0);
+
+        AtomicBoolean handedOff = new AtomicBoolean(false);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.turnip_import_guest_confirm_title), msgTv);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.common_install), () -> {
+            handedOff.set(true);
+            sd.dismiss();
+            runImportLocalGuestFile(targetInstOrNull, tmpFile, displayName, family);
+        });
+        sd.dialog.setOnDismissListener(d -> main.post(() -> {
+            if (!handedOff.get()) deleteGuestImportTmp(tmpFile);
+        }));
+        sd.show();
+        if (!sd.isShowing()) {
+            deleteGuestImportTmp(tmpFile);
+        }
+    }
+
+    private void showGuestImportFamilyDialog(Instance targetInstOrNull, File tmpFile, String displayName,
+                                             long sizeBytes) {
+        String shownName = (!displayName.isEmpty() ? displayName : tmpFile.getName())
+            + " (" + formatSize(sizeBytes) + ")";
+        String targetShort = targetInstOrNull != null
+            ? targetInstOrNull.name : I18n.t(S.turnip_guest_global_default_label);
+        AtomicBoolean handedOff = new AtomicBoolean(false);
+
+        UiKit.StyledDialog sd = SelectionDialog.builder(this, p, I18n.t(S.turnip_import_guest_family_title))
+            .addOption(TurnipLogic.FAMILY_TURNIP,
+                I18n.t(S.turnip_import_guest_family_turnip),
+                I18n.t(S.turnip_import_guest_family_turnip_sub, shownName, targetShort))
+            .addOption(TurnipLogic.FAMILY_PANVK,
+                I18n.t(S.turnip_import_guest_family_panvk),
+                I18n.t(S.turnip_import_guest_family_panvk_sub, shownName, targetShort))
+            .onSelect(opt -> {
+                handedOff.set(true);
+                runImportLocalGuestFile(targetInstOrNull, tmpFile, displayName, opt.key);
+            })
+            .show();
+        if (sd == null || !sd.isShowing()) {
+            deleteGuestImportTmp(tmpFile);
+            return;
+        }
+        sd.dialog.setOnDismissListener(d -> main.post(() -> {
+            if (!handedOff.get()) deleteGuestImportTmp(tmpFile);
+        }));
+    }
+
+    private void runImportLocalGuestFile(Instance targetInstOrNull, File tmpFile, String displayName, String family) {
+        if (opRunning) {
+            deleteGuestImportTmp(tmpFile);
+            return;
+        }
+        Context app = getApplicationContext();
+        String targetShort = targetInstOrNull != null
+            ? targetInstOrNull.name : I18n.t(S.turnip_guest_global_default_label);
+        runOp(I18n.t(S.turnip_op_imp_guest), true, (cancel, progress) -> {
+            try {
+                InstanceProvisioner.importGuestDriverFile(app, targetInstOrNull, tmpFile, displayName, family, cancel, progress);
+            } finally {
+                deleteGuestImportTmp(tmpFile);
+                UpdateHubStore.refreshSnapshotAsync(app);
+            }
         }, () -> {
-            UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
             setResult(RESULT_OK);
             refreshLocalStateAsync();
-            if (errs.isEmpty()) {
-                Toast.makeText(this, total == 1
-                    ? I18n.t(S.turnip_flake_installed_toast, vr.variant + " · " + vr.tag)
-                    : I18n.t(S.turnip_flake_batch_done, vr.variant, okList.size()), Toast.LENGTH_LONG).show();
-            } else {
-                UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_op_failed),
-                    I18n.t(S.turnip_flake_batch_partial, okList.size(), errs.size(), String.join("\n", errs)),
-                    I18n.t(S.common_ok), false, null);
-            }
+            Toast.makeText(this, I18n.t(S.turnip_imported_guest_toast, targetShort), Toast.LENGTH_LONG).show();
         });
-    }
-
-    private void confirmResetGuestToMesa(Instance inst) {
-        UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_confirm_reset_mesa_title),
-            I18n.t(S.turnip_confirm_reset_mesa_msg, inst.name), I18n.t(S.common_reset), true, () -> {
-                Context app = getApplicationContext();
-                runOp(I18n.t(S.turnip_op_reset_mesa), true,
-                    (cancel, progress) -> InstanceProvisioner.resetGuestTurnipToMesa(app, inst, cancel, progress),
-                    () -> {
-                        UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
-                        setResult(RESULT_OK);
-                        refreshLocalStateAsync();
-                        Toast.makeText(this, I18n.t(S.turnip_reset_mesa_toast, inst.name), Toast.LENGTH_LONG).show();
-                    });
-            });
     }
 
     /* ======================== PROGRESS RUNNER ======================== */
