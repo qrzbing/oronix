@@ -304,10 +304,13 @@ public final class DiagnosticsCollector {
         } catch (Throwable ignored) {}
         TurnipLogic.GpuState globalGpu = TurnipStore.classifyGlobalGpu(app, instances);
         String globalFam = TurnipStore.detectGlobalDriverFamily(app, instances);
+        TurnipLogic.InstalledGuestInfo globalGuest = TurnipStore.readGlobalDefaultGuestDriver(app);
+        String globalGuestLabel = globalGuest != null ? globalGuest.displayName(cachedCatalog) : "none";
         String sysVkProbe = TurnipStore.probeSystemVulkanGuarded(app);
         b.gpuRenderer(gpuRenderer)
             .recommendedTurnipVariant(recSummary)
-            .globalGpuStateLabel(globalGpu.name() + " (" + TurnipLogic.gpuBadgeLabel(globalGpu, globalFam) + ")")
+            .globalGpuStateLabel(globalGpu.name() + " (" + TurnipLogic.gpuBadgeLabel(globalGpu, globalFam) + ")"
+                + "\nGlobal Guest GPU: " + globalGuestLabel)
             .hostGpuMode(PrefsStore.getHostGpuMode(app))
             .waylandGpuStatusDetail(WaylandServer.gpuStatusLabel(app))
             .hostTurnipVersion(TurnipStore.hostTurnipSummaryWithMeta(app))
@@ -359,7 +362,9 @@ public final class DiagnosticsCollector {
             if (inst == null) continue;
             TurnipLogic.GpuState igpu = TurnipStore.classifyInstanceGpu(app, inst);
             TurnipLogic.InstalledGuestInfo guestInfo = TurnipStore.readInstalledGuestTurnip(app, inst);
-            String guestLabel = guestInfo != null ? guestInfo.displayName(cachedCatalog) : "none";
+            String gpuMode = inst.effectiveGuestGpuMode(app);
+            String guestLabel = (guestInfo != null ? guestInfo.displayName(cachedCatalog) : "none")
+                + " · gpuMode=" + gpuMode;
             String instVariantWarn = "";
             try {
                 TurnipLogic.VariantMismatch instMismatch = TurnipStore.evaluateInstanceVariantMismatch(

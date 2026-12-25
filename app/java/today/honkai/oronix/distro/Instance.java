@@ -131,6 +131,7 @@ public final class Instance {
     public String username = ""; /* empty = root; kept empty on legacy JSON load so /root stays intact */
     public boolean sharedSsh;
     public String baseProfile = GuestConfigLogic.BASE_PROFILE_DESKTOP;
+    public String guestGpuMode = ""; /* "" = legacy/unspecified; "default" | "pinned" | "mesa" */
     public String extraEnv = "";
 
     public volatile long cachedSizeBytes = -1L;
@@ -177,8 +178,10 @@ public final class Instance {
         if (!custom.isEmpty()) return new EffectiveVkIcd(custom, true);
         File rf = rootfsDir();
         if (!rf.isDirectory()) return new EffectiveVkIcd("", false);
-        TurnipLogic.ResolvedGuestIcd builtIn = TurnipStore.resolveBuiltInGuestIcd(ctx, rf);
-        if (builtIn != null && !builtIn.guestPath.isEmpty()) return new EffectiveVkIcd(builtIn.guestPath, false);
+        if (!GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(effectiveGuestGpuMode(ctx))) {
+            TurnipLogic.ResolvedGuestIcd builtIn = TurnipStore.resolveBuiltInGuestIcd(ctx, rf);
+            if (builtIn != null && !builtIn.guestPath.isEmpty()) return new EffectiveVkIcd(builtIn.guestPath, false);
+        }
         SharedNixStore.sharedNixDir(ctx);
         File fb = GuestPathResolver.resolveGuestPath(rf, InstanceProvisioner.FALLBACK_VK_ICD);
         if (fb != null && fb.isFile()) return new EffectiveVkIcd(InstanceProvisioner.FALLBACK_VK_ICD, false);
@@ -266,6 +269,11 @@ public final class Instance {
         return GuestConfigLogic.normalizeBaseProfile(baseProfile);
     }
 
+    public String effectiveGuestGpuMode(Context ctx) {
+        return GuestConfigLogic.resolveLegacyGuestGpuMode(
+            guestGpuMode, effectiveBaseProfile(), TurnipStore.hasPerInstanceGuestDriver(ctx, this));
+    }
+
     JSONObject toJson() throws JSONException {
         JSONObject o = new JSONObject();
         o.put("id", id);
@@ -287,6 +295,8 @@ public final class Instance {
         if (username != null && !username.isEmpty()) o.put("username", username);
         if (sharedSsh) o.put("sharedSsh", true);
         o.put("baseProfile", effectiveBaseProfile());
+        String normGpuMode = GuestConfigLogic.normalizeExplicitGuestGpuMode(guestGpuMode);
+        if (!normGpuMode.isEmpty()) o.put("guestGpuMode", normGpuMode);
         if (extraEnv != null && !extraEnv.isEmpty()) o.put("extraEnv", extraEnv);
         if (cachedSizeBytes >= 0) o.put("cachedSizeBytes", cachedSizeBytes);
         if (cachedAppCount >= 0) o.put("cachedAppCount", cachedAppCount);
@@ -336,6 +346,9 @@ public final class Instance {
         inst.sharedSsh = o.optBoolean("sharedSsh", false);
         inst.baseProfile = GuestConfigLogic.normalizeBaseProfile(
             o.optString("baseProfile", GuestConfigLogic.BASE_PROFILE_DESKTOP));
+        if (o.has("guestGpuMode") && !o.isNull("guestGpuMode")) {
+            inst.guestGpuMode = GuestConfigLogic.normalizeExplicitGuestGpuMode(o.optString("guestGpuMode", ""));
+        }
         if (o.has("extraEnv") && !o.isNull("extraEnv")) inst.extraEnv = o.optString("extraEnv", "");
         inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);
         inst.cachedAppCount = o.optInt("cachedAppCount", -1);

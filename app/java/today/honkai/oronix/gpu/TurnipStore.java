@@ -30,6 +30,7 @@ import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.Instance;
@@ -877,16 +878,52 @@ public final class TurnipStore {
         return resolveBuiltInGuestIcd(ctx, rootfs) != null;
     }
 
-    public static TurnipLogic.InstalledGuestInfo readInstalledGuestTurnip(Context ctx, Instance inst) {
-        if (ctx == null || inst == null) return null;
+    /**
+     * Reads the shared Global Default Guest GPU driver pinned at
+     * {@link NixCommonLogic#DEFAULT_OPENGL_DRIVER_GCROOT_NAME} (never acquires {@code NIX_LOCK}).
+     */
+    public static TurnipLogic.InstalledGuestInfo readGlobalDefaultGuestDriver(Context ctx) {
+        if (ctx == null) return null;
+        String target = SharedNixStore.readSharedGcRoot(ctx, NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_NAME);
+        return TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
+    }
+
+    /**
+     * Reads an instance's own per-instance Guest GPU driver from its {@code opengl-driver} GC root
+     * without falling back to the global default or recursing into {@code effectiveGuestGpuMode}.
+     */
+    public static TurnipLogic.InstalledGuestInfo readPerInstanceGuestDriver(Context ctx, Instance inst) {
+        if (ctx == null || inst == null || inst.id == null || inst.id.isEmpty()) return null;
         File gcLink = new File(SharedNixStore.sharedNixDir(ctx),
             "var/nix/gcroots/oronix/" + SharedNixStore.safeNixId(inst.id) + "/opengl-driver");
         String target = PosixFs.readlinkOrNull(gcLink);
         if (target == null || target.isEmpty()) {
-            target = PosixFs.readlinkOrNull(new File(inst.rootfsDir(), "root/.local/state/oronix/opengl-driver"));
+            String stateTarget = PosixFs.readlinkOrNull(
+                new File(inst.rootfsDir(), "root/.local/state/oronix/opengl-driver"));
+            if (stateTarget != null && stateTarget.startsWith("/nix/store/")) {
+                target = stateTarget;
+            }
         }
-        TurnipLogic.InstalledGuestInfo parsed = TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
-        if (parsed != null) return parsed;
+        return TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
+    }
+
+    /** Returns true when {@code inst} has an explicit per-instance Guest GPU driver pinned. */
+    public static boolean hasPerInstanceGuestDriver(Context ctx, Instance inst) {
+        return readPerInstanceGuestDriver(ctx, inst) != null;
+    }
+
+    public static TurnipLogic.InstalledGuestInfo readInstalledGuestTurnip(Context ctx, Instance inst) {
+        if (ctx == null || inst == null) return null;
+        String mode = inst.effectiveGuestGpuMode(ctx);
+        if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(mode)) {
+            return null;
+        }
+        if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(mode)) {
+            TurnipLogic.InstalledGuestInfo g = readGlobalDefaultGuestDriver(ctx);
+            return g != null ? g.withFromGlobalDefault(true) : null;
+        }
+        TurnipLogic.InstalledGuestInfo p = readPerInstanceGuestDriver(ctx, inst);
+        if (p != null) return p;
         TurnipLogic.ResolvedGuestIcd builtIn = resolveBuiltInGuestIcd(ctx, inst.rootfsDir());
         return builtIn != null ? new TurnipLogic.InstalledGuestInfo(builtIn.family, "", "local", false) : null;
     }
@@ -916,6 +953,10 @@ public final class TurnipStore {
 
     public static String detectGlobalDriverFamily(Context ctx, List<Instance> instances) {
         if (ctx == null) return TurnipLogic.FAMILY_TURNIP;
+        TurnipLogic.InstalledGuestInfo globalDef = readGlobalDefaultGuestDriver(ctx);
+        if (globalDef != null && !globalDef.family.isEmpty()) {
+            return globalDef.family;
+        }
         if (instances != null) {
             boolean sawTurnip = false;
             for (Instance inst : instances) {
@@ -1019,7 +1060,8 @@ public final class TurnipStore {
         if (inst == null) return TurnipLogic.GpuState.SW_SHM;
         TurnipLogic.GuestTurnipSource guest = probeGuestTurnipSource(ctx, inst);
         boolean builtIn = (guest == TurnipLogic.GuestTurnipSource.FLAKE_TURNIP)
-            || hasBuiltInGuestTurnip(ctx, inst.rootfsDir());
+            || (!GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(inst.effectiveGuestGpuMode(ctx))
+                && hasBuiltInGuestTurnip(ctx, inst.rootfsDir()));
         return TurnipLogic.classifyInstanceGpu(probeHostGpuState(ctx), guest, builtIn, inst.effectiveZink(ctx));
     }
 
@@ -1028,8 +1070,10 @@ public final class TurnipStore {
         boolean anyReady = false;
         if (instances != null) {
             for (Instance inst : instances) {
+                if (inst == null) continue;
                 if (probeGuestTurnipSource(ctx, inst) != TurnipLogic.GuestTurnipSource.NONE
-                        || hasBuiltInGuestTurnip(ctx, inst.rootfsDir())) {
+                        || (!GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(inst.effectiveGuestGpuMode(ctx))
+                            && hasBuiltInGuestTurnip(ctx, inst.rootfsDir()))) {
                     anyReady = true;
                     break;
                 }

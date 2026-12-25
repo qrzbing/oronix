@@ -126,6 +126,15 @@ public final class TurnipRepo {
         return downloadHostZipInternal(app, url, expectedSha256, 0L, "", effProxy, cancel, onProgress, null);
     }
 
+    /** Downloads a SHA-256 verified GPU driver ZIP (Host or Guest) via mirror failover with HTTPS/SSRF candidate filtering. */
+    public static File downloadVerifiedZip(Context app, String url, String expectedSha256,
+                                           long expectedSize, String assetName, String effProxy,
+                                           HttpClient.CancelToken cancel,
+                                           InstanceProvisioner.InstallListener progress) throws Exception {
+        return downloadHostZipInternal(app, url, expectedSha256, expectedSize, assetName,
+            effProxy, cancel, null, progress);
+    }
+
     static void downloadAndInstallHost(Context app, String upstreamRepo, TurnipLogic.DriverAsset asset,
                                        String effProxy, HttpClient.CancelToken cancel,
                                        InstanceProvisioner.InstallListener progress) throws Exception {
@@ -172,6 +181,9 @@ public final class TurnipRepo {
         try {
             for (GithubMirrorPolicy.CandidateUrl cand : cands) {
                 if (cancel != null) cancel.check();
+                if (MirrorLogic.validateHttpRedirect("https://github.com/", "https://github.com/", cand.url) != null) {
+                    continue;
+                }
                 dst.delete();
                 if (progress != null) {
                     progress.onStage(I18n.t(cand.isMirrored() ? S.turnip_stage_connect_mirror : S.turnip_stage_connect_gh), 0);

@@ -109,10 +109,19 @@ public final class UpdateHubStore {
         public final boolean sysVkTripped;
         public final int guestTurnipCount;
         public final int totalInstanceCount;
+        public final TurnipLogic.InstalledGuestInfo globalDefaultGuest;
 
         public GpuSummaryInfo(String hostGpuMode, boolean hasHostFile, boolean hostTripped,
                               boolean sysVkEligible, boolean sysVkTripped,
                               int guestTurnipCount, int totalInstanceCount) {
+            this(hostGpuMode, hasHostFile, hostTripped, sysVkEligible, sysVkTripped,
+                guestTurnipCount, totalInstanceCount, null);
+        }
+
+        public GpuSummaryInfo(String hostGpuMode, boolean hasHostFile, boolean hostTripped,
+                              boolean sysVkEligible, boolean sysVkTripped,
+                              int guestTurnipCount, int totalInstanceCount,
+                              TurnipLogic.InstalledGuestInfo globalDefaultGuest) {
             this.hostGpuMode = hostGpuMode != null ? hostGpuMode : GuestConfigLogic.HOST_GPU_MODE_AUTO;
             this.hasHostFile = hasHostFile;
             this.hostTripped = hostTripped;
@@ -120,6 +129,7 @@ public final class UpdateHubStore {
             this.sysVkTripped = sysVkTripped;
             this.guestTurnipCount = Math.max(0, guestTurnipCount);
             this.totalInstanceCount = Math.max(0, totalInstanceCount);
+            this.globalDefaultGuest = globalDefaultGuest;
         }
     }
 
@@ -537,38 +547,55 @@ public final class UpdateHubStore {
             }
         }
 
+        TurnipLogic.InstalledGuestInfo globalDefaultGuest = TurnipStore.readGlobalDefaultGuestDriver(app);
+
         int guestInstalledCount = 0;
         int guestOutdatedCount = 0;
         String guestAvailableTag = "";
+        if (globalDefaultGuest != null && gpuCatalog != null) {
+            TurnipLogic.VariantRelease globalUpd = gpuCatalog.findGuestUpdateAcrossFamilies(globalDefaultGuest);
+            if (globalUpd != null) {
+                guestOutdatedCount++;
+                String latestTag = !globalUpd.tag.isEmpty() ? globalUpd.tag
+                    : (globalUpd.guest != null ? globalUpd.guest.tag : "");
+                if (!latestTag.isEmpty()) guestAvailableTag = latestTag;
+            }
+        }
+        String globalVkIcd = PrefsStore.getVkIcd(app);
         List<TurnipLogic.InstanceGpuCandidate> gpuCandidates = new ArrayList<>(nixInstances.size());
         for (Instance inst : nixInstances) {
-            String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(app)).trim();
+            String customIcd = (inst.vkIcd != null ? inst.vkIcd : globalVkIcd).trim();
             boolean hasCustomIcd = !customIcd.isEmpty();
+            String instGpuMode = inst.effectiveGuestGpuMode(app);
             TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(app, inst);
             if (gi != null) guestInstalledCount++;
             gpuCandidates.add(new TurnipLogic.InstanceGpuCandidate(
                 inst.id, inst.name, true, inst.effectiveBaseProfile(),
-                hasCustomIcd, SessionManager.isRunning(inst.id), gi));
-            if (!hasCustomIcd && gi != null && gi.isFlakeTurnip && gpuCatalog != null) {
-                TurnipLogic.DriverFamily fam = gpuCatalog.family(gi.family);
-                TurnipLogic.VariantRelease vr = fam != null ? fam.latestFor(gi.variantName(gpuCatalog)) : null;
-                if (vr != null && vr.guest != null && TurnipLogic.isValidOpenGlDriverAttr(vr.openglDriverAttr)
-                        && !vr.tag.isEmpty() && !vr.tag.equals(gi.tag)) {
+                hasCustomIcd, SessionManager.isRunning(inst.id), gi, instGpuMode));
+            if (!hasCustomIcd && GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(instGpuMode)
+                    && gpuCatalog != null) {
+                TurnipLogic.InstalledGuestInfo perInst = TurnipStore.readPerInstanceGuestDriver(app, inst);
+                TurnipLogic.VariantRelease vr = gpuCatalog.findGuestUpdateAcrossFamilies(perInst);
+                if (vr != null) {
                     guestOutdatedCount++;
-                    if (guestAvailableTag.isEmpty()) guestAvailableTag = vr.tag;
+                    if (guestAvailableTag.isEmpty()) {
+                        String latestTag = !vr.tag.isEmpty() ? vr.tag
+                            : (vr.guest != null ? vr.guest.tag : "");
+                        if (!latestTag.isEmpty()) guestAvailableTag = latestTag;
+                    }
                 }
             }
         }
         GpuSummaryInfo gpuSummary = new GpuSummaryInfo(
             hostGpuMode, hasHostFile, hostTripped, sysVkFeature, sysVkTripped,
-            guestInstalledCount, allInstances.size());
+            guestInstalledCount, allInstances.size(), globalDefaultGuest);
 
         TurnipLogic.OneTapGpuPlan gpuPlan = TurnipLogic.planOneTapGpu(
             gpuRec, gpuCatalog, hostGpuMode, hasHostFile,
             hostInfo != null ? hostInfo.family : "",
             hostInfo != null ? hostInfo.variant : "",
             hostInfo != null ? hostInfo.tag : "",
-            hostTripped, sysVkEligible, gpuCandidates);
+            hostTripped, sysVkEligible, gpuCandidates, globalDefaultGuest);
 
         if (hostAvailableTag.isEmpty() && gpuPlan.targetHostAsset != null) {
             hostAvailableTag = gpuPlan.targetHostAsset.tag;

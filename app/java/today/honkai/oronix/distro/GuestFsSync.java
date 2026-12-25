@@ -25,6 +25,7 @@ import java.util.UUID;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 
@@ -184,6 +185,8 @@ public final class GuestFsSync {
         if (!rootfs.isDirectory() || !SharedNixStore.usesSharedNix(rootfs)) return;
         File shared = SharedNixStore.sharedNixDir(ctx);
         String safeId = SharedNixStore.safeNixId(inst.id);
+        /* Resolve effective guest GPU mode BEFORE acquiring NIX_LOCK to preserve lock discipline. */
+        String gpuMode = inst.effectiveGuestGpuMode(ctx);
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
             try {
@@ -191,6 +194,14 @@ public final class GuestFsSync {
             File gcDirHost = new File(shared, "var/nix/gcroots/oronix/" + safeId);
             profDirHost.mkdirs();
             gcDirHost.mkdirs();
+
+            File globalDefaultGlLink = new File(shared,
+                "var/nix/gcroots/oronix/" + NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_NAME);
+            String globalDefaultTarget = PosixFs.readlinkOrNull(globalDefaultGlLink);
+            String globalSub = NixCommonLogic.isValidStorePath(globalDefaultTarget)
+                ? MirrorLogic.mapGuestNixSubpath(globalDefaultTarget) : null;
+            boolean hasGlobalDefault = globalSub != null && !globalSub.isEmpty()
+                && new File(shared, globalSub).exists();
 
             boolean prunedLegacyAuto = false;
             String profGuest = MirrorLogic.nixInstanceProfilePath(safeId);
@@ -233,17 +244,35 @@ public final class GuestFsSync {
                 String gcGuest = MirrorLogic.nixInstanceGcRootPath(safeId, pair[1]);
                 String cur = PosixFs.readlinkOrNull(stateLink);
                 boolean hasGc = PosixFs.existsLstat(gcLink);
-                if (cur != null && cur.startsWith("/nix/store/")) {
-                    if (!hasGc) {
-                        PosixFs.replaceSymlink(gcLink, cur);
-                        hasGc = true;
+                if ("opengl-driver".equals(pair[0])
+                        && GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(gpuMode)
+                        && hasGlobalDefault) {
+                    /* Keep per-instance gcLink intact (pins stock Mesa); point state link at global default. */
+                    if (cur != null && cur.startsWith("/nix/store/")) {
+                        if (!hasGc) {
+                            PosixFs.replaceSymlink(gcLink, cur);
+                            hasGc = true;
+                        }
+                        prunedLegacyAuto = true;
                     }
-                    PosixFs.replaceSymlink(stateLink, gcGuest);
-                    prunedLegacyAuto = true;
-                } else if (hasGc && !gcGuest.equals(cur)) {
-                    PosixFs.replaceSymlink(stateLink, gcGuest);
-                } else if (!hasGc && gcGuest.equals(cur)) {
-                    PosixFs.removeIfFileOrSymlink(stateLink);
+                    if (!NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH.equals(cur)) {
+                        PosixFs.replaceSymlink(stateLink, NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH);
+                    }
+                } else {
+                    if (cur != null && cur.startsWith("/nix/store/")) {
+                        if (!hasGc) {
+                            PosixFs.replaceSymlink(gcLink, cur);
+                            hasGc = true;
+                        }
+                        PosixFs.replaceSymlink(stateLink, gcGuest);
+                        prunedLegacyAuto = true;
+                    } else if (hasGc && !gcGuest.equals(cur)) {
+                        PosixFs.replaceSymlink(stateLink, gcGuest);
+                    } else if (!hasGc && (gcGuest.equals(cur)
+                            || ("opengl-driver".equals(pair[0])
+                                && NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH.equals(cur)))) {
+                        PosixFs.removeIfFileOrSymlink(stateLink);
+                    }
                 }
                 if (userStateDir != null
                         && ("runtime".equals(pair[0]) || "config".equals(pair[0]) || "fonts.conf".equals(pair[0]))) {
@@ -316,7 +345,7 @@ public final class GuestFsSync {
         }
     }
 
-    static void syncAllInstalled(Context ctx) {
+    public static void syncAllInstalled(Context ctx) {
         for (Instance inst : InstanceStore.list(ctx)) {
             syncRuntimeConfig(ctx, inst);
         }

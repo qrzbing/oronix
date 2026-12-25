@@ -260,6 +260,7 @@ public final class ConfigTransferHelper {
         ib.shell = inst.shell != null ? inst.shell : "";
         ib.lang = inst.lang != null ? inst.lang : "";
         ib.zink = inst.zink;
+        ib.guestGpuMode = GuestConfigLogic.normalizeBundleGuestGpuMode(inst.effectiveGuestGpuMode(app));
         ib.compatGlycin = inst.compatGlycin;
         ib.compatSandbox = inst.compatSandbox;
         ib.scale120 = inst.scale120;
@@ -905,11 +906,19 @@ public final class ConfigTransferHelper {
             });
     }
 
-    /** Applies instance fields outside TemplateSpec (mirrorId, sharedSsh, and opted-in proxy/binds/vkIcd). */
+    /** Applies instance fields outside TemplateSpec (guestGpuMode, mirrorId, sharedSsh, and opted-in proxy/binds/vkIcd). */
     private static boolean applyDirectInstanceOverrides(Context app, Instance inst,
                                                         ConfigBundleLogic.InstanceBundle ib,
                                                         ConfigBundleLogic.ImportOptions opts) {
         boolean changed = false;
+        String bundleGpuMode = GuestConfigLogic.normalizeBundleGuestGpuMode(ib.guestGpuMode);
+        if (!bundleGpuMode.isEmpty()) {
+            String targetGpuMode = GuestConfigLogic.normalizeGuestGpuMode(bundleGpuMode, inst.effectiveBaseProfile());
+            if (!targetGpuMode.equals(inst.guestGpuMode)) {
+                inst.guestGpuMode = targetGpuMode;
+                changed = true;
+            }
+        }
         if (ib.mirrorId != null && !ib.mirrorId.isEmpty()) {
             if (MirrorLogic.MIRROR_MANUAL.equals(ib.mirrorId)
                     || MirrorLogic.isBuiltinId(ib.mirrorId)
