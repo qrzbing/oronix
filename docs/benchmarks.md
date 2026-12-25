@@ -40,6 +40,18 @@ For an architectural comparison and same-device **OPD2413** locked-core ARM64 be
 
 ---
 
+## Package Manager & `linkat` Benchmarks (`git`, `npm`, `pnpm`, `bun`, `pip`, `uv`)
+
+Measured on the same **OPD2413** (`SM8750P`, Android 16 / API 36, `f2fs`) with dual prime cores locked at `3.072 GHz` (`taskset 0xc0`, `300/300` runs with **0 frequency drifts**) under realistic Android `untrusted_app` SELinux `linkat → EACCES` enforcement (`linkat_eacces_wrap` on `janux`/`tawcroot`; unwrapped `--link2symlink` on Termux `proot 5.1.107.105`):
+
+- **End-to-end speedups:** With `copy_file_range(2)` in `host_linkat_or_copy`, `janux` beats Termux `proot --link2symlink` by **`1.95×–15.14×`** and beats `tawcroot` (`dbbb002`) by **`1.05×–3.00×`** across all 6 tools (`npm`, `pnpm`, `bun`, `uv`, `pip`, and `git`).
+- **`copy_file_range` impact:** Speeds up `host_linkat_or_copy` by **`1.35×–2.08×`** on `≥ 64 KiB` files (up to `2,310–2,491 MiB/s`), accelerating `uv` by **`1.14×`** (`209.9 → 183.5 ms`) and `bun` by **`1.08×`** (`180.6 → 167.6 ms`).
+- **Disk & tuning trade-offs:** Copying trades multi-project deduplication for small-file speed on `pnpm`/`uv`, while `bun install --backend=symlink` delivers both the fastest install (`158.8 ms`) and native-identical `+3.0 MiB`/project disk usage; `pnpm config set package-import-method copy` trims `pnpm` to `300.1 ms`, and `git clone --no-hardlinks` avoids Git's CVE-2022-39253 hardlink-inode check (`242.2 ms`).
+
+See the full report, methodology, disk deduplication tables, and reproducible harness in [Package Manager & `linkat` Benchmarks](./package-manager-benchmarks.md).
+
+---
+
 ## GPU Acceleration (Adreno 830 / Turnip + Zink)
 
 Measured on the same **OPD2413** (`SM8750P` / Adreno 830 / Android 16). See [GPU Acceleration](./gpu-acceleration.md) for driver setup and presentation modes.
