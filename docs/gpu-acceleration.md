@@ -24,22 +24,25 @@ On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so O
 
 ## Step-by-Step Setup
 
-1. **Configure Host GPU Driver (Android)**
-   - Open **Settings → Host GPU Driver (Android)** under **Graphics & Compatibility** — or jump directly in one tap via the clickable GPU status badges (e.g. `wl_shm · No Host` / `wl_shm · Driver error`) on Home cards and the Instance Detail hero, or the GPU setup banner.
-   - **Host GPU Mode**: `Auto` (default — Adreno uses installed Host Turnip first; supported Mali devices try Android **System Vulkan Mode 2A** first for OEM async sync and AFBC AHBs, falling back to an installed Host PanVK ICD if System Vulkan fails or trips), `System Vulkan`, `Custom ICD`, or `Off (wl_shm)`.
-   - Select a build from the SHA-256-verified [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` catalog (supports both `Turnip` and `PanVK` families with GPU/SoC/OneUI recommendations and incompatible-GPU guards), or import a local Android Bionic `.so` / AdrenoTools `.zip` file (Oronix verifies ARM64 Bionic ELF headers and dynamic host page alignment).
+1. **Open Unified GPU Drivers & One-Tap Setup**
+   - Open **Settings → GPU Drivers** (under **Components, Drivers & Extensions** — or jump directly in one tap via the clickable GPU status badges such as `wl_shm · No Host` / `wl_shm · No Guest` / `wl_shm · Driver error` on Home cards and the Instance Detail hero, or from **Components & Extensions**).
+   - **Recommended One-Tap Setup / Multi-Instance Sync** (top card): Automatically plans the device-recommended Host build (respecting `Host GPU Mode` and Mali `SysVk`-first rules) together with Guest Flake driver installs/updates across eligible Nix desktop instances (skipping custom `vkIcd` instances and keeping CLI instances opt-in) with a single confirmation checklist.
 
-2. **Install or Switch Guest GPU Driver (Linux glibc)**
-   - Open **Settings → Guest GPU Driver (Shared)** (or **Instance Settings (`⚙`) → Guest GPU Driver (This Instance)**, or tap a clickable `wl_shm · No Guest` status badge on a Home card or the Instance Detail hero) and install a variant directly from `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` or `#opengl-driver-panvk-<slug>` (automatically prefetching via configured GitHub mirrors into `/nix/store` with relaxed-timeout direct fallback).
+2. **Host GPU Driver Section (Android Bionic / System Vulkan)**
+   - **Host GPU Mode**: `Auto` (default — Adreno uses installed Host Turnip first; supported Mali devices try Android **System Vulkan Mode 2A** first for OEM async sync and AFBC AHBs, falling back to an installed Host PanVK ICD if System Vulkan fails or trips), `System Vulkan`, `Custom ICD`, or `Off (wl_shm)`.
+   - Expand **Browse Host Driver Versions** to pick a specific build or historical release from the SHA-256-verified [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` catalog (supports both `Turnip` and `PanVK` families with GPU/SoC/OneUI recommendations and incompatible-GPU guards), or tap **Import Custom Driver** for a local Android Bionic `.so` / AdrenoTools `.zip` file (Oronix verifies ARM64 Bionic ELF headers and dynamic host page alignment).
+
+3. **Guest GPU Drivers Section (Linux glibc · `oronix-packages`)**
+   - Manage all Nix instances globally from **Settings → GPU Drivers**, or focus a single instance via **Instance Settings (`⚙`) → GPU Driver** (or by tapping an instance row inside **GPU Drivers**). Installs pull directly from `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` or `#opengl-driver-panvk-<slug>` (automatically prefetching via configured GitHub mirrors into `/nix/store` with relaxed-timeout direct fallback).
    - The Guest catalog automatically pins your device's recommended variant to the top (for example `710-720-Test` on Adreno 720), highlights matches with the installed Host driver, warns before installing a mismatched variant, and surfaces a one-tap repair banner on the Instance Detail / GPU screens and in diagnostics reports if Host and Guest variants diverge.
    - Each instance's driver is atomically pinned to `/nix/var/nix/gcroots/oronix/<id>/opengl-driver` using `--max-jobs 0` (zero on-device C/C++ compilation).
    - You can revert any instance to upstream `nixpkgs` Mesa in one tap using **Reset to Stock Mesa**.
 
-3. **Verify with the Performance HUD (Optional)**
-   - Enable **Settings → Performance HUD** (off by default, zero runtime overhead when disabled) to show a touch-passthrough capsule displaying live `Turnip` / `PanVK` / `Vulkan` (`dmabuf`) presentation and frame rate inside Linux windows.
+4. **Verify with the Performance HUD (Optional)**
+   - Enable **Settings → Performance HUD** (under **Components, Drivers & Extensions**, off by default, zero runtime overhead when disabled) to show a touch-passthrough capsule displaying live `Turnip` / `PanVK` / `Vulkan` (`dmabuf`) presentation and frame rate inside Linux windows.
 
-4. **Independent Crash Circuit Breakers**
-   - Custom Host ICDs (`host_turnip_*`) and Android System Vulkan (`host_sysvk_*`) maintain **separate** persistent circuit breakers. If either fails to load or crashes natively, only that backend is automatically disabled on the next launch and Oronix falls back safely without a crash loop. You can switch variants or tap **Reset Circuit Breaker** in Host GPU settings.
+5. **Independent Crash Circuit Breakers**
+   - Custom Host ICDs (`host_turnip_*`) and Android System Vulkan (`host_sysvk_*`) maintain **separate** persistent circuit breakers. If either fails to load or crashes natively, only that backend is automatically disabled on the next launch and Oronix falls back safely without a crash loop. You can switch variants or tap **Reset Circuit Breaker** inside **Settings → GPU Drivers**.
 
 ---
 
@@ -52,7 +55,7 @@ On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so O
 - **Quick checks when GPU acceleration isn't active**:
   - **HUD shows `wl_shm`**: Verify the Host backend (Turnip / PanVK / System Vulkan) and Guest driver are active, and confirm neither circuit breaker is tripped. On Mali devices, `/dev/mali0` and `/dev/dma_heap/system` must be accessible by the app sandbox.
   - **App fails to render or crashes under Vulkan / Zink**: Verify that Host and Guest drivers use the same device-recommended variant (for example, Adreno 710/720 requires `710-720-Test` on **both** Host and Guest rather than `Standard`), or temporarily disable Zink on that instance.
-  - **Mali PanVK `vkAcquireNextImageKHR: ErrorOutOfHostMemory` or FPS degradation over time on Linux `>= 6.0`**: Upstream unpatched `panvk-kbase` (`v26.3.1` / unpatched `v27.0.0`) has a per-wait `sync_file` FD leak in `kbase_cpu_sync_wait_one` (upstream PR #66). Keep Host GPU Mode on `Auto` or `System Vulkan` (so the Android host uses OEM `SysVk` rather than Host PanVK), run `oronix-doctor` inside the instance to inspect whether the active Guest `libvulkan_panfrost.so` is affected, and update Guest PanVK to `panvk-kbase-v27.0.0-oronix.1` (or newer) in **Settings → Guest GPU Driver**.
+  - **Mali PanVK `vkAcquireNextImageKHR: ErrorOutOfHostMemory` or FPS degradation over time on Linux `>= 6.0`**: Upstream unpatched `panvk-kbase` (`v26.3.1` / unpatched `v27.0.0`) has a per-wait `sync_file` FD leak in `kbase_cpu_sync_wait_one` (upstream PR #66). Keep Host GPU Mode on `Auto` or `System Vulkan` (so the Android host uses OEM `SysVk` rather than Host PanVK), run `oronix-doctor` inside the instance to inspect whether the active Guest `libvulkan_panfrost.so` is affected, and update Guest PanVK to `panvk-kbase-v27.0.0-oronix.1` (or newer) in **Settings → GPU Drivers**.
   - **Mali PanVK CSF fatal fault (`exception 0xc1` / `0x88`, `VK_ERROR_DEVICE_LOST` / `zink: DEVICE LOST!`)**: Known open upstream `panvk-kbase` issues (e.g. `zenithblue-oss/panvk-kbase-android#73`, seen on `panvk-kbase-v26.3.1` and not guaranteed to be resolved by `v27.0.0-oronix.1` / Mesa 27) can trigger Mali CSF queue faults under OpenGL/Zink workloads. Upgrading Guest PanVK to `panvk-kbase-v27.0.0-oronix.1` (or newer) is still recommended for Mesa 27 and the PR #66 fix; for affected OpenGL apps, disable Zink in **Instance Settings (`⚙`)** or set `LIBGL_ALWAYS_SOFTWARE=1`, `MESA_LOADER_DRIVER_OVERRIDE=swrast`, and `GALLIUM_DRIVER=llvmpipe` in the app's **Environment Variables** override.
   - **Unsupported GPU**: Mali-G2 v15 (XRing O3), PowerVR, Maleoon, and Xclipse stay on `wl_shm` software rendering by default.
 

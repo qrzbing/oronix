@@ -103,7 +103,7 @@ For the full list of implemented Wayland protocols, see [Architecture](./archite
 
 ## External Display Projection & Graphics Tablet Mode
 
-Connect a USB-C / HDMI monitor or wireless presentation display and configure behavior under **Settings → External Display**:
+Connect a USB-C / HDMI monitor or wireless presentation display and configure behavior under **Settings → External Display** (which also surfaces the status of the optional **Oronix Desktop** companion extension and routes straight to **Settings → Components & Extensions** for installation or updates):
 
 - **Rootless external-display projection**: Renders Linux windows at the external monitor's native refresh rate with independent external display VSync, live resolution/scaling updates, automatic **`4K → 1080p Fit`** HWC scaling (plus **Native 1×**, **Native 2× (HiDPI)**, **1080p Fit**, and **720p Fit** presets), and seamless unplug handback to your phone screen.
 - **DeX & Android Desktop cooperation**: Auto-yields to Samsung DeX and Android 15–16 native desktop mode by default, controlled by a 3-state mode preference (**Auto (Recommended)**, **Force Oronix Projection**, or **Native Multi-Window Desktop**).
@@ -141,7 +141,7 @@ Enable under **Settings → Aquicast (Experimental)** — **off by default** wit
 
 ### On-Demand Web Client, Transport & Safeguards
 
-- **On-demand Web client**: Downloaded from [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) (protocol v1, SHA-256 verified, cached offline in app storage — zero web HTML is bundled inside the APK).
+- **On-demand Web client**: Downloaded from [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) (protocol v1, SHA-256 verified, cached offline in app storage — zero web HTML is bundled inside the APK). Install, update, or remove the bundle under **Settings → Components & Extensions** (also linked directly from the status row in **Settings → Aquicast (Experimental)**).
 - **Transport**: Uses low-latency **WebCodecs** over `127.0.0.1`, USB **`adb forward`**, or an opt-in HTTPS reverse proxy (e.g., Tailscale), and falls back automatically to **plain-HTTP fMP4 / MSE** for opt-in trusted LAN or USB tethering direct access (such as iPad or PC browsers without ADB).
 - **Safeguards**: Displays a **Home status / LAN warning banner** and a persistent **foreground notification kill-switch** while active, and never preempts an active external display projection.
 

@@ -41,7 +41,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 | **极简默认** | 轻量 | 纯净的 Nix 运行底座（`Desktop` 或 `CLI`），不含额外软件——按需从软件包商店或终端自行安装。 |
 
 > [!TIP]
-> **自定义第三方预设源**：在**一键预设**页面点击顶栏**模板源管理**，即可通过 HTTPS 或 `github:owner/repo` 订阅最多 16 个社区 `templates/index.json` 预设源。第三方预设与官方预设严格隔离：不会进入首页快速开始、无条件禁用本机编译（`--max-jobs 0`）、自动拦截高危环境变量，且每次应用前都会弹出**审查第三方预设**对话框（自定义启动入口与环境变量/参数默认不勾选）。
+> **自定义第三方预设源**：可在 **设置 → 软件源与模板源**（亦可直接从**预设与模板**顶栏按钮进入）中统一管理 Nix Flake 软件源以及最多 16 个 HTTPS / `github:owner/repo` 社区 `templates/index.json` 预设源。第三方预设与官方预设严格隔离：不会进入首页快速开始、无条件禁用本机编译（`--max-jobs 0`）、自动拦截高危环境变量，且每次应用前都会弹出**审查第三方预设**对话框（自定义启动入口与环境变量/参数默认不勾选）。
 
 ---
 
@@ -110,10 +110,17 @@ Oronix 使用统一、轻量且可读的便携 JSON 格式（`schemaVersion: 1`�
 - **零等待精选目录**：打开商店即呈现 **6 分类精选目录**（*推荐*、*浏览与办公*、*开发*、*创作与媒体*、*终端与工具*、*Oronix 特色*），基于内置离线种子并通过后台 `ETag` 自动保持更新。
 - **按属性直探直装**：无需等待下载 10 万+ 条完整 `nixpkgs` 索引，直接输入已知软件包属性名即可检测二进制缓存并安装。
 - **预生成轻量索引与 GitHub Flake 镜像预取**：内置的 **Oronix Packages** 与 **[`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)** 自带预生成轻量索引并支持 GitHub 镜像自动故障转移；同时，`github:` Flake 软件源刷新与客体 GPU 驱动 Flake 安装会优先通过已配置 GitHub 镜像在宿主机预取 archive 并导入共享 `/nix/store` 后本地评估（失败时自动回退至放宽为 15 秒 / 30 秒超时的直连拉取）。
-- **自定义 GitHub 访问令牌（避免 API 速率限制）**：若在共享 IP、代理或频繁执行 `nix flake` 时触发 GitHub 匿名 60 次/小时限流（HTTP 403/429），可前往 **设置 → 网络与代理 → GitHub 访问令牌** 填入无写权限的公开只读 Personal Access Token（经典 PAT 无需勾选任何 scope，细粒度 PAT 仅选 Public Repositories 即可），将限额提升至 **5,000 次/小时**。令牌会以 `0600` 权限同步写入各实例的 `/etc/nix/oronix-access-tokens.conf` 供 Nix 使用，宿主机仅在直连官方 GitHub HTTPS 域名时携带（绝不发往第三方镜像），并支持点击「**验证令牌与剩余配额**」实时查看额度。
+- **自定义 GitHub 访问令牌（避免 API 速率限制）**：若在共享 IP、代理或频繁执行 `nix flake` 时触发 GitHub 匿名 60 次/小时限流（HTTP 403/429），可前往 **设置 → 代理与 GitHub 加速 → GitHub 访问令牌**（位于**网络、镜像与源**分组）填入无写权限的公开只读 Personal Access Token（经典 PAT 无需勾选任何 scope，细粒度 PAT 仅选 Public Repositories 即可），将限额提升至 **5,000 次/小时**。令牌会以 `0600` 权限同步写入各实例的 `/etc/nix/oronix-access-tokens.conf` 供 Nix 使用，宿主机仅在直连官方 GitHub HTTPS 域名时携带（绝不发往第三方镜像），并支持点击「**验证令牌与剩余配额**」实时查看额度。
 - **批量更新与历史回滚**：在**已安装**页点击**全部更新 (N)**，即可一次性正向升级已装软件包。支持按软件源或按单个软件包回滚历史版本，遇到更新异常可快速还原。
-- **镜像源与二进制缓存**：内置多套镜像预设（**南京大学 NJU**、**校园网联合 CERNET**、**清华 TUNA**、**北外 BFSU**、**中科大 USTC**、**官方上游** `cache.nixos.org` 或自定义镜像地址），默认提供**国内三级二进制缓存自动降级**（`主镜像 → 互备国内镜像 → cache.nixos.org`），并支持添加额外二进制缓存（**Attic** / **Cachix**）。
+- **主镜像源与二进制缓存**：在 **设置 → 主镜像源与二进制缓存** 中选择内置镜像预设（**南京大学 NJU**、**校园网联合 CERNET**、**清华 TUNA**、**北外 BFSU**、**中科大 USTC**、**官方上游** `cache.nixos.org` 或自定义镜像地址），默认提供**国内三级二进制缓存自动降级**（`主镜像 → 互备国内镜像 → cache.nixos.org`），并支持添加额外二进制缓存（**Attic** / **Cachix**）。
 - **默认零编译安装**：安装软件包前会先通过 `nix build --dry-run` 探测缓存可用性，默认强制 `--max-jobs 0`（仅走二进制缓存，防止在手机上误触发耗时的本地 C/C++ 编译）。非自由软件（`unfree`）与本地构建均需显式确认放行。
+
+### 扩展、核心组件与更新中心
+
+打开 **设置 → 扩展与组件**（位于**组件、驱动与扩展**分组），可在一处统一管理可选官方扩展（**Oronix Desktop**、**Oronix KeyBridge**、**Aquicast Web 客户端**）以及核心组件（**GPU 驱动**、多实例**客体基础环境**、**应用兼容规则**与 **Oronix 主程序**自更新）：
+
+- **三级更新策略**（**设置 → 更新设置**）：轻量规则与目录表（`app-recipes.json`、`drivers.json`、`presets-index.json`）按 12 小时冷却（默认仅 Wi-Fi）经 HTTP `ETag` 后台静默刷新；二进制组件（主程序、伴生插件、Aquicast Web、GPU 驱动、托管底座）仅被动检查元数据、绝不自动下载，仅对**已安装**组件显示可关闭首页弱提醒（并支持按版本**跳过**）；Nix 软件包商店始终保持手动更新。
+- **应用内强校验 APK 安装器**：安装或升级官方伴生 APK 与 Oronix 主程序时，会强制校验官方 `qrzbing` HTTPS 地址、流式 SHA-256、精确包名、单调递增 `versionCode` 以及与当前运行 Oronix 主包完全一致的单一签名证书，全部通过后才交由 Android 系统安装器确认。
 
 ### 存储管理、SSH、终端与诊断报告
 
@@ -130,7 +137,7 @@ Oronix 使用统一、轻量且可读的便携 JSON 格式（`schemaVersion: 1`�
 
 | 仓库 | 用途 |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 托管式 `desktop`/`cli` 运行底座（`legacyPackages.<system>.bases.*`）、外置 `compat/app-recipes.json` 兼容配方、官方一键实例预设（含 `preset-cli`）、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 托管式 `desktop`/`cli` 运行底座（`legacyPackages.<system>.bases.*`）、外置 `compat/app-recipes.json` 兼容配方、统一更新清单 `catalog/updates-v1.json`、官方一键实例预设（含 `preset-cli`）、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | 内置 NUR Flake 软件源（含 WPS Office 365），附带预生成轻量索引与二进制缓存。 |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 协议规范，以及按需下载、强制 SHA-256 校验的多窗口与 VR 浏览器串流 Web 客户端。 |
 

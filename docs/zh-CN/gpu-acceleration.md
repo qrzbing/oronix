@@ -24,21 +24,24 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 
 ## 分步配置指南
 
-1. **配置宿主 GPU 驱动（Android）**
-   - 打开 **设置 → 宿主 GPU 驱动（Android）**（位于**图形与兼容**分组下，也可直接点击主页实例卡片或实例详情页顶部的可点击 GPU 状态徽标，如 `wl_shm · 缺 Host` / `wl_shm · 驱动异常`，或 GPU 引导横幅一键直达）。
-   - **宿主 GPU 模式**：支持 `自动`（默认：Adreno 保持优先加载已安装 Host Turnip；受支持的 Mali 设备优先尝试 Android **系统 Vulkan Mode 2A** 以获得原厂异步同步与 AFBC AHB，失败或熔断时再自动回退至已安装的 Host PanVK）、`系统 Vulkan`、`自定义 ICD` 与 `关闭 (wl_shm)`。
-   - 从强制 SHA-256 校验的 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` 目录选择构建版本（同时支持 `Turnip` 与 `PanVK` 家族，按 GPU、SoC 与 OneUI 自动推荐并拦截不兼容机型），或导入本地 Android Bionic `.so` / AdrenoTools `.zip`（自动校验 ARM64 Bionic ELF 与宿主机页对齐）。
+1. **打开统一的「GPU 驱动」页并一键安装 / 同步**
+   - 打开 **设置 → GPU 驱动**（位于**组件、驱动与扩展**分组下，也可直接点击主页实例卡片或实例详情页顶部的可点击 GPU 状态徽标，如 `wl_shm · 缺 Host` / `wl_shm · 缺 Guest` / `wl_shm · 驱动异常`，或从**扩展与组件**进入）。
+   - **顶部「一键安装推荐驱动 / 一键同步更新」卡片**：自动根据本机 GPU 规划宿主驱动（遵循宿主模式与 Mali 优先 `SysVk` 策略）及全部适用 Nix 桌面实例的客体 Flake 驱动（自动跳过已设自定义 `vkIcd` 的实例，CLI 实例默认不勾选但可手动勾选），一张确认清单即可完成双侧安装或同步升级。
 
-2. **安装或切换客体 GPU 驱动（Linux glibc）**
-   - 打开 **设置 → 客体 GPU 驱动（共享）**（或在 **实例设置（`⚙`）** 中选择 **客体 GPU 驱动（此实例）**，亦可直接点击主页卡片或实例详情页顶部的 `wl_shm · 缺 Guest` 徽标一键直达），直接从 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 安装对应变体（自动通过已配置 GitHub 镜像预取至 `/nix/store` 并在失败时回退至放宽超时的直连，默认 `--max-jobs 0`，手机端零 C/C++ 编译）。
+2. **宿主侧驱动区块（Android Bionic / 系统 Vulkan）**
+   - **宿主 GPU 模式**：支持 `自动`（默认：Adreno 保持优先加载已安装 Host Turnip；受支持的 Mali 设备优先尝试 Android **系统 Vulkan Mode 2A** 以获得原厂异步同步与 AFBC AHB，失败或熔断时再自动回退至已安装的 Host PanVK）、`系统 Vulkan`、`自定义 ICD` 与 `关闭 (wl_shm)`。
+   - 展开**浏览宿主驱动版本**即可从强制 SHA-256 校验的 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` 目录自选版本或历史构建（同时支持 `Turnip` 与 `PanVK` 家族，按 GPU、SoC 与 OneUI 自动推荐并拦截不兼容机型），或点击**导入本地自定义驱动**安装 Android Bionic `.so` / AdrenoTools `.zip`（自动校验 ARM64 Bionic ELF 与宿主机页对齐）。
+
+3. **客体侧驱动区块（Linux glibc · `oronix-packages`）**
+   - 在 **设置 → GPU 驱动** 中可全局总览全部 Nix 实例并带更新徽标一键进入单实例管理，也可从 **实例设置（`⚙`）** 进入当前实例专属视图。安装直接拉取 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>`（自动通过已配置 GitHub 镜像预取至 `/nix/store` 并在失败时回退至放宽超时的直连，默认 `--max-jobs 0`，手机端零 C/C++ 编译）。
    - 客体目录会自动将本机推荐变体置顶（例如 Adreno 720 置顶 `710-720-Test`）并标出与宿主驱动一致的项；若安装与推荐或宿主不一致的变体会在确认框中预警，已安装变体错配时亦会在实例详情页、GPU 驱动页与诊断报告中给出醒目警告与一键跳转修复。
    - 每个实例的驱动会原子固定到 `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`，切换变体或升级驱动不会重建完整图形底座；随时可点击**恢复默认 Mesa** 一键还原。
 
-3. **使用性能浮窗验证（可选）**
-   - 开启 **设置 → 性能浮窗 (GPU / FPS)**（默认关闭，关闭时零运行时开销），即可在 Linux 窗口角落显示完全穿透触摸的悬浮胶囊，实时确认 `Turnip` / `PanVK` / `Vulkan`（`dmabuf`）呈现路径与帧率。
+4. **使用性能浮窗验证（可选）**
+   - 开启 **设置 → 性能浮窗 (GPU / FPS)**（位于**组件、驱动与扩展**分组下，默认关闭，关闭时零运行时开销），即可在 Linux 窗口角落显示完全穿透触摸的悬浮胶囊，实时确认 `Turnip` / `PanVK` / `Vulkan`（`dmabuf`）呈现路径与帧率。
 
-4. **独立自动崩溃熔断保护**
-   - 自定义宿主 ICD（`host_turnip_*`）与 Android 系统 Vulkan（`host_sysvk_*`）各自拥有**独立的**持久化熔断器。任一路加载失败或原生崩溃时仅自动停用该路并安全回退，绝不陷入闪退循环；可在宿主 GPU 设置中更换变体或点击**重置熔断标记**。
+5. **独立自动崩溃熔断保护**
+   - 自定义宿主 ICD（`host_turnip_*`）与 Android 系统 Vulkan（`host_sysvk_*`）各自拥有**独立的**持久化熔断器。任一路加载失败或原生崩溃时仅自动停用该路并安全回退，绝不陷入闪退循环；可在 **设置 → GPU 驱动** 中更换变体或点击**重置熔断标记**。
 
 ---
 
@@ -51,8 +54,8 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 - **硬件加速未生效时的快速排查**：
   - **性能浮窗显示 `wl_shm`**：检查宿主后端（Turnip / PanVK / 系统 Vulkan）与客体驱动是否均已生效，并确认熔断器未触发。在 Mali 设备上需确保应用沙盒可打开 `/dev/mali0` 与 `/dev/dma_heap/system`。
   - **应用在 Vulkan / Zink 下渲染异常或闪退**：检查宿主与客体是否使用同一款本机推荐变体（例如 Adreno 710/720 需在宿主与客体**双侧**均安装 `710-720-Test` 而非 `Standard`），或在该实例内临时关闭 Zink 排查。
-  - **Mali PanVK 在 Linux `>= 6.0` 下触发 `vkAcquireNextImageKHR: ErrorOutOfHostMemory` 或长时掉帧**：上游未打补丁的 `panvk-kbase`（`v26.3.1` / 未合入 PR #66 的 `v27.0.0`）在 `kbase_cpu_sync_wait_one` 中存在每帧 `sync_file` FD 泄漏。建议宿主模式保持「自动」或「系统 Vulkan」（优先使用原厂 `SysVk`），在实例内运行 `oronix-doctor` 核查当前客体 `libvulkan_panfrost.so` 是否受影响，并在 **设置 → 客体 GPU 驱动** 中将客体 PanVK 升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）。
-  - **Mali PanVK CSF 致命错误（`exception 0xc1` / `0x88`、`VK_ERROR_DEVICE_LOST` / `zink: DEVICE LOST!`）**：属于上游 `panvk-kbase` 尚未完全解决的已知问题（如 `zenithblue-oss/panvk-kbase-android#73`，在 `panvk-kbase-v26.3.1` 上可见，且不保证在 `v27.0.0-oronix.1` / Mesa 27 中彻底消除），可能在 OpenGL/Zink 负载下触发 Mali CSF 队列异常。仍建议在 **设置 → 客体 GPU 驱动** 中升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）以获得 Mesa 27 与 PR #66 修复；对受影响的 OpenGL 应用，可在 **实例设置（`⚙`）** 中关闭 Zink，或在对应应用的**环境变量**覆盖中设置 `LIBGL_ALWAYS_SOFTWARE=1`、`MESA_LOADER_DRIVER_OVERRIDE=swrast` 与 `GALLIUM_DRIVER=llvmpipe`。
+  - **Mali PanVK 在 Linux `>= 6.0` 下触发 `vkAcquireNextImageKHR: ErrorOutOfHostMemory` 或长时掉帧**：上游未打补丁的 `panvk-kbase`（`v26.3.1` / 未合入 PR #66 的 `v27.0.0`）在 `kbase_cpu_sync_wait_one` 中存在每帧 `sync_file` FD 泄漏。建议宿主模式保持「自动」或「系统 Vulkan」（优先使用原厂 `SysVk`），在实例内运行 `oronix-doctor` 核查当前客体 `libvulkan_panfrost.so` 是否受影响，并在 **设置 → GPU 驱动** 中将客体 PanVK 升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）。
+  - **Mali PanVK CSF 致命错误（`exception 0xc1` / `0x88`、`VK_ERROR_DEVICE_LOST` / `zink: DEVICE LOST!`）**：属于上游 `panvk-kbase` 尚未完全解决的已知问题（如 `zenithblue-oss/panvk-kbase-android#73`，在 `panvk-kbase-v26.3.1` 上可见，且不保证在 `v27.0.0-oronix.1` / Mesa 27 中彻底消除），可能在 OpenGL/Zink 负载下触发 Mali CSF 队列异常。仍建议在 **设置 → GPU 驱动** 中升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）以获得 Mesa 27 与 PR #66 修复；对受影响的 OpenGL 应用，可在 **实例设置（`⚙`）** 中关闭 Zink，或在对应应用的**环境变量**覆盖中设置 `LIBGL_ALWAYS_SOFTWARE=1`、`MESA_LOADER_DRIVER_OVERRIDE=swrast` 与 `GALLIUM_DRIVER=llvmpipe`。
   - **暂不支持的 GPU**：玄戒 O3（Mali-G2 v15）、PowerVR、Maleoon 与 Xclipse 默认保持 `wl_shm` 软渲染属于预期行为。
 
 ---
