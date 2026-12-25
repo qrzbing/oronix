@@ -129,6 +129,14 @@ public final class GithubMirrorPolicy {
         return GH_MIRROR_MODE_AUTO.equals(mirrorMode) && isChinese && noProxy;
     }
 
+    public static boolean hasMirroredCandidate(List<CandidateUrl> candidates) {
+        if (candidates == null) return false;
+        for (CandidateUrl c : candidates) {
+            if (c != null && c.isMirrored()) return true;
+        }
+        return false;
+    }
+
     static List<CandidateUrl> buildGithubCandidateUrls(String targetUrl, String mirrorMode,
                                                        String customMirror, boolean isChinese,
                                                        String effectiveProxy, MirrorCooldown cooldown,

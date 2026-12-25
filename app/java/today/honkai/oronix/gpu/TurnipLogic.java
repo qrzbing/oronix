@@ -1712,13 +1712,18 @@ public final class TurnipLogic {
      */
     private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget) {
         String gcDir = GuestConfigLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
+        boolean isLocalPath = buildTarget != null
+            && (buildTarget.startsWith("path:") || buildTarget.startsWith("'path:"));
+        String timeoutOpts = isLocalPath ? ""
+            : (" --option connect-timeout " + NixCommonLogic.FLAKE_FETCH_CONNECT_TIMEOUT_SEC
+                + " --option stalled-download-timeout " + NixCommonLogic.FLAKE_FETCH_STALLED_TIMEOUT_SEC);
         return "set -eu\n"
             + "set -f\n"
             + NixCommonLogic.NIX_ENV_PREFIX + "\n"
             + "GC=" + gcDir + "\n"
             + "mkdir -p \"$GC\"\n"
             + "DRY=$(nix build --dry-run --no-link --option flake-registry ''"
-            + " --option always-allow-substitutes true " + buildTarget + " 2>&1)\n"
+            + " --option always-allow-substitutes true" + timeoutOpts + " " + buildTarget + " 2>&1)\n"
             + "MODE=none\n"
             + "FETCH_LIST=\"\"\n"
             + "NL='\n'\n"

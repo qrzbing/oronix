@@ -230,25 +230,38 @@ public final class HttpClient {
 
     public static void downloadWithRedirects(Context ctx, String urlStr, File dest, Proxy proxy,
                                       int connectTimeoutMs, CancelToken cancel, DlProgress cb) throws IOException {
+        downloadWithRedirects(ctx, urlStr, dest, proxy, connectTimeoutMs, 0L, cancel, cb);
+    }
+
+    public static void downloadWithRedirects(Context ctx, String urlStr, File dest, Proxy proxy,
+                                      int connectTimeoutMs, long maxBytes, CancelToken cancel, DlProgress cb) throws IOException {
         HttpURLConnection conn = openFollowingRedirects(
             ctx, urlStr, proxy, MirrorLogic.ACCEPT_ANY, null, null, connectTimeoutMs, cancel);
         long total = conn.getContentLengthLong();
-        try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
-             OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), 65536)) {
-            byte[] buf = new byte[65536];
-            long done = 0, lastCb = 0;
-            int n;
-            while ((n = in.read(buf)) > 0) {
-                if (cancel != null) cancel.check();
-                out.write(buf, 0, n);
-                done += n;
-                if (cb != null && done - lastCb >= 65536) {
-                    cb.onBytes(done, total);
-                    lastCb = done;
-                }
+        try {
+            if (maxBytes > 0L && total > maxBytes) {
+                throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
             }
-            if (cancel != null) cancel.check();
-            if (cb != null) cb.onBytes(done, total);
+            try (InputStream in = new BufferedInputStream(conn.getInputStream(), 65536);
+                 OutputStream out = new BufferedOutputStream(new FileOutputStream(dest), 65536)) {
+                byte[] buf = new byte[65536];
+                long done = 0, lastCb = 0;
+                int n;
+                while ((n = in.read(buf)) > 0) {
+                    if (cancel != null) cancel.check();
+                    done += n;
+                    if (maxBytes > 0L && done > maxBytes) {
+                        throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
+                    }
+                    out.write(buf, 0, n);
+                    if (cb != null && done - lastCb >= 65536) {
+                        cb.onBytes(done, total);
+                        lastCb = done;
+                    }
+                }
+                if (cancel != null) cancel.check();
+                if (cb != null) cb.onBytes(done, total);
+            }
         } catch (IOException e) {
             if (cancel != null && cancel.isCancelled()) throw cancel.newCancelledException();
             throw e;

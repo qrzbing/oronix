@@ -833,32 +833,47 @@ public final class TurnipLogicTest {
         String installCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
             "nix-3", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-turnip-8g2-oneui");
         check(installCmd.contains("nix build --dry-run")
+            && installCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30")
             && installCmd.contains("nix-store -r --option max-jobs 0")
             && installCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
             && !installCmd.contains("--option fallback true"),
-            "flake cmd uses two-phase zero-compile dry-run + --max-jobs 0 + --max-jobs 1 --offline");
+            "flake cmd uses two-phase zero-compile dry-run + relaxed remote timeout + --max-jobs 0 + --max-jobs 1 --offline");
         check(installCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-turnip-8g2-oneui'"),
             "flake cmd quotes flakeRef#attr");
         check(installCmd.contains("/nix/var/nix/gcroots/oronix/nix-3"), "flake cmd targets instance gcroot dir");
         check(installCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "flake cmd atomically pins opengl-driver");
 
+        String localFlakeRef = NixCommonLogic.buildLocalFlakeRef(
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source",
+            "sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=");
+        String localInstallCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
+            "nix-3", localFlakeRef, "opengl-driver-turnip-standard");
+        check(localInstallCmd.contains("'" + localFlakeRef + "#opengl-driver-turnip-standard'")
+            && !localInstallCmd.contains("--option connect-timeout 15")
+            && localInstallCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths"),
+            "prefetched local path:/nix/store?... flakeRef is quoted safely without remote timeout flags");
+
         String panvkInstallCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
             "nix-3", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-panvk-universal");
-        check(panvkInstallCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-panvk-universal'"),
-            "panvk flake cmd quotes panvk attr");
+        check(panvkInstallCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-panvk-universal'")
+            && panvkInstallCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30"),
+            "panvk flake cmd quotes panvk attr with relaxed remote timeouts");
 
         /* Reset to Mesa command */
         String resetCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd("nix-3");
         check(resetCmd.contains("oronix-opengl-driver.drv")
+            && !resetCmd.contains("--option connect-timeout 15")
             && resetCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
             && !resetCmd.contains("--option fallback true"),
-            "reset cmd allows *-oronix-opengl-driver.drv and uses offline buildEnv");
+            "reset cmd allows *-oronix-opengl-driver.drv, omits remote timeouts, and uses offline buildEnv");
         check(resetCmd.contains("path:/etc/oronix/flake#opengl-driver"), "reset cmd builds stock Mesa opengl-driver");
         check(resetCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "reset cmd atomically pins opengl-driver");
 
         if (new File("/bin/sh").canExecute()) {
             check(new ProcessBuilder("/bin/sh", "-n", "-c", installCmd).start().waitFor() == 0,
                 "flake install cmd passes sh -n");
+            check(new ProcessBuilder("/bin/sh", "-n", "-c", localInstallCmd).start().waitFor() == 0,
+                "local path flake install cmd passes sh -n");
             check(new ProcessBuilder("/bin/sh", "-n", "-c", panvkInstallCmd).start().waitFor() == 0,
                 "panvk install cmd passes sh -n");
             check(new ProcessBuilder("/bin/sh", "-n", "-c", resetCmd).start().waitFor() == 0,

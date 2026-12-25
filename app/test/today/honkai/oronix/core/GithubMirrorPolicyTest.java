@@ -129,6 +129,24 @@ public final class GithubMirrorPolicyTest {
             "https://example.org/file.json", GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "", true, "", cd, 1000L);
         check(nonGh.size() == 1 && nonGh.get(0).url.equals("https://example.org/file.json"),
             "non-GitHub URL untouched");
+
+        /* hasMirroredCandidate and GitHub flake archive URLs */
+        check(GithubMirrorPolicy.hasMirroredCandidate(cnAuto), "CN auto has mirrored candidate");
+        check(GithubMirrorPolicy.hasMirroredCandidate(custom), "custom mode has mirrored candidate");
+        check(!GithubMirrorPolicy.hasMirroredCandidate(enAuto), "EN auto has no mirrored candidate");
+        check(!GithubMirrorPolicy.hasMirroredCandidate(cnProxy), "CN auto with proxy has no mirrored candidate");
+        check(!GithubMirrorPolicy.hasMirroredCandidate(direct), "direct mode has no mirrored candidate");
+        check(!GithubMirrorPolicy.hasMirroredCandidate(nonGh), "non-GitHub URL has no mirrored candidate");
+        check(!GithubMirrorPolicy.hasMirroredCandidate(null), "null candidates -> false");
+
+        String archiveUrl = "https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz";
+        List<GithubMirrorPolicy.CandidateUrl> archiveCands = GithubMirrorPolicy.buildGithubCandidateUrls(
+            archiveUrl, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "", true, "", cd, 1000L);
+        check(archiveCands.size() == 3
+            && archiveCands.get(0).url.equals("https://gh-proxy.com/" + archiveUrl) && archiveCands.get(0).isMirrored()
+            && archiveCands.get(1).url.equals("https://ghfast.top/" + archiveUrl) && archiveCands.get(1).isMirrored()
+            && archiveCands.get(2).url.equals(archiveUrl) && !archiveCands.get(2).isMirrored(),
+            "GitHub archive tarball URL uses public mirror failover");
     }
 
     private static void testMirrorCooldown() {

@@ -600,7 +600,10 @@ public final class NixStoreLogicTest {
 
         /* Refresh flag, offline metadata cmd, rev-diff suppression, source history, package history, batch TSV lookup, and restore commands */
         String metaCmd = NixStoreLogic.buildFlakeMetadataCmd("github:qrzbing/nur-packages");
-        check(metaCmd.contains("nix flake metadata --refresh "), "buildFlakeMetadataCmd passes --refresh");
+        check(metaCmd.contains("nix flake metadata --refresh ")
+            && metaCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30")
+            && metaCmd.contains("'github:qrzbing/nur-packages'"),
+            "buildFlakeMetadataCmd passes --refresh and relaxed 15s/30s timeouts");
         String offMetaCmd = NixStoreLogic.buildOfflineFlakeMetadataCmd("path:" + MirrorLogic.FLAKE_DIR_PATH);
         check(offMetaCmd.contains("nix flake metadata --offline --json ")
             && offMetaCmd.contains("'path:/etc/oronix/flake'"), "buildOfflineFlakeMetadataCmd passes --offline");

@@ -34,6 +34,7 @@ import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.FlakeAssetSync;
+import today.honkai.oronix.distro.GithubFlakeFetcher;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.SharedNixStore;
@@ -477,6 +478,18 @@ public final class NixStoreRepo {
 
     private static NixStoreLogic.FlakeMeta fetchFlakeMeta(Context ctx, Instance inst, String flakeUrl, String label,
                                                           HttpClient.CancelToken cancel, Consumer<String> onStatus) throws IOException {
+        if (cancel != null) cancel.check();
+        status(onStatus, label);
+        if (GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, flakeUrl)) {
+            GithubFlakeFetcher.FetchResult prefetched =
+                GithubFlakeFetcher.fetchGithubFlakeToStore(ctx, inst, flakeUrl, cancel, onStatus);
+            if (prefetched != null) {
+                return new NixStoreLogic.FlakeMeta(
+                    prefetched.rev, prefetched.narHash, prefetched.storePath,
+                    prefetched.lockedUrl, prefetched.inputStorePaths);
+            }
+            if (cancel != null) cancel.check();
+        }
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
             try {

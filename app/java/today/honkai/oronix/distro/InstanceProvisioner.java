@@ -8,6 +8,9 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.Proxy;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
@@ -266,21 +269,66 @@ public final class InstanceProvisioner {
         if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
             throw new IOException(I18n.t(S.turnip_err_no_nix_instance));
         }
+        if (cancel != null) cancel.check();
+        SharedNixStore.ensureSharedNix(ctx);
+        FlakeAssetSync.syncRuntimeConfig(ctx, inst);
+
+        String effectiveFlakeRef = NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL;
+        List<String> inputStorePaths = Collections.emptyList();
+        if (GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL)) {
+            if (listener != null) listener.onStage(I18n.t(S.turnip_stage_connect_mirror), 10);
+            Consumer<String> onMirrorStatus = listener != null ? (line -> listener.onStage(line, 15)) : null;
+            GithubFlakeFetcher.FetchResult prefetched = GithubFlakeFetcher.fetchGithubFlakeToStore(
+                ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, cancel, onMirrorStatus);
+            if (prefetched != null) {
+                String localRef = prefetched.localFlakeRef();
+                if (!localRef.isEmpty()) {
+                    SharedNixStore.pinSharedGcRoot(ctx, NixCommonLogic.ORONIX_PACKAGES_GCROOT_NAME, prefetched.storePath);
+                    effectiveFlakeRef = localRef;
+                    inputStorePaths = prefetched.inputStorePaths;
+                }
+            }
+            if (cancel != null) cancel.check();
+        }
+
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
             try {
                 if (cancel != null) cancel.check();
                 SharedNixStore.ensureSharedNix(ctx);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
+                prefetchFlakeInputsLocked(ctx, inst, inputStorePaths, cancel, listener);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_flake_build, openglDriverAttr), 25);
                 String cmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
-                    SharedNixStore.safeNixId(inst.id), NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, openglDriverAttr);
+                    SharedNixStore.safeNixId(inst.id), effectiveFlakeRef, openglDriverAttr);
                 runStageCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 65);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
             } finally {
                 SharedNixStore.exitNixLock();
             }
+        }
+    }
+
+    private static void prefetchFlakeInputsLocked(Context ctx, Instance inst, List<String> inputStorePaths,
+                                                  HttpClient.CancelToken cancel, InstallListener listener) throws IOException {
+        if (inputStorePaths == null || inputStorePaths.isEmpty()) return;
+        File sharedNix = SharedNixStore.sharedNixDir(ctx);
+        List<String> missing = new ArrayList<>();
+        for (String p : inputStorePaths) {
+            String sub = MirrorLogic.mapGuestNixSubpath(p);
+            if (sub != null && !sub.isEmpty() && !new File(sharedNix, sub).exists()) {
+                missing.add(p);
+            }
+        }
+        if (missing.isEmpty()) return;
+        String primary = PrefsStore.isManualMirror(ctx, inst)
+            ? "" : MirrorLogic.nixPrimarySubstituter(PrefsStore.effectiveMirror(ctx, inst));
+        String preCmd = NixCommonLogic.buildPrefetchStorePathsCmd(missing, primary);
+        if (!preCmd.isEmpty()) {
+            if (listener != null) listener.onStage(I18n.t(S.repo_stage_prefetch_deps), 20);
+            Consumer<String> onLine = listener != null ? (line -> listener.onStage(line, 20)) : null;
+            GuestCommandRunner.runGuestCmdFull(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), preCmd, 64 * 1024, cancel, onLine);
         }
     }
 
