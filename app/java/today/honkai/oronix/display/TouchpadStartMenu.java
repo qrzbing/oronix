@@ -15,6 +15,7 @@ import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -107,6 +108,9 @@ final class TouchpadStartMenu {
     private boolean loadingApps = false;
     private List<ExternalDisplayLogic.LauncherInstanceInfo> orderedInstances = Collections.emptyList();
     private List<AppCatalog.LinuxApp> loadedApps = Collections.emptyList();
+    private Instance firstShownInst = null;
+    private AppCatalog.LinuxApp firstShownApp = null;
+    private boolean pendingEnterKeyLaunch = false;
 
     TouchpadStartMenu(Host host) {
         this.host = host;
@@ -225,9 +229,58 @@ final class TouchpadStartMenu {
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
             @Override public void afterTextChanged(Editable s) {
                 searchQuery = s != null ? s.toString().trim().toLowerCase(I18n.currentLocale()) : "";
+                pendingEnterKeyLaunch = false;
                 clearSearchBtn.setVisibility(searchQuery.isEmpty() ? View.GONE : View.VISIBLE);
                 if (showing) renderAppGrid();
             }
+        });
+        searchEt.setOnFocusChangeListener((v, hasFocus) -> {
+            if (!hasFocus) pendingEnterKeyLaunch = false;
+        });
+        searchEt.setOnEditorActionListener((v, actionId, event) -> {
+            if (event != null) return false;
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                    || actionId == EditorInfo.IME_ACTION_DONE
+                    || actionId == EditorInfo.IME_ACTION_GO
+                    || actionId == EditorInfo.IME_ACTION_SEND
+                    || actionId == EditorInfo.IME_NULL) {
+                pendingEnterKeyLaunch = false;
+                if (!launchFirstShownApp()) hideSearchIme();
+                return true;
+            }
+            return false;
+        });
+        searchEt.setOnKeyListener((v, keyCode, event) -> {
+            if (event == null
+                    || (keyCode != KeyEvent.KEYCODE_ENTER && keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER)) {
+                return false;
+            }
+            int action = event.getAction();
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (event.isAltPressed() || event.isCtrlPressed() || event.isMetaPressed()) {
+                    pendingEnterKeyLaunch = false;
+                    return false;
+                }
+                if (event.getRepeatCount() == 0) {
+                    pendingEnterKeyLaunch = canLaunchFirstShownApp();
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP) {
+                if (!pendingEnterKeyLaunch
+                        && (event.isAltPressed() || event.isCtrlPressed() || event.isMetaPressed())) {
+                    return false;
+                }
+                boolean launch = pendingEnterKeyLaunch && !event.isCanceled();
+                pendingEnterKeyLaunch = false;
+                if (launch) {
+                    if (!launchFirstShownApp()) hideSearchIme();
+                } else if (!event.isCanceled() && !searchQuery.isEmpty() && firstShownApp == null) {
+                    hideSearchIme();
+                }
+                return true;
+            }
+            return false;
         });
         searchBox.addView(searchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -327,6 +380,9 @@ final class TouchpadStartMenu {
         if (act.isFinishing() || act.isDestroyed()) return;
         showing = true;
         searchQuery = "";
+        firstShownInst = null;
+        firstShownApp = null;
+        pendingEnterKeyLaunch = false;
         if (searchEt.getText() != null && searchEt.getText().length() > 0) {
             searchEt.setText("");
         }
@@ -346,6 +402,9 @@ final class TouchpadStartMenu {
         if (!showing && scrim.getVisibility() != View.VISIBLE) return;
         showing = false;
         loadGen++;
+        firstShownInst = null;
+        firstShownApp = null;
+        pendingEnterKeyLaunch = false;
         hideSearchIme();
         searchEt.clearFocus();
         scrim.setVisibility(View.GONE);
@@ -436,6 +495,7 @@ final class TouchpadStartMenu {
         }
         orderedInstances = ExternalDisplayLogic.orderLauncherInstances(raw);
 
+        String prevSelected = selectedInstId;
         if (pickDefault || !hasInstanceId(orderedInstances, selectedInstId)) {
             selectedInstId = ExternalDisplayLogic.selectDefaultLauncherInstanceId(
                 orderedInstances, host.getActiveWindowInstanceId(), lastSelectedInstId);
@@ -444,6 +504,9 @@ final class TouchpadStartMenu {
 
         renderInstanceChips();
         updateStoppedHint();
+        if (!pickDefault && !selectedInstId.equals(prevSelected)) {
+            loadSelectedInstanceApps(false);
+        }
     }
 
     private static boolean hasInstanceId(List<ExternalDisplayLogic.LauncherInstanceInfo> list, String id) {
@@ -609,6 +672,9 @@ final class TouchpadStartMenu {
     }
 
     private void renderLoadingState() {
+        firstShownInst = null;
+        firstShownApp = null;
+        pendingEnterKeyLaunch = false;
         gridHost.removeAllViews();
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -629,7 +695,26 @@ final class TouchpadStartMenu {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
+    private boolean canLaunchFirstShownApp() {
+        return showing && !loadingApps && !searchQuery.isEmpty()
+            && firstShownInst != null && firstShownApp != null
+            && selectedInstId.equals(firstShownInst.id);
+    }
+
+    private boolean launchFirstShownApp() {
+        if (!canLaunchFirstShownApp()) {
+            return false;
+        }
+        Instance inst = firstShownInst;
+        AppCatalog.LinuxApp app = firstShownApp;
+        dismiss();
+        host.onLaunchApp(inst, app);
+        return true;
+    }
+
     private void renderAppGrid() {
+        firstShownInst = null;
+        firstShownApp = null;
         gridHost.removeAllViews();
         if (orderedInstances.isEmpty()) {
             countTv.setText("");
@@ -659,6 +744,8 @@ final class TouchpadStartMenu {
                 ? S.ext_launcher_empty_apps : S.ext_launcher_empty_search));
             return;
         }
+        firstShownInst = inst;
+        firstShownApp = shown.get(0);
 
         int cols = Math.max(3, lastGridCols);
         int iconSize = dp(44);
@@ -675,7 +762,8 @@ final class TouchpadStartMenu {
                 LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                     0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
                 if (idx < shown.size()) {
-                    row.addView(buildAppTile(inst, shown.get(idx), iconBoxSize, iconSize, monoSize, strokePx), lp);
+                    boolean primaryMatch = (idx == 0 && !searchQuery.isEmpty());
+                    row.addView(buildAppTile(inst, shown.get(idx), iconBoxSize, iconSize, monoSize, strokePx, primaryMatch), lp);
                 } else {
                     row.addView(new View(act), lp);
                 }
@@ -712,12 +800,15 @@ final class TouchpadStartMenu {
     }
 
     private View buildAppTile(Instance inst, AppCatalog.LinuxApp app,
-                              int iconBoxSize, int iconSize, int monoSize, int strokePx) {
+                              int iconBoxSize, int iconSize, int monoSize, int strokePx,
+                              boolean primaryMatch) {
         LinearLayout tile = new LinearLayout(act);
         tile.setOrientation(LinearLayout.VERTICAL);
         tile.setGravity(Gravity.CENTER_HORIZONTAL);
         tile.setPadding(dp(4), dp(8), dp(4), dp(6));
-        tile.setBackground(UiKit.rippleRound(act, Color.TRANSPARENT, 0x26FFFFFF, 12f));
+        tile.setBackground(primaryMatch
+            ? makePillRipple(0x243B82F6, 0x6660A5FA, 0x33FFFFFF, 12)
+            : UiKit.rippleRound(act, Color.TRANSPARENT, 0x26FFFFFF, 12f));
         tile.setClickable(true);
         tile.setFocusable(false);
 
