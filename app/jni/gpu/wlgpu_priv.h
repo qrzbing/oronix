@@ -84,6 +84,7 @@ struct gpu_slot {
     int is_linear;
     int blit_done_fd;
     int stream_acq_fd;
+    int stream_in_use;
     int sf_busy;
     int sf_rel_fd;
     uint32_t use_seq;

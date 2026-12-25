@@ -177,11 +177,20 @@ public final class DesktopSessionHost implements
     }
 
     void onInsetsChanged(int sl, int st, int sr, int sb, int imeB, boolean imeVis) {
-        safeL = Math.max(0, sl);
-        safeT = Math.max(0, st);
-        safeR = Math.max(0, sr);
-        safeB = Math.max(0, sb);
-        imeBottom = Math.max(0, imeB);
+        int nsl = Math.max(0, sl);
+        int nst = Math.max(0, st);
+        int nsr = Math.max(0, sr);
+        int nsb = Math.max(0, sb);
+        int nime = Math.max(0, imeB);
+        if (nsl == safeL && nst == safeT && nsr == safeR && nsb == safeB
+                && nime == imeBottom && imeVis == imeVisible) {
+            return;
+        }
+        safeL = nsl;
+        safeT = nst;
+        safeR = nsr;
+        safeB = nsb;
+        imeBottom = nime;
         imeVisible = imeVis;
         sendOutputToWm();
         kickVsync();

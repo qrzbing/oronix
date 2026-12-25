@@ -122,6 +122,7 @@ struct stream_img_entry {
     AHardwareBuffer *ahb;
     uint64_t ahb_uid;
     EGLImageKHR img;
+    GLuint tex;
     uint64_t last_frame;
 };
 
@@ -714,8 +715,12 @@ static int build_desktop_programs_locked(struct wlgpu_sink_ctx *sk) {
     return 1;
 }
 
-static void sink_clear_img_cache_locked(struct wlgpu_sink_ctx *sk) {
+static void sink_clear_img_cache_locked(struct wlgpu_sink_ctx *sk, int gl_current) {
     for (int i = 0; i < STREAM_IMG_CACHE_CAP; i++) {
+        if (gl_current && sk->img_cache[i].tex && g_egl.glDeleteTextures) {
+            g_egl.glDeleteTextures(1, &sk->img_cache[i].tex);
+        }
+        sk->img_cache[i].tex = 0;
         if (sk->img_cache[i].img != EGL_NO_IMAGE_KHR && sk->dpy != EGL_NO_DISPLAY && g_egl.destroyImageKHR) {
             g_egl.destroyImageKHR(sk->dpy, sk->img_cache[i].img);
         }
@@ -731,10 +736,14 @@ static void sink_prune_img_cache_locked(struct wlgpu_sink_ctx *sk) {
     for (int i = 0; i < STREAM_IMG_CACHE_CAP; i++) {
         struct stream_img_entry *e = &sk->img_cache[i];
         if (e->img != EGL_NO_IMAGE_KHR && sk->cache_frame_seq > e->last_frame + STREAM_IMG_PRUNE_AGE) {
+            if (e->tex && g_egl.glDeleteTextures) {
+                g_egl.glDeleteTextures(1, &e->tex);
+            }
             g_egl.destroyImageKHR(sk->dpy, e->img);
             e->ahb = NULL;
             e->ahb_uid = 0;
             e->img = EGL_NO_IMAGE_KHR;
+            e->tex = 0;
             e->last_frame = 0;
         }
     }
@@ -781,7 +790,9 @@ static void sink_probe_sysvk_afbc_locked(struct wlgpu_sink_ctx *sk) {
 }
 
 static EGLImageKHR sink_get_cached_image_locked(struct wlgpu_sink_ctx *sk,
-                                                AHardwareBuffer *ahb, uint64_t ahb_uid) {
+                                                AHardwareBuffer *ahb, uint64_t ahb_uid,
+                                                GLuint *out_tex) {
+    if (out_tex) *out_tex = 0;
     if (!ahb || ahb_uid == 0) return EGL_NO_IMAGE_KHR;
     int empty_idx = -1;
     int lru_idx = 0;
@@ -790,6 +801,16 @@ static EGLImageKHR sink_get_cached_image_locked(struct wlgpu_sink_ctx *sk,
         struct stream_img_entry *e = &sk->img_cache[i];
         if (e->img != EGL_NO_IMAGE_KHR && e->ahb == ahb && e->ahb_uid == ahb_uid) {
             e->last_frame = sk->cache_frame_seq;
+            if (!e->tex) {
+                g_egl.glGenTextures(1, &e->tex);
+                if (e->tex) {
+                    g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, e->tex);
+                    g_egl.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+                    g_egl.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+                    g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+                }
+            }
+            if (out_tex) *out_tex = e->tex ? e->tex : sk->tex;
             return e->img;
         }
         if (e->img == EGL_NO_IMAGE_KHR && empty_idx < 0) {
@@ -817,15 +838,27 @@ static EGLImageKHR sink_get_cached_image_locked(struct wlgpu_sink_ctx *sk,
     }
 
     int slot = (empty_idx >= 0) ? empty_idx : lru_idx;
+    GLuint tex = sk->img_cache[slot].tex;
     if (sk->img_cache[slot].img != EGL_NO_IMAGE_KHR) {
         g_egl.destroyImageKHR(sk->dpy, sk->img_cache[slot].img);
+    }
+    if (!tex) {
+        g_egl.glGenTextures(1, &tex);
+        if (tex) {
+            g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, tex);
+            g_egl.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            g_egl.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
+        }
     }
     sk->img_cache[slot] = (struct stream_img_entry){
         .ahb = ahb,
         .ahb_uid = ahb_uid,
         .img = img,
+        .tex = tex,
         .last_frame = sk->cache_frame_seq,
     };
+    if (out_tex) *out_tex = tex ? tex : sk->tex;
     return img;
 }
 
@@ -861,9 +894,10 @@ static void sink_destroy_egl_locked(struct wlgpu_sink_ctx *sk, int release_nw) {
             if (sk->p_win.prog)     { g_egl.glDeleteProgram(sk->p_win.prog);     sk->p_win.prog = 0; }
             if (sk->p_overlay.prog) { g_egl.glDeleteProgram(sk->p_overlay.prog); sk->p_overlay.prog = 0; }
             if (sk->p_shadow.prog)  { g_egl.glDeleteProgram(sk->p_shadow.prog);  sk->p_shadow.prog = 0; }
+            sink_clear_img_cache_locked(sk, 1);
             g_egl.makeCurrent(sk->dpy, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT);
         }
-        sink_clear_img_cache_locked(sk);
+        sink_clear_img_cache_locked(sk, 0);
         if (sk->surf != EGL_NO_SURFACE && g_egl.destroySurface) {
             g_egl.destroySurface(sk->dpy, sk->surf);
             sk->surf = EGL_NO_SURFACE;
@@ -875,7 +909,7 @@ static void sink_destroy_egl_locked(struct wlgpu_sink_ctx *sk, int release_nw) {
         /* Never call eglTerminate(EGL_DEFAULT_DISPLAY): Android HWUI shares the default display. */
         sk->dpy = EGL_NO_DISPLAY;
     } else {
-        sink_clear_img_cache_locked(sk);
+        sink_clear_img_cache_locked(sk, 0);
     }
     sk->tex = 0;
     sk->prog_opaque = 0;
@@ -1125,12 +1159,14 @@ static void desktop_composite_layers(struct wlgpu_sink_ctx *sk,
 
     for (int i = 0; i < nlayers; i++) {
         if (layers[i].kind != WLGPU_LAYER_WAYLAND_AHB || !layers[i].gw) continue;
+        if (!(layers[i].dst_w > 0.0f && layers[i].dst_h > 0.0f) || layers[i].alpha <= 0.0005f) continue;
         struct wlgpu_win *gw = layers[i].gw;
         pthread_mutex_lock(&gw->lock);
         if (!gw->destroyed && gw->last_slot >= 0 && gw->last_slot < GPU_SLOTS) {
             struct gpu_slot *s = &gw->slots[gw->last_slot];
             if (s->ahb && s->w > 0 && s->h > 0) {
                 AHardwareBuffer_acquire(s->ahb);
+                s->stream_in_use++;
                 snaps[i].valid = 1;
                 snaps[i].slot_idx = gw->last_slot;
                 snaps[i].ahb = s->ahb;
@@ -1308,8 +1344,9 @@ static void desktop_composite_layers(struct wlgpu_sink_ctx *sk,
         case WLGPU_LAYER_WAYLAND_AHB: {
             if (i >= nlayers || !snaps[i].valid) break;
             sink_wait_acq_fd(sk, &snaps[i].acq_fd);
-            EGLImageKHR img = sink_get_cached_image_locked(sk, snaps[i].ahb, snaps[i].ahb_uid);
-            if (img == EGL_NO_IMAGE_KHR) break;
+            GLuint layer_tex = 0;
+            EGLImageKHR img = sink_get_cached_image_locked(sk, snaps[i].ahb, snaps[i].ahb_uid, &layer_tex);
+            if (img == EGL_NO_IMAGE_KHR || !layer_tex) break;
 
             float aw = snaps[i].w > 0 ? (float)snaps[i].w : 1.0f;
             float ah = snaps[i].h > 0 ? (float)snaps[i].h : 1.0f;
@@ -1347,7 +1384,7 @@ static void desktop_composite_layers(struct wlgpu_sink_ctx *sk,
 
             GLint filt = (L->flags & WLGPU_LAYER_FLAG_NEAREST) ? GL_NEAREST : GL_LINEAR;
             g_egl.glActiveTexture(GL_TEXTURE0);
-            g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, sk->tex);
+            g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, layer_tex);
             g_egl.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, filt);
             g_egl.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, filt);
             g_egl.glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, img);
@@ -1355,7 +1392,7 @@ static void desktop_composite_layers(struct wlgpu_sink_ctx *sk,
             if (wlgpu_driver_mode() == WLGPU_MODE_SYSVK && !wlgpu_ahb_is_linear_forced()) {
                 if (g_egl.glGetError() != GL_NO_ERROR) {
                     wlgpu_force_linear_ahb();
-                    sink_clear_img_cache_locked(sk);
+                    sink_clear_img_cache_locked(sk, 1);
                     g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, 0);
                     break;
                 }
@@ -1404,7 +1441,8 @@ static void desktop_composite_layers(struct wlgpu_sink_ctx *sk,
                 g_egl.destroySyncKHR(sk->dpy, rsync);
                 if (fd >= 0) rel_fd = fd;
             }
-        } else {
+        }
+        if (rel_fd < 0) {
             g_egl.glFinish();
         }
     }
@@ -1443,7 +1481,7 @@ static void desktop_composite_layers(struct wlgpu_sink_ctx *sk,
         close_fd_p(&snaps[i].acq_fd);
         if (!snaps[i].valid) continue;
         struct wlgpu_win *gw = layers[i].gw;
-        if (gw && (snaps[i].drawn || ok)) {
+        if (gw) {
             int layer_rel = -1;
             if (snaps[i].drawn && rel_fd >= 0) {
                 if (rem_drawn > 1) layer_rel = fcntl(rel_fd, F_DUPFD_CLOEXEC, 0);
@@ -1451,18 +1489,23 @@ static void desktop_composite_layers(struct wlgpu_sink_ctx *sk,
                 rem_drawn--;
             }
             pthread_mutex_lock(&gw->lock);
-            if (!gw->destroyed && snaps[i].slot_idx >= 0 && snaps[i].slot_idx < GPU_SLOTS) {
+            if (snaps[i].slot_idx >= 0 && snaps[i].slot_idx < GPU_SLOTS) {
                 struct gpu_slot *s = &gw->slots[snaps[i].slot_idx];
-                if (s->ahb == snaps[i].ahb && s->ahb_uid == snaps[i].ahb_uid && layer_rel >= 0) {
+                if (s->stream_in_use > 0) s->stream_in_use--;
+                if (!gw->destroyed && s->ahb == snaps[i].ahb && s->ahb_uid == snaps[i].ahb_uid &&
+                    layer_rel >= 0) {
                     close_fd_p(&s->sf_rel_fd);
                     s->sf_rel_fd = layer_rel;
                     layer_rel = -1;
                 }
-                if (ok) {
+                if (!gw->destroyed && ok) {
                     gw->tx_done_us = (uint64_t)pts_us;
                     gw->tx_done_seq++;
+                    if (gw->ext_wake) { gw->ext_wake = 0; do_wake = 1; }
+                }
+                if (!gw->destroyed && s->stream_in_use == 0) {
                     if (gw->want_wake) { gw->want_wake = 0; do_wake = 1; }
-                    if (gw->ext_wake)  { gw->ext_wake = 0;  do_wake = 1; }
+                    pthread_cond_signal(&gw->cond);
                 }
             }
             pthread_mutex_unlock(&gw->lock);
@@ -2318,6 +2361,7 @@ int wlgpu_stream_sink_composite(const struct wlgpu_stream_layer *layers, int nla
             struct gpu_slot *s = &gw->slots[gw->last_slot];
             if (s->ahb && s->w > 0 && s->h > 0) {
                 AHardwareBuffer_acquire(s->ahb);
+                s->stream_in_use++;
                 snaps[i].valid = 1;
                 snaps[i].slot_idx = gw->last_slot;
                 snaps[i].ahb = s->ahb;
@@ -2369,7 +2413,6 @@ int wlgpu_stream_sink_composite(const struct wlgpu_stream_layer *layers, int nla
         sk->cache_frame_seq++;
         g_egl.glEnable(GL_SCISSOR_TEST);
         g_egl.glActiveTexture(GL_TEXTURE0);
-        g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, sk->tex);
         g_egl.glEnableVertexAttribArray(0);
         g_egl.glEnableVertexAttribArray(1);
 
@@ -2387,8 +2430,9 @@ int wlgpu_stream_sink_composite(const struct wlgpu_stream_layer *layers, int nla
 
             sink_wait_acq_fd(sk, &snaps[i].acq_fd);
 
-            EGLImageKHR img = sink_get_cached_image_locked(sk, snaps[i].ahb, snaps[i].ahb_uid);
-            if (img == EGL_NO_IMAGE_KHR) continue;
+            GLuint layer_tex = 0;
+            EGLImageKHR img = sink_get_cached_image_locked(sk, snaps[i].ahb, snaps[i].ahb_uid, &layer_tex);
+            if (img == EGL_NO_IMAGE_KHR || !layer_tex) continue;
 
             int use_opaque = (L->opaque || snaps[i].slot_opaque);
             if (use_opaque) {
@@ -2420,6 +2464,9 @@ int wlgpu_stream_sink_composite(const struct wlgpu_stream_layer *layers, int nla
 
             g_egl.glScissor(sc_x, sc_y, sc_w, sc_h);
             g_egl.glViewport(vp_x, vp_y, vp_w, vp_h);
+            g_egl.glBindTexture(GL_TEXTURE_EXTERNAL_OES, layer_tex);
+            g_egl.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            g_egl.glTexParameteri(GL_TEXTURE_EXTERNAL_OES, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
             g_egl.glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, img);
             g_egl.glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), &verts[0]);
             g_egl.glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), &verts[2]);
@@ -2443,7 +2490,8 @@ int wlgpu_stream_sink_composite(const struct wlgpu_stream_layer *layers, int nla
                     g_egl.destroySyncKHR(sk->dpy, rsync);
                     if (fd >= 0) rel_fd = fd;
                 }
-            } else {
+            }
+            if (rel_fd < 0) {
                 g_egl.glFinish();
             }
         }
@@ -2487,7 +2535,7 @@ cleanup:
             close_fd_p(&snaps[i].acq_fd);
             if (!snaps[i].valid) continue;
             struct wlgpu_win *gw = layers[i].gw;
-            if (gw && (snaps[i].drawn || ok)) {
+            if (gw) {
                 int layer_rel = -1;
                 if (snaps[i].drawn && rel_fd >= 0) {
                     if (rem_drawn > 1) {
@@ -2499,18 +2547,23 @@ cleanup:
                     rem_drawn--;
                 }
                 pthread_mutex_lock(&gw->lock);
-                if (!gw->destroyed && snaps[i].slot_idx >= 0 && snaps[i].slot_idx < GPU_SLOTS) {
+                if (snaps[i].slot_idx >= 0 && snaps[i].slot_idx < GPU_SLOTS) {
                     struct gpu_slot *s = &gw->slots[snaps[i].slot_idx];
-                    if (s->ahb == snaps[i].ahb && s->ahb_uid == snaps[i].ahb_uid && layer_rel >= 0) {
+                    if (s->stream_in_use > 0) s->stream_in_use--;
+                    if (!gw->destroyed && s->ahb == snaps[i].ahb && s->ahb_uid == snaps[i].ahb_uid &&
+                        layer_rel >= 0) {
                         close_fd_p(&s->sf_rel_fd);
                         s->sf_rel_fd = layer_rel;
                         layer_rel = -1;
                     }
-                    if (ok) {
+                    if (!gw->destroyed && ok) {
                         gw->tx_done_us = (uint64_t)pts_us;
                         gw->tx_done_seq++;
-                        if (gw->want_wake) { gw->want_wake = 0; do_wake = 1; }
                         if (gw->ext_wake) { gw->ext_wake = 0; do_wake = 1; }
+                    }
+                    if (!gw->destroyed && s->stream_in_use == 0) {
+                        if (gw->want_wake) { gw->want_wake = 0; do_wake = 1; }
+                        pthread_cond_signal(&gw->cond);
                     }
                 }
                 pthread_mutex_unlock(&gw->lock);

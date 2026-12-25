@@ -976,34 +976,72 @@ static void test_stream_stage_meta_pacing_and_gl_rects(void) {
     assert(s0 == 0);
     gw->slots[s0].ahb = mock_ahb_new(200);
     assert(wlgpu_stream_stage_slot(gw, s0, acq1_r, 1, &sr) == 1);
-    assert(gw->slots[s0].sf_busy == 0);
+    /* Live staged front buffer stays sf_busy=1 so concurrent pick_slot(prefer_reuse=1) never clobbers last_slot */
+    assert(gw->slots[s0].sf_busy == 1);
     assert(gw->slots[s0].stream_acq_fd == acq1_r);
-    assert(gw->last_slot == s0 && gw->last_opaque == 1);
+    assert(gw->cur_slot == s0 && gw->last_slot == s0 && gw->last_opaque == 1);
     assert(g_mock.total_stream_dirty_marks == 1);
     assert(wlgpu_win_tx_done_seq(gw, NULL) == 1);
 
     /* Overwriting same slot's stream_acq_fd closes prior fd without leak */
     assert(wlgpu_stream_stage_slot(gw, s0, acq2_r, 0, &sr) == 1);
     assert(fd_is_closed(acq1_r));
+    assert(gw->slots[s0].sf_busy == 1);
     assert(gw->slots[s0].stream_acq_fd == acq2_r);
     assert(gw->last_opaque == 0);
     assert(g_mock.total_stream_dirty_marks == 2);
+
+    /* SHM double-buffering (prefer_reuse=1) MUST pick slot 1 while slot 0 is the live staged front buffer */
+    int s1 = pick_slot(gw, gen, 1, 40, &rfd);
+    assert(s1 == 1 && gw->last_slot == s0);
+    gw->slots[s1].ahb = mock_ahb_new(201);
+    /* Simulate wl-comp actively sampling slot 0 while slot 1 finishes staging */
+    gw->slots[s0].stream_in_use = 1;
+    assert(wlgpu_stream_stage_slot(gw, s1, -1, 1, &sr) == 1);
+    assert(gw->slots[s0].sf_busy == 0); /* superseded prev slot released from front-buffer ownership */
+    assert(gw->slots[s1].sf_busy == 1 && gw->cur_slot == s1 && gw->last_slot == s1);
+    assert(gw->slots[s0].stream_acq_fd == acq2_r); /* still owned by active wl-comp pass until released */
+
+    /* While slot 0 has stream_in_use > 0 and slot 1 is live front buffer, prefer_reuse=1 MUST pick slot 2! */
+    int s2 = pick_slot(gw, gen, 1, 40, &rfd);
+    assert(s2 == 2 && gw->last_slot == s1);
+    release_picked_slot(gw, &gw->slots[s2]);
+
+    /* Once wl-comp finishes sampling slot 0, prefer_reuse=1 cleanly ping-pongs back to slot 0! */
+    gw->slots[s0].stream_in_use = 0;
+    int s0_again = pick_slot(gw, gen, 1, 40, &rfd);
+    assert(s0_again == 0 && fd_is_closed(acq2_r));
+    assert(wlgpu_stream_stage_slot(gw, s0_again, -1, 1, &sr) == 1);
+    assert(gw->slots[s1].sf_busy == 0 && gw->slots[s0_again].sf_busy == 1 && gw->last_slot == 0);
     wlgpu_win_unlock_op(gw);
 
     /* wlgpu_win_set_rect with enc_nw must be a no-op (zero ASurfaceControl created) */
     wlgpu_win_set_rect(gw, gen, &enc_nw, 0, 0, 1248, 688, 1000, 1);
     assert(g_mock.live_sc == 0 && g_mock.total_tx_applied == 0);
 
-    /* wlgpu_win_detach closes stream_acq_fd AND preserves last_slot for zero-black-screen switchback */
+    /* wlgpu_win_detach clears sf_busy/stream_acq_fd AND preserves last_slot for zero-black-screen switchback */
+    int acq3_r, acq3_w;
+    make_sync_pipe(1, &acq3_r, &acq3_w);
+    wlgpu_win_lock_op(gw);
+    assert(wlgpu_stream_stage_slot(gw, s0, acq3_r, 1, &sr) == 1);
+    wlgpu_win_unlock_op(gw);
     wlgpu_win_detach(gw);
-    assert(fd_is_closed(acq2_r));
-    assert(gw->slots[s0].stream_acq_fd == -1);
+    assert(fd_is_closed(acq3_r));
+    assert(gw->slots[s0].stream_acq_fd == -1 && gw->slots[s0].sf_busy == 0);
     assert(gw->last_slot == s0 && gw->slots[s0].ahb != NULL);
     close(acq1_w);
     close(acq2_w);
+    close(acq3_w);
+
+    /* First pick_slot(prefer_reuse=1) after detach_sc_op MUST NOT clobber preserved last_slot! */
+    uint32_t gen2 = wlgpu_win_detach_gen(gw);
+    wlgpu_win_lock_op(gw);
+    int post_det = pick_slot(gw, gen2, 1, 40, &rfd);
+    assert(post_det == 1 && gw->last_slot == s0);
+    release_picked_slot(gw, &gw->slots[post_det]);
+    wlgpu_win_unlock_op(gw);
 
     /* Hot switchback to local_nw immediately reattaches preserved last_slot! */
-    uint32_t gen2 = wlgpu_win_detach_gen(gw);
     wlgpu_win_set_rect(gw, gen2, &local_nw, 0, 0, 1080, 2400, 1000, 1);
     assert(g_mock.live_sc == 1 && g_mock.total_set_buf == 1 && g_mock.last_ahb == gw->slots[s0].ahb);
 

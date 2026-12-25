@@ -185,7 +185,8 @@ static int scan_free_slot_locked(const struct wlgpu_win *gw, int prefer_reuse, i
     for (int pass = 0; pass < max_pass; pass++) {
         for (int k = 0; k < GPU_SLOTS; k++) {
             int idx = prefer_reuse ? k : ((gw->next_slot + k) % GPU_SLOTS);
-            if (gw->slots[idx].sf_busy) continue;
+            if (gw->slots[idx].sf_busy || gw->slots[idx].stream_in_use > 0) continue;
+            if (idx == gw->last_slot) continue;
             if (pass < 2 && !fd_is_ready(gw->slots[idx].blit_done_fd)) continue;
             if (pass == 0 && !fd_is_ready(gw->slots[idx].sf_rel_fd)) continue;
             return idx;
@@ -202,7 +203,7 @@ int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int
     }
     int busy = 0;
     for (int i = 0; i < GPU_SLOTS; i++) {
-        if (gw->slots[i].sf_busy) busy++;
+        if (gw->slots[i].sf_busy || gw->slots[i].stream_in_use > 0) busy++;
     }
     if (max_busy > 0 && busy >= max_busy) {
         gw->want_wake = 1;
@@ -254,9 +255,19 @@ int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int
         return SLOT_ABORTED;
     }
     if (chosen < 0) {
-        /* Fallback so a stalled/unlatched SurfaceFlinger callback can never deadlock the server */
-        chosen = gw->next_slot;
-        if (chosen == gw->cur_slot) chosen = (chosen + 1) % GPU_SLOTS;
+        /* Fallback so a stalled/unlatched SurfaceFlinger callback can never deadlock the server.
+         * Never steal gw->cur_slot or a slot currently sampled by wl-comp (stream_in_use > 0). */
+        for (int k = 0; k < GPU_SLOTS; k++) {
+            int cand = (gw->next_slot + k) % GPU_SLOTS;
+            if (cand != gw->cur_slot && gw->slots[cand].stream_in_use == 0) {
+                chosen = cand;
+                break;
+            }
+        }
+        if (chosen < 0) {
+            chosen = gw->next_slot;
+            if (chosen == gw->cur_slot) chosen = (chosen + 1) % GPU_SLOTS;
+        }
     }
     *out_sf_rel_fd = gw->slots[chosen].sf_rel_fd;
     gw->slots[chosen].sf_rel_fd = -1;
@@ -383,9 +394,20 @@ int wlgpu_stream_stage_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd,
 
     int do_wake = 0;
     pthread_mutex_lock(&gw->lock);
+    int prev = gw->cur_slot;
     close_fd_p(&s->stream_acq_fd);
     s->stream_acq_fd = acq_fd;
-    s->sf_busy = 0;
+    /* Keep slot_idx sf_busy=1 while it is the live staged front buffer (matching commit_sc_slot)
+     * so concurrent pick_slot(prefer_reuse=1) / try_pick_slot() never overwrites gw->last_slot
+     * or clears last_slot = -1 while wl-comp is compositing. Release the superseded prev slot. */
+    s->sf_busy = 1;
+    if (prev >= 0 && prev < GPU_SLOTS && prev != slot_idx) {
+        gw->slots[prev].sf_busy = 0;
+        if (gw->slots[prev].stream_in_use == 0) {
+            close_fd_p(&gw->slots[prev].stream_acq_fd);
+        }
+        if (gw->want_wake) { gw->want_wake = 0; do_wake = 1; }
+    }
     gw->cur_slot = slot_idx;
     gw->last_slot = slot_idx;
     gw->last_sr = *sr;
