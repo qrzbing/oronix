@@ -13,16 +13,16 @@ Oronix supports touch soft keyboards (Gboard, Sogou, Baidu, Samsung, etc.), phys
 | **Soft Keyboard + Modifier Rail** | None | Phones, tablets without a physical keyboard, external-display touchpad | Wayland `zwp_text_input_v3` & X11 CJK/Unicode IME, plus `Ctrl`/`Alt`/`Super` + soft-keyboard shortcuts (`Ctrl+A/C/V/Z/Backspace`) |
 | **Physical Keyboard (`Android IME` + `onKeyPreIme`)** | None | Everyday physical keyboard with Android CJK IME | Normal typing & Android CJK composition, while `onKeyPreIme()` recovers chords and remapped keys from IMEs |
 | **Physical Keyboard (`Direct Passthrough`)** | None | Games, terminals, Linux `fcitx5`, Desktop/XR | Suppresses Android `InputConnection` binding so hardware keys go directly to Linux without popping phone IME bars |
-| **Host Shortcuts & Key Remapping** | None | All devices (especially OEM tablets without installing plugins) | Customizing `Unlock Pointer`, `Cycle External Windows`, `Toggle Start Menu`, and remapping 5 physical keys (`CapsLock`, `Right Alt`, `Right Ctrl`, `Esc`, `` ` ``) |
+| **Host Shortcuts & Physical Key Remapping** | None | All devices (especially OEM tablets without installing plugins) | Customizing `Unlock Pointer`, `Cycle External Windows`, `Toggle Start Menu`, and remapping 5 physical keys (`CapsLock`, `Right Alt`, `Right Ctrl`, `Esc`, `` ` ``) |
 | **Oronix KeyBridge Companion APK** *(Optional)* | **None** *(separate `~50 KB` release, 0-permission APK)* | HyperOS / ColorOS / MagicOS / OneUI tablets with physical keyboards | Reclaims OS-hijacked `Super/Win`, `Super+*`, `Alt+Tab`, `Alt+F4`, `Alt+Space`, `Alt+Esc` (and opt-in `Esc`, `Ctrl+Space`, `F1–F12`, or fullscreen all-keys) |
 
 ---
 
 ## Soft Keyboard, IME & Virtual-Modifier Shortcuts
 
-### Window Keyboard Modes & X11 IME
+### On-Screen Keyboard & X11 IME
 
-- **Wayland CJK / Unicode IME (`zwp_text_input_v3`)**: Configure **Settings → Window Keyboard Mode** to:
+- **Wayland CJK / Unicode IME (`zwp_text_input_v3`)**: Configure **Settings → On-Screen Keyboard** (controls soft-keyboard layout only; local physical keyboard mode is under **Settings → Hardware Keyboard & Shortcuts**) to:
   - **Resize Window (Default)**: Shrinks the Wayland viewport above the keyboard so editor and terminal inputs stay visible.
   - **Floating Overlay**: Floats the soft keyboard over the window without triggering a resize (ideal for games and fullscreen apps).
   - Auto-popup behavior can also be overridden per app by long-pressing an app card inside an instance.
@@ -30,7 +30,7 @@ Oronix supports touch soft keyboards (Gboard, Sogou, Baidu, Samsung, etc.), phys
 
 ### Floating Modifier Rail + Soft-Keyboard Shortcut Routing
 
-Modern Android soft keyboards (Gboard, Sogou, Baidu, Samsung) send text edits (`setComposingText`, `commitText`, `deleteSurroundingText`, `deleteSurroundingTextInCodePoints`) rather than raw `KeyEvent`s. When you enable the **Floating Modifier & MMB Rail** (**Settings → Input Controls**, or the built-in modifier bar in external-display **Touchpad Controller** mode), Oronix routes virtual-modifier chords cleanly into Linux evdev shortcuts across both `zwp_text_input_v3` and manual/X11 soft-IME sessions:
+Modern Android soft keyboards (Gboard, Sogou, Baidu, Samsung) send text edits (`setComposingText`, `commitText`, `deleteSurroundingText`, `deleteSurroundingTextInCodePoints`) rather than raw `KeyEvent`s. When you enable the **Floating Modifier & MMB Rail** (**Settings → Touch & Trackpad**, or the built-in modifier bar in external-display **Touchpad Controller** mode), Oronix routes virtual-modifier chords cleanly into Linux evdev shortcuts across both `zwp_text_input_v3` and manual/X11 soft-IME sessions:
 
 - **One-shot, hold-chord, and lock gestures**:
   - **Tap** `Ctrl` / `Alt` / `Super` on the rail, then tap a letter or symbol on the soft keyboard → emits the Linux shortcut (`Ctrl+A/C/V/Z/S/F`, etc.) and consumes the one-shot modifier.
@@ -47,9 +47,9 @@ Modern Android soft keyboards (Gboard, Sogou, Baidu, Samsung) send text edits (`
 
 ---
 
-## Customizable Host Shortcuts & Physical Key Remapping
+## Hardware Keyboard Mode, Host Shortcuts & Physical Key Remapping
 
-Configure under **Settings → Keyboard Shortcuts & Remapping** (also reachable from **Settings → External Display**). Changes apply live across all open windows and external displays with **zero extra permissions**.
+Configure under **Settings → Hardware Keyboard & Shortcuts** (also reachable from **Settings → External Display**). This screen places **Physical Keyboard Input (Local / Desktop / XR)** (**Android IME Bridge (Default)** vs. **Direct Passthrough (Desktop / XR)**) at the top, followed by host shortcuts, key remapping, and KeyBridge. Changes apply live across all open windows and external displays with **zero extra permissions**.
 
 ### Host Shortcuts
 
@@ -119,10 +119,10 @@ On non-rooted Android, only an `AccessibilityService` (`FLAG_REQUEST_FILTER_KEY_
 2. **Allow Restricted Settings (Android 13–15 sideloads)**:
    - Open Android **Settings → Apps → Oronix KeyBridge** → tap the top-right **⋮** menu → **Allow restricted settings**.
 3. **Enable Accessibility Service**:
-   - Open **Oronix → Settings → Keyboard Shortcuts & Remapping** (or launch **Oronix KeyBridge** directly) → tap **Accessibility Settings** → enable **Oronix KeyBridge**.
+   - Open **Oronix → Settings → Hardware Keyboard & Shortcuts** (or launch **Oronix KeyBridge** directly) → tap **Accessibility Settings** → enable **Oronix KeyBridge**.
    - Return to Oronix: the KeyBridge card updates to **Active** (`System Shortcuts`).
 4. *(Optional)* **Enable `Extended` or `All` scope**:
-   - Open **Oronix KeyBridge**, raise **Maximum Allowed Scope** to your desired ceiling, then select the matching scope inside **Oronix → Settings → Keyboard Shortcuts & Remapping**.
+   - Open **Oronix KeyBridge**, raise **Maximum Allowed Scope** to your desired ceiling, then select the matching scope inside **Oronix → Settings → Hardware Keyboard & Shortcuts**.
 5. *(Recommended on HyperOS / ColorOS / MagicOS)* In **Oronix KeyBridge → App Info**, set battery usage to **Unrestricted** so the OEM task killer does not stop the accessibility service in the background.
 
 ### Known Hardware & Platform Boundaries

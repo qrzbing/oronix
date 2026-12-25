@@ -52,8 +52,8 @@
 
 1. 从 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 安装最新版 APK。
 2. 通过首次启动「快速开始」或一键预设创建实例（默认 `--max-jobs 0` 仅拉取二进制缓存）。
-3. *（可选，Adreno 与实验性天玑/玄戒 O1）*在 **设置 → 图形与驱动** 配置宿主/客体 Vulkan 驱动，见 [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md)。
-4. *（推荐，Android 12+）*在 **设置 → Android 12+ 子进程限制** 解除限制，或执行 ADB：
+3. *（可选，Adreno 与实验性天玑/玄戒 O1）*在 **设置 → 图形与兼容** 配置宿主/客体 Vulkan 驱动（或直接点击主页实例卡片的 GPU 状态徽标），见 [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md)。
+4. *（推荐，Android 12+）*在 **设置 → 权限与后台保活 → Android 12+ 子进程限制** 解除限制，或执行 ADB：
 
 ```bash
 adb shell "settings put global settings_enable_monitor_phantom_procs false"

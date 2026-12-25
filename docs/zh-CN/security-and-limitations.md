@@ -25,7 +25,7 @@ Oronix 完全运行在 Android 标准的非特权 `untrusted_app` 应用沙盒�
 
 ## 兼容性与安全开关
 
-在 **设置 → 兼容性与安全** 中提供三个独立开关，用于控制嵌套沙盒与剪贴板隔离。前两项**默认开启**且支持按实例或按单个应用关闭/覆盖，第三项**默认关闭**。
+在 **设置 → 渲染与兼容选项**（**兼容性与安全**分组）中提供三个独立开关，用于控制嵌套沙盒与剪贴板隔离。前两项**默认开启**且支持按实例或按单个应用关闭/覆盖，第三项**默认关闭**。
 
 ### 1. 禁用 Glycin 图片沙盒（默认：开启）
 
@@ -42,7 +42,7 @@ Oronix 完全运行在 Android 标准的非特权 `untrusted_app` 应用沙盒�
 
 **开启此开关时的加固建议：**
 
-- **不要**授予 **全部文件访问权限**（`MANAGE_EXTERNAL_STORAGE`），或收紧绑定挂载范围（例如填写 `# none` 或仅挂载单个工作目录）。
+- **不要**授予 **全部文件访问权限**（`MANAGE_EXTERNAL_STORAGE`，位于 **设置 → 权限与后台保活**），或收紧绑定挂载范围（例如填写 `# none` 或仅挂载单个工作目录）。
 - 日常浏览不可信网页请优先使用 Android 原生浏览器。
 
 ### 3. 命令行剪贴板访问（默认：关闭）
@@ -71,12 +71,12 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 
 - 硬件加速支持 **高通 Adreno**（`/dev/kgsl-3d0`，稳定版 Turnip）与 **实验性 ARM Mali v6–v14**（`/dev/mali0`，天玑 / 玄戒 O1，`PanVK-kbase` + Android 系统 Vulkan Mode 2A；Mali 在 `auto` 模式下优先使用 Android `SysVk`，且宿主 PanVK 已屏蔽 `vkImportSemaphoreFdKHR(SYNC_FD)` 以防主进程 FD 泄漏；客体侧推荐升级至 `oronix-packages` 已发布的 `panvk-kbase-v27.0.0-oronix.1`（基于 Mesa 27 并合入 PR #66，可解决 Linux `>= 6.0` 下 `ErrorOutOfHostMemory`，亦可用 `oronix-doctor` 检测）；上游尚未完全关闭的 Mali CSF `0xc1`/`0x88` 异常（如 `#73`）仍可能影响部分 Vulkan/Zink 负载，受影响的 OpenGL 应用可关闭 Zink 或逐应用切回软件 OpenGL）。玄戒 O3（Mali-G2 v15）、PowerVR、华为 Maleoon 与三星 Xclipse 自动回退至 `wl_shm` CPU 软渲染。详见 [GPU 硬件加速](./gpu-acceleration.md)。
 - **Linux `< 6.0` 内核 Vulkan 呈现同步**：缺少 `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` 的旧内核（Android 10–13 / Linux 4.19–5.15）无法为 KGSL/Mali dmabuf 传递跨进程 `dma_resv` 栅栏。Oronix 在合成器启动期单次探测（无 `/dev/dma_heap/system` 时自动回退 `uname() < 6.0`）并写入 `/run/user/0/wl-dmabuf-nosync`，由 `libzinkkopper.so` 在 `vkQueuePresentKHR` 前自动同步 `vkQueueWaitIdle` 消除重负载帧倒退（Linux `>= 6.0` 每帧零开销；支持 `ORONIX_DISABLE_PRESENT_SYNC=1` 关闭）。
-- **实验性 Chromium / Electron 虚拟 DRM/GBM（`libvgbm.so`，默认关闭）**：位于 **设置 → 图形与驱动**，与全局 `LD_PRELOAD` 彻底隔离（仅按需注入 Electron / Chromium Wayland 应用或通过终端 `oronix-vgbm <应用>` 手动启用，登录 Shell 自动剥离继承项，且对 `ELECTRON_RUN_AS_NODE=1` 与非 Electron 子进程自动惰性早退）。启用须先通过宿主线性 `dma_heap` dmabuf 导入自检（`/run/user/0/wl-dmabuf-heap`）；仅分配 `DRM_FORMAT_MOD_LINEAR`（不含 UBWC），且无法拦截静态内嵌 `minigbm` 的第三方二进制（单应用可通过 `ORONIX_DISABLE_VGBM=1` 禁用）。
+- **实验性 Chromium / Electron 虚拟 DRM/GBM（`libvgbm.so`，默认关闭）**：位于 **设置 → 渲染与兼容选项**，与全局 `LD_PRELOAD` 彻底隔离（仅按需注入 Electron / Chromium Wayland 应用或通过终端 `oronix-vgbm <应用>` 手动启用，登录 Shell 自动剥离继承项，且对 `ELECTRON_RUN_AS_NODE=1` 与非 Electron 子进程自动惰性早退）。启用须先通过宿主线性 `dma_heap` dmabuf 导入自检（`/run/user/0/wl-dmabuf-heap`）；仅分配 `DRM_FORMAT_MOD_LINEAR`（不含 UBWC），且无法拦截静态内嵌 `minigbm` 的第三方二进制（单应用可通过 `ORONIX_DISABLE_VGBM=1` 禁用）。
 
 ### 后台保活
 
 - `LinuxService` 声明 `foregroundServiceType="specialUse|microphone"`（遵循最小权限动态类型：仅在显式启用且已授权麦克风时附加 `MICROPHONE`，其余情况保持 `SPECIAL_USE` / `NONE`），但 OEM 电池优化 / Doze、厂商系统管家与资源监控（如荣耀 MagicOS / 华为 EMUI 的 `iAware`、小米 HyperOS / MIUI 的 `MiResMonitor` / `Millet`）与 `lmkd` 仍可能在后台终止会话。
-- 建议将 `today.honkai.oronix` 加入电池优化白名单（通过 **设置 → 电池优化白名单** 或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`），并在长时运行场景下配合 **设置 → Android 12+ 子进程限制**（**后台防杀与进程限制**）进行排查与配置。在荣耀 MagicOS / 华为 EMUI 上还需进入「应用启动管理」关闭自动管理并开启手动三项（允许自启动、关联启动、后台活动）并在多任务界面下拉锁定任务卡片；在小米 HyperOS / MIUI 上需开启「自启动」、省电策略设为「无限制」、锁定多任务卡片，若无息屏后台任务也可关闭「保持 CPU 唤醒」以减少触发 `MiResMonitor:wakelock`。Oronix 事后诊断已自动过滤 WebView 隔离进程退出记录（`[ISOLATED NOT NEEDED]`）并识别荣耀/华为 `iAwareF` 及小米 `MiResMonitor` / `PowerKeeper` / `Millet` 的 WakeLock 与后台强杀，给出对应修复建议。Android 12+ 幽灵进程限制处理请参阅 [快速上手](./getting-started.md)。
+- 建议将 `today.honkai.oronix` 加入电池优化白名单（通过 **设置 → 权限与后台保活 → 电池优化白名单** 或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`），并在长时运行场景下配合 **设置 → 权限与后台保活 → Android 12+ 子进程限制**（Android 10–11 上为**后台防杀与进程限制**）进行排查与配置。在荣耀 MagicOS / 华为 EMUI 上还需进入「应用启动管理」关闭自动管理并开启手动三项（允许自启动、关联启动、后台活动）并在多任务界面下拉锁定任务卡片；在小米 HyperOS / MIUI 上需开启「自启动」、省电策略设为「无限制」、锁定多任务卡片，若无息屏后台任务也可关闭「保持 CPU 唤醒」以减少触发 `MiResMonitor:wakelock`。Oronix 事后诊断已自动过滤 WebView 隔离进程退出记录（`[ISOLATED NOT NEEDED]`）并识别荣耀/华为 `iAwareF` 及小米 `MiResMonitor` / `PowerKeeper` / `Millet` 的 WakeLock 与后台强杀，给出对应修复建议。Android 12+ 幽灵进程限制处理请参阅 [快速上手](./getting-started.md)。
 
 ### janux 运行时
 
@@ -117,7 +117,7 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
   - `xwayland-satellite` 当前不转发 `_NET_WM_STATE_MODAL`。
 - **实体键盘 OEM 系统抢键（主包零无障碍权限 + 可选 KeyBridge 伴生插件）**：
   - Oronix 主 APK 刻意**不声明 `BIND_ACCESSIBILITY_SERVICE`**，既避免全体用户承受 Android 13+ 侧载「受限设置」与手机管家高危告警，也防止其他应用的全局物理按键流进入与 `--no-sandbox` 浏览器同 UID 的进程。
-  - `onKeyPreIme()` 可零权限拦回被 Android 输入法吞掉的组合键与改键，但在免 Root 条件下，HyperOS、ColorOS、MagicOS、OneUI 等 ROM 在系统 `PhoneWindowManager` 层硬截胡的组合键（如 `Alt+Tab`、`Win/Super`、`Alt+F4`）无法被普通应用接管。你可以前往 **设置 → 键盘快捷键与改键** 改用免拦截预设（如 ``Alt+` ``、`Ctrl+Alt+Tab`）或将 `Right Alt` 映射为 `Left Super`、`CapsLock` 映射为 `Esc`，也可以按需安装独立零网络权限伴生插件 **Oronix KeyBridge**（`today.honkai.oronix.keybridge`，同源同签名、独立 UID、`canRetrieveWindowContent="false"`、插件侧最大范围上限、锁屏与 27 系统键放行）。需注意：早于无障碍分发的硬件键（电源键、固件 `Fn`、部分 ROM 的 `Win+L`）仍无法接管，且部分金融/反作弊应用可能检测任意已启用的第三方无障碍服务。详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)。
+  - `onKeyPreIme()` 可零权限拦回被 Android 输入法吞掉的组合键与改键，但在免 Root 条件下，HyperOS、ColorOS、MagicOS、OneUI 等 ROM 在系统 `PhoneWindowManager` 层硬截胡的组合键（如 `Alt+Tab`、`Win/Super`、`Alt+F4`）无法被普通应用接管。你可以前往 **设置 → 实体键盘与快捷键** 改用免拦截预设（如 ``Alt+` ``、`Ctrl+Alt+Tab`）或将 `Right Alt` 映射为 `Left Super`、`CapsLock` 映射为 `Esc`，也可以按需安装独立零网络权限伴生插件 **Oronix KeyBridge**（`today.honkai.oronix.keybridge`，同源同签名、独立 UID、`canRetrieveWindowContent="false"`、插件侧最大范围上限、锁屏与 27 系统键放行）。需注意：早于无障碍分发的硬件键（电源键、固件 `Fn`、部分 ROM 的 `Win+L`）仍无法接管，且部分金融/反作弊应用可能检测任意已启用的第三方无障碍服务。详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)。
 - **Android SELinux 下的 Wayland XKB 键盘映射**：
   - 由于 Android SELinux 拒绝以 `O_RDONLY` 重开 `/proc/self/fd/<memfd>`，且 Linux `< 6.7` 内核会拒绝在带 `F_SEAL_WRITE` 的 `O_RDWR` `memfd` 上执行 `mmap(PROT_READ, MAP_SHARED)`（影响 Electron 43、Chromium 等 `wl_seat < 7` 客户端），`libwlbridge.so` 优先通过 Wayland socket 同级已解链的 `0400` `O_RDONLY` 普通文件分发只读 XKB 键盘映射（必要时回退至 `F_SEAL_FUTURE_WRITE | F_SEAL_SEAL` 封存的 `memfd`）。
 - **`dmabuf` 格式**：

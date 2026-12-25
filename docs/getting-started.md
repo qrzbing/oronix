@@ -21,7 +21,7 @@ Oronix lets you run unmodified Linux CLI and GUI applications (Wayland and rootl
 
 On first launch, Oronix presents the **Quick Start** screen with **4 scenario cards** so you can spin up a ready-to-use Linux workspace in one tap, or open **Official Presets** to pick a curated bundle or start from **Minimal Default**.
 
-Once packages are installed, Oronix automatically scans `.desktop` entries into launchable app cards inside each instance, and you can pin any Linux app directly to your Android home screen as a shortcut.
+Once packages are installed, Oronix automatically scans `.desktop` entries into launchable app cards inside each instance, and you can pin any Linux app directly to your Android home screen as a shortcut (if your launcher blocks pinned shortcuts, manage the permission under **Settings → Permissions & Background → Shortcut Permissions**). Home instance cards and the Instance Detail hero also display clickable GPU status badges (such as `wl_shm · No Host` or `wl_shm · No Guest`) that jump straight to Host or Guest GPU driver setup, and the **Settings** tab features a persistent **Search settings** bar at the top for instant bilingual lookup across all 7 sections and deep sub-settings.
 
 ### Official One-Click Presets
 
@@ -51,12 +51,12 @@ Starting with **Android 12**, Android enforces a global cap of 32 background chi
 
 ### Built-In Reliability Dashboard & Triage
 
-Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & Process Restrictions** on Android 10–11, and inspect active processes via **Settings → Service Status**) for built-in survival tools:
+Open **Settings → Permissions & Background → Android 12+ Phantom Process Limit** (titled **Background & Process Restrictions** on Android 10–11; inspect active processes via **Settings → Service Status**, or jump directly using the top **Search settings** bar) for built-in survival tools:
 
 - **Phantom process monitor**: Detects whether Android's 32-process restriction is currently active following AOSP precedence (`Settings.Global` ADB override → Android 14+ Developer Options `persist.sys.fflag.override.settings_enable_monitor_phantom_procs` → default active).
 - **Live & peak child process counter**: Tracks running Linux child processes in real time (showing `/ 32` and warning thresholds while the cap is enforced, or an uncapped count once disabled / on Android 10–11).
 - **`rc=137` root-cause triage**: When a session is killed with exit code `137`, Oronix filters out WebView isolated-process exits and diagnoses whether the cause was the 32-process phantom limit, low memory (`lmkd` OOM), or OEM background battery termination (including Honor MagicOS / Huawei EMUI `iAware`), surfacing targeted survival guidance and copyable **API-matched ADB commands**.
-- **One-tap battery optimization whitelist**: Opens system settings via **Settings → Battery Optimization** (or from inside the restrictions screen) to set Oronix to **Unrestricted**.
+- **One-tap battery optimization whitelist**: Opens system settings via **Settings → Permissions & Background → Battery Optimization** (or from inside the restrictions screen) to set Oronix to **Unrestricted**.
 - **Keep CPU awake (`PARTIAL_WAKE_LOCK`)**: Opt-in toggle (off by default) that keeps the CPU running while the screen is off for long AI inference or compilation tasks.
 - **Device health**: Live **free RAM** and **Android 10+ thermal health** indicators to spot memory pressure or throttling early.
 
@@ -69,7 +69,7 @@ Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & P
    adb shell "settings put global settings_enable_monitor_phantom_procs false"
    ```
 3. **Exclude Oronix from Doze & battery optimization**:
-   - Tap **Settings → Battery Optimization** (or the battery whitelist shortcut inside **Settings → Android 12+ Phantom Process Limit**), or run via ADB:
+   - Tap **Settings → Permissions & Background → Battery Optimization** (or the battery whitelist shortcut inside **Android 12+ Phantom Process Limit**), or run via ADB:
      ```bash
      adb shell dumpsys deviceidle whitelist +today.honkai.oronix
      ```
@@ -90,17 +90,17 @@ Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & P
 
 You never need to write Nix code to customize an instance or app:
 
-- **Instance Environment Variables**: Open **Instance Settings → Instance Environment Variables** to add `KEY=VALUE` pairs or unset inherited defaults with `!KEY` / `unset KEY` (synced to `/etc/oronix/instance-env.sh` and sourced by both shells and GUI app launches).
+- **Instance Environment Variables**: Open **Instance Settings (`⚙`) → Instance Environment Variables** (the unified, categorized, instant-save management screen opened via the top-right `⚙` button) to add `KEY=VALUE` pairs or unset inherited defaults with `!KEY` / `unset KEY` (synced to `/etc/oronix/instance-env.sh` and sourced by both shells and GUI app launches).
 - **Per-App Overrides & Hot-Updatable Compat Rules**: Open any app's **Display & Launch Settings** to customize window mode, scale, CLI arguments, and per-app environment variables (also supporting `!KEY` / `unset KEY`). Built-in compatibility rules for Firefox, Electron/Chromium, VS Code, Zed, X11, and Wine live in `compat/app-recipes.json` (bundled offline and updated automatically via `ETag` from `qrzbing/oronix-packages`).
-- **Zero-Rebuild User Shell Drop-In (`~/.config/oronix/profile.sh`)**: Open **Instance Menu → Edit Config Files** and edit `~/.config/oronix/profile.sh` (listed first) for shell aliases, `PATH` tweaks, or exports — sourced immediately on every new shell and app launch with zero Nix rebuild.
-- **Update Base & Default Config Anytime**: Run **Instance Menu → Update Base & Default Config** to pull the latest upstream `oronix-packages` base runtime and defaults (via configured GitHub mirrors) without wiping your instance or overwriting your settings. You can also switch an instance between **`CLI`** and **`Desktop`** base profiles in **Instance Settings**.
+- **Zero-Rebuild User Shell Drop-In (`~/.config/oronix/profile.sh`)**: Open **Instance Settings (`⚙`) → Edit Config Files** and edit `~/.config/oronix/profile.sh` (listed first) for shell aliases, `PATH` tweaks, or exports — sourced immediately on every new shell and app launch with zero Nix rebuild.
+- **Update Base & Default Config Anytime**: Run **Instance Settings (`⚙`) → Update Base & Default Config** to pull the latest upstream `oronix-packages` base runtime and defaults (via configured GitHub mirrors) without wiping your instance or overwriting your settings. You can also switch an instance between **`CLI`** and **`Desktop`** base profiles in **Instance Settings (`⚙`)**.
 
 ### One-Tap Backup, Share & Sync (Portable JSON)
 
 Oronix uses a single lightweight, human-readable JSON format (`schemaVersion: 1`) for device migration, sharing setups, and multi-device sync:
 
-- **Full Device Migration (**Settings → Backup, Restore & Sync → Export Full Backup**)**: Exports display, input, audio, keybinding, network/mirror, custom Nix/template source, and GPU preferences alongside all instances and their installed package lists. Strictly excludes secrets (`github_token`), GPU circuit-breaker states, `/nix` binary blobs, and personal `$HOME` files.
-- **Share a Single Instance (**Instance Menu → Export Instance Config (Share)**)**: Exports an instance's base profile, portable settings, installed packages, custom launchers, and app overrides in a preset-compatible JSON while automatically stripping proxy settings, host bind mounts, custom `vkIcd` paths, and secrets.
+- **Full Device Migration** (**Settings → Backup, Restore & Sync → Export Full Backup**): Exports display, input, audio, keybinding, network/mirror, custom Nix/template source, and GPU preferences alongside all instances and their installed package lists. Strictly excludes secrets (`github_token`), GPU circuit-breaker states, `/nix` binary blobs, and personal `$HOME` files.
+- **Share a Single Instance** (**Instance Settings (`⚙`) → Export Instance Config (Share)**): Exports an instance's base profile, portable settings, installed packages, custom launchers, and app overrides in a preset-compatible JSON while automatically stripping proxy settings, host bind mounts, custom `vkIcd` paths, and secrets.
 - **Import from File or URL / GitHub**: Import from local files (SAF) or from HTTPS, GitHub Raw/Blob, Gist, or `github:owner/repo/path` URLs (with automatic GitHub mirror failover). Every import opens a **categorized security preview** where sensitive items (custom launchers, env vars/args, network/mirrors/sources, host bind mounts) are shown verbatim and **unchecked by default**, dangerous env vars (`LD_PRELOAD`, `PATH`, `ORONIX_*`, etc.) are hard-blocked, and existing instance rootfs files are never overwritten.
 - **One-Tap Sync Target**: Under **Settings → Backup, Restore & Sync**, remember either a synced SAF file (e.g., in Syncthing, Nextcloud, or cloud storage — supports one-tap **Push Backup** and **Pull & Import**) or an HTTPS / GitHub URL (**Pull & Import**).
 

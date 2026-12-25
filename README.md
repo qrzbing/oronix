@@ -52,8 +52,8 @@ Requires **Android 10+** (`arm64-v8a`).
 
 1. Install the APK from [GitHub Releases](https://github.com/qrzbing/oronix/releases).
 2. Create an instance from the first-run **Quick Start** cards or a one-click preset (`--max-jobs 0` binary caches by default).
-3. *(Optional, Adreno & experimental Mali v6–v14)* Configure Host & Guest Vulkan drivers under **Settings → Graphics & Drivers** — see [GPU Acceleration](docs/gpu-acceleration.md).
-4. *(Recommended, Android 12+)* Lift child-process limits under **Settings → Android 12+ Phantom Process Limit** or via ADB:
+3. *(Optional, Adreno & experimental Mali v6–v14)* Configure Host & Guest Vulkan drivers under **Settings → Graphics & Compatibility** (or tap a GPU status badge on a Home card) — see [GPU Acceleration](docs/gpu-acceleration.md).
+4. *(Recommended, Android 12+)* Lift child-process limits under **Settings → Permissions & Background → Android 12+ Phantom Process Limit** or via ADB:
 
 ```bash
 adb shell "settings put global settings_enable_monitor_phantom_procs false"

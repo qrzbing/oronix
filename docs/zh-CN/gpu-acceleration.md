@@ -25,12 +25,12 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 ## 分步配置指南
 
 1. **配置宿主 GPU 驱动（Android）**
-   - 打开 **设置 → 宿主 GPU 驱动（Android）**（位于**图形与驱动**分组下，或点击主页、实例详情页的 GPU 横幅）。
+   - 打开 **设置 → 宿主 GPU 驱动（Android）**（位于**图形与兼容**分组下，也可直接点击主页实例卡片或实例详情页顶部的可点击 GPU 状态徽标，如 `wl_shm · 缺 Host` / `wl_shm · 驱动异常`，或 GPU 引导横幅一键直达）。
    - **宿主 GPU 模式**：支持 `自动`（默认：Adreno 保持优先加载已安装 Host Turnip；受支持的 Mali 设备优先尝试 Android **系统 Vulkan Mode 2A** 以获得原厂异步同步与 AFBC AHB，失败或熔断时再自动回退至已安装的 Host PanVK）、`系统 Vulkan`、`自定义 ICD` 与 `关闭 (wl_shm)`。
    - 从强制 SHA-256 校验的 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` 目录选择构建版本（同时支持 `Turnip` 与 `PanVK` 家族，按 GPU、SoC 与 OneUI 自动推荐并拦截不兼容机型），或导入本地 Android Bionic `.so` / AdrenoTools `.zip`（自动校验 ARM64 Bionic ELF 与宿主机页对齐）。
 
 2. **安装或切换客体 GPU 驱动（Linux glibc）**
-   - 打开 **设置 → 客体 GPU 驱动（共享）**（或单个实例中的 **客体 GPU 驱动（此实例）**），直接从 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 安装对应变体（自动通过已配置 GitHub 镜像预取至 `/nix/store` 并在失败时回退至放宽超时的直连，默认 `--max-jobs 0`，手机端零 C/C++ 编译）。
+   - 打开 **设置 → 客体 GPU 驱动（共享）**（或在 **实例设置（`⚙`）** 中选择 **客体 GPU 驱动（此实例）**，亦可直接点击主页卡片或实例详情页顶部的 `wl_shm · 缺 Guest` 徽标一键直达），直接从 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 安装对应变体（自动通过已配置 GitHub 镜像预取至 `/nix/store` 并在失败时回退至放宽超时的直连，默认 `--max-jobs 0`，手机端零 C/C++ 编译）。
    - 客体目录会自动将本机推荐变体置顶（例如 Adreno 720 置顶 `710-720-Test`）并标出与宿主驱动一致的项；若安装与推荐或宿主不一致的变体会在确认框中预警，已安装变体错配时亦会在实例详情页、GPU 驱动页与诊断报告中给出醒目警告与一键跳转修复。
    - 每个实例的驱动会原子固定到 `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`，切换变体或升级驱动不会重建完整图形底座；随时可点击**恢复默认 Mesa** 一键还原。
 
@@ -44,15 +44,15 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 
 ## Zink 与常见问题排查
 
-- **默认启用 Zink**：只要容器内检测到可用的 Vulkan ICD，Zink 就会自动通过 Vulkan 硬件加速 OpenGL 与 OpenGL ES 应用。如果某个特定应用出现渲染异常需要切回软件 OpenGL，可以在 **设置 → 启用 Zink (OpenGL / GLES)** 全局关闭，或在对应实例设置中单独关闭。
+- **默认启用 Zink**：只要容器内检测到可用的 Vulkan ICD，Zink 就会自动通过 Vulkan 硬件加速 OpenGL 与 OpenGL ES 应用。如果某个特定应用出现渲染异常需要切回软件 OpenGL，可以在 **设置 → 渲染与兼容选项 → 启用 Zink (OpenGL / GLES)** 全局关闭，或在对应 **实例设置（`⚙`）** 中单独关闭。
 - **Linux `< 6.0` 内核 Vulkan 呈现同步**：在缺少 `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` 的旧内核（如 Android 10–13 / Linux 4.19–5.15）上，宿主合成器在启动期单次探测并写入 `/run/user/0/wl-dmabuf-nosync`，由 `libzinkkopper.so` 在 `vkQueuePresentKHR` 前自动执行 `vkQueueWaitIdle` 消除重负载帧倒退（Linux `>= 6.0` 上每帧严格零开销；支持 `ORONIX_DISABLE_PRESENT_SYNC=1` / `ORONIX_FORCE_PRESENT_SYNC=1` 覆盖）。
-- **实验性 Chromium / Electron 硬件合成（独立 `libvgbm.so`，默认关闭）**：可在 **设置 → 图形与驱动 → Chromium / Electron 硬件合成（实验性）** 开启，仅在宿主通过线性 `dma_heap` dmabuf 导入自检（`/run/user/0/wl-dmabuf-heap`）且 GPU 就绪时，按需向 Electron / Chromium Wayland 应用注入独立虚拟 DRM/GBM 垫片 `libvgbm.so`（终端也可通过 `oronix-vgbm <应用>` 手动调用），在不污染非 Electron 进程与集成终端的前提下解锁 `ANGLE Vulkan + zwp_linux_dmabuf_v1` 零拷贝合成（单应用支持 `ORONIX_DISABLE_VGBM=1` / `ORONIX_ENABLE_VGBM=1`）。
-- **一致的 Vulkan ICD 环境**：Oronix 会在登录 Shell、图形应用启动、`/etc/vulkan/icd.d/` 与 SSH 会话间保持 `VK_DRIVER_FILES` 与 `VK_ICD_FILENAMES` 同步，确保命令行工具、桌面应用与远程会话看到的是同一份驱动。如需指向自定义的本地 ICD JSON，可在 **设置 → Vulkan ICD JSON** 中配置。
+- **实验性 Chromium / Electron 硬件合成（独立 `libvgbm.so`，默认关闭）**：可在 **设置 → 渲染与兼容选项 → Chromium / Electron 硬件合成（实验性）** 开启，仅在宿主通过线性 `dma_heap` dmabuf 导入自检（`/run/user/0/wl-dmabuf-heap`）且 GPU 就绪时，按需向 Electron / Chromium Wayland 应用注入独立虚拟 DRM/GBM 垫片 `libvgbm.so`（终端也可通过 `oronix-vgbm <应用>` 手动调用），在不污染非 Electron 进程与集成终端的前提下解锁 `ANGLE Vulkan + zwp_linux_dmabuf_v1` 零拷贝合成（单应用支持 `ORONIX_DISABLE_VGBM=1` / `ORONIX_ENABLE_VGBM=1`）。
+- **一致的 Vulkan ICD 环境**：Oronix 会在登录 Shell、图形应用启动、`/etc/vulkan/icd.d/` 与 SSH 会话间保持 `VK_DRIVER_FILES` 与 `VK_ICD_FILENAMES` 同步，确保命令行工具、桌面应用与远程会话看到的是同一份驱动。如需指向自定义的本地 ICD JSON，可在 **设置 → 渲染与兼容选项 → Vulkan ICD JSON**（或对应 **实例设置（`⚙`）**）中配置。
 - **硬件加速未生效时的快速排查**：
   - **性能浮窗显示 `wl_shm`**：检查宿主后端（Turnip / PanVK / 系统 Vulkan）与客体驱动是否均已生效，并确认熔断器未触发。在 Mali 设备上需确保应用沙盒可打开 `/dev/mali0` 与 `/dev/dma_heap/system`。
   - **应用在 Vulkan / Zink 下渲染异常或闪退**：检查宿主与客体是否使用同一款本机推荐变体（例如 Adreno 710/720 需在宿主与客体**双侧**均安装 `710-720-Test` 而非 `Standard`），或在该实例内临时关闭 Zink 排查。
   - **Mali PanVK 在 Linux `>= 6.0` 下触发 `vkAcquireNextImageKHR: ErrorOutOfHostMemory` 或长时掉帧**：上游未打补丁的 `panvk-kbase`（`v26.3.1` / 未合入 PR #66 的 `v27.0.0`）在 `kbase_cpu_sync_wait_one` 中存在每帧 `sync_file` FD 泄漏。建议宿主模式保持「自动」或「系统 Vulkan」（优先使用原厂 `SysVk`），在实例内运行 `oronix-doctor` 核查当前客体 `libvulkan_panfrost.so` 是否受影响，并在 **设置 → 客体 GPU 驱动** 中将客体 PanVK 升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）。
-  - **Mali PanVK CSF 致命错误（`exception 0xc1` / `0x88`、`VK_ERROR_DEVICE_LOST` / `zink: DEVICE LOST!`）**：属于上游 `panvk-kbase` 尚未完全解决的已知问题（如 `zenithblue-oss/panvk-kbase-android#73`，在 `panvk-kbase-v26.3.1` 上可见，且不保证在 `v27.0.0-oronix.1` / Mesa 27 中彻底消除），可能在 OpenGL/Zink 负载下触发 Mali CSF 队列异常。仍建议在 **设置 → 客体 GPU 驱动** 中升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）以获得 Mesa 27 与 PR #66 修复；对受影响的 OpenGL 应用，可在实例设置中关闭 Zink，或在对应应用的**环境变量**覆盖中设置 `LIBGL_ALWAYS_SOFTWARE=1`、`MESA_LOADER_DRIVER_OVERRIDE=swrast` 与 `GALLIUM_DRIVER=llvmpipe`。
+  - **Mali PanVK CSF 致命错误（`exception 0xc1` / `0x88`、`VK_ERROR_DEVICE_LOST` / `zink: DEVICE LOST!`）**：属于上游 `panvk-kbase` 尚未完全解决的已知问题（如 `zenithblue-oss/panvk-kbase-android#73`，在 `panvk-kbase-v26.3.1` 上可见，且不保证在 `v27.0.0-oronix.1` / Mesa 27 中彻底消除），可能在 OpenGL/Zink 负载下触发 Mali CSF 队列异常。仍建议在 **设置 → 客体 GPU 驱动** 中升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）以获得 Mesa 27 与 PR #66 修复；对受影响的 OpenGL 应用，可在 **实例设置（`⚙`）** 中关闭 Zink，或在对应应用的**环境变量**覆盖中设置 `LIBGL_ALWAYS_SOFTWARE=1`、`MESA_LOADER_DRIVER_OVERRIDE=swrast` 与 `GALLIUM_DRIVER=llvmpipe`。
   - **暂不支持的 GPU**：玄戒 O3（Mali-G2 v15）、PowerVR、Maleoon 与 Xclipse 默认保持 `wl_shm` 软渲染属于预期行为。
 
 ---
