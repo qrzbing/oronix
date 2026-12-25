@@ -777,12 +777,21 @@ public final class ExternalDisplayLogicTest {
         checkEq(ExternalDisplayLogic.RECOVERY_NONE, 0, "RECOVERY_NONE == 0");
         checkEq(ExternalDisplayLogic.RECOVERY_EXTERNAL, 1, "RECOVERY_EXTERNAL == 1");
         checkEq(ExternalDisplayLogic.RECOVERY_LOCAL, 2, "RECOVERY_LOCAL == 2");
+        checkEq(ExternalDisplayLogic.RECOVERY_DESKTOP, 3, "RECOVERY_DESKTOP == 3");
 
-        /* shouldExcludeWindowFromCast */
+        /* shouldExcludeWindowFromCast (1-arg and 2-arg) */
         check(ExternalDisplayLogic.shouldExcludeWindowFromCast(true),
             "externally hosted window excluded from cast");
         check(!ExternalDisplayLogic.shouldExcludeWindowFromCast(false),
             "non-external window eligible for cast");
+        check(!ExternalDisplayLogic.shouldExcludeWindowFromCast(false, false),
+            "plain local window eligible for cast");
+        check(ExternalDisplayLogic.shouldExcludeWindowFromCast(true, false),
+            "external window excluded from cast (2-arg)");
+        check(ExternalDisplayLogic.shouldExcludeWindowFromCast(false, true),
+            "desktop-hosted window excluded from cast (2-arg)");
+        check(ExternalDisplayLogic.shouldExcludeWindowFromCast(true, true),
+            "external + desktop excluded from cast (2-arg)");
 
         /* shouldHandbackToLocalPhone: all 4 truth-table cases */
         check(ExternalDisplayLogic.shouldHandbackToLocalPhone(false, false),
@@ -812,6 +821,62 @@ public final class ExternalDisplayLogicTest {
             ExternalDisplayLogic.RECOVERY_LOCAL, "post-stream local alive -> local");
         checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(false, false, false),
             ExternalDisplayLogic.RECOVERY_NONE, "post-stream no live host -> none");
+
+        /* 4-arg postStreamRecoveryTarget: exhaustive 16-case truth table */
+        for (int mask = 0; mask < 16; mask++) {
+            boolean streaming = (mask & 1) != 0;
+            boolean extAlive = (mask & 2) != 0;
+            boolean deskAlive = (mask & 4) != 0;
+            boolean locAlive = (mask & 8) != 0;
+            int expected = streaming ? ExternalDisplayLogic.RECOVERY_NONE
+                : (extAlive ? ExternalDisplayLogic.RECOVERY_EXTERNAL
+                    : (deskAlive ? ExternalDisplayLogic.RECOVERY_DESKTOP
+                        : (locAlive ? ExternalDisplayLogic.RECOVERY_LOCAL
+                            : ExternalDisplayLogic.RECOVERY_NONE)));
+            checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(streaming, extAlive, deskAlive, locAlive),
+                expected, "postStreamRecoveryTarget 4-arg mask=" + mask);
+        }
+    }
+
+    private static void testLocalDesktopRoutingAndConcurrency() {
+        /* Named scenarios (D2 #6: single-window external stays OWNER_NONE and coexists with Aquicast) */
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, false, false, false, false, false),
+            "desktop off + no plugin -> Rootless 1:1");
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, false, true, false, false, false),
+            "desktop off even with plugin ready -> Rootless 1:1");
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false, false, false, false, false),
+            "desktop on but plugin missing/tripped -> Rootless 1:1");
+        check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false, true, false, false, false),
+            "desktop on + plugin ready + no cast/ext -> route to local desktop");
+        check(ExternalDisplayLogic.shouldColdLaunchDesktopActivity(true, false, true, false, false, false),
+            "cold launch DesktopHostActivity on first window");
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, true, true, true, false, false),
+            "single-window external projection keeps priority over local desktop");
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false, true, false, true, true),
+            "connected Aquicast with capacity wins over cold-start local desktop");
+        check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false, true, false, true, false),
+            "full Aquicast falls back to cold-start local desktop when enabled & ready");
+        check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, true, false, false, true, true),
+            "already-active local desktop absorbs new non-external windows over Aquicast");
+        check(!ExternalDisplayLogic.shouldColdLaunchDesktopActivity(true, true, true, false, false, false),
+            "already-active desktop does not cold-launch");
+
+        /* Exhaustive 64-case truth table */
+        for (int mask = 0; mask < 64; mask++) {
+            boolean enabled = (mask & 1) != 0;
+            boolean active = (mask & 2) != 0;
+            boolean ready = (mask & 4) != 0;
+            boolean extProj = (mask & 8) != 0;
+            boolean castConn = (mask & 16) != 0;
+            boolean castAccept = (mask & 32) != 0;
+            boolean expectedRoute = !extProj && (active || (enabled && ready && !(castConn && castAccept)));
+            boolean actualRoute = ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(
+                enabled, active, ready, extProj, castConn, castAccept);
+            check(actualRoute == expectedRoute, "shouldRouteWindowToLocalDesktop mask=" + mask);
+            boolean actualCold = ExternalDisplayLogic.shouldColdLaunchDesktopActivity(
+                enabled, active, ready, extProj, castConn, castAccept);
+            check(actualCold == (!active && expectedRoute), "shouldColdLaunchDesktopActivity mask=" + mask);
+        }
     }
 
     private static void testStartMenuDirectTypingPolicy() {
@@ -893,6 +958,7 @@ public final class ExternalDisplayLogicTest {
         testHwKbdAndFileDialogModes();
         testDesktopModeAutoYield();
         testCastConflictPolicy();
+        testLocalDesktopRoutingAndConcurrency();
         testStartMenuDirectTypingPolicy();
         System.out.println("ExternalDisplayLogicTest: " + passed + " checks passed");
     }

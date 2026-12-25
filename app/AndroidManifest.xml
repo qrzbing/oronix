@@ -162,6 +162,15 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|colorMode|fontScale" />
 
         <activity
+            android:name=".desktop.DesktopHostActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Oronix.Wayland"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode|colorMode|fontScale" />
+
+        <activity
             android:name=".portal.PortalActivity"
             android:exported="false"
             android:excludeFromRecents="true"

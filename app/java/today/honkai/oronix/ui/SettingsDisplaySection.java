@@ -5,6 +5,8 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
 import android.graphics.Typeface;
 import android.net.Uri;
 import android.text.InputType;
@@ -21,6 +23,11 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.desktop.DesktopHostActivity;
+import today.honkai.oronix.desktop.DesktopPluginLogic;
+import today.honkai.oronix.desktop.DesktopPluginManager;
+import today.honkai.oronix.desktop.DesktopPluginVerifier;
+import today.honkai.oronix.desktop.spi.DesktopSpiVersion;
 import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.HudLogic;
@@ -45,9 +52,31 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
     private CastWebLogic.InstalledWebMeta cachedCastWebMeta;
     private boolean castWebMetaLoaded;
     private boolean castWebMetaLoading;
+    private DesktopPluginVerifier.VerificationResult cachedDesktopProbe;
+    private String cachedDesktopVersionName = "";
+    private boolean desktopProbeLoaded;
+    private boolean desktopProbeLoading;
 
     private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = this::onExternalDisplayChanged;
     private final Runnable castStatusListener = this::onExternalDisplayChanged;
+    private final DesktopPluginManager.LifecycleListener desktopLifecycleListener =
+        new DesktopPluginManager.LifecycleListener() {
+            @Override
+            public void onPluginUnloaded(long newSessionGen, boolean replacing, String reason) {
+                if (host.isAlive()) {
+                    desktopProbeLoaded = false;
+                    refreshDesktopPluginProbeAsync();
+                }
+            }
+
+            @Override
+            public void onPluginReloaded(long newSessionGen, DesktopPluginManager.LoadedPlugin plugin) {
+                if (host.isAlive()) {
+                    desktopProbeLoaded = false;
+                    refreshDesktopPluginProbeAsync();
+                }
+            }
+        };
 
     SettingsDisplaySection(SettingsSectionActivity.Host host) {
         this.host = host;
@@ -74,7 +103,10 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             Activity act = host.activity();
             ExternalDisplayController.getInstance().ensureMonitoring(act);
             ExternalDisplayController.getInstance().addListener(extDisplayListener);
+            DesktopPluginManager.addLifecycleListener(desktopLifecycleListener);
+            desktopProbeLoaded = false;
             host.render();
+            refreshDesktopPluginProbeAsync();
         } else if (SettingsSectionActivity.SECTION_AQUICAST.equals(section)) {
             CastServer.addStatusListener(castStatusListener);
             host.render();
@@ -104,6 +136,7 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
     private void unregisterListeners() {
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         CastServer.removeStatusListener(castStatusListener);
+        DesktopPluginManager.removeLifecycleListener(desktopLifecycleListener);
     }
 
     @Override
@@ -247,6 +280,8 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
         form.addView(GuideBanners.externalDisplayStatusCard(act, p), 6);
 
+        renderDesktopPluginSection(form);
+
         /* External Display Mode (Auto / Presentation / Native Desktop) */
         List<FormBuilder.RadioOption> extModeOpts = Arrays.asList(
             FormBuilder.RadioOption.of(PrefsStore.EXT_MODE_AUTO,
@@ -386,6 +421,136 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         });
 
         form.footer(I18n.t(S.setsec_ext_footer));
+    }
+
+    private void renderDesktopPluginSection(FormBuilder form) {
+        Activity act = host.activity();
+        UiKit.Palette p = host.palette();
+        if (!desktopProbeLoaded && !desktopProbeLoading) refreshDesktopPluginProbeAsync();
+        DesktopPluginVerifier.VerificationResult vr = cachedDesktopProbe;
+        boolean ready = vr != null && vr.isOk();
+        boolean tripped = vr != null && vr.status == DesktopPluginLogic.DesktopPluginStatus.CIRCUIT_BREAKER_TRIPPED;
+
+        String pillLabel;
+        int pillBg = p.dangerSoft, pillFg = p.danger;
+        String desc;
+        if (!desktopProbeLoaded && vr == null) {
+            pillLabel = I18n.t(S.setsec_desktop_pill_checking);
+            pillBg = p.surfaceMuted; pillFg = p.textSecondary;
+            desc = I18n.t(S.setsec_desktop_status_checking);
+        } else if (vr == null || vr.status == DesktopPluginLogic.DesktopPluginStatus.NOT_INSTALLED) {
+            pillLabel = I18n.t(S.setsec_desktop_pill_missing);
+            pillBg = p.surfaceMuted; pillFg = p.textSecondary;
+            desc = I18n.t(S.setsec_desktop_status_not_installed);
+        } else if (ready) {
+            pillLabel = I18n.t(S.setsec_desktop_pill_ready);
+            pillBg = p.greenPill; pillFg = p.greenPillText;
+            String ver = !cachedDesktopVersionName.isEmpty() ? cachedDesktopVersionName : ("v" + vr.versionCode);
+            desc = I18n.t(S.setsec_desktop_status_ready, ver, vr.versionCode, vr.spiVersion);
+        } else if (vr.status == DesktopPluginLogic.DesktopPluginStatus.SIGNATURE_MISMATCH) {
+            pillLabel = I18n.t(S.setsec_desktop_pill_sig);
+            desc = I18n.t(S.setsec_desktop_status_sig_mismatch);
+        } else if (vr.status == DesktopPluginLogic.DesktopPluginStatus.SPI_INCOMPATIBLE) {
+            pillLabel = I18n.t(S.setsec_desktop_pill_incompat);
+            desc = I18n.t(S.setsec_desktop_status_spi_incompat, DesktopSpiVersion.SPI_VERSION);
+        } else if (tripped) {
+            pillLabel = I18n.t(S.setsec_desktop_pill_tripped);
+            desc = I18n.t(S.setsec_desktop_status_tripped, !vr.detail.isEmpty() ? vr.detail : DesktopPluginLogic.ERR_CRASH);
+        } else if (vr.status == DesktopPluginLogic.DesktopPluginStatus.DISABLED) {
+            pillLabel = I18n.t(S.setsec_desktop_pill_disabled);
+            pillBg = p.surfaceMuted; pillFg = p.textSecondary;
+            desc = I18n.t(S.setsec_desktop_status_disabled);
+        } else {
+            pillLabel = I18n.t(S.setsec_desktop_pill_rejected);
+            desc = I18n.t(S.setsec_desktop_status_rejected, vr.status.name() + (!vr.detail.isEmpty() ? (": " + vr.detail) : ""));
+        }
+
+        final String fPill = pillLabel, fDesc = desc;
+        final int fBg = pillBg, fFg = pillFg;
+        form.header(I18n.t(S.setsec_desktop_sec_title))
+            .surfaceCard(0, card -> {
+                LinearLayout head = new LinearLayout(act);
+                head.setOrientation(LinearLayout.HORIZONTAL);
+                head.setGravity(Gravity.CENTER_VERTICAL);
+                head.addView(UiKit.text(act, I18n.t(S.setsec_desktop_plugin_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
+                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                head.addView(UiKit.pill(act, fPill, fBg, fFg, 0, 24, 11.5f, 999f));
+                card.addView(head);
+                TextView subTv = UiKit.text(act, fDesc, 13f, p.textSecondary, UiKit.SANS);
+                subTv.setPadding(0, host.dpPx(6), 0, 0);
+                card.addView(subTv);
+                if (ready || tripped) {
+                    LinearLayout btns = UiKit.buttonRow(act);
+                    if (ready) {
+                        LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_desktop_btn_open),
+                            R.drawable.ic_display, p.accentSoft, p.accentText, p.accentPressed);
+                        openBtn.setOnClickListener(v -> {
+                            if (!WaylandServer.isRunning()) {
+                                Toast.makeText(act, I18n.t(S.setsec_desktop_need_instance), Toast.LENGTH_LONG).show();
+                                return;
+                            }
+                            act.startActivity(DesktopHostActivity.buildIntent(act));
+                        });
+                        btns.addView(openBtn);
+                    }
+                    if (tripped) {
+                        LinearLayout resetBtn = UiKit.tonalButton(act, I18n.t(S.setsec_desktop_btn_reset_breaker),
+                            R.drawable.ic_refresh, p.dangerSoft, p.danger, p.surfacePressed);
+                        resetBtn.setOnClickListener(v -> {
+                            DesktopPluginManager.resetCircuitBreaker(act);
+                            Toast.makeText(act, I18n.t(S.setsec_desktop_breaker_reset), Toast.LENGTH_SHORT).show();
+                            desktopProbeLoaded = false;
+                            refreshDesktopPluginProbeAsync();
+                            host.render();
+                        });
+                        btns.addView(resetBtn, UiKit.lpWrap(act, ready ? 8 : 0, 0, 0, 0));
+                    }
+                    card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
+                }
+            })
+            .card(8, card -> card.toggle(
+                I18n.t(S.setsec_desktop_enable_title), I18n.t(S.setsec_desktop_enable_sub),
+                ready && PrefsStore.isDesktopModeEnabled(act), on -> {
+                    if (on && !ready) {
+                        PrefsStore.setDesktopModeEnabled(act, false);
+                        Toast.makeText(act, I18n.t(S.setsec_desktop_enable_need_ready), Toast.LENGTH_SHORT).show();
+                    } else {
+                        PrefsStore.setDesktopModeEnabled(act, on);
+                    }
+                    host.render();
+                }));
+    }
+
+    private void refreshDesktopPluginProbeAsync() {
+        if (desktopProbeLoading || !host.isAlive()) return;
+        Activity act = host.activity();
+        Context app = act.getApplicationContext();
+        desktopProbeLoading = true;
+        AsyncActionRunner.runAsync(act,
+            () -> {
+                DesktopPluginVerifier.VerificationResult vr = DesktopPluginManager.probeStatus(app);
+                String verName = "";
+                if (vr != null && vr.status != DesktopPluginLogic.DesktopPluginStatus.NOT_INSTALLED) {
+                    try {
+                        PackageManager pm = app.getPackageManager();
+                        PackageInfo pi = pm != null ? pm.getPackageInfo(DesktopSpiVersion.PLUGIN_PACKAGE, 0) : null;
+                        if (pi != null && pi.versionName != null) verName = pi.versionName;
+                    } catch (Throwable ignored) {}
+                }
+                return new Object[]{ vr, verName };
+            },
+            pair -> {
+                desktopProbeLoading = false;
+                cachedDesktopProbe = (DesktopPluginVerifier.VerificationResult) pair[0];
+                cachedDesktopVersionName = (String) pair[1];
+                desktopProbeLoaded = true;
+                if (host.isAlive()) host.render();
+            },
+            err -> {
+                desktopProbeLoading = false;
+                desktopProbeLoaded = true;
+                if (host.isAlive()) host.render();
+            });
     }
 
     /* ======================== FILE DIALOGS ======================== */

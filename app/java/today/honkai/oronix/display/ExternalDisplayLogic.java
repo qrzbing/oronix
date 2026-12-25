@@ -73,6 +73,7 @@ public final class ExternalDisplayLogic {
     public static final int RECOVERY_NONE     = 0;
     public static final int RECOVERY_EXTERNAL = 1;
     public static final int RECOVERY_LOCAL    = 2;
+    public static final int RECOVERY_DESKTOP  = 3;
 
     public static final class DisplaySpec {
         final int displayId;
@@ -299,7 +300,15 @@ public final class ExternalDisplayLogic {
      * steal an externally hosted window's ANativeWindow surface.
      */
     public static boolean shouldExcludeWindowFromCast(boolean externallyHosted) {
-        return externallyHosted;
+        return shouldExcludeWindowFromCast(externallyHosted, false);
+    }
+
+    /**
+     * Excludes windows currently owned by single-window external Presentation projection or
+     * by an active local Desktop plugin session from Aquicast atlas adoption.
+     */
+    public static boolean shouldExcludeWindowFromCast(boolean externallyHosted, boolean desktopHosted) {
+        return externallyHosted || desktopHosted;
     }
 
     /**
@@ -311,14 +320,65 @@ public final class ExternalDisplayLogic {
     }
 
     /**
+     * Decides whether a newly opened Wayland window should route to the local Desktop plugin host
+     * instead of spawning a standalone Rootless {@code WaylandActivity}:
+     * <ul>
+     *   <li>Single-window External Display projection keeps {@code OWNER_NONE} priority and coexists with Aquicast.</li>
+     *   <li>An already-active local Desktop host always absorbs new non-external windows.</li>
+     *   <li>Cold-starting local Desktop requires desktop mode enabled, plugin verified/not tripped,
+     *       and no Aquicast client actively accepting windows.</li>
+     * </ul>
+     */
+    public static boolean shouldRouteWindowToLocalDesktop(boolean desktopModeEnabled,
+                                                          boolean desktopHostActive,
+                                                          boolean desktopPluginReady,
+                                                          boolean externalProjecting,
+                                                          boolean castConnected,
+                                                          boolean castCanAccept) {
+        if (externalProjecting) return false;
+        if (desktopHostActive) return true;
+        if (!desktopModeEnabled || !desktopPluginReady) return false;
+        return !(castConnected && castCanAccept);
+    }
+
+    /**
+     * Returns true when a newly opened (or pending-BAL) window should cold-launch
+     * {@code DesktopHostActivity} rather than routing into an already-active desktop host.
+     */
+    public static boolean shouldColdLaunchDesktopActivity(boolean desktopModeEnabled,
+                                                          boolean desktopHostActive,
+                                                          boolean desktopPluginReady,
+                                                          boolean externalProjecting,
+                                                          boolean castConnected,
+                                                          boolean castCanAccept) {
+        return !desktopHostActive
+            && shouldRouteWindowToLocalDesktop(
+                desktopModeEnabled, false, desktopPluginReady,
+                externalProjecting, castConnected, castCanAccept);
+    }
+
+    /**
      * Chooses which host should reattach a window's surface after Aquicast releases it:
      * still streaming -> none; alive external host -> external; else alive local activity -> local.
      */
     public static int postStreamRecoveryTarget(boolean streaming,
                                                boolean externalHostAlive,
                                                boolean localActivityAlive) {
+        return postStreamRecoveryTarget(streaming, externalHostAlive, false, localActivityAlive);
+    }
+
+    /**
+     * Chooses which host should reattach a window's surface after Aquicast releases it:
+     * still streaming -> none; alive external host -> external; alive local desktop -> desktop;
+     * else alive local Rootless activity -> local.
+     */
+    public static int postStreamRecoveryTarget(boolean streaming,
+                                               boolean externalHostAlive,
+                                               boolean desktopHostAlive,
+                                               boolean localActivityAlive) {
         if (streaming) return RECOVERY_NONE;
         if (externalHostAlive) return RECOVERY_EXTERNAL;
+        if (desktopHostAlive) return RECOVERY_DESKTOP;
         if (localActivityAlive) return RECOVERY_LOCAL;
         return RECOVERY_NONE;
     }
