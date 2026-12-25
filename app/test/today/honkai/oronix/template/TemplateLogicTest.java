@@ -55,6 +55,7 @@ public final class TemplateLogicTest {
             && "Oronix".equals(minEn.author)
             && minEn.packages.isEmpty() && minEn.customApps.isEmpty() && minEn.appOverrides.isEmpty()
             && !minEn.hasAnythingToApply() && !minEn.hasPortableSettings()
+            && !minEn.hasBaseInstanceSettings() && !minEn.hasAppCustomizations()
             && minEn.suggestedName.isEmpty(), "minimal preset en contract");
         I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
         TemplateLogic.TemplateSpec minZh = BuiltinTemplates.buildMinimal();
@@ -103,11 +104,13 @@ public final class TemplateLogicTest {
             check(!en.flakeAttr.isEmpty() && NixStoreLogic.isValidAttr(en.flakeAttr),
                 "flakeAttr valid: " + en.id);
             check(!en.packages.isEmpty(), "preset has packages: " + en.id);
-            /* Zero inline bash blobs in customApps! */
+            /* Zero inline bash blobs or obsolete vkcube-wayland binaries in customApps! */
             for (TemplateLogic.TemplateCustomApp ca : en.customApps) {
                 check(ca.isValid(), "valid customApp: " + ca.key);
                 check(!ca.exec.contains("sh -c") && ca.exec.length() < 120,
                     "customApp uses packaged wrapper instead of inline shell blob: " + ca.key);
+                check(!ca.exec.contains("vkcube-wayland"),
+                    "customApp avoids removed vkcube-wayland binary: " + ca.key);
             }
             byIdEn.put(en.id, en);
             byIdZh.put(zh.id, zh);
@@ -128,7 +131,7 @@ public final class TemplateLogicTest {
             && starter.customApps.size() == 3
             && "fastfetch --logo-type small".equals(starter.customApps.get(0).exec) && starter.customApps.get(0).terminal
             && "htop".equals(starter.customApps.get(1).exec) && starter.customApps.get(1).terminal
-            && "vkcube-wayland".equals(starter.customApps.get(2).exec) && !starter.customApps.get(2).terminal,
+            && "vkcube --wsi wayland".equals(starter.customApps.get(2).exec) && !starter.customApps.get(2).terminal,
             "starter-desktop preset contract");
 
         TemplateLogic.TemplateSpec kde = byIdEn.get("kde-desktop");
@@ -145,7 +148,8 @@ public final class TemplateLogicTest {
             && "preset-gpu-benchmark".equals(gpu.flakeAttr) && Boolean.TRUE.equals(gpu.zink)
             && gpu.packages.size() == 1 && gpu.packages.get(0).allowLocalBuild
             && gpu.customApps.size() == 4
-            && "oronix-gpu-info".equals(gpu.customApps.get(0).exec) && gpu.customApps.get(0).terminal,
+            && "oronix-gpu-info".equals(gpu.customApps.get(0).exec) && gpu.customApps.get(0).terminal
+            && "vkcube --wsi wayland".equals(gpu.customApps.get(3).exec) && !gpu.customApps.get(3).terminal,
             "gpu-benchmark preset contract");
 
         TemplateLogic.TemplateSpec creative = byIdEn.get("creative-suite");
@@ -530,6 +534,138 @@ public final class TemplateLogicTest {
             "summary skip: any skipped item preserves summary dialog");
         check(!TemplateLogic.shouldSkipSummaryDialog(true, false, 0, 0, 0),
             "summary skip: zero succeeded preserves summary dialog");
+
+        /* 11. Split portable base settings vs package-dependent app customizations */
+        check(starter.hasBaseInstanceSettings() && starter.hasAppCustomizations() && starter.hasPortableSettings(),
+            "starter-desktop has both base instance settings and app customizations");
+        check(!kde.hasBaseInstanceSettings() && !kde.hasAppCustomizations() && !kde.hasPortableSettings(),
+            "kde-desktop has neither base settings nor app customizations");
+        check(dev.hasBaseInstanceSettings() && !dev.hasAppCustomizations() && dev.hasPortableSettings(),
+            "dev-workspace has base settings only");
+        check(creative.hasBaseInstanceSettings() && creative.hasAppCustomizations() && creative.hasPortableSettings(),
+            "creative-suite has base settings and appOverrides");
+        check(wps.hasBaseInstanceSettings() && wps.hasAppCustomizations() && wps.hasPortableSettings(),
+            "wps-office has base settings and appOverrides");
+        check(wine.hasBaseInstanceSettings() && wine.hasAppCustomizations() && wine.hasPortableSettings(),
+            "box64-wine has base settings and app customizations");
+
+        TemplateLogic.TemplateSpec langOnly = new TemplateLogic.TemplateSpec();
+        langOnly.lang = "en_US.UTF-8";
+        check(langOnly.hasBaseInstanceSettings() && !langOnly.hasAppCustomizations() && langOnly.hasPortableSettings(),
+            "lang counts as base instance setting");
+        TemplateLogic.TemplateSpec glycinOnly = new TemplateLogic.TemplateSpec();
+        glycinOnly.compatGlycin = Boolean.TRUE;
+        check(glycinOnly.hasBaseInstanceSettings() && !glycinOnly.hasAppCustomizations(),
+            "compatGlycin counts as base instance setting");
+        TemplateLogic.TemplateSpec shellOnly = new TemplateLogic.TemplateSpec();
+        shellOnly.shell = "/bin/bash";
+        check(shellOnly.hasBaseInstanceSettings() && !shellOnly.hasAppCustomizations(),
+            "shell counts as base instance setting");
+        TemplateLogic.TemplateSpec scaleOnly = new TemplateLogic.TemplateSpec();
+        scaleOnly.scale120 = 180;
+        check(scaleOnly.hasBaseInstanceSettings() && !scaleOnly.hasAppCustomizations(),
+            "scale120 counts as base instance setting");
+
+        TemplateLogic.TemplateSpec settingsOnlyApps = new TemplateLogic.TemplateSpec();
+        settingsOnlyApps.customApps.add(new TemplateLogic.TemplateCustomApp("custom:sh", "Shell", "sh", true, ""));
+        check(!settingsOnlyApps.hasBaseInstanceSettings() && settingsOnlyApps.hasAppCustomizations()
+            && settingsOnlyApps.hasPortableSettings() && settingsOnlyApps.packages.isEmpty(),
+            "settings-only preset with customApps");
+
+        TemplateLogic.TemplateSpec pkgAppsOnly = new TemplateLogic.TemplateSpec();
+        pkgAppsOnly.packages.add(freeNixPkg);
+        TemplateLogic.TemplateAppOverride hiddenOv = new TemplateLogic.TemplateAppOverride();
+        hiddenOv.hidden = true;
+        pkgAppsOnly.appOverrides.put("demo.desktop", hiddenOv);
+        check(!pkgAppsOnly.hasBaseInstanceSettings() && pkgAppsOnly.hasAppCustomizations()
+            && pkgAppsOnly.hasPortableSettings() && !pkgAppsOnly.packages.isEmpty(),
+            "package preset with appOverrides only");
+
+        /* 11a. Immediate app customization gating before preflight */
+        check(TemplateLogic.shouldApplyAppCustomizationsImmediately(settingsOnlyApps, true),
+            "settings-only preset on new instance applies app customizations immediately");
+        check(!TemplateLogic.shouldApplyAppCustomizationsImmediately(settingsOnlyApps, false),
+            "settings-only preset on existing instance waits for confirmation");
+        check(!TemplateLogic.shouldApplyAppCustomizationsImmediately(langOnly, true),
+            "settings-only preset without app customizations returns false");
+        check(!TemplateLogic.shouldApplyAppCustomizationsImmediately(starter, true),
+            "package preset on new instance NEVER applies customApps before preflight");
+        check(!TemplateLogic.shouldApplyAppCustomizationsImmediately(starter, false),
+            "package preset on existing instance NEVER applies customApps before preflight");
+        check(!TemplateLogic.shouldApplyAppCustomizationsImmediately(null, true),
+            "null preset rejected");
+
+        /* 11b. No-missing-packages path (all already installed vs all unsupported arch) */
+        check(TemplateLogic.shouldApplyAppCustomizationsWhenNoMissing(settingsOnlyApps, 0),
+            "no-missing: settings-only preset allows app customizations with 0 installed packages");
+        check(TemplateLogic.shouldApplyAppCustomizationsWhenNoMissing(starter, 1),
+            "no-missing: package preset allows app customizations when >=1 package already installed");
+        check(!TemplateLogic.shouldApplyAppCustomizationsWhenNoMissing(wine, 0),
+            "no-missing: all-unsupported-arch preset with 0 installed packages blocks customApps");
+        check(!TemplateLogic.shouldApplyAppCustomizationsWhenNoMissing(dev, 1),
+            "no-missing: preset without app customizations returns false");
+        check(!TemplateLogic.shouldApplyAppCustomizationsWhenNoMissing(null, 1),
+            "no-missing: null preset returns false");
+
+        /* 11c. Deferred post-batch & retry gating */
+        check(!TemplateLogic.shouldApplyAppCustomizationsAfterBatch(starter, true, false, 0, 0),
+            "after-batch: 0 succeeded & 0 already installed blocks customApps");
+        check(TemplateLogic.shouldApplyAppCustomizationsAfterBatch(starter, true, false, 1, 0),
+            "after-batch: >=1 succeeded applies customApps (initial or retry)");
+        check(TemplateLogic.shouldApplyAppCustomizationsAfterBatch(starter, true, false, 0, 1),
+            "after-batch: >=1 already installed applies customApps even if remaining pkg failed");
+        check(TemplateLogic.shouldApplyAppCustomizationsAfterBatch(starter, true, false, 1, 1),
+            "after-batch: both succeeded and already installed applies customApps");
+        check(!TemplateLogic.shouldApplyAppCustomizationsAfterBatch(starter, true, true, 1, 0),
+            "after-batch: alreadyApplied=true prevents redundant re-application on retry");
+        check(!TemplateLogic.shouldApplyAppCustomizationsAfterBatch(starter, false, false, 1, 1),
+            "after-batch: wantAppCustomizations=false respects existing-instance opt-out");
+        check(!TemplateLogic.shouldApplyAppCustomizationsAfterBatch(dev, true, false, 1, 0),
+            "after-batch: preset without app customizations returns false");
+        check(!TemplateLogic.shouldApplyAppCustomizationsAfterBatch(null, true, false, 1, 0),
+            "after-batch: null preset returns false");
+
+        /* 11d. Existing-instance preflight merge checkbox & merge-only eligibility */
+        check(!TemplateLogic.shouldShowMergeSettingsCheckbox(starter, true, 1, 0, 0),
+            "merge-cb: never shown on new instance");
+        check(!TemplateLogic.shouldShowMergeSettingsCheckbox(kde, false, 1, 0, 0),
+            "merge-cb: hidden when preset has no portable settings");
+        check(TemplateLogic.shouldShowMergeSettingsCheckbox(dev, false, 0, 0, 0),
+            "merge-cb: shown for base-settings preset even when 0 packages installable");
+        check(TemplateLogic.shouldShowMergeSettingsCheckbox(starter, false, 0, 0, 0),
+            "merge-cb: shown for base+apps preset when 0 packages installable (for base settings)");
+        check(!TemplateLogic.shouldShowMergeSettingsCheckbox(pkgAppsOnly, false, 0, 0, 0),
+            "merge-cb: hidden for apps-only package preset when nothing installable or installed");
+        check(TemplateLogic.shouldShowMergeSettingsCheckbox(pkgAppsOnly, false, 1, 0, 0),
+            "merge-cb: shown for apps-only package preset when ready pkg exists");
+        check(TemplateLogic.shouldShowMergeSettingsCheckbox(pkgAppsOnly, false, 0, 1, 0),
+            "merge-cb: shown for apps-only package preset when unfree pkg exists");
+        check(TemplateLogic.shouldShowMergeSettingsCheckbox(pkgAppsOnly, false, 0, 0, 1),
+            "merge-cb: shown for apps-only package preset when pkg already installed");
+
+        check(TemplateLogic.canMergeSettingsWithoutInstall(dev, 0),
+            "merge-only: base-settings preset allowed with 0 installed");
+        check(TemplateLogic.canMergeSettingsWithoutInstall(starter, 0),
+            "merge-only: base+apps preset allowed with 0 installed (base only)");
+        check(!TemplateLogic.canMergeSettingsWithoutInstall(pkgAppsOnly, 0),
+            "merge-only: apps-only package preset blocked when 0 installed");
+        check(TemplateLogic.canMergeSettingsWithoutInstall(pkgAppsOnly, 1),
+            "merge-only: apps-only package preset allowed when >=1 already installed");
+        check(TemplateLogic.canMergeSettingsWithoutInstall(settingsOnlyApps, 0),
+            "merge-only: settings-only apps preset allowed");
+        check(!TemplateLogic.canMergeSettingsWithoutInstall(kde, 1),
+            "merge-only: preset with no portable settings returns false");
+
+        check(!TemplateLogic.willMergeIncludeAppCustomizations(starter, 0, 0),
+            "merge-desc: 0 selected & 0 installed omits app customizations");
+        check(TemplateLogic.willMergeIncludeAppCustomizations(starter, 1, 0),
+            "merge-desc: >=1 selected includes deferred app customizations");
+        check(TemplateLogic.willMergeIncludeAppCustomizations(starter, 0, 1),
+            "merge-desc: >=1 already installed includes app customizations");
+        check(TemplateLogic.willMergeIncludeAppCustomizations(settingsOnlyApps, 0, 0),
+            "merge-desc: settings-only preset includes app customizations");
+        check(!TemplateLogic.willMergeIncludeAppCustomizations(dev, 1, 1),
+            "merge-desc: preset without app customizations returns false");
 
         System.out.println("TemplateLogicTest: " + passed + " checks passed");
     }

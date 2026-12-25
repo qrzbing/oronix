@@ -192,25 +192,34 @@ public final class TemplateApplyHelper {
                                             TemplateLogic.TemplateSpec template, boolean isNewInstance,
                                             Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
-        boolean settingsApplied = false;
-        if (isNewInstance && template.hasPortableSettings()) {
-            applyPortableSettings(app, inst, template);
-            settingsApplied = true;
-        }
         if (template.packages.isEmpty()) {
-            if (!isNewInstance && template.hasPortableSettings()) {
-                confirmAndApplySettingsOnly(act, p, inst, template, done);
+            if (isNewInstance) {
+                boolean applyBase = template.hasBaseInstanceSettings();
+                boolean applyApps = TemplateLogic.shouldApplyAppCustomizationsImmediately(template, true);
+                boolean applied = (applyBase || applyApps)
+                    && applySettings(app, inst, template, applyBase, applyApps);
+                done.accept(applied);
+            } else if (template.hasPortableSettings()) {
+                confirmAndApplySettingsOnly(act, p, inst, template,
+                    template.hasBaseInstanceSettings(), template.hasAppCustomizations(), done);
             } else {
-                done.accept(settingsApplied);
+                done.accept(false);
             }
             return;
+        }
+        boolean settingsApplied = false;
+        if (isNewInstance && template.hasBaseInstanceSettings()) {
+            settingsApplied = applyBaseInstanceSettings(app, inst, template);
         }
         startPreflight(act, p, inst, template, isNewInstance, settingsApplied, done);
     }
 
     private static void confirmAndApplySettingsOnly(Activity act, UiKit.Palette p, Instance inst,
-                                                    TemplateLogic.TemplateSpec template, Consumer<Boolean> done) {
-        TextView tv = UiKit.text(act, I18n.t(S.tapply_settings_only_msg, describePortableSettings(template)),
+                                                    TemplateLogic.TemplateSpec template,
+                                                    boolean applyBase, boolean applyApps,
+                                                    Consumer<Boolean> done) {
+        TextView tv = UiKit.text(act,
+            I18n.t(S.tapply_settings_only_msg, describePortableSettings(template, applyBase, applyApps)),
             14f, p.textSecondary, UiKit.SANS);
         tv.setLineSpacing(dp(act, 3), 1f);
         UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tapply_settings_only_title), tv);
@@ -221,76 +230,111 @@ public final class TemplateApplyHelper {
         });
         sd.addAction(I18n.t(S.tapply_merge_settings_btn), p.accentSoft, p.accentText, p.accentPressed, () -> {
             sd.dismiss();
-            applyPortableSettings(act.getApplicationContext(), inst, template);
-            Toast.makeText(act, I18n.t(S.tapply_settings_merged), Toast.LENGTH_SHORT).show();
-            done.accept(true);
+            boolean changed = applySettings(act.getApplicationContext(), inst, template, applyBase, applyApps);
+            if (changed) Toast.makeText(act, I18n.t(S.tapply_settings_merged), Toast.LENGTH_SHORT).show();
+            done.accept(changed);
         });
         sd.show();
     }
 
     static void applyPortableSettings(Context app, Instance inst, TemplateLogic.TemplateSpec template) {
-        if (inst == null || template == null) return;
-        boolean changed = false;
-        if (template.lang != null && !template.lang.isEmpty()) { inst.lang = template.lang; changed = true; }
-        if (template.zink != null) { inst.zink = template.zink; changed = true; }
-        if (template.compatGlycin != null) { inst.compatGlycin = template.compatGlycin; changed = true; }
-        if (template.compatSandbox != null) { inst.compatSandbox = template.compatSandbox; changed = true; }
-        if (template.scale120 > 0) { inst.scale120 = ViewportLayoutLogic.clampScale120(template.scale120); changed = true; }
-        if (template.shell != null && !template.shell.isEmpty()) {
-            boolean ok = "/bin/bash".equals(template.shell) || "/bin/sh".equals(template.shell);
-            if (!ok) {
-                File shFile = GuestPathResolver.resolveGuestPath(inst.rootfsDir(), template.shell);
-                ok = shFile != null && shFile.isFile();
+        applySettings(app, inst, template, true, true);
+    }
+
+    static boolean applyBaseInstanceSettings(Context app, Instance inst, TemplateLogic.TemplateSpec template) {
+        return applySettings(app, inst, template, true, false);
+    }
+
+    static boolean applyAppCustomizations(Context app, Instance inst, TemplateLogic.TemplateSpec template) {
+        return applySettings(app, inst, template, false, true);
+    }
+
+    private static boolean applySettings(Context app, Instance inst, TemplateLogic.TemplateSpec template,
+                                         boolean applyBase, boolean applyApps) {
+        if (inst == null || template == null || (!applyBase && !applyApps)) return false;
+        boolean baseChanged = false;
+        boolean appsChanged = false;
+        if (applyBase) {
+            if (template.lang != null && !template.lang.isEmpty()) { inst.lang = template.lang; baseChanged = true; }
+            if (template.zink != null) { inst.zink = template.zink; baseChanged = true; }
+            if (template.compatGlycin != null) { inst.compatGlycin = template.compatGlycin; baseChanged = true; }
+            if (template.compatSandbox != null) { inst.compatSandbox = template.compatSandbox; baseChanged = true; }
+            if (template.scale120 > 0) { inst.scale120 = ViewportLayoutLogic.clampScale120(template.scale120); baseChanged = true; }
+            if (template.shell != null && !template.shell.isEmpty()) {
+                boolean ok = "/bin/bash".equals(template.shell) || "/bin/sh".equals(template.shell);
+                if (!ok) {
+                    File shFile = GuestPathResolver.resolveGuestPath(inst.rootfsDir(), template.shell);
+                    ok = shFile != null && shFile.isFile();
+                }
+                if (ok) { inst.shell = template.shell; baseChanged = true; }
             }
-            if (ok) { inst.shell = template.shell; changed = true; }
         }
-        for (Map.Entry<String, TemplateLogic.TemplateAppOverride> e : template.appOverrides.entrySet()) {
-            if (e.getKey() != null && !e.getKey().isEmpty() && e.getValue() != null && !e.getValue().isEmpty()) {
-                inst.appOverrides.put(e.getKey(), TemplateStore.toInstanceOverride(e.getValue()));
-                changed = true;
-            }
-        }
-        for (TemplateLogic.TemplateCustomApp ca : template.customApps) {
-            if (ca == null || !ca.isValid()) continue;
-            boolean replaced = false;
-            for (int i = 0; i < inst.customApps.size(); i++) {
-                if (ca.key.equals(inst.customApps.get(i).key)) {
-                    inst.customApps.set(i, TemplateStore.toInstanceCustomApp(ca));
-                    replaced = true;
-                    break;
+        if (applyApps) {
+            for (Map.Entry<String, TemplateLogic.TemplateAppOverride> e : template.appOverrides.entrySet()) {
+                if (e.getKey() != null && !e.getKey().isEmpty() && e.getValue() != null && !e.getValue().isEmpty()) {
+                    inst.appOverrides.put(e.getKey(), TemplateStore.toInstanceOverride(e.getValue()));
+                    appsChanged = true;
                 }
             }
-            if (!replaced) inst.customApps.add(TemplateStore.toInstanceCustomApp(ca));
-            changed = true;
+            for (TemplateLogic.TemplateCustomApp ca : template.customApps) {
+                if (ca == null || !ca.isValid()) continue;
+                boolean replaced = false;
+                for (int i = 0; i < inst.customApps.size(); i++) {
+                    if (ca.key.equals(inst.customApps.get(i).key)) {
+                        inst.customApps.set(i, TemplateStore.toInstanceCustomApp(ca));
+                        replaced = true;
+                        break;
+                    }
+                }
+                if (!replaced) inst.customApps.add(TemplateStore.toInstanceCustomApp(ca));
+                appsChanged = true;
+            }
         }
-        if (changed) {
-            InstanceStore.save(app);
+        if (baseChanged || appsChanged) {
+            persistAndSyncSettings(app, inst, baseChanged);
+            return true;
+        }
+        return false;
+    }
+
+    private static void persistAndSyncSettings(Context app, Instance inst, boolean baseChanged) {
+        InstanceStore.save(app);
+        if (baseChanged) {
             if (Looper.myLooper() == Looper.getMainLooper()) {
                 FlakeAssetSync.syncRuntimeConfigAsync(app, inst);
             } else {
                 FlakeAssetSync.syncRuntimeConfig(app, inst);
             }
-            WaylandServer.refreshAppOverrides(inst);
-            AppCatalog.invalidate(inst.id);
         }
+        WaylandServer.refreshAppOverrides(inst);
+        AppCatalog.invalidate(inst.id);
     }
 
     static String describePortableSettings(TemplateLogic.TemplateSpec t) {
+        return describePortableSettings(t, true, true);
+    }
+
+    static String describePortableSettings(TemplateLogic.TemplateSpec t,
+                                           boolean includeBase, boolean includeApps) {
         List<String> parts = new ArrayList<>();
-        if (t.lang != null && !t.lang.isEmpty()) parts.add("LANG=" + t.lang);
-        if (t.scale120 > 0) parts.add(I18n.t(S.tapply_desc_scale, ViewportLayoutLogic.formatScale(t.scale120)));
-        String on = I18n.t(S.tapply_desc_on), off = I18n.t(S.tapply_desc_off);
-        if (t.zink != null) parts.add("Zink=" + (t.zink ? on : off));
-        if (t.compatGlycin != null) parts.add(I18n.t(S.tapply_desc_glycin, t.compatGlycin ? on : off));
-        if (t.compatSandbox != null) parts.add(I18n.t(S.tapply_desc_sandbox, t.compatSandbox ? on : off));
-        if (t.shell != null && !t.shell.isEmpty()) parts.add("Shell=" + t.shell);
-        if (!t.appOverrides.isEmpty()) {
-            int n = t.appOverrides.size();
-            parts.add(I18n.p(S.tapply_desc_overrides_one, S.tapply_desc_overrides_other, n, n));
+        if (includeBase) {
+            if (t.lang != null && !t.lang.isEmpty()) parts.add("LANG=" + t.lang);
+            if (t.scale120 > 0) parts.add(I18n.t(S.tapply_desc_scale, ViewportLayoutLogic.formatScale(t.scale120)));
+            String on = I18n.t(S.tapply_desc_on), off = I18n.t(S.tapply_desc_off);
+            if (t.zink != null) parts.add("Zink=" + (t.zink ? on : off));
+            if (t.compatGlycin != null) parts.add(I18n.t(S.tapply_desc_glycin, t.compatGlycin ? on : off));
+            if (t.compatSandbox != null) parts.add(I18n.t(S.tapply_desc_sandbox, t.compatSandbox ? on : off));
+            if (t.shell != null && !t.shell.isEmpty()) parts.add("Shell=" + t.shell);
         }
-        if (!t.customApps.isEmpty()) {
-            int n = t.customApps.size();
-            parts.add(I18n.p(S.tapply_desc_custom_apps_one, S.tapply_desc_custom_apps_other, n, n));
+        if (includeApps) {
+            if (!t.appOverrides.isEmpty()) {
+                int n = t.appOverrides.size();
+                parts.add(I18n.p(S.tapply_desc_overrides_one, S.tapply_desc_overrides_other, n, n));
+            }
+            if (!t.customApps.isEmpty()) {
+                int n = t.customApps.size();
+                parts.add(I18n.p(S.tapply_desc_custom_apps_one, S.tapply_desc_custom_apps_other, n, n));
+            }
         }
         return String.join(" · ", parts);
     }
@@ -315,17 +359,24 @@ public final class TemplateApplyHelper {
                 TemplateLogic.MissingFilterResult missRes = TemplateLogic.selectMissingPackages(sysRes.supported, installedAttrs);
 
                 if (missRes.missing.isEmpty()) {
+                    boolean canApplyBase = template.hasBaseInstanceSettings();
+                    boolean canApplyApps = TemplateLogic.shouldApplyAppCustomizationsWhenNoMissing(
+                        template, missRes.alreadyInstalled.size());
                     act.runOnUiThread(() -> {
+                        boolean applied = settingsApplied;
+                        if (isNewInstance && canApplyApps && applyAppCustomizations(app, inst, template)) {
+                            applied = true;
+                        }
                         pd.dismiss();
                         if (act.isFinishing() || act.isDestroyed()) return;
-                        if (!isNewInstance && template.hasPortableSettings()) {
-                            confirmAndApplySettingsOnly(act, p, inst, template, done);
+                        if (!isNewInstance && (canApplyBase || canApplyApps)) {
+                            confirmAndApplySettingsOnly(act, p, inst, template, canApplyBase, canApplyApps, done);
                         } else {
                             int skipN = sysRes.skippedUnsupported.size();
                             String msg = skipN == 0 ? I18n.t(S.tapply_all_installed)
                                 : I18n.p(S.tapply_all_installed_skipped_one, S.tapply_all_installed_skipped_other, skipN, skipN);
                             Toast.makeText(act, msg, Toast.LENGTH_LONG).show();
-                            done.accept(settingsApplied);
+                            done.accept(applied);
                         }
                     });
                     return;
@@ -424,8 +475,9 @@ public final class TemplateApplyHelper {
                     boolean hasBlockingWarnings = !missRes.alreadyInstalled.isEmpty();
                     if (TemplateLogic.isGreenLightAutoInstall(isNewInstance, items.size(), greenReadyCnt,
                             unfreeCnt, needsBuildCnt, errorCnt, sysRes.skippedUnsupported.size(), hasBlockingWarnings)) {
-                        executeBatchInstall(act, p, inst, template.name, items, new ArrayList<>(),
-                            new ArrayList<>(), settingsApplied, false, true, done);
+                        executeBatchInstall(act, p, inst, template, items, new ArrayList<>(),
+                            new ArrayList<>(), settingsApplied, template.hasAppCustomizations(), false,
+                            missRes.alreadyInstalled.size(), false, true, done);
                         return;
                     }
                     showPreflightDialog(act, p, inst, template, items,
@@ -589,9 +641,9 @@ public final class TemplateApplyHelper {
         }
 
         final CheckBox mergeSettingsCb;
-        if (!isNewInstance && template.hasPortableSettings()) {
+        if (TemplateLogic.shouldShowMergeSettingsCheckbox(
+                template, isNewInstance, readyCnt, unfreeCnt, alreadyInstalled.size())) {
             mergeSettingsCb = new CheckBox(act);
-            mergeSettingsCb.setText(I18n.t(S.tapply_merge_settings_cb, describePortableSettings(template)));
             mergeSettingsCb.setTextColor(p.textPrimary);
             mergeSettingsCb.setTextSize(13f);
             mergeSettingsCb.setChecked(true);
@@ -618,10 +670,23 @@ public final class TemplateApplyHelper {
         final LinearLayout[] installBtnRef = { null };
         final int finalReadyCnt = readyCnt;
         final int finalUnfreeCnt = unfreeCnt;
+        final int alreadyInstalledCnt = alreadyInstalled.size();
+        final boolean canMergeOnly = TemplateLogic.canMergeSettingsWithoutInstall(template, alreadyInstalledCnt);
         Runnable syncBtn = () -> {
             boolean allowUnfree = unfreeCb != null && unfreeCb.isChecked();
-            boolean applySet = mergeSettingsCb != null && mergeSettingsCb.isChecked();
             int n = finalReadyCnt + (allowUnfree ? finalUnfreeCnt : 0);
+            if (mergeSettingsCb != null) {
+                boolean hasBase = template.hasBaseInstanceSettings();
+                boolean includeApps = TemplateLogic.willMergeIncludeAppCustomizations(
+                    template, n, alreadyInstalledCnt);
+                boolean descApps = includeApps || !hasBase;
+                mergeSettingsCb.setText(I18n.t(S.tapply_merge_settings_cb,
+                    describePortableSettings(template, hasBase, descApps)));
+                boolean cbEnabled = n > 0 || canMergeOnly;
+                mergeSettingsCb.setEnabled(cbEnabled);
+                mergeSettingsCb.setAlpha(cbEnabled ? 1f : 0.5f);
+            }
+            boolean applySet = mergeSettingsCb != null && mergeSettingsCb.isEnabled() && mergeSettingsCb.isChecked();
             LinearLayout btn = installBtnRef[0];
             if (btn == null) return;
             TextView tv = (TextView) btn.getChildAt(btn.getChildCount() - 1);
@@ -629,7 +694,7 @@ public final class TemplateApplyHelper {
                 tv.setText(I18n.t(S.tapply_start_install_n, n));
                 btn.setEnabled(true);
                 btn.setAlpha(1f);
-            } else if (applySet) {
+            } else if (applySet && canMergeOnly) {
                 tv.setText(I18n.t(S.tapply_merge_only_btn));
                 btn.setEnabled(true);
                 btn.setAlpha(1f);
@@ -642,7 +707,7 @@ public final class TemplateApplyHelper {
 
         installBtnRef[0] = sd.addAction(I18n.t(S.tapply_start_install), p.accentSoft, p.accentText, p.accentPressed, () -> {
             boolean allowUnfree = unfreeCb != null && unfreeCb.isChecked();
-            boolean applySet = mergeSettingsCb != null && mergeSettingsCb.isChecked();
+            boolean applySet = mergeSettingsCb != null && mergeSettingsCb.isEnabled() && mergeSettingsCb.isChecked();
             List<PreflightItem> toInstall = new ArrayList<>();
             List<String> skipped = new ArrayList<>();
             for (TemplateLogic.TemplatePkg a : alreadyInstalled) skipped.add(I18n.t(S.tapply_skip_installed, a.attr));
@@ -657,14 +722,28 @@ public final class TemplateApplyHelper {
                 }
             }
             sd.dismiss();
-            if (applySet) applyPortableSettings(act.getApplicationContext(), inst, template);
+            boolean curSettingsApplied = settingsApplied;
             if (toInstall.isEmpty()) {
-                if (applySet) Toast.makeText(act, I18n.t(S.tapply_settings_merged), Toast.LENGTH_SHORT).show();
-                done.accept(settingsApplied || applySet);
+                if (applySet) {
+                    boolean applyBase = template.hasBaseInstanceSettings();
+                    boolean applyApps = TemplateLogic.shouldApplyAppCustomizationsWhenNoMissing(
+                        template, alreadyInstalledCnt);
+                    if ((applyBase || applyApps)
+                            && applySettings(act.getApplicationContext(), inst, template, applyBase, applyApps)) {
+                        curSettingsApplied = true;
+                        Toast.makeText(act, I18n.t(S.tapply_settings_merged), Toast.LENGTH_SHORT).show();
+                    }
+                }
+                done.accept(curSettingsApplied);
                 return;
             }
-            executeBatchInstall(act, p, inst, template.name, toInstall, new ArrayList<>(), skipped,
-                settingsApplied || applySet, false, false, done);
+            if (applySet && template.hasBaseInstanceSettings()
+                    && applyBaseInstanceSettings(act.getApplicationContext(), inst, template)) {
+                curSettingsApplied = true;
+            }
+            boolean wantAppCustomizations = (isNewInstance || applySet) && template.hasAppCustomizations();
+            executeBatchInstall(act, p, inst, template, toInstall, new ArrayList<>(), skipped,
+                curSettingsApplied, wantAppCustomizations, false, alreadyInstalledCnt, false, false, done);
         });
         if (unfreeCb != null) unfreeCb.setOnCheckedChangeListener((b, c) -> syncBtn.run());
         if (mergeSettingsCb != null) mergeSettingsCb.setOnCheckedChangeListener((b, c) -> syncBtn.run());
@@ -674,9 +753,12 @@ public final class TemplateApplyHelper {
 
     /* ======================== STEP 4: BATCH INSTALL & RETRY ======================== */
 
-    private static void executeBatchInstall(Activity act, UiKit.Palette p, Instance inst, String templateName,
+    private static void executeBatchInstall(Activity act, UiKit.Palette p, Instance inst,
+                                            TemplateLogic.TemplateSpec template,
                                             List<PreflightItem> queue, List<String> prevSucceeded,
                                             List<String> skipped, boolean settingsApplied,
+                                            boolean wantAppCustomizations, boolean appCustomizationsApplied,
+                                            int alreadyInstalledCount,
                                             boolean reprobeBeforeInstall, boolean greenLightAutoInstall,
                                             Consumer<Boolean> done) {
         Context app = act.getApplicationContext();
@@ -780,27 +862,36 @@ public final class TemplateApplyHelper {
             AppCatalog.invalidate(inst.id);
             FlakeAssetSync.syncRuntimeConfig(app, inst);
 
+            boolean shouldApplyApps = TemplateLogic.shouldApplyAppCustomizationsAfterBatch(
+                template, wantAppCustomizations, appCustomizationsApplied, succeeded.size(), alreadyInstalledCount);
+            boolean nextAppsApplied = appCustomizationsApplied || shouldApplyApps;
             boolean wasCancelled = cancelled;
             act.runOnUiThread(() -> {
+                boolean appsChangedNow = shouldApplyApps && applyAppCustomizations(app, inst, template);
+                boolean nextSettingsApplied = settingsApplied || appsChangedNow;
                 pd.dismiss();
                 if (act.isFinishing() || act.isDestroyed()) return;
                 if (TemplateLogic.shouldSkipSummaryDialog(greenLightAutoInstall, wasCancelled,
                         succeeded.size(), failed.size(), skipped.size())) {
-                    Toast.makeText(act, I18n.t(S.tapply_auto_done_toast, templateName), Toast.LENGTH_SHORT).show();
+                    Toast.makeText(act, I18n.t(S.tapply_auto_done_toast, template.name), Toast.LENGTH_SHORT).show();
                     done.accept(true);
                     return;
                 }
-                showSummaryDialog(act, p, inst, templateName, succeeded, skipped, failed, wasCancelled, settingsApplied, done);
+                showSummaryDialog(act, p, inst, template, succeeded, skipped, failed, wasCancelled,
+                    nextSettingsApplied, wantAppCustomizations, nextAppsApplied, alreadyInstalledCount, done);
             });
         }, "TemplateBatchInstall");
         worker.setDaemon(true);
         worker.start();
     }
 
-    private static void showSummaryDialog(Activity act, UiKit.Palette p, Instance inst, String templateName,
+    private static void showSummaryDialog(Activity act, UiKit.Palette p, Instance inst,
+                                          TemplateLogic.TemplateSpec template,
                                           List<String> succeeded, List<String> skipped,
                                           List<FailedInstall> failed, boolean cancelled,
-                                          boolean settingsApplied, Consumer<Boolean> done) {
+                                          boolean settingsApplied, boolean wantAppCustomizations,
+                                          boolean appCustomizationsApplied, int alreadyInstalledCount,
+                                          Consumer<Boolean> done) {
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
 
@@ -828,7 +919,7 @@ public final class TemplateApplyHelper {
         ScrollView sv = UiKit.cappedScrollView(act, 0.55f);
         sv.addView(body);
 
-        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, templateName, sv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, template.name, sv);
         sd.dialog.setCancelable(false);
         ReliabilityMonitor.Incident firstSigkill = null;
         for (FailedInstall f : failed) {
@@ -844,8 +935,9 @@ public final class TemplateApplyHelper {
                 sd.dismiss();
                 List<PreflightItem> retryQueue = new ArrayList<>(failed.size());
                 for (FailedInstall f : failed) retryQueue.add(f.item);
-                executeBatchInstall(act, p, inst, templateName, retryQueue, succeeded, skipped,
-                    settingsApplied, true /* re-run preflight on Retry */, false, done);
+                executeBatchInstall(act, p, inst, template, retryQueue, succeeded, skipped,
+                    settingsApplied, wantAppCustomizations, appCustomizationsApplied, alreadyInstalledCount,
+                    true /* re-run preflight on Retry */, false, done);
             });
         }
         sd.addAction(I18n.t(S.tapply_done_btn), p.accentSoft, p.accentText, p.accentPressed, () -> {

@@ -227,6 +227,20 @@ public final class DesktopEntryLogic {
         return idx < toks.length ? toks[idx] : "";
     }
 
+    /**
+     * Migrates persisted built-in preset vkcube launchers from the removed {@code vkcube-wayland}
+     * binary (v0.5.4–v0.5.6) to {@code vkcube --wsi wayland}. Leaves all user custom apps and
+     * edited built-in commands untouched.
+     */
+    public static String migrateLegacyPresetCustomAppExec(String key, String exec) {
+        if (exec == null) return null;
+        if (("builtin:starter-vkcube".equals(key) || "builtin:gpu-vkcube".equals(key))
+                && "vkcube-wayland".equals(exec.trim())) {
+            return "vkcube --wsi wayland";
+        }
+        return exec;
+    }
+
     static String extractExecBase(String execClean) {
         String cmd = extractExecCmd(execClean);
         if (cmd.isEmpty()) return "";

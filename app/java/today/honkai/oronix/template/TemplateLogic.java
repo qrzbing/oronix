@@ -154,13 +154,19 @@ public final class TemplateLogic {
             return nixSystem != null && !nixSystem.isEmpty() && systems.contains(nixSystem);
         }
 
-        boolean hasPortableSettings() {
+        public boolean hasBaseInstanceSettings() {
             return (lang != null && !lang.isEmpty())
                 || zink != null || compatGlycin != null || compatSandbox != null
                 || (shell != null && !shell.isEmpty())
-                || scale120 > 0
-                || !appOverrides.isEmpty()
-                || !customApps.isEmpty();
+                || scale120 > 0;
+        }
+
+        public boolean hasAppCustomizations() {
+            return !appOverrides.isEmpty() || !customApps.isEmpty();
+        }
+
+        public boolean hasPortableSettings() {
+            return hasBaseInstanceSettings() || hasAppCustomizations();
         }
 
         public boolean hasAnythingToApply() {
@@ -373,6 +379,83 @@ public final class TemplateLogic {
             && succeededCount > 0
             && failedCount == 0
             && skippedCount == 0;
+    }
+
+    /**
+     * Returns true when a newly created instance may apply package-dependent app customizations
+     * immediately before preflight (only for settings-only presets with no packages).
+     */
+    public static boolean shouldApplyAppCustomizationsImmediately(TemplateSpec template,
+                                                                  boolean isNewInstance) {
+        return isNewInstance
+            && template != null
+            && template.packages.isEmpty()
+            && template.hasAppCustomizations();
+    }
+
+    /**
+     * Returns true when package-dependent app customizations ({@code appOverrides} / {@code customApps})
+     * may be applied on the "no missing packages" path. Settings-only presets always qualify;
+     * package presets require at least one supported package to already be installed so
+     * all-unsupported-architecture presets never inject broken launchers.
+     */
+    public static boolean shouldApplyAppCustomizationsWhenNoMissing(TemplateSpec template,
+                                                                    int alreadyInstalledCount) {
+        if (template == null || !template.hasAppCustomizations()) return false;
+        return template.packages.isEmpty() || alreadyInstalledCount > 0;
+    }
+
+    /**
+     * Returns true when deferred app customizations ({@code appOverrides} / {@code customApps})
+     * should be applied after a batch install (or retry) pass completes.
+     */
+    public static boolean shouldApplyAppCustomizationsAfterBatch(TemplateSpec template,
+                                                                 boolean wantAppCustomizations,
+                                                                 boolean alreadyApplied,
+                                                                 int succeededCount,
+                                                                 int alreadyInstalledCount) {
+        if (!wantAppCustomizations || alreadyApplied) return false;
+        if (template == null || !template.hasAppCustomizations()) return false;
+        return succeededCount > 0 || alreadyInstalledCount > 0;
+    }
+
+    /**
+     * Returns true when the preflight confirmation dialog for an existing instance should show
+     * the "Also merge template instance settings" checkbox.
+     */
+    public static boolean shouldShowMergeSettingsCheckbox(TemplateSpec template,
+                                                          boolean isNewInstance,
+                                                          int readyCount,
+                                                          int unfreeCount,
+                                                          int alreadyInstalledCount) {
+        if (isNewInstance || template == null) return false;
+        if (template.hasBaseInstanceSettings()) return true;
+        return template.hasAppCustomizations()
+            && (readyCount > 0 || unfreeCount > 0 || alreadyInstalledCount > 0);
+    }
+
+    /**
+     * Returns true when "Merge Settings Only" can run with 0 packages queued for install:
+     * requires either base instance settings or eligible app customizations (at least one
+     * preset package already installed).
+     */
+    public static boolean canMergeSettingsWithoutInstall(TemplateSpec template,
+                                                         int alreadyInstalledCount) {
+        if (template == null) return false;
+        return template.hasBaseInstanceSettings()
+            || shouldApplyAppCustomizationsWhenNoMissing(template, alreadyInstalledCount);
+    }
+
+    /**
+     * Returns true when merging settings in the preflight confirmation dialog will include
+     * package-dependent app customizations (either immediately because packages are already
+     * installed, or deferred until batch install succeeds because {@code selectedInstallCount > 0}).
+     */
+    public static boolean willMergeIncludeAppCustomizations(TemplateSpec template,
+                                                            int selectedInstallCount,
+                                                            int alreadyInstalledCount) {
+        if (template == null || !template.hasAppCustomizations()) return false;
+        return template.packages.isEmpty() || selectedInstallCount > 0 || alreadyInstalledCount > 0;
     }
 
     /* ======================== PACKAGE & CACHE FILTERING ======================== */
