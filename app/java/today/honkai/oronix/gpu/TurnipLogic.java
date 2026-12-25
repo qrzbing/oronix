@@ -646,25 +646,25 @@ public final class TurnipLogic {
         }
     }
 
-    static final class ReleaseEntry {
-        final String tag, date;
-        final boolean prerelease;
-        final List<DriverAsset> hostAssets, guestAssets;
+    public static final class ReleaseEntry {
+        public final String tag, date;
+        public final boolean prerelease;
+        public final List<DriverAsset> hostAssets, guestAssets;
 
-        ReleaseEntry(String tag, String date, boolean prerelease,
-                     List<DriverAsset> hostAssets, List<DriverAsset> guestAssets) {
+        public ReleaseEntry(String tag, String date, boolean prerelease,
+                            List<DriverAsset> hostAssets, List<DriverAsset> guestAssets) {
             this.tag = nn(tag); this.date = nn(date); this.prerelease = prerelease;
             this.hostAssets = immList(hostAssets);
             this.guestAssets = immList(guestAssets);
         }
 
-        DriverAsset findHostAsset(String variant) {
+        public DriverAsset findHostAsset(String variant) {
             if (variant == null) return null;
             for (DriverAsset a : hostAssets) if (variant.equals(a.variant)) return a;
             return null;
         }
 
-        DriverAsset findGuestAsset(String variant) {
+        public DriverAsset findGuestAsset(String variant) {
             if (variant == null) return null;
             for (DriverAsset a : guestAssets) if (variant.equals(a.variant)) return a;
             return null;
@@ -676,7 +676,7 @@ public final class TurnipLogic {
         final List<VariantInfo> variants;
         final Map<String, VariantInfo> variantByName;
         final Map<String, VariantRelease> latest;
-        final List<ReleaseEntry> releases;
+        public final List<ReleaseEntry> releases;
 
         DriverFamily(String id, String displayName, String upstreamRepo, String libPrefix,
                      String icdFileName, String kernelDevice, List<VariantInfo> variants,
@@ -714,7 +714,7 @@ public final class TurnipLogic {
 
         public VariantRelease latestFor(String variant) { return variant != null ? latest.get(variant) : null; }
 
-        List<String> hostVariantNames() {
+        public List<String> hostVariantNames() {
             Set<String> out = new LinkedHashSet<>();
             for (VariantInfo vi : variants) {
                 VariantRelease vr = latest.get(vi.name);
@@ -726,7 +726,19 @@ public final class TurnipLogic {
             return Collections.unmodifiableList(new ArrayList<>(out));
         }
 
-        List<VariantRelease> guestVariants() {
+        public List<String> guestVariantNames() {
+            Set<String> out = new LinkedHashSet<>();
+            for (VariantInfo vi : variants) {
+                VariantRelease vr = latest.get(vi.name);
+                if (vr != null && vr.guest != null) out.add(vi.name);
+            }
+            for (ReleaseEntry r : releases) {
+                for (DriverAsset a : r.guestAssets) if (!a.variant.isEmpty()) out.add(a.variant);
+            }
+            return Collections.unmodifiableList(new ArrayList<>(out));
+        }
+
+        public List<VariantRelease> guestVariants() {
             List<VariantRelease> out = new ArrayList<>();
             for (VariantInfo vi : variants) {
                 VariantRelease vr = latest.get(vi.name);
@@ -741,7 +753,7 @@ public final class TurnipLogic {
             return Collections.unmodifiableList(out);
         }
 
-        List<VariantRelease> orderedGuestVariants(String recommendedVariant, String installedVariant) {
+        public List<VariantRelease> orderedGuestVariants(String recommendedVariant, String installedVariant) {
             return TurnipLogic.orderGuestVariants(guestVariants(), recommendedVariant, installedVariant);
         }
 
@@ -754,6 +766,37 @@ public final class TurnipLogic {
             VariantRelease vr = latest.get(installedVariant);
             if (vr == null || vr.host == null || vr.host.tag.isEmpty()) return null;
             return installedTag.equals(vr.host.tag) ? null : vr.host;
+        }
+
+        public VariantRelease findGuestUpdate(InstalledGuestInfo installed) {
+            if (installed == null || !installed.isFlakeTurnip || installed.isCustomLocal
+                    || installed.slug.isEmpty() || installed.tag.isEmpty()
+                    || !id.equalsIgnoreCase(installed.family)) {
+                return null;
+            }
+            VariantRelease vr = null;
+            VariantInfo vi = findVariantBySlug(installed.slug);
+            if (vi != null && !vi.name.isEmpty()) {
+                vr = latestFor(vi.name);
+            }
+            if (vr == null) {
+                String fallbackName = installed.variantName(null);
+                if (!fallbackName.isEmpty()) vr = latestFor(fallbackName);
+            }
+            if (vr == null) {
+                for (VariantRelease cand : latest.values()) {
+                    if (cand != null && installed.slug.equalsIgnoreCase(cand.slug)) {
+                        vr = cand;
+                        break;
+                    }
+                }
+            }
+            if (vr == null || vr.guest == null || !isValidOpenGlDriverAttr(vr.openglDriverAttr)) {
+                return null;
+            }
+            String latestTag = !vr.tag.isEmpty() ? vr.tag : vr.guest.tag;
+            if (latestTag.isEmpty() || latestTag.equals(installed.tag)) return null;
+            return vr;
         }
     }
 
@@ -856,6 +899,22 @@ public final class TurnipLogic {
             return null;
         }
 
+        public VariantRelease findGuestUpdateAcrossFamilies(InstalledGuestInfo installed) {
+            if (installed == null || !installed.isFlakeTurnip || installed.isCustomLocal) return null;
+            if (!installed.family.isEmpty()) {
+                DriverFamily f = family(installed.family);
+                if (f != null) {
+                    VariantRelease upd = f.findGuestUpdate(installed);
+                    if (upd != null) return upd;
+                }
+            }
+            for (DriverFamily f : families.values()) {
+                VariantRelease upd = f.findGuestUpdate(installed);
+                if (upd != null) return upd;
+            }
+            return null;
+        }
+
         VariantInfo findVariant(String name) {
             DriverFamily f = family(FAMILY_TURNIP);
             return f != null ? f.findVariant(name) : null;
@@ -876,9 +935,14 @@ public final class TurnipLogic {
             return f != null ? f.latestFor(variant) : null;
         }
 
-        List<String> hostVariantNames() {
+        public List<String> hostVariantNames() {
             DriverFamily f = family(FAMILY_TURNIP);
             return f != null ? f.hostVariantNames() : Collections.emptyList();
+        }
+
+        public List<String> guestVariantNames() {
+            DriverFamily f = family(FAMILY_TURNIP);
+            return f != null ? f.guestVariantNames() : Collections.emptyList();
         }
 
         List<VariantRelease> guestVariants() {
@@ -1708,11 +1772,145 @@ public final class TurnipLogic {
 
     /* ======================== 5. GUEST FLAKE COMMANDS & GC-ROOT PARSING ======================== */
 
+    public static final String CACHIX_MISS_REPACKABLE_MARKER = "ORONIX_CACHIX_MISS_REPACKABLE";
+
+    private static final Pattern SAFE_GC_INSTANCE_ID = Pattern.compile("^[A-Za-z0-9._-]{1,128}$");
+    private static final Pattern VALID_DRIVER_TOKEN = Pattern.compile("^[A-Za-z0-9._+-]{1,96}$");
+    private static final Pattern VALID_STAGED_GUEST_PATH = Pattern.compile("^/tmp/[A-Za-z0-9._+-]+(?:/[A-Za-z0-9._+-]+)*$");
     private static final Pattern VALID_OPENGL_DRIVER_ATTR = Pattern.compile("^opengl-driver-(?:turnip|panvk)-[a-z0-9-]+$");
     private static final Pattern VALID_DRIVER_FLAKE_ATTR = Pattern.compile("^(?:turnip|panvk)-[a-z0-9-]+$");
     private static final Pattern SPLIT_VERSION_TAG = Pattern.compile("-(panvk-|v[0-9]|\\d+\\.\\d+|\\d{4}-\\d{2}-\\d{2}|\\d{8})");
     private static final List<String> KNOWN_SLUGS_LONGEST_FIRST = Arrays.asList(
-        "710-720-test", "banners-aio", "8g2-oneui", "universal", "standard", "a8xx");
+        "710-720-test", "banners-aio", "8g2-oneui", "universal", "standard", "local", "a8xx");
+
+    private static final String FAST_BUILD_ALLOWLIST =
+        "oronix-opengl-driver.drv|oronix-opengl-driver-turnip-*.drv|oronix-opengl-driver-panvk-*.drv|builder.pl.drv";
+    private static final String REPACKABLE_MISS_PATTERNS =
+        "turnip-oronix-*.drv|panvk-oronix-*.drv|Turnip-*.zip.drv|Mesa-PanVK-*.zip.drv";
+    private static final String REPACK_BUILD_ALLOWLIST =
+        "oronix-opengl-driver.drv|oronix-opengl-driver-turnip-*.drv|oronix-opengl-driver-panvk-*.drv"
+        + "|turnip-oronix-*.drv|panvk-oronix-*.drv|builder.pl.drv";
+
+    /**
+     * Resolves the Nix GC root symlink path for an {@code opengl-driver} target:
+     * returns {@link NixCommonLogic#DEFAULT_OPENGL_DRIVER_GCROOT_PATH} when {@code safeIdOrNull}
+     * is null/blank, or validates {@code safeIdOrNull} and returns {@code .../gcroots/oronix/<safeId>/opengl-driver}.
+     */
+    public static String nixOpenGlDriverGcRootPath(String safeIdOrNull) {
+        if (safeIdOrNull == null || safeIdOrNull.trim().isEmpty()) {
+            return NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH;
+        }
+        if (".".equals(safeIdOrNull) || "..".equals(safeIdOrNull)
+                || !SAFE_GC_INSTANCE_ID.matcher(safeIdOrNull).matches()) {
+            throw new IllegalArgumentException("invalid safeId: " + safeIdOrNull);
+        }
+        return MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeIdOrNull + "/opengl-driver";
+    }
+
+    /** Validates a driver slug or tag token ({@code ^[A-Za-z0-9._+-]{1,96}$}, not {@code .}/{@code ..}, no leading {@code -}). */
+    public static boolean isValidDriverToken(String s) {
+        return s != null && !".".equals(s) && !"..".equals(s)
+            && !s.startsWith("-") && VALID_DRIVER_TOKEN.matcher(s).matches();
+    }
+
+    /** Normalizes a 64-hex SHA-256 digest and returns its 8-char lowercase prefix for local guest import tags, or {@code ""}. */
+    public static String sanitizeLocalImportTag(String sha256) {
+        String norm = MirrorLogic.normalizeSha256Digest(sha256);
+        return norm.length() >= 8 ? norm.substring(0, 8) : "";
+    }
+
+    /**
+     * Sanitizes a filename for {@code nix-store --add-fixed}: keeps only {@code [A-Za-z0-9._+-]},
+     * replaces other chars with {@code _}, trims leading {@code .}/{@code -}, caps at 96 chars
+     * (preserving {@code .zip}/{@code .so} suffix when truncating), and falls back if empty.
+     */
+    public static String sanitizeNixStoreFileName(String rawName, String fallbackName) {
+        String clean = sanitizeNixStoreFileNameCore(rawName);
+        if (!clean.isEmpty()) return clean;
+        String fb = sanitizeNixStoreFileNameCore(fallbackName);
+        return !fb.isEmpty() ? fb : "driver.bin";
+    }
+
+    private static String sanitizeNixStoreFileNameCore(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (t.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(t.length());
+        for (int i = 0; i < t.length(); i++) {
+            char c = t.charAt(i);
+            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+                || (c >= '0' && c <= '9') || c == '.' || c == '_' || c == '+' || c == '-';
+            sb.append(ok ? c : '_');
+        }
+        int start = 0;
+        while (start < sb.length() && (sb.charAt(start) == '.' || sb.charAt(start) == '-')) {
+            start++;
+        }
+        if (start >= sb.length()) return "";
+        String s = start > 0 ? sb.substring(start) : sb.toString();
+        if (s.length() > 96) {
+            String low = s.toLowerCase(Locale.US);
+            if (low.endsWith(".zip")) {
+                s = s.substring(0, 96 - 4) + s.substring(s.length() - 4);
+            } else if (low.endsWith(".so")) {
+                s = s.substring(0, 96 - 3) + s.substring(s.length() - 3);
+            } else {
+                s = s.substring(0, 96);
+            }
+        }
+        return s;
+    }
+
+    /**
+     * Pure filename / zip-entry family hint for local Guest driver imports (zero ELF parsing).
+     * Returns {@link #FAMILY_PANVK}, {@link #FAMILY_TURNIP}, or {@code ""} if ambiguous or both match.
+     */
+    public static String inferLocalGuestFamilyHint(List<String> zipEntries, String fileName) {
+        boolean hasPanvk = false;
+        boolean hasTurnip = false;
+        if (fileName != null && !fileName.isEmpty()) {
+            String low = fileName.toLowerCase(Locale.US);
+            if (low.contains("panfrost") || low.contains("panvk")) hasPanvk = true;
+            if (low.contains("freedreno") || low.contains("turnip")) hasTurnip = true;
+        }
+        if (zipEntries != null) {
+            for (String entry : zipEntries) {
+                if (entry == null || entry.isEmpty()) continue;
+                String low = entry.toLowerCase(Locale.US);
+                if (low.contains("panfrost") || low.contains("panvk")) hasPanvk = true;
+                if (low.contains("freedreno") || low.contains("turnip")) hasTurnip = true;
+                if (hasPanvk && hasTurnip) return "";
+            }
+        }
+        if (hasPanvk && hasTurnip) return "";
+        if (hasPanvk) return FAMILY_PANVK;
+        if (hasTurnip) return FAMILY_TURNIP;
+        return "";
+    }
+
+    /** Returns true iff guest command output contains {@link #CACHIX_MISS_REPACKABLE_MARKER}. */
+    public static boolean isCachixMissRepackable(String cmdOutput) {
+        return cmdOutput != null && cmdOutput.contains(CACHIX_MISS_REPACKABLE_MARKER);
+    }
+
+    private static boolean isValidStagedGuestFilePath(String path) {
+        if (path == null || path.length() <= 5 || path.length() > 256) return false;
+        if (!VALID_STAGED_GUEST_PATH.matcher(path).matches()) return false;
+        String[] segs = path.substring(5).split("/", -1);
+        for (String seg : segs) {
+            if (seg.isEmpty() || ".".equals(seg) || "..".equals(seg)) return false;
+        }
+        return true;
+    }
+
+    private static boolean isValidNixExprStorePath(String storePath) {
+        if (!NixCommonLogic.isValidStorePath(storePath)) return false;
+        for (int i = 0; i < storePath.length(); i++) {
+            char c = storePath.charAt(i);
+            if (c == '"' || c == '\'' || c == '\\' || c == '$' || c == '`') return false;
+        }
+        return true;
+    }
 
     public static boolean isValidOpenGlDriverAttr(String attr) {
         return attr != null && attr.length() <= 64 && VALID_OPENGL_DRIVER_ATTR.matcher(attr).matches();
@@ -1723,18 +1921,95 @@ public final class TurnipLogic {
     }
 
     public static String buildFlakeOpenGlDriverInstallCmd(String safeId, String flakeRef, String openglDriverAttr) {
-        return buildFlakeOpenGlDriverInstallCmd(safeId, flakeRef, openglDriverAttr, false);
+        return buildFlakeOpenGlDriverInstallCmd(safeId, flakeRef, openglDriverAttr, false, false);
     }
 
     public static String buildFlakeOpenGlDriverInstallCmd(String safeId, String flakeRef, String openglDriverAttr,
                                                           boolean forceRelaxTimeouts) {
-        if (safeId == null || safeId.trim().isEmpty()) throw new IllegalArgumentException("invalid safeId");
+        return buildFlakeOpenGlDriverInstallCmd(safeId, flakeRef, openglDriverAttr, forceRelaxTimeouts, false);
+    }
+
+    public static String buildFlakeOpenGlDriverInstallCmd(String safeIdOrNull, String flakeRef,
+                                                          String openglDriverAttr,
+                                                          boolean forceRelaxTimeouts,
+                                                          boolean allowDriverRepack) {
+        String gcTargetPath = nixOpenGlDriverGcRootPath(safeIdOrNull);
         String cleanRef = NixCommonLogic.normalizeFlakeUrl(flakeRef);
         if (cleanRef.isEmpty()) throw new IllegalArgumentException("invalid flakeRef");
         if (!isValidOpenGlDriverAttr(openglDriverAttr)) {
             throw new IllegalArgumentException("invalid openglDriverAttr: " + openglDriverAttr);
         }
-        return buildOpenGlDriverGcCmd(safeId, GuestConfigLogic.shQuote(cleanRef + "#" + openglDriverAttr), forceRelaxTimeouts);
+        return buildOpenGlDriverGcCmd(
+            gcTargetPath,
+            GuestConfigLogic.shQuote(cleanRef + "#" + openglDriverAttr),
+            false,
+            allowDriverRepack,
+            !allowDriverRepack,
+            null);
+    }
+
+    /**
+     * Cachix-miss fallback command: adds a host-downloaded & SHA-256-verified official driver {@code .zip}
+     * via {@code nix-store --add-fixed sha256}, then runs the pure flake {@code allowDriverRepack=true}
+     * offline repack + atomic GC-root pin in a single guest command (guaranteeing identical store paths).
+     */
+    public static String buildAddFixedAndFlakeRepackCmd(String safeIdOrNull, String flakeRef,
+                                                         String openglDriverAttr,
+                                                         String stagedZipGuestPath) {
+        String gcTargetPath = nixOpenGlDriverGcRootPath(safeIdOrNull);
+        String cleanRef = NixCommonLogic.normalizeFlakeUrl(flakeRef);
+        if (cleanRef.isEmpty()) throw new IllegalArgumentException("invalid flakeRef");
+        if (!isValidOpenGlDriverAttr(openglDriverAttr)) {
+            throw new IllegalArgumentException("invalid openglDriverAttr: " + openglDriverAttr);
+        }
+        if (!isValidStagedGuestFilePath(stagedZipGuestPath)) {
+            throw new IllegalArgumentException("invalid stagedZipGuestPath");
+        }
+        return buildOpenGlDriverGcCmd(
+            gcTargetPath,
+            GuestConfigLogic.shQuote(cleanRef + "#" + openglDriverAttr),
+            false,
+            true,
+            false,
+            stagedZipGuestPath);
+    }
+
+    /**
+     * Local / historical Guest driver repack command invoking {@code mkGuestGpuDriver} from the prefetched
+     * {@code oronix-packages} store path. Adds the staged {@code .zip} or {@code .so} via
+     * {@code nix-store --add-fixed sha256}, dry-runs against the strict closed repack allowlist,
+     * pre-fetches binary deps with {@code --option max-jobs 0}, builds strictly {@code --max-jobs 1 --offline},
+     * and atomically pins {@link #nixOpenGlDriverGcRootPath(String)}.
+     */
+    public static String buildGuestLocalRepackCmd(String safeIdOrNull, String oronixPackagesStorePath,
+                                                  String family, String slug, String tag,
+                                                  String stagedGuestFilePath) {
+        String gcTargetPath = nixOpenGlDriverGcRootPath(safeIdOrNull);
+        if (!isValidNixExprStorePath(oronixPackagesStorePath)) {
+            throw new IllegalArgumentException("invalid oronixPackagesStorePath");
+        }
+        if (!FAMILY_TURNIP.equals(family) && !FAMILY_PANVK.equals(family)) {
+            throw new IllegalArgumentException("invalid family: " + family);
+        }
+        if (!isValidDriverToken(slug)) throw new IllegalArgumentException("invalid slug: " + slug);
+        if (!isValidDriverToken(tag)) throw new IllegalArgumentException("invalid tag: " + tag);
+        if (!isValidStagedGuestFilePath(stagedGuestFilePath)) {
+            throw new IllegalArgumentException("invalid stagedGuestFilePath");
+        }
+        String exprPrefix = "(builtins.getFlake \"path:" + oronixPackagesStorePath
+            + "\").legacyPackages.aarch64-linux.mkGuestGpuDriver { family = \"" + family
+            + "\"; slug = \"" + slug + "\"; tag = \"" + tag
+            + "\"; src = builtins.storePath \"";
+        String exprSuffix = "\"; }";
+        String exprAssign = "EXPR='" + exprPrefix + "'\"$SRC\"'" + exprSuffix + "'\n";
+        return buildOpenGlDriverGcCmd(
+            gcTargetPath,
+            "--expr \"$EXPR\"",
+            true,
+            true,
+            false,
+            stagedGuestFilePath,
+            exprAssign);
     }
 
     public static String buildResetOpenGlDriverToMesaCmd(String safeId) {
@@ -1743,93 +2018,170 @@ public final class TurnipLogic {
 
     public static String buildResetOpenGlDriverToMesaCmd(String safeId, String flakeRef, boolean forceRelaxTimeouts) {
         if (safeId == null || safeId.trim().isEmpty()) throw new IllegalArgumentException("invalid safeId");
+        String gcTargetPath = nixOpenGlDriverGcRootPath(safeId);
         String cleanRef = NixCommonLogic.normalizeFlakeUrl(flakeRef);
         if (cleanRef.isEmpty()) throw new IllegalArgumentException("invalid flakeRef");
-        return buildOpenGlDriverGcCmd(safeId,
-            GuestConfigLogic.shQuote(cleanRef + "#bases.desktop.opengl-driver"), forceRelaxTimeouts);
+        return buildOpenGlDriverGcCmd(
+            gcTargetPath,
+            GuestConfigLogic.shQuote(cleanRef + "#bases.desktop.opengl-driver"),
+            false,
+            false,
+            false,
+            null);
+    }
+
+    private static String buildOpenGlDriverGcCmd(String gcTargetPath, String buildTarget,
+                                                 boolean impure, boolean allowDriverRepack,
+                                                 boolean detectCachixMissRepackable,
+                                                 String stagedFileToAdd) {
+        return buildOpenGlDriverGcCmd(gcTargetPath, buildTarget, impure, allowDriverRepack,
+            detectCachixMissRepackable, stagedFileToAdd, null);
     }
 
     /**
-     * Two-phase zero-compilation opengl-driver builder:
-     * 1. Dry-run and verify every derivation to be built is a pure {@code buildEnv} / {@code builder.pl}
-     *    (including {@code *-oronix-opengl-driver.drv} for Reset to Mesa), then pre-fetch all binary paths
-     *    strictly with {@code --option max-jobs 0}.
-     * 2. Assemble the {@code buildEnv} symlink tree with {@code --max-jobs 1 --offline} (never combining
-     *    {@code --max-jobs 1} with {@code --option fallback true}) and atomically pin {@code $GC/opengl-driver}.
+     * Two-phase zero-compilation opengl-driver builder supporting both global default and per-instance GC roots:
+     * 1. Optionally adds a staged guest file via {@code nix-store --add-fixed sha256} and validates {@code $SRC}.
+     * 2. Dry-runs and enforces the strict closed build allowlist (never combining {@code --max-jobs 1}
+     *    with {@code --option fallback true}); in Cachix fast path, emits {@link #CACHIX_MISS_REPACKABLE_MARKER}
+     *    only when ALL non-allowlisted build derivations are repackable driver/zip derivations.
+     * 3. Pre-fetches all binary paths with {@code nix-store -r --option max-jobs 0}, builds strictly offline
+     *    with {@code --max-jobs 1 --offline}, and atomically pins {@code $GC_TARGET}.
      */
-    private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget, boolean forceRelaxTimeouts) {
-        String gcDir = GuestConfigLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
+    private static String buildOpenGlDriverGcCmd(String gcTargetPath, String buildTarget,
+                                                 boolean impure, boolean allowDriverRepack,
+                                                 boolean detectCachixMissRepackable,
+                                                 String stagedFileToAdd, String extraPreamble) {
         /* Always relax binary-cache timeouts even for prefetched path: targets: --dry-run and
          * nix-store -r still query remote substituters (e.g. honkai.cachix.org, cache.nixos.org). */
         String timeoutOpts = NixCommonLogic.relaxedFetchTimeoutOpts();
-        return "set -eu\n"
-            + "set -f\n"
-            + NixCommonLogic.NIX_ENV_PREFIX + "\n"
-            + "GC=" + gcDir + "\n"
-            + "mkdir -p \"$GC\"\n"
-            + "DRY=$(nix build --dry-run --no-link --option flake-registry ''"
-            + " --option always-allow-substitutes true" + timeoutOpts + " " + buildTarget + " 2>&1)"
-            + " || { rc=$?; printf '%s\\n' \"$DRY\" >&2; exit \"$rc\"; }\n"
-            + "MODE=none\n"
-            + "FETCH_LIST=\"\"\n"
-            + "NL='\n'\n"
-            + "OLD_IFS=$IFS\n"
-            + "IFS=$NL\n"
-            + "for LINE in $DRY; do\n"
-            + "  IFS=$OLD_IFS\n"
-            + "  case \"$LINE\" in\n"
-            + "    \"this derivation will be built:\"|\"these \"*\" derivations will be built:\") MODE=build ;;\n"
-            + "    \"this path will be fetched\"*|\"these \"*\" paths will be fetched\"*) MODE=fetch ;;\n"
-            + "    \"  /nix/store/\"*)\n"
-            + "      P=${LINE#  }\n"
-            + "      BASE=${P#/nix/store/}\n"
-            + "      case \"$BASE\" in */*|*\" \"*) echo \"invalid store path: $P\" >&2; exit 1 ;; esac\n"
-            + "      if [ \"$MODE\" = build ]; then\n"
-            + "        NAME=${BASE#*-}\n"
-            + "        case \"$NAME\" in\n"
-            + "          oronix-opengl-driver.drv|oronix-opengl-driver-turnip-*.drv|oronix-opengl-driver-panvk-*.drv|builder.pl.drv) ;;\n"
-            + "          *) " + NixCommonLogic.dryDiagStderrSnippet()
-            + "; echo \"refusing on-device compilation of $P (prebuilt cache miss; enable Honkai Cachix or check mirrors)\" >&2; exit 1 ;;\n"
-            + "        esac\n"
-            + "      elif [ \"$MODE\" = fetch ]; then\n"
-            + "        FETCH_LIST=\"$FETCH_LIST$P$NL\"\n"
-            + "      fi\n"
-            + "      ;;\n"
-            + "    *) MODE=none ;;\n"
-            + "  esac\n"
-            + "  IFS=$NL\n"
-            + "done\n"
-            + "IFS=$OLD_IFS\n"
-            + "if [ -n \"$FETCH_LIST\" ]; then\n"
-            + "  set --\n"
-            + "  IFS=$NL\n"
-            + "  for P in $FETCH_LIST; do\n"
-            + "    [ -n \"$P\" ] && set -- \"$@\" \"$P\"\n"
-            + "  done\n"
-            + "  IFS=$OLD_IFS\n"
-            + "  if [ \"$#\" -gt 0 ]; then\n"
-            + "    nix-store -r --option max-jobs 0 --option always-allow-substitutes true"
-            + timeoutOpts + " \"$@\" >/dev/null\n"
-            + "  fi\n"
-            + "fi\n"
-            + "OUT=$(nix build --max-jobs 1 --offline --no-link --print-out-paths --option flake-registry '' " + buildTarget + ")\n"
-            + "set -- $OUT\n"
-            + "[ \"$#\" -eq 1 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n"
-            + "ln -sfn \"$1\" \"$GC/opengl-driver\"\n";
+        String impureFlag = impure ? " --impure" : "";
+        String allowlist = allowDriverRepack ? REPACK_BUILD_ALLOWLIST : FAST_BUILD_ALLOWLIST;
+
+        StringBuilder sb = new StringBuilder(1536);
+        sb.append("set -eu\n")
+            .append("set -f\n")
+            .append(NixCommonLogic.NIX_ENV_PREFIX).append('\n')
+            .append("GC_TARGET=").append(GuestConfigLogic.shQuote(gcTargetPath)).append('\n')
+            .append("NL='\n'\n");
+
+        if (stagedFileToAdd != null) {
+            sb.append("SRC=$(nix-store --add-fixed sha256 ").append(GuestConfigLogic.shQuote(stagedFileToAdd)).append(")\n")
+                .append("case \"$SRC\" in\n")
+                .append("  /nix/store/*)\n")
+                .append("    case \"$SRC\" in\n")
+                .append("      *\" \"*|*\"\t\"*|*\"$NL\"*|*\"'\"*|*\"\\\"\"*|*\"\\\\\"*|*\"\\$\"*|*\"\\`\"*)\n")
+                .append("        echo \"invalid store path from nix-store --add-fixed: $SRC\" >&2; exit 1 ;;\n")
+                .append("    esac\n")
+                .append("    ;;\n")
+                .append("  *) echo \"unexpected nix-store --add-fixed output: $SRC\" >&2; exit 1 ;;\n")
+                .append("esac\n");
+        }
+        if (extraPreamble != null && !extraPreamble.isEmpty()) {
+            sb.append(extraPreamble);
+        }
+
+        sb.append("DRY=$(nix build").append(impureFlag)
+            .append(" --dry-run --no-link --option flake-registry ''")
+            .append(" --option always-allow-substitutes true").append(timeoutOpts)
+            .append(' ').append(buildTarget).append(" 2>&1)")
+            .append(" || { rc=$?; printf '%s\\n' \"$DRY\" >&2; exit \"$rc\"; }\n")
+            .append("MODE=none\n")
+            .append("FETCH_LIST=\"\"\n")
+            .append("NEED_REPACK=0\n")
+            .append("REPACK_DRV=\"\"\n")
+            .append("BAD_BUILD=\"\"\n")
+            .append("OLD_IFS=$IFS\n")
+            .append("IFS=$NL\n")
+            .append("for LINE in $DRY; do\n")
+            .append("  IFS=$OLD_IFS\n")
+            .append("  case \"$LINE\" in\n")
+            .append("    \"this derivation will be built:\"|\"these \"*\" derivations will be built:\") MODE=build ;;\n")
+            .append("    \"this path will be fetched\"*|\"these \"*\" paths will be fetched\"*) MODE=fetch ;;\n")
+            .append("    \"  /nix/store/\"*)\n")
+            .append("      P=${LINE#  }\n")
+            .append("      BASE=${P#/nix/store/}\n")
+            .append("      case \"$BASE\" in */*|*\" \"*) echo \"invalid store path: $P\" >&2; exit 1 ;; esac\n")
+            .append("      if [ \"$MODE\" = build ]; then\n")
+            .append("        NAME=${BASE#*-}\n")
+            .append("        case \"$NAME\" in\n")
+            .append("          ").append(allowlist).append(") ;;\n");
+        if (detectCachixMissRepackable) {
+            sb.append("          ").append(REPACKABLE_MISS_PATTERNS)
+                .append(") NEED_REPACK=1; if [ -z \"$REPACK_DRV\" ]; then REPACK_DRV=$P; fi ;;\n");
+        }
+        sb.append("          *) if [ -z \"$BAD_BUILD\" ]; then BAD_BUILD=$P; fi ;;\n")
+            .append("        esac\n")
+            .append("      elif [ \"$MODE\" = fetch ]; then\n")
+            .append("        FETCH_LIST=\"$FETCH_LIST$P$NL\"\n")
+            .append("      fi\n")
+            .append("      ;;\n")
+            .append("    *) MODE=none ;;\n")
+            .append("  esac\n")
+            .append("  IFS=$NL\n")
+            .append("done\n")
+            .append("IFS=$OLD_IFS\n")
+            .append("if [ -n \"$BAD_BUILD\" ]; then\n")
+            .append("  ").append(NixCommonLogic.dryDiagStderrSnippet()).append('\n')
+            .append("  echo \"refusing on-device compilation of $BAD_BUILD (prebuilt cache miss; enable Honkai Cachix or check mirrors)\" >&2\n")
+            .append("  exit 1\n")
+            .append("fi\n");
+        if (detectCachixMissRepackable) {
+            sb.append("if [ \"$NEED_REPACK\" -eq 1 ]; then\n")
+                .append("  ").append(NixCommonLogic.dryDiagStderrSnippet()).append('\n')
+                .append("  echo \"").append(CACHIX_MISS_REPACKABLE_MARKER).append("\" >&2\n")
+                .append("  echo \"refusing on-device compilation of $REPACK_DRV (prebuilt cache miss; enable Honkai Cachix or check mirrors)\" >&2\n")
+                .append("  exit 1\n")
+                .append("fi\n");
+        }
+        sb.append("if [ -n \"$FETCH_LIST\" ]; then\n")
+            .append("  set --\n")
+            .append("  IFS=$NL\n")
+            .append("  for P in $FETCH_LIST; do\n")
+            .append("    if [ -n \"$P\" ]; then set -- \"$@\" \"$P\"; fi\n")
+            .append("  done\n")
+            .append("  IFS=$OLD_IFS\n")
+            .append("  if [ \"$#\" -gt 0 ]; then\n")
+            .append("    nix-store -r --option max-jobs 0 --option always-allow-substitutes true")
+            .append(timeoutOpts).append(" \"$@\" >/dev/null\n")
+            .append("  fi\n")
+            .append("fi\n")
+            .append("OUT=$(nix build").append(impureFlag)
+            .append(" --max-jobs 1 --offline --no-link --print-out-paths --option flake-registry '' ")
+            .append(buildTarget).append(")\n")
+            .append("set -- $OUT\n")
+            .append("[ \"$#\" -eq 1 ] || { echo \"unexpected nix build outputs: $#\" >&2; exit 1; }\n")
+            .append("mkdir -p \"$(dirname \"$GC_TARGET\")\" && ln -sfn \"$1\" \"$GC_TARGET\"\n");
+        return sb.toString();
     }
 
     public static final class InstalledGuestInfo {
         public final String family;
         public final String slug, tag;
         public final boolean isFlakeTurnip;
+        public final boolean isCustomLocal;
+        public final boolean fromGlobalDefault;
 
         public InstalledGuestInfo(String slug, String tag, boolean isFlakeTurnip) {
-            this(FAMILY_TURNIP, slug, tag, isFlakeTurnip);
+            this(FAMILY_TURNIP, slug, tag, isFlakeTurnip, false, false);
         }
 
         public InstalledGuestInfo(String family, String slug, String tag, boolean isFlakeTurnip) {
+            this(family, slug, tag, isFlakeTurnip, false, false);
+        }
+
+        public InstalledGuestInfo(String family, String slug, String tag, boolean isFlakeTurnip,
+                                  boolean isCustomLocal, boolean fromGlobalDefault) {
             this.family = !nn(family).isEmpty() ? family.toLowerCase(Locale.US) : FAMILY_TURNIP;
-            this.slug = nn(slug); this.tag = nn(tag); this.isFlakeTurnip = isFlakeTurnip;
+            this.slug = nn(slug);
+            this.tag = nn(tag);
+            this.isFlakeTurnip = isFlakeTurnip;
+            this.isCustomLocal = isCustomLocal;
+            this.fromGlobalDefault = fromGlobalDefault;
+        }
+
+        public InstalledGuestInfo withFromGlobalDefault(boolean fromGlobalDefault) {
+            if (this.fromGlobalDefault == fromGlobalDefault) return this;
+            return new InstalledGuestInfo(family, slug, tag, isFlakeTurnip, isCustomLocal, fromGlobalDefault);
         }
 
         public String familyPrefix() {
@@ -1837,7 +2189,7 @@ public final class TurnipLogic {
         }
 
         public String variantName(DriverCatalog catalog) {
-            if (slug.isEmpty()) return "";
+            if (isCustomLocal || slug.isEmpty()) return "";
             if (catalog != null) {
                 VariantInfo vi = catalog.findVariantAcrossFamilies(family, slug);
                 if (vi != null && !vi.name.isEmpty()) return vi.name;
@@ -1852,6 +2204,9 @@ public final class TurnipLogic {
         }
 
         public String displayName(DriverCatalog catalog) {
+            if (isCustomLocal) {
+                return familyShortName(family) + " · Local" + (tag.isEmpty() ? "" : (" (" + tag + ")"));
+            }
             String vName = variantName(catalog);
             if (!tag.isEmpty() && !vName.isEmpty()) return tag + " · " + vName;
             if (!vName.isEmpty()) return vName;
@@ -1859,7 +2214,7 @@ public final class TurnipLogic {
         }
     }
 
-    static InstalledGuestInfo parseInstalledGuestTurnipFromStorePath(String storePath) {
+    public static InstalledGuestInfo parseInstalledGuestTurnipFromStorePath(String storePath) {
         if (storePath == null || storePath.trim().isEmpty()) return null;
         String s = storePath.trim();
         if (!s.startsWith("/nix/store/")) return null;
@@ -1872,14 +2227,14 @@ public final class TurnipLogic {
             String rest = entry.substring(panvkFlakeIdx + MirrorLogic.EXTERNAL_PANVK_GL_TOKEN.length());
             if (rest.isEmpty()) return null;
             String[] split = splitSlugAndTag(rest);
-            return new InstalledGuestInfo(FAMILY_PANVK, split[0], split[1], true);
+            return new InstalledGuestInfo(FAMILY_PANVK, split[0], split[1], true, "local".equals(split[0]), false);
         }
         int turnipFlakeIdx = entry.indexOf(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN);
         if (turnipFlakeIdx >= 0) {
             String rest = entry.substring(turnipFlakeIdx + MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN.length());
             if (rest.isEmpty()) return null;
             String[] split = splitSlugAndTag(rest);
-            return new InstalledGuestInfo(FAMILY_TURNIP, split[0], split[1], true);
+            return new InstalledGuestInfo(FAMILY_TURNIP, split[0], split[1], true, "local".equals(split[0]), false);
         }
         int legacyPanvkIdx = entry.indexOf(ORONIX_PANVK_STORE_TOKEN);
         if (legacyPanvkIdx >= 0) {
@@ -1887,7 +2242,7 @@ public final class TurnipLogic {
             if (rest.isEmpty()) return null;
             if ("local".equals(rest)) return new InstalledGuestInfo(FAMILY_PANVK, "", "local", false);
             String[] split = splitSlugAndTag(rest);
-            return new InstalledGuestInfo(FAMILY_PANVK, split[0], split[1], false);
+            return new InstalledGuestInfo(FAMILY_PANVK, split[0], split[1], false, "local".equals(split[0]), false);
         }
         int legacyIdx = entry.indexOf(ORONIX_TURNIP_STORE_TOKEN);
         if (legacyIdx >= 0) {
@@ -1895,7 +2250,7 @@ public final class TurnipLogic {
             if (rest.isEmpty()) return null;
             if ("local".equals(rest)) return new InstalledGuestInfo(FAMILY_TURNIP, "", "local", false);
             String[] split = splitSlugAndTag(rest);
-            return new InstalledGuestInfo(FAMILY_TURNIP, split[0], split[1], false);
+            return new InstalledGuestInfo(FAMILY_TURNIP, split[0], split[1], false, "local".equals(split[0]), false);
         }
         return null;
     }
@@ -1937,6 +2292,7 @@ public final class TurnipLogic {
         public final boolean hasCustomVkIcd;
         public final boolean isRunning;
         public final InstalledGuestInfo installedGuest;
+        public final String guestGpuMode;
 
         public InstanceGpuCandidate(String instanceId,
                                     String instanceName,
@@ -1945,6 +2301,18 @@ public final class TurnipLogic {
                                     boolean hasCustomVkIcd,
                                     boolean isRunning,
                                     InstalledGuestInfo installedGuest) {
+            this(instanceId, instanceName, isNix, baseProfile, hasCustomVkIcd, isRunning,
+                installedGuest, GuestConfigLogic.normalizeGuestGpuMode("", baseProfile));
+        }
+
+        public InstanceGpuCandidate(String instanceId,
+                                    String instanceName,
+                                    boolean isNix,
+                                    String baseProfile,
+                                    boolean hasCustomVkIcd,
+                                    boolean isRunning,
+                                    InstalledGuestInfo installedGuest,
+                                    String guestGpuMode) {
             this.instanceId = nn(instanceId);
             this.instanceName = nn(instanceName);
             this.isNix = isNix;
@@ -1952,6 +2320,7 @@ public final class TurnipLogic {
             this.hasCustomVkIcd = hasCustomVkIcd;
             this.isRunning = isRunning;
             this.installedGuest = installedGuest;
+            this.guestGpuMode = GuestConfigLogic.normalizeGuestGpuMode(guestGpuMode, this.baseProfile);
         }
     }
 
@@ -1966,6 +2335,8 @@ public final class TurnipLogic {
         public final String targetTag;
         public final String targetAttr;
         public final String skipReason;
+        public final String guestGpuMode;
+        public final boolean switchToDefault;
 
         public InstanceGpuPlanItem(String instanceId,
                                    String instanceName,
@@ -1977,6 +2348,22 @@ public final class TurnipLogic {
                                    String targetTag,
                                    String targetAttr,
                                    String skipReason) {
+            this(instanceId, instanceName, defaultSelected, needsAction, isUpdate, isRunning,
+                currentSummary, targetTag, targetAttr, skipReason, "", false);
+        }
+
+        public InstanceGpuPlanItem(String instanceId,
+                                   String instanceName,
+                                   boolean defaultSelected,
+                                   boolean needsAction,
+                                   boolean isUpdate,
+                                   boolean isRunning,
+                                   String currentSummary,
+                                   String targetTag,
+                                   String targetAttr,
+                                   String skipReason,
+                                   String guestGpuMode,
+                                   boolean switchToDefault) {
             this.instanceId = nn(instanceId);
             this.instanceName = nn(instanceName);
             this.defaultSelected = defaultSelected;
@@ -1987,6 +2374,8 @@ public final class TurnipLogic {
             this.targetTag = nn(targetTag);
             this.targetAttr = nn(targetAttr);
             this.skipReason = nn(skipReason);
+            this.guestGpuMode = nn(guestGpuMode);
+            this.switchToDefault = switchToDefault;
         }
     }
 
@@ -2005,6 +2394,12 @@ public final class TurnipLogic {
         public final int runningSelectedInstanceCount;
         public final boolean hasAnyUpdate;
         public final boolean hasAnyMissing;
+        public final boolean needsGlobalGuestAction;
+        public final boolean globalGuestActionIsUpdate;
+        public final boolean hasCustomGlobalGuest;
+        public final String currentGlobalGuestSummary;
+        public final int defaultFollowingInstanceCount;
+        public final int pinnedOutdatedInstanceCount;
 
         public OneTapGpuPlan(OneTapActionType actionType,
                              String familyId,
@@ -2020,6 +2415,34 @@ public final class TurnipLogic {
                              int runningSelectedInstanceCount,
                              boolean hasAnyUpdate,
                              boolean hasAnyMissing) {
+            this(actionType, familyId, familyDisplayName, targetVariant,
+                targetHostAsset, targetGuestRelease,
+                needsHostAction, hostActionIsUpdate, hostAlreadySysVk,
+                instanceItems, defaultSelectedInstanceCount, runningSelectedInstanceCount,
+                hasAnyUpdate, hasAnyMissing,
+                false, false, false, "", 0, 0);
+        }
+
+        public OneTapGpuPlan(OneTapActionType actionType,
+                             String familyId,
+                             String familyDisplayName,
+                             String targetVariant,
+                             DriverAsset targetHostAsset,
+                             VariantRelease targetGuestRelease,
+                             boolean needsHostAction,
+                             boolean hostActionIsUpdate,
+                             boolean hostAlreadySysVk,
+                             List<InstanceGpuPlanItem> instanceItems,
+                             int defaultSelectedInstanceCount,
+                             int runningSelectedInstanceCount,
+                             boolean hasAnyUpdate,
+                             boolean hasAnyMissing,
+                             boolean needsGlobalGuestAction,
+                             boolean globalGuestActionIsUpdate,
+                             boolean hasCustomGlobalGuest,
+                             String currentGlobalGuestSummary,
+                             int defaultFollowingInstanceCount,
+                             int pinnedOutdatedInstanceCount) {
             this.actionType = actionType != null ? actionType : OneTapActionType.UNSUPPORTED_DEVICE;
             this.familyId = nn(familyId);
             this.familyDisplayName = nn(familyDisplayName);
@@ -2034,14 +2457,17 @@ public final class TurnipLogic {
             this.runningSelectedInstanceCount = Math.max(0, runningSelectedInstanceCount);
             this.hasAnyUpdate = hasAnyUpdate;
             this.hasAnyMissing = hasAnyMissing;
+            this.needsGlobalGuestAction = needsGlobalGuestAction;
+            this.globalGuestActionIsUpdate = globalGuestActionIsUpdate;
+            this.hasCustomGlobalGuest = hasCustomGlobalGuest;
+            this.currentGlobalGuestSummary = nn(currentGlobalGuestSummary);
+            this.defaultFollowingInstanceCount = Math.max(0, defaultFollowingInstanceCount);
+            this.pinnedOutdatedInstanceCount = Math.max(0, pinnedOutdatedInstanceCount);
         }
     }
 
     /**
-     * Pure-JVM planner for one-tap Host + multi-instance Guest GPU driver installation and sync.
-     * Respects {@code hostGpuMode} ({@code off} / {@code system} / {@code auto} / {@code custom}),
-     * Mali/PanVK System Vulkan precedence in {@code auto} mode, custom {@code vkIcd} opt-out,
-     * non-Nix exclusion, and CLI-instance opt-in defaults.
+     * Pure-JVM planner for one-tap Host + multi-instance Guest GPU driver installation and sync (legacy 10-arg).
      */
     public static OneTapGpuPlan planOneTapGpu(DeviceRecommendation rec,
                                               DriverCatalog catalog,
@@ -2053,6 +2479,43 @@ public final class TurnipLogic {
                                               boolean hostTripped,
                                               boolean sysVkEligibleAndActive,
                                               List<InstanceGpuCandidate> instances) {
+        return planOneTapGpuCore(rec, catalog, hostGpuMode, hasHostFile, hostFamily, hostVariant,
+            hostTag, hostTripped, sysVkEligibleAndActive, instances, false, null);
+    }
+
+    /**
+     * Pure-JVM planner for one-tap Host + Global Default Guest GPU driver installation and sync.
+     * Targets {@link NixCommonLogic#DEFAULT_OPENGL_DRIVER_GCROOT_PATH} as the primary path for all
+     * {@code default}-mode Nix instances, offers zero-build switch-to-default for outdated {@code pinned}
+     * instances, preserves custom local imports without nagging, and offers opt-in switching for {@code mesa} / CLI.
+     */
+    public static OneTapGpuPlan planOneTapGpu(DeviceRecommendation rec,
+                                              DriverCatalog catalog,
+                                              String hostGpuMode,
+                                              boolean hasHostFile,
+                                              String hostFamily,
+                                              String hostVariant,
+                                              String hostTag,
+                                              boolean hostTripped,
+                                              boolean sysVkEligibleAndActive,
+                                              List<InstanceGpuCandidate> instances,
+                                              InstalledGuestInfo globalDefaultGuest) {
+        return planOneTapGpuCore(rec, catalog, hostGpuMode, hasHostFile, hostFamily, hostVariant,
+            hostTag, hostTripped, sysVkEligibleAndActive, instances, true, globalDefaultGuest);
+    }
+
+    private static OneTapGpuPlan planOneTapGpuCore(DeviceRecommendation rec,
+                                                   DriverCatalog catalog,
+                                                   String hostGpuMode,
+                                                   boolean hasHostFile,
+                                                   String hostFamily,
+                                                   String hostVariant,
+                                                   String hostTag,
+                                                   boolean hostTripped,
+                                                   boolean sysVkEligibleAndActive,
+                                                   List<InstanceGpuCandidate> instances,
+                                                   boolean globalDefaultMode,
+                                                   InstalledGuestInfo globalDefaultGuest) {
         if (rec == null || !rec.isSupported()) {
             return new OneTapGpuPlan(
                 OneTapActionType.UNSUPPORTED_DEVICE, "", "", "",
@@ -2142,10 +2605,45 @@ public final class TurnipLogic {
             }
         }
 
+        /* Global Default Guest evaluation (11-arg overload only). */
+        boolean hasAnyNix = false;
+        if (instances != null) {
+            for (InstanceGpuCandidate c : instances) {
+                if (c != null && c.isNix) { hasAnyNix = true; break; }
+            }
+        }
+        boolean needsGlobalGuestAction = false;
+        boolean globalGuestActionIsUpdate = false;
+        boolean hasCustomGlobalGuest = globalDefaultMode
+            && globalDefaultGuest != null && globalDefaultGuest.isCustomLocal;
+        String currentGlobalGuestSummary = (globalDefaultMode && globalDefaultGuest != null)
+            ? globalDefaultGuest.displayName(catalog) : "";
+
+        if (globalDefaultMode && targetGuestRelease != null && hasAnyNix) {
+            if (hasCustomGlobalGuest) {
+                needsGlobalGuestAction = false;
+            } else {
+                boolean gSameFam = globalDefaultGuest != null
+                    && recFamId.equalsIgnoreCase(globalDefaultGuest.family);
+                boolean gSameSlug = globalDefaultGuest != null
+                    && !targetSlug.isEmpty() && targetSlug.equalsIgnoreCase(globalDefaultGuest.slug);
+                boolean gSameTag = globalDefaultGuest != null
+                    && !targetGuestTag.isEmpty() && targetGuestTag.equals(globalDefaultGuest.tag);
+                if (gSameFam && gSameSlug && gSameTag) {
+                    needsGlobalGuestAction = false;
+                } else {
+                    needsGlobalGuestAction = true;
+                    globalGuestActionIsUpdate = globalDefaultGuest != null && gSameFam && gSameSlug;
+                }
+            }
+        }
+
         /* Per-instance Guest classification. */
         List<InstanceGpuPlanItem> items = new ArrayList<>();
         int defaultSelectedCount = 0;
         int runningSelectedCount = 0;
+        int defaultFollowingCount = 0;
+        int pinnedOutdatedCount = 0;
         boolean anySelectedUpdate = false;
         boolean anySelectedMissing = false;
 
@@ -2153,18 +2651,81 @@ public final class TurnipLogic {
             for (InstanceGpuCandidate c : instances) {
                 if (c == null) continue;
                 String currentSummary = c.installedGuest != null ? c.installedGuest.displayName(catalog) : "";
+                String instMode = GuestConfigLogic.normalizeGuestGpuMode(c.guestGpuMode, c.baseProfile);
+
                 if (!c.isNix) {
                     items.add(new InstanceGpuPlanItem(
                         c.instanceId, c.instanceName, false, false, false, c.isRunning,
-                        currentSummary, targetGuestTag, targetGuestAttr, "non_nix"));
+                        currentSummary, targetGuestTag, targetGuestAttr, "non_nix",
+                        globalDefaultMode ? instMode : "", false));
                     continue;
                 }
                 if (c.hasCustomVkIcd) {
                     items.add(new InstanceGpuPlanItem(
                         c.instanceId, c.instanceName, false, false, false, c.isRunning,
-                        currentSummary, targetGuestTag, targetGuestAttr, "custom_icd"));
+                        currentSummary, targetGuestTag, targetGuestAttr, "custom_icd",
+                        globalDefaultMode ? instMode : "", false));
                     continue;
                 }
+
+                if (globalDefaultMode) {
+                    if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(instMode)) {
+                        defaultFollowingCount++;
+                        items.add(new InstanceGpuPlanItem(
+                            c.instanceId, c.instanceName, false, false, false, c.isRunning,
+                            currentSummary, targetGuestTag, targetGuestAttr, "follows_default",
+                            instMode, false));
+                        continue;
+                    }
+                    if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(instMode)) {
+                        boolean isCliProfile = GuestConfigLogic.BASE_PROFILE_CLI.equals(
+                            GuestConfigLogic.normalizeBaseProfile(c.baseProfile));
+                        items.add(new InstanceGpuPlanItem(
+                            c.instanceId, c.instanceName, false, targetGuestRelease != null, false, c.isRunning,
+                            currentSummary, targetGuestTag, targetGuestAttr,
+                            isCliProfile ? "cli" : "mesa_opt_out", instMode, true));
+                        continue;
+                    }
+                    /* GUEST_GPU_MODE_PINNED */
+                    if (targetGuestRelease == null) {
+                        items.add(new InstanceGpuPlanItem(
+                            c.instanceId, c.instanceName, false, false, false, c.isRunning,
+                            currentSummary, "", "", "", instMode, false));
+                        continue;
+                    }
+                    if (c.installedGuest != null && c.installedGuest.isCustomLocal) {
+                        items.add(new InstanceGpuPlanItem(
+                            c.instanceId, c.instanceName, false, true, false, c.isRunning,
+                            currentSummary, targetGuestTag, targetGuestAttr, "custom_local",
+                            instMode, true));
+                        continue;
+                    }
+                    boolean sameFam = c.installedGuest != null
+                        && recFamId.equalsIgnoreCase(c.installedGuest.family);
+                    boolean sameSlug = c.installedGuest != null
+                        && !targetSlug.isEmpty() && targetSlug.equalsIgnoreCase(c.installedGuest.slug);
+                    boolean sameTag = c.installedGuest != null
+                        && !targetGuestTag.isEmpty() && targetGuestTag.equals(c.installedGuest.tag);
+                    if (sameFam && sameSlug && sameTag) {
+                        items.add(new InstanceGpuPlanItem(
+                            c.instanceId, c.instanceName, false, false, false, c.isRunning,
+                            currentSummary, targetGuestTag, targetGuestAttr, "up_to_date",
+                            instMode, false));
+                        continue;
+                    }
+                    boolean isUpdate = c.installedGuest != null && sameFam && sameSlug;
+                    pinnedOutdatedCount++;
+                    items.add(new InstanceGpuPlanItem(
+                        c.instanceId, c.instanceName, true, true, isUpdate, c.isRunning,
+                        currentSummary, targetGuestTag, targetGuestAttr, "", instMode, true));
+                    defaultSelectedCount++;
+                    if (c.isRunning) runningSelectedCount++;
+                    if (isUpdate) anySelectedUpdate = true;
+                    else anySelectedMissing = true;
+                    continue;
+                }
+
+                /* Legacy 10-arg per-instance mode */
                 if (targetGuestRelease == null) {
                     items.add(new InstanceGpuPlanItem(
                         c.instanceId, c.instanceName, false, false, false, c.isRunning,
@@ -2205,13 +2766,15 @@ public final class TurnipLogic {
             }
         }
 
-        boolean hasAnyUpdate = hostActionIsUpdate || anySelectedUpdate;
-        boolean hasAnyMissing = (needsHostAction && !hostActionIsUpdate) || anySelectedMissing;
+        boolean hasAnyUpdate = hostActionIsUpdate || globalGuestActionIsUpdate || anySelectedUpdate;
+        boolean hasAnyMissing = (needsHostAction && !hostActionIsUpdate)
+            || (needsGlobalGuestAction && !globalGuestActionIsUpdate)
+            || anySelectedMissing;
 
         OneTapActionType actionType;
-        if (!needsHostAction && defaultSelectedCount == 0) {
+        if (!needsHostAction && !needsGlobalGuestAction && defaultSelectedCount == 0) {
             actionType = OneTapActionType.UP_TO_DATE;
-        } else if (hostActionIsUpdate || anySelectedUpdate || (hasHostFile && defaultSelectedCount > 0)) {
+        } else if (hasAnyUpdate || (hasHostFile && (needsGlobalGuestAction || defaultSelectedCount > 0))) {
             actionType = OneTapActionType.SYNC_AND_UPDATE;
         } else {
             actionType = OneTapActionType.INSTALL_RECOMMENDED;
@@ -2222,6 +2785,9 @@ public final class TurnipLogic {
             targetHostAsset, targetGuestRelease,
             needsHostAction, hostActionIsUpdate, hostAlreadySysVk,
             items, defaultSelectedCount, runningSelectedCount,
-            hasAnyUpdate, hasAnyMissing);
+            hasAnyUpdate, hasAnyMissing,
+            needsGlobalGuestAction, globalGuestActionIsUpdate,
+            hasCustomGlobalGuest, currentGlobalGuestSummary,
+            defaultFollowingCount, pinnedOutdatedCount);
     }
 }

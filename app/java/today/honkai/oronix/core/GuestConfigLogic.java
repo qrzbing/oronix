@@ -30,6 +30,9 @@ public final class GuestConfigLogic {
     public static final String HOST_GPU_MODE_SYSTEM = "system";
     public static final String HOST_GPU_MODE_CUSTOM = "custom";
     public static final String HOST_GPU_MODE_OFF = "off";
+    public static final String GUEST_GPU_MODE_DEFAULT = "default";
+    public static final String GUEST_GPU_MODE_PINNED = "pinned";
+    public static final String GUEST_GPU_MODE_MESA = "mesa";
     public static final String BASE_PROFILE_DESKTOP = "desktop";
     public static final String BASE_PROFILE_CLI = "cli";
     public static final String INSTANCE_ENV_PATH = "/etc/oronix/instance-env.sh";
@@ -164,6 +167,53 @@ public final class GuestConfigLogic {
             return BASE_PROFILE_CLI;
         }
         return BASE_PROFILE_DESKTOP;
+    }
+
+    /** Normalizes an explicit 3-state guest GPU mode ({@code "default"}, {@code "pinned"}, {@code "mesa"}), or {@code ""} if unset/unknown. */
+    public static String normalizeExplicitGuestGpuMode(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (GUEST_GPU_MODE_DEFAULT.equals(s)) return GUEST_GPU_MODE_DEFAULT;
+        if (GUEST_GPU_MODE_PINNED.equals(s)) return GUEST_GPU_MODE_PINNED;
+        if (GUEST_GPU_MODE_MESA.equals(s)) return GUEST_GPU_MODE_MESA;
+        return "";
+    }
+
+    /**
+     * Resolves an instance's effective guest GPU mode, falling back to {@code "mesa"} for {@code cli}
+     * and {@code "default"} for {@code desktop} when {@code raw} is empty/unknown.
+     */
+    public static String normalizeGuestGpuMode(String raw, String baseProfile) {
+        String explicit = normalizeExplicitGuestGpuMode(raw);
+        if (!explicit.isEmpty()) return explicit;
+        return BASE_PROFILE_CLI.equals(normalizeBaseProfile(baseProfile))
+            ? GUEST_GPU_MODE_MESA : GUEST_GPU_MODE_DEFAULT;
+    }
+
+    /**
+     * Normalizes {@code guestGpuMode} for portable ConfigBundle export/import:
+     * {@code "mesa"} -> {@code "mesa"}, {@code "default"} / {@code "pinned"} -> {@code "default"},
+     * empty/unknown -> {@code ""}.
+     */
+    public static String normalizeBundleGuestGpuMode(String raw) {
+        String explicit = normalizeExplicitGuestGpuMode(raw);
+        if (GUEST_GPU_MODE_MESA.equals(explicit)) return GUEST_GPU_MODE_MESA;
+        if (GUEST_GPU_MODE_DEFAULT.equals(explicit) || GUEST_GPU_MODE_PINNED.equals(explicit)) {
+            return GUEST_GPU_MODE_DEFAULT;
+        }
+        return "";
+    }
+
+    /**
+     * Migrates a legacy instance without an explicit {@code guestGpuMode}: preserves explicit mode if set,
+     * marks instances with an existing per-instance driver as {@code "pinned"}, and otherwise defaults by baseProfile.
+     */
+    public static String resolveLegacyGuestGpuMode(String explicitMode, String baseProfile,
+                                                   boolean hasPerInstanceDriver) {
+        String explicit = normalizeExplicitGuestGpuMode(explicitMode);
+        if (!explicit.isEmpty()) return explicit;
+        if (hasPerInstanceDriver) return GUEST_GPU_MODE_PINNED;
+        return normalizeGuestGpuMode("", baseProfile);
     }
 
     /** Validates a POSIX environment variable name ({@code [A-Za-z_][A-Za-z0-9_]*}). */

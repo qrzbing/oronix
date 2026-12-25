@@ -173,8 +173,11 @@ public final class TurnipLogicTest {
         testParseDriversCatalog();
         testJsonDrivenDeviceRulesAndFallback();
         testFlakeCommandsAndGcRootParsing();
+        testLocalGuestHelpersAndRepackCommands();
+        testGuestCatalogHistoryAndUpdates();
         testGuestVariantOrderingAndMismatchGuard();
         testPlanOneTapGpu();
+        testPlanOneTapGpuGlobalDefault();
 
         System.out.println("TurnipLogicTest: " + passed + " checks passed");
     }
@@ -878,8 +881,10 @@ public final class TurnipLogicTest {
             "flake cmd uses two-phase zero-compile dry-run + error preservation + relaxed timeouts on both dry-run and nix-store -r + --max-jobs 1 --offline");
         check(installCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-turnip-8g2-oneui'"),
             "flake cmd quotes flakeRef#attr");
-        check(installCmd.contains("/nix/var/nix/gcroots/oronix/nix-3"), "flake cmd targets instance gcroot dir");
-        check(installCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "flake cmd atomically pins opengl-driver");
+        check(installCmd.contains("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'"),
+            "flake cmd targets instance gcroot path");
+        check(installCmd.contains("mkdir -p \"$(dirname \"$GC_TARGET\")\" && ln -sfn \"$1\" \"$GC_TARGET\""),
+            "flake cmd atomically pins opengl-driver");
 
         String localFlakeRef = NixCommonLogic.buildLocalFlakeRef(
             "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source",
@@ -916,7 +921,8 @@ public final class TurnipLogicTest {
             "reset cmd allows *-oronix-opengl-driver.drv, passes relaxed timeouts on both dry-run and nix-store -r for local path, and uses offline buildEnv");
         check(resetCmd.contains("path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source#bases.desktop.opengl-driver"),
             "reset cmd builds managed bases.desktop.opengl-driver");
-        check(resetCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "reset cmd atomically pins opengl-driver");
+        check(resetCmd.contains("mkdir -p \"$(dirname \"$GC_TARGET\")\" && ln -sfn \"$1\" \"$GC_TARGET\""),
+            "reset cmd atomically pins opengl-driver");
         String resetDefaultCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd("nix-3");
         check(resetDefaultCmd.contains("'github:qrzbing/oronix-packages#bases.desktop.opengl-driver'")
             && resetDefaultCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30"),
@@ -1260,9 +1266,9 @@ public final class TurnipLogicTest {
             bin.resolve("nix").toFile().setExecutable(true);
             bin.resolve("nix-store").toFile().setExecutable(true);
 
-            String pScript = panvkCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3'", "'" + gc + "'");
-            String lScript = localInstallCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3'", "'" + gc + "'");
-            String rScript = resetCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3'", "'" + gc + "'");
+            String pScript = panvkCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'", "'" + gc.resolve("opengl-driver") + "'");
+            String lScript = localInstallCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'", "'" + gc.resolve("opengl-driver") + "'");
+            String rScript = resetCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'", "'" + gc.resolve("opengl-driver") + "'");
             String relaxedOpts = "--option connect-timeout 15 --option stalled-download-timeout 30";
 
             /* 1. Reset to Mesa (buildEnv *-oronix-opengl-driver.drv) succeeds with relaxed timeouts on both commands */
@@ -1635,5 +1641,688 @@ public final class TurnipLogicTest {
         check(pFallback.actionType == TurnipLogic.OneTapActionType.INSTALL_RECOMMENDED
             && "Standard".equals(pFallback.targetVariant) && pFallback.targetHostAsset != null,
             "planOneTapGpu resolves variant fallbackOrder when primary variant missing in latest");
+    }
+
+    private static void testLocalGuestHelpersAndRepackCommands() throws Exception {
+        /* 1. nixOpenGlDriverGcRootPath */
+        check(NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH.equals(TurnipLogic.nixOpenGlDriverGcRootPath(null))
+            && NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH.equals(TurnipLogic.nixOpenGlDriverGcRootPath(""))
+            && NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH.equals(TurnipLogic.nixOpenGlDriverGcRootPath("   ")),
+            "nixOpenGlDriverGcRootPath maps null/blank to default-opengl-driver");
+        check("/nix/var/nix/gcroots/oronix/nix-3/opengl-driver".equals(TurnipLogic.nixOpenGlDriverGcRootPath("nix-3"))
+            && "/nix/var/nix/gcroots/oronix/my_box.1/opengl-driver".equals(TurnipLogic.nixOpenGlDriverGcRootPath("my_box.1")),
+            "nixOpenGlDriverGcRootPath maps valid safeId to per-instance opengl-driver");
+        for (String badId : Arrays.asList(".", "..", "a/b", "../evil", "nix 3", " nix-3 ", "a\tb", "a;id", "a".repeat(129))) {
+            boolean threw = false;
+            try { TurnipLogic.nixOpenGlDriverGcRootPath(badId); }
+            catch (IllegalArgumentException e) { threw = true; }
+            check(threw, "nixOpenGlDriverGcRootPath rejects invalid safeId: " + badId);
+        }
+
+        /* 2. isValidDriverToken */
+        for (String ok : Arrays.asList("local", "a1b2c3d4", "a8xx", "v27.0.0-20261223-r2", "panvk-kbase-v26.3.1",
+                "27.0+git_1", "a".repeat(96))) {
+            check(TurnipLogic.isValidDriverToken(ok), "isValidDriverToken accepts: " + ok);
+        }
+        for (String bad : Arrays.asList(null, "", ".", "..", "-leading", "a/b", "a b", "a;id", "a\"b", "a$b",
+                "中文", "a".repeat(97))) {
+            check(!TurnipLogic.isValidDriverToken(bad), "isValidDriverToken rejects: " + bad);
+        }
+
+        /* 3. sanitizeLocalImportTag */
+        check("a1b2c3d4".equals(TurnipLogic.sanitizeLocalImportTag("A1B2C3D4" + "0".repeat(56)))
+            && "deadbeef".equals(TurnipLogic.sanitizeLocalImportTag("  sha256:DEADBEEF" + "f".repeat(56) + " "))
+            && TurnipLogic.sanitizeLocalImportTag("short").isEmpty()
+            && TurnipLogic.sanitizeLocalImportTag("z".repeat(64)).isEmpty()
+            && TurnipLogic.sanitizeLocalImportTag(null).isEmpty()
+            && TurnipLogic.sanitizeLocalImportTag("").isEmpty(),
+            "sanitizeLocalImportTag normalizes SHA-256 to 8 lowercase hex chars");
+
+        /* 4. sanitizeNixStoreFileName */
+        String[][] fnCases = {
+            { "Turnip-v27.0.0-Linux.zip", "driver.zip", "Turnip-v27.0.0-Linux.zip" },
+            { "My Turnip Driver (测试) v27.zip", "driver.zip", "My_Turnip_Driver______v27.zip" },
+            { "...---libvulkan_freedreno.so", "driver.so", "libvulkan_freedreno.so" },
+            { "../dir/custom+1.so", "driver.so", "_dir_custom+1.so" },
+            { "...", "fallback.zip", "fallback.zip" },
+            { "---", "fallback.so", "fallback.so" },
+            { "   ", "fallback.zip", "fallback.zip" },
+            { "", "fallback.zip", "fallback.zip" },
+            { null, "fallback.zip", "fallback.zip" },
+            { null, "...", "driver.bin" },
+            { null, null, "driver.bin" }
+        };
+        for (String[] tc : fnCases) {
+            String got = TurnipLogic.sanitizeNixStoreFileName(tc[0], tc[1]);
+            check(tc[2].equals(got),
+                "sanitizeNixStoreFileName(" + tc[0] + ", " + tc[1] + ") -> " + tc[2] + " (got " + got + ")");
+        }
+        String longZip = TurnipLogic.sanitizeNixStoreFileName("a".repeat(120) + ".zip", "driver.zip");
+        check(longZip.length() == 96 && longZip.endsWith(".zip"),
+            "sanitizeNixStoreFileName caps >96 chars while preserving .zip: " + longZip.length());
+        String longSo = TurnipLogic.sanitizeNixStoreFileName("b".repeat(120) + ".so", "driver.so");
+        check(longSo.length() == 96 && longSo.endsWith(".so"),
+            "sanitizeNixStoreFileName caps >96 chars while preserving .so: " + longSo.length());
+        String longPlain = TurnipLogic.sanitizeNixStoreFileName("c".repeat(120), "driver.bin");
+        check(longPlain.length() == 96, "sanitizeNixStoreFileName caps plain >96 chars");
+
+        /* 5. inferLocalGuestFamilyHint (pure filename/zip-entry scan, zero ELF parsing) */
+        check(TurnipLogic.FAMILY_TURNIP.equals(TurnipLogic.inferLocalGuestFamilyHint(
+            Arrays.asList("freedreno_icd.aarch64.json", "libvulkan_freedreno.so"), "custom.zip")),
+            "infers turnip from zip entries");
+        check(TurnipLogic.FAMILY_PANVK.equals(TurnipLogic.inferLocalGuestFamilyHint(
+            Arrays.asList("panfrost_icd.aarch64.json", "libvulkan_panfrost.so"), "custom.zip")),
+            "infers panvk from zip entries");
+        check(TurnipLogic.FAMILY_TURNIP.equals(TurnipLogic.inferLocalGuestFamilyHint(
+            null, "Turnip-v27.0.0-A8xx-Linux.zip")),
+            "infers turnip from filename");
+        check(TurnipLogic.FAMILY_PANVK.equals(TurnipLogic.inferLocalGuestFamilyHint(
+            Collections.emptyList(), "Mesa-PanVK-v26.3.1.zip")),
+            "infers panvk from filename");
+        check(TurnipLogic.inferLocalGuestFamilyHint(
+            Arrays.asList("libvulkan_freedreno.so", "libvulkan_panfrost.so"), "aio.zip").isEmpty(),
+            "ambiguous when zip contains both families");
+        check(TurnipLogic.inferLocalGuestFamilyHint(
+            Collections.singletonList("libvulkan_panfrost.so"), "turnip-renamed.zip").isEmpty(),
+            "ambiguous when filename and zip entry conflict");
+        check(TurnipLogic.inferLocalGuestFamilyHint(
+            Arrays.asList("meta.json", "vulkan.so"), "custom_driver.zip").isEmpty(),
+            "ambiguous when neither family matches");
+        check(TurnipLogic.inferLocalGuestFamilyHint(null, null).isEmpty(), "null inputs -> empty hint");
+
+        /* 6. CACHIX_MISS_REPACKABLE_MARKER & InstalledGuestInfo for local-<sha8> */
+        check("ORONIX_CACHIX_MISS_REPACKABLE".equals(TurnipLogic.CACHIX_MISS_REPACKABLE_MARKER)
+            && TurnipLogic.isCachixMissRepackable("err\nORONIX_CACHIX_MISS_REPACKABLE\n")
+            && !TurnipLogic.isCachixMissRepackable("refusing on-device compilation of mesa.drv")
+            && !TurnipLogic.isCachixMissRepackable(null),
+            "isCachixMissRepackable detects marker accurately");
+
+        TurnipLogic.DriverCatalog cat = TurnipLogic.parseDriversCatalog(SAMPLE_DRIVERS_JSON, false);
+        TurnipLogic.InstalledGuestInfo localTurnip = TurnipLogic.parseInstalledGuestTurnipFromStorePath(
+            "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-local-a1b2c3d4");
+        check(localTurnip != null && localTurnip.isFlakeTurnip && localTurnip.isCustomLocal
+            && !localTurnip.fromGlobalDefault
+            && TurnipLogic.FAMILY_TURNIP.equals(localTurnip.family)
+            && "local".equals(localTurnip.slug) && "a1b2c3d4".equals(localTurnip.tag)
+            && localTurnip.variantName(cat).isEmpty()
+            && "Turnip · Local (a1b2c3d4)".equals(localTurnip.displayName(cat)),
+            "parses -oronix-opengl-driver-turnip-local-<sha8> with empty variantName and Local displayName");
+
+        TurnipLogic.InstalledGuestInfo localPanvk = TurnipLogic.parseInstalledGuestTurnipFromStorePath(
+            "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-panvk-local-deadbeef");
+        check(localPanvk != null && localPanvk.isFlakeTurnip && localPanvk.isCustomLocal
+            && TurnipLogic.FAMILY_PANVK.equals(localPanvk.family)
+            && "local".equals(localPanvk.slug) && "deadbeef".equals(localPanvk.tag)
+            && localPanvk.variantName(cat).isEmpty()
+            && "PanVK · Local (deadbeef)".equals(localPanvk.displayName(cat)),
+            "parses -oronix-opengl-driver-panvk-local-<sha8>");
+
+        TurnipLogic.InstalledGuestInfo localNoTag = TurnipLogic.parseInstalledGuestTurnipFromStorePath(
+            "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-local");
+        check(localNoTag != null && localNoTag.isCustomLocal && localNoTag.tag.isEmpty()
+            && "Turnip · Local".equals(localNoTag.displayName(cat)),
+            "parses tagless -oronix-opengl-driver-turnip-local cleanly");
+
+        TurnipLogic.InstalledGuestInfo fromGlobal = localTurnip.withFromGlobalDefault(true);
+        check(fromGlobal.fromGlobalDefault && fromGlobal.isCustomLocal
+            && "a1b2c3d4".equals(fromGlobal.tag) && !localTurnip.fromGlobalDefault
+            && fromGlobal.withFromGlobalDefault(true) == fromGlobal,
+            "withFromGlobalDefault returns copy with toggled flag without mutating original");
+
+        /* Local import never triggers variant mismatch warnings */
+        TurnipLogic.DeviceRecommendation rec720 = TurnipLogic.DeviceRecommendation.supported(
+            TurnipLogic.FAMILY_TURNIP, "710-720-Test");
+        check(!TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "710-720-Test",
+            localTurnip.family, localTurnip.variantName(cat)).hasMismatch(),
+            "local custom guest driver produces zero variant mismatch warnings");
+
+        /* 7. Command builder argument validation & static invariants */
+        String storePkgs = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source";
+        String globalFastCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
+            null, "path:" + storePkgs, "opengl-driver-turnip-a8xx", false, false);
+        String globalAddRepackCmd = TurnipLogic.buildAddFixedAndFlakeRepackCmd(
+            null, "path:" + storePkgs, "opengl-driver-turnip-a8xx", "/tmp/Turnip-v27.0.0-A8xx-Linux.zip");
+        String instAddRepackCmd = TurnipLogic.buildAddFixedAndFlakeRepackCmd(
+            "nix-3", "path:" + storePkgs, "opengl-driver-turnip-a8xx", "/tmp/Turnip-v27.0.0-A8xx-Linux.zip");
+        String globalLocalZipCmd = TurnipLogic.buildGuestLocalRepackCmd(
+            null, storePkgs, TurnipLogic.FAMILY_TURNIP, "local", "a1b2c3d4", "/tmp/custom_turnip.zip");
+        String instLocalSoCmd = TurnipLogic.buildGuestLocalRepackCmd(
+            "nix-3", storePkgs, TurnipLogic.FAMILY_PANVK, "local", "deadbeef", "/tmp/sub/libvulkan_panfrost.so");
+
+        for (String cmd : Arrays.asList(globalFastCmd, globalAddRepackCmd, instAddRepackCmd, globalLocalZipCmd, instLocalSoCmd)) {
+            check(!cmd.contains("--option fallback true"), "repack/fast cmd NEVER contains --option fallback true");
+            check(cmd.contains("--option max-jobs 0") && cmd.contains("--max-jobs 1 --offline"),
+                "repack/fast cmd enforces two-phase max-jobs 0 fetch + max-jobs 1 offline");
+        }
+        check(globalFastCmd.contains("'/nix/var/nix/gcroots/oronix/default-opengl-driver'")
+            && globalAddRepackCmd.contains("'/nix/var/nix/gcroots/oronix/default-opengl-driver'")
+            && globalLocalZipCmd.contains("'/nix/var/nix/gcroots/oronix/default-opengl-driver'"),
+            "null safeIdOrNull targets default-opengl-driver across all command builders");
+        check(instAddRepackCmd.contains("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'")
+            && instLocalSoCmd.contains("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'"),
+            "non-empty safeId targets per-instance opengl-driver");
+        check(globalLocalZipCmd.contains("--impure") && globalLocalZipCmd.contains("mkGuestGpuDriver")
+            && globalLocalZipCmd.contains("builtins.storePath") && globalLocalZipCmd.contains("nix-store --add-fixed sha256"),
+            "buildGuestLocalRepackCmd invokes --impure mkGuestGpuDriver with builtins.storePath");
+
+        /* Strict rejection matrix for buildGuestLocalRepackCmd & buildAddFixedAndFlakeRepackCmd */
+        String[][] badLocalArgs = {
+            { "../evil", storePkgs, "turnip", "local", "a1b2c3d4", "/tmp/a.zip" },
+            { null, "/tmp/not-store", "turnip", "local", "a1b2c3d4", "/tmp/a.zip" },
+            { null, "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-a\"b", "turnip", "local", "a1b2c3d4", "/tmp/a.zip" },
+            { null, "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-a$b", "turnip", "local", "a1b2c3d4", "/tmp/a.zip" },
+            { null, storePkgs, "nvidia", "local", "a1b2c3d4", "/tmp/a.zip" },
+            { null, storePkgs, "TURNIP", "local", "a1b2c3d4", "/tmp/a.zip" },
+            { null, storePkgs, "turnip", "-bad", "a1b2c3d4", "/tmp/a.zip" },
+            { null, storePkgs, "turnip", "local", "../bad", "/tmp/a.zip" },
+            { null, storePkgs, "turnip", "local", "a1b2c3d4", "/etc/passwd" },
+            { null, storePkgs, "turnip", "local", "a1b2c3d4", "/tmp/../etc/passwd" },
+            { null, storePkgs, "turnip", "local", "a1b2c3d4", "/tmp/a b.zip" },
+            { null, storePkgs, "turnip", "local", "a1b2c3d4", "/tmp/a;id.zip" },
+            { null, storePkgs, "turnip", "local", "a1b2c3d4", "/tmp/" },
+            { null, storePkgs, "turnip", "local", "a1b2c3d4", "/tmp/a\0b.zip" }
+        };
+        for (String[] a : badLocalArgs) {
+            boolean threw = false;
+            try { TurnipLogic.buildGuestLocalRepackCmd(a[0], a[1], a[2], a[3], a[4], a[5]); }
+            catch (IllegalArgumentException e) { threw = true; }
+            check(threw, "buildGuestLocalRepackCmd rejects invalid arg combo: " + Arrays.toString(a));
+        }
+        for (String badStaged : Arrays.asList(null, "", "/etc/a.zip", "/tmp/../a.zip", "/tmp/a b.zip", "/tmp/a;id.zip")) {
+            boolean threw = false;
+            try {
+                TurnipLogic.buildAddFixedAndFlakeRepackCmd(null, "path:" + storePkgs, "opengl-driver-turnip-a8xx", badStaged);
+            } catch (IllegalArgumentException e) {
+                threw = true;
+            }
+            check(threw, "buildAddFixedAndFlakeRepackCmd rejects unsafe stagedZipGuestPath: " + badStaged);
+        }
+
+        /* 8. Real /bin/sh execution tests with mock nix & nix-store */
+        if (new File("/bin/sh").canExecute()) {
+            for (String cmd : Arrays.asList(globalFastCmd, globalAddRepackCmd, instAddRepackCmd, globalLocalZipCmd, instLocalSoCmd)) {
+                check(new ProcessBuilder("/bin/sh", "-n", "-c", cmd).start().waitFor() == 0,
+                    "generated repack/fast script passes sh -n");
+            }
+            verifyDualPathAndLocalRepackShellBehavior(
+                globalFastCmd, globalAddRepackCmd, instAddRepackCmd, globalLocalZipCmd, instLocalSoCmd);
+        }
+    }
+
+    private static void verifyDualPathAndLocalRepackShellBehavior(
+            String globalFastCmd, String globalAddRepackCmd, String instAddRepackCmd,
+            String globalLocalZipCmd, String instLocalSoCmd) throws Exception {
+        java.nio.file.Path tmp = java.nio.file.Files.createTempDirectory("oronix-repack-test-");
+        try {
+            java.nio.file.Path bin = java.nio.file.Files.createDirectory(tmp.resolve("bin"));
+            java.nio.file.Path gcRootDir = tmp.resolve("gcroots");
+            java.nio.file.Path log = tmp.resolve("calls.log");
+            java.nio.file.Path dryFile = tmp.resolve("dry.txt");
+            java.nio.file.Path outFile = tmp.resolve("out.txt");
+            java.nio.file.Path addFixedFile = tmp.resolve("addfixed.txt");
+
+            String nixStub = "#!/bin/sh\n"
+                + "printf 'nix %s\\n' \"$*\" >> " + log + "\n"
+                + "case \"$*\" in\n"
+                + "  *--dry-run*) cat " + dryFile + " ;;\n"
+                + "  *) cat " + outFile + " ;;\n"
+                + "esac\n";
+            String storeStub = "#!/bin/sh\n"
+                + "printf 'nix-store %s\\n' \"$*\" >> " + log + "\n"
+                + "case \"$1\" in\n"
+                + "  --add-fixed) cat " + addFixedFile + " ;;\n"
+                + "esac\n";
+            java.nio.file.Files.write(bin.resolve("nix"), nixStub.getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(bin.resolve("nix-store"), storeStub.getBytes(StandardCharsets.UTF_8));
+            bin.resolve("nix").toFile().setExecutable(true);
+            bin.resolve("nix-store").toFile().setExecutable(true);
+
+            java.nio.file.Path defGc = gcRootDir.resolve("default-opengl-driver");
+            java.nio.file.Path instGc = gcRootDir.resolve("nix-3").resolve("opengl-driver");
+
+            String fastScript = globalFastCmd.replace("'/nix/var/nix/gcroots/oronix/default-opengl-driver'", "'" + defGc + "'");
+            String addGlobalScript = globalAddRepackCmd.replace("'/nix/var/nix/gcroots/oronix/default-opengl-driver'", "'" + defGc + "'");
+            String addInstScript = instAddRepackCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'", "'" + instGc + "'");
+            String localGlobalScript = globalLocalZipCmd.replace("'/nix/var/nix/gcroots/oronix/default-opengl-driver'", "'" + defGc + "'");
+            String localInstScript = instLocalSoCmd.replace("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'", "'" + instGc + "'");
+
+            /* A. Fast path Cachix hit -> pins default-opengl-driver */
+            String outA = "/nix/store/11111111111111111111111111111111-oronix-opengl-driver-turnip-a8xx-v27.0.0";
+            java.nio.file.Files.write(outFile, (outA + "\n").getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(dryFile, (
+                "this derivation will be built:\n"
+                + "  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-opengl-driver-turnip-a8xx-v27.0.0.drv\n"
+                + "this path will be fetched (4 MiB):\n"
+                + "  /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-turnip-oronix-a8xx-v27.0.0\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.deleteIfExists(log);
+            StringBuilder bufA = new StringBuilder();
+            check(runStubSh(fastScript, bin, bufA) == 0, "fast path Cachix hit succeeds: " + bufA);
+            check(outA.equals(java.nio.file.Files.readSymbolicLink(defGc).toString()),
+                "fast path pins default-opengl-driver atomically");
+
+            /* B. Fast path Cachix miss on Turnip-*.zip.drv + turnip-oronix-a8xx-*.drv -> ORONIX_CACHIX_MISS_REPACKABLE */
+            java.nio.file.Files.deleteIfExists(log);
+            java.nio.file.Files.write(dryFile, (
+                "these 3 derivations will be built:\n"
+                + "  /nix/store/11111111111111111111111111111111-Turnip-v27.0.0-A8xx-Linux.zip.drv\n"
+                + "  /nix/store/22222222222222222222222222222222-turnip-oronix-a8xx-v27.0.0.drv\n"
+                + "  /nix/store/33333333333333333333333333333333-oronix-opengl-driver-turnip-a8xx-v27.0.0.drv\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            StringBuilder bufB = new StringBuilder();
+            check(runStubSh(fastScript, bin, bufB) == 1, "fast path Cachix miss exits 1");
+            check(TurnipLogic.isCachixMissRepackable(bufB.toString()),
+                "fast path Cachix miss on Turnip zip + turnip-oronix emits ORONIX_CACHIX_MISS_REPACKABLE: " + bufB);
+            String callsB = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+            check(!callsB.contains("nix-store") && !callsB.contains("--offline"),
+                "fast path Cachix miss stops before nix-store -r and --offline");
+
+            /* B2. Fast path Cachix miss on Mesa-PanVK-*.zip.drv + panvk-oronix-*.drv -> ORONIX_CACHIX_MISS_REPACKABLE */
+            java.nio.file.Files.deleteIfExists(log);
+            java.nio.file.Files.write(dryFile, (
+                "these 2 derivations will be built:\n"
+                + "  /nix/store/11111111111111111111111111111111-Mesa-PanVK-kbase-v26.3.1.zip.drv\n"
+                + "  /nix/store/22222222222222222222222222222222-panvk-oronix-universal-v26.3.1.drv\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            StringBuilder bufB2 = new StringBuilder();
+            check(runStubSh(fastScript, bin, bufB2) == 1 && TurnipLogic.isCachixMissRepackable(bufB2.toString()),
+                "fast path Cachix miss on Mesa-PanVK zip + panvk-oronix emits ORONIX_CACHIX_MISS_REPACKABLE");
+
+            /* C. Fast path miss with mesa.drv alongside turnip-oronix-a8xx-*.drv (ALL orderings, incl. 2 repackable drvs before mesa.drv) -> NO marker! */
+            String[] badCombos = {
+                "these 4 derivations will be built:\n"
+                    + "  /nix/store/11111111111111111111111111111111-Turnip-v27.0.0-A8xx-Linux.zip.drv\n"
+                    + "  /nix/store/22222222222222222222222222222222-turnip-oronix-a8xx-v27.0.0.drv\n"
+                    + "  /nix/store/99999999999999999999999999999999-mesa-26.0.0.drv\n"
+                    + "  /nix/store/33333333333333333333333333333333-oronix-opengl-driver-turnip-a8xx-v27.0.0.drv\n",
+                "these 3 derivations will be built:\n"
+                    + "  /nix/store/99999999999999999999999999999999-mesa-26.0.0.drv\n"
+                    + "  /nix/store/88888888888888888888888888888888-gcc-14.2.0.drv\n"
+                    + "  /nix/store/22222222222222222222222222222222-turnip-oronix-a8xx-v27.0.0.drv\n"
+            };
+            for (int i = 0; i < badCombos.length; i++) {
+                java.nio.file.Files.deleteIfExists(log);
+                java.nio.file.Files.write(dryFile, badCombos[i].getBytes(StandardCharsets.UTF_8));
+                StringBuilder bufC = new StringBuilder();
+                check(runStubSh(fastScript, bin, bufC) == 1, "mesa.drv combo #" + i + " exits 1");
+                check(!TurnipLogic.isCachixMissRepackable(bufC.toString())
+                    && bufC.toString().contains("mesa-26.0.0.drv"),
+                    "mesa.drv combo #" + i + " refuses mesa.drv and MUST NOT emit ORONIX_CACHIX_MISS_REPACKABLE: " + bufC);
+            }
+
+            /* D. buildAddFixedAndFlakeRepackCmd: happy path + closed allowlist rejections */
+            java.nio.file.Files.write(addFixedFile,
+                "/nix/store/55555555555555555555555555555555-Turnip-v27.0.0-A8xx-Linux.zip\n".getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(dryFile, (
+                "these 2 derivations will be built:\n"
+                + "  /nix/store/22222222222222222222222222222222-turnip-oronix-a8xx-v27.0.0.drv\n"
+                + "  /nix/store/33333333333333333333333333333333-oronix-opengl-driver-turnip-a8xx-v27.0.0.drv\n"
+                + "these 2 paths will be fetched (8 MiB):\n"
+                + "  /nix/store/44444444444444444444444444444444-auto-patchelf-hook\n"
+                + "  /nix/store/66666666666666666666666666666666-unzip-6.0\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.deleteIfExists(log);
+            StringBuilder bufD = new StringBuilder();
+            check(runStubSh(addInstScript, bin, bufD) == 0, "buildAddFixedAndFlakeRepackCmd happy path succeeds: " + bufD);
+            check(outA.equals(java.nio.file.Files.readSymbolicLink(instGc).toString()),
+                "buildAddFixedAndFlakeRepackCmd pins per-instance opengl-driver");
+            String callsD = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+            check(callsD.contains("nix-store --add-fixed sha256 /tmp/Turnip-v27.0.0-A8xx-Linux.zip")
+                && callsD.contains("nix-store -r --option max-jobs 0")
+                && callsD.contains("/nix/store/44444444444444444444444444444444-auto-patchelf-hook")
+                && callsD.contains("nix build --max-jobs 1 --offline")
+                && !callsD.contains("--option fallback true"),
+                "buildAddFixedAndFlakeRepackCmd runs add-fixed, max-jobs 0 fetch, then --max-jobs 1 --offline: " + callsD);
+
+            /* D2. buildAddFixedAndFlakeRepackCmd rejects *.zip.drv, mesa.drv, gcc.drv */
+            for (String badDrv : Arrays.asList(
+                    "/nix/store/11111111111111111111111111111111-Turnip-v27.0.0-A8xx-Linux.zip.drv",
+                    "/nix/store/99999999999999999999999999999999-mesa-26.0.0.drv",
+                    "/nix/store/88888888888888888888888888888888-gcc-14.2.0.drv")) {
+                java.nio.file.Files.deleteIfExists(log);
+                java.nio.file.Files.write(dryFile, ("this derivation will be built:\n  " + badDrv + "\n").getBytes(StandardCharsets.UTF_8));
+                StringBuilder bufBad = new StringBuilder();
+                check(runStubSh(addGlobalScript, bin, bufBad) == 1
+                    && !TurnipLogic.isCachixMissRepackable(bufBad.toString())
+                    && bufBad.toString().contains("refusing on-device compilation of " + badDrv),
+                    "buildAddFixedAndFlakeRepackCmd refuses " + badDrv + ": " + bufBad);
+                String callsBad = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+                check(!callsBad.contains("--offline") && !callsBad.contains("nix-store -r"),
+                    "refused repack drv never calls nix-store -r or --offline");
+            }
+
+            /* E. buildGuestLocalRepackCmd: happy path (.zip -> global default, .so -> per-instance) */
+            String outLocalTurnip = "/nix/store/77777777777777777777777777777777-oronix-opengl-driver-turnip-local-a1b2c3d4";
+            java.nio.file.Files.write(addFixedFile,
+                "/nix/store/55555555555555555555555555555555-custom_turnip.zip\n".getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(outFile, (outLocalTurnip + "\n").getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(dryFile, (
+                "these 3 derivations will be built:\n"
+                + "  /nix/store/11111111111111111111111111111111-builder.pl.drv\n"
+                + "  /nix/store/22222222222222222222222222222222-turnip-oronix-local-a1b2c3d4.drv\n"
+                + "  /nix/store/33333333333333333333333333333333-oronix-opengl-driver-turnip-local-a1b2c3d4.drv\n"
+                + "these 2 paths will be fetched (12 MiB):\n"
+                + "  /nix/store/44444444444444444444444444444444-stdenv-no-cc\n"
+                + "  /nix/store/66666666666666666666666666666666-auto-patchelf-hook\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.deleteIfExists(log);
+            StringBuilder bufE = new StringBuilder();
+            check(runStubSh(localGlobalScript, bin, bufE) == 0, "buildGuestLocalRepackCmd global zip succeeds: " + bufE);
+            check(outLocalTurnip.equals(java.nio.file.Files.readSymbolicLink(defGc).toString()),
+                "buildGuestLocalRepackCmd pins default-opengl-driver");
+            String callsE = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+            check(callsE.contains("nix-store --add-fixed sha256 /tmp/custom_turnip.zip")
+                && callsE.contains("nix build --impure --dry-run")
+                && callsE.contains("(builtins.getFlake \"path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source\").legacyPackages.aarch64-linux.mkGuestGpuDriver { family = \"turnip\"; slug = \"local\"; tag = \"a1b2c3d4\"; src = builtins.storePath \"/nix/store/55555555555555555555555555555555-custom_turnip.zip\"; }")
+                && callsE.contains("nix-store -r --option max-jobs 0")
+                && callsE.contains("/nix/store/44444444444444444444444444444444-stdenv-no-cc")
+                && callsE.contains("nix build --impure --max-jobs 1 --offline --no-link --print-out-paths")
+                && !callsE.contains("--option fallback true"),
+                "buildGuestLocalRepackCmd executes exact add-fixed -> --impure dry-run -> max-jobs 0 fetch -> --impure --max-jobs 1 --offline: " + callsE);
+
+            /* E2. PanVK standalone .so -> per-instance */
+            String outLocalPanvk = "/nix/store/77777777777777777777777777777777-oronix-opengl-driver-panvk-local-deadbeef";
+            java.nio.file.Files.write(addFixedFile,
+                "/nix/store/55555555555555555555555555555555-libvulkan_panfrost.so\n".getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(outFile, (outLocalPanvk + "\n").getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(dryFile, (
+                "these 2 derivations will be built:\n"
+                + "  /nix/store/22222222222222222222222222222222-panvk-oronix-local-deadbeef.drv\n"
+                + "  /nix/store/33333333333333333333333333333333-oronix-opengl-driver-panvk-local-deadbeef.drv\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.deleteIfExists(log);
+            check(runStubSh(localInstScript, bin, new StringBuilder()) == 0,
+                "buildGuestLocalRepackCmd per-instance PanVK .so succeeds");
+            check(outLocalPanvk.equals(java.nio.file.Files.readSymbolicLink(instGc).toString()),
+                "buildGuestLocalRepackCmd pins per-instance PanVK opengl-driver");
+
+            /* E3. buildGuestLocalRepackCmd rejects mesa.drv, gcc.drv, *.zip.drv, auto-patchelf-hook.drv */
+            for (String badDrv : Arrays.asList(
+                    "/nix/store/99999999999999999999999999999999-mesa-26.0.0.drv",
+                    "/nix/store/88888888888888888888888888888888-gcc-14.2.0.drv",
+                    "/nix/store/11111111111111111111111111111111-Turnip-v27.0.0-Linux.zip.drv",
+                    "/nix/store/44444444444444444444444444444444-auto-patchelf-hook.drv")) {
+                java.nio.file.Files.deleteIfExists(log);
+                java.nio.file.Files.write(dryFile, ("this derivation will be built:\n  " + badDrv + "\n").getBytes(StandardCharsets.UTF_8));
+                StringBuilder bufBad = new StringBuilder();
+                check(runStubSh(localGlobalScript, bin, bufBad) == 1
+                    && bufBad.toString().contains("refusing on-device compilation of " + badDrv),
+                    "buildGuestLocalRepackCmd refuses " + badDrv);
+                String callsBad = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+                check(!callsBad.contains("--offline") && !callsBad.contains("nix-store -r"),
+                    "refused local repack drv never reaches fetch or offline build");
+            }
+
+            /* E4. Malformed nix-store --add-fixed output rejected before constructing --expr */
+            for (String badSrc : Arrays.asList(
+                    "/tmp/not-in-store",
+                    "/nix/store/abc\"injected",
+                    "/nix/store/abc with space",
+                    "/nix/store/abc\\escape")) {
+                java.nio.file.Files.deleteIfExists(log);
+                java.nio.file.Files.write(addFixedFile, (badSrc + "\n").getBytes(StandardCharsets.UTF_8));
+                StringBuilder bufSrc = new StringBuilder();
+                check(runStubSh(localGlobalScript, bin, bufSrc) == 1,
+                    "rejects malformed --add-fixed output: " + badSrc);
+                String callsSrc = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
+                check(!callsSrc.contains("nix build"), "malformed --add-fixed aborts before nix build");
+            }
+        } finally {
+            deleteRec(tmp.toFile());
+        }
+    }
+
+    private static void testGuestCatalogHistoryAndUpdates() throws Exception {
+        /* Add a historical-only guest variant in releases[] to verify guestVariantNames() collects from both latest and releases */
+        String histJson = SAMPLE_DRIVERS_JSON.replace(
+            "\"guest\": []",
+            "\"guest\": [{\"variant\": \"Legacy-Old\", \"slug\": \"legacy-old\", \"name\": \"Turnip-old-Linux.zip\", "
+                + "\"url\": \"https://github.com/The412Banner/Banners-Turnip/releases/download/v27.0.0-20261223/Turnip-old-Linux.zip\", "
+                + "\"sha256\": \"" + SHA_G_STD_NEW + "\", \"size\": 1000}]");
+        TurnipLogic.DriverCatalog cat = TurnipLogic.parseDriversCatalog(histJson, false);
+        TurnipLogic.DriverFamily turnipFam = cat.family(TurnipLogic.FAMILY_TURNIP);
+
+        /* Public ReleaseEntry & DriverFamily.releases access */
+        check(turnipFam.releases.size() == 2, "public DriverFamily.releases exposes 2 releases");
+        TurnipLogic.ReleaseEntry r0 = turnipFam.releases.get(0);
+        TurnipLogic.ReleaseEntry r1 = turnipFam.releases.get(1);
+        check("v27.0.0-20261223-r2".equals(r0.tag) && !r0.prerelease
+            && r0.hostAssets.size() == 2 && r0.guestAssets.size() == 1
+            && r0.findHostAsset("Standard") != null
+            && r0.findGuestAsset("Standard") != null
+            && r0.findGuestAsset("NonExistent") == null,
+            "public ReleaseEntry fields and findHostAsset/findGuestAsset work");
+        check(r1.prerelease && r1.findGuestAsset("Legacy-Old") != null,
+            "historical release guest asset lookup works");
+
+        /* Symmetric guestVariantNames() */
+        List<String> gNames = turnipFam.guestVariantNames();
+        check(gNames.equals(Arrays.asList("Standard", "A8xx", "Banners-AIO", "8G2-OneUI", "710-720-Test", "Legacy-Old")),
+            "guestVariantNames collects from latest and releases[].guestAssets symmetrically: " + gNames);
+        check(cat.guestVariantNames().equals(gNames), "DriverCatalog.guestVariantNames delegates to turnip family");
+
+        /* findGuestUpdate & findGuestUpdateAcrossFamilies */
+        TurnipLogic.InstalledGuestInfo oldStd = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "standard", "v26.0.0", true);
+        TurnipLogic.InstalledGuestInfo curStd = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "standard", "v27.0.0-20261223-r2", true);
+        TurnipLogic.InstalledGuestInfo localStd = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "local", "a1b2c3d4", true, true, false);
+        TurnipLogic.InstalledGuestInfo legacyNonFlake = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "standard", "v26.0.0", false);
+        TurnipLogic.InstalledGuestInfo wrongFam = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_PANVK, "universal", "panvk-v26.0.0", true);
+        TurnipLogic.InstalledGuestInfo unknownSlug = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "unknown-var", "v1.0.0", true);
+
+        TurnipLogic.VariantRelease upd = turnipFam.findGuestUpdate(oldStd);
+        check(upd != null && "v27.0.0-20261223-r2".equals(upd.tag) && "Standard".equals(upd.variant),
+            "findGuestUpdate detects newer release for outdated flake guest");
+        check(cat.findGuestUpdateAcrossFamilies(oldStd) != null
+            && "v27.0.0-20261223-r2".equals(cat.findGuestUpdateAcrossFamilies(oldStd).tag),
+            "findGuestUpdateAcrossFamilies detects newer release");
+        check(turnipFam.findGuestUpdate(curStd) == null && cat.findGuestUpdateAcrossFamilies(curStd) == null,
+            "up-to-date guest produces null update");
+        check(turnipFam.findGuestUpdate(localStd) == null && cat.findGuestUpdateAcrossFamilies(localStd) == null,
+            "custom local guest never produces update nag");
+        check(turnipFam.findGuestUpdate(legacyNonFlake) == null,
+            "non-flake legacy guest produces null update");
+        check(turnipFam.findGuestUpdate(wrongFam) == null,
+            "wrong family guest produces null update");
+        check(turnipFam.findGuestUpdate(unknownSlug) == null,
+            "unknown slug produces null update");
+        check(turnipFam.findGuestUpdate(null) == null && cat.findGuestUpdateAcrossFamilies(null) == null,
+            "null installed guest produces null update");
+    }
+
+    private static void testPlanOneTapGpuGlobalDefault() throws Exception {
+        String multiCatalogJson = SAMPLE_DRIVERS_JSON.substring(0, SAMPLE_DRIVERS_JSON.lastIndexOf('}'))
+            + ",\n"
+            + "  \"families\": {\n"
+            + "    \"panvk\": {\n"
+            + "      \"displayName\": { \"en\": \"PanVK (Mali)\", \"zh-CN\": \"PanVK (Mali)\" },\n"
+            + "      \"upstreamRepo\": \"qrzbing/oronix-packages\",\n"
+            + "      \"libPrefix\": \"libvulkan_panfrost\",\n"
+            + "      \"icdFileName\": \"panfrost_icd.aarch64.json\",\n"
+            + "      \"kernelDevice\": \"/dev/mali0\",\n"
+            + "      \"variants\": {\n"
+            + "        \"Universal\": {\n"
+            + "          \"slug\": \"universal\", \"flakeAttr\": \"panvk-universal\",\n"
+            + "          \"openglDriverAttr\": \"opengl-driver-panvk-universal\",\n"
+            + "          \"description\": { \"en\": \"Mali Valhall / CSF\" }, \"fallbackOrder\": [\"Universal\"]\n"
+            + "        }\n"
+            + "      },\n"
+            + "      \"latest\": {\n"
+            + "        \"Universal\": {\n"
+            + "          \"tag\": \"panvk-v26.3.1\", \"date\": \"2026-12-23\", \"slug\": \"universal\",\n"
+            + "          \"flakeAttr\": \"panvk-universal\", \"openglDriverAttr\": \"opengl-driver-panvk-universal\",\n"
+            + "          \"host\": {\"name\": \"PanVK-v26.3.1.zip\", \"url\": \"https://github.com/qrzbing/oronix-packages/releases/download/panvk-v26.3.1/PanVK-v26.3.1.zip\", \"sha256\": \"" + SHA_H_STD_NEW + "\", \"size\": 2100000, \"tag\": \"panvk-v26.3.1\", \"date\": \"2026-12-23\"},\n"
+            + "          \"guest\": {\"name\": \"PanVK-v26.3.1-Linux.zip\", \"url\": \"https://github.com/qrzbing/oronix-packages/releases/download/panvk-v26.3.1/PanVK-v26.3.1-Linux.zip\", \"sha256\": \"" + SHA_G_STD_NEW + "\", \"size\": 2900000, \"tag\": \"panvk-v26.3.1\", \"date\": \"2026-12-23\"}\n"
+            + "        }\n"
+            + "      }\n"
+            + "    }\n"
+            + "  }\n"
+            + "}\n";
+        TurnipLogic.DriverCatalog catalog = TurnipLogic.parseDriversCatalog(multiCatalogJson, false);
+        TurnipLogic.DeviceRecommendation recAdreno = TurnipLogic.DeviceRecommendation.supported(
+            TurnipLogic.FAMILY_TURNIP, "Standard");
+        TurnipLogic.DeviceRecommendation recPanvk = TurnipLogic.DeviceRecommendation.supported(
+            TurnipLogic.FAMILY_PANVK, "Universal");
+
+        TurnipLogic.InstalledGuestInfo curGuest = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "standard", "v27.0.0-20261223-r2", true);
+        TurnipLogic.InstalledGuestInfo oldGuest = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "standard", "v26.0.0", true);
+        TurnipLogic.InstalledGuestInfo wrongVarGuest = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "a8xx", "v27.0.0-20261223-r2", true);
+        TurnipLogic.InstalledGuestInfo localGuest = new TurnipLogic.InstalledGuestInfo(
+            TurnipLogic.FAMILY_TURNIP, "local", "a1b2c3d4", true, true, false);
+
+        /* Verify 7-arg candidate defaults guestGpuMode from baseProfile */
+        TurnipLogic.InstanceGpuCandidate cDesk7 = new TurnipLogic.InstanceGpuCandidate(
+            "d1", "Desk", true, "desktop", false, false, null);
+        TurnipLogic.InstanceGpuCandidate cCli7 = new TurnipLogic.InstanceGpuCandidate(
+            "c1", "CLI", true, "cli", false, false, null);
+        check(GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(cDesk7.guestGpuMode)
+            && GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(cCli7.guestGpuMode),
+            "7-arg InstanceGpuCandidate derives guestGpuMode from baseProfile");
+
+        /* 1. Fresh Adreno device: no host, no global default, mixed modes */
+        List<TurnipLogic.InstanceGpuCandidate> mixed = Arrays.asList(
+            new TurnipLogic.InstanceGpuCandidate("nix-1", "Desk Default", true, "desktop", false, true, null, "default"),
+            new TurnipLogic.InstanceGpuCandidate("nix-2", "CLI Mesa", true, "cli", false, false, null, "mesa"),
+            new TurnipLogic.InstanceGpuCandidate("nix-3", "Desk OptOut", true, "desktop", false, false, null, "mesa"),
+            new TurnipLogic.InstanceGpuCandidate("nix-4", "Custom ICD", true, "desktop", true, false, null, "default"),
+            new TurnipLogic.InstanceGpuCandidate("root-1", "Ubuntu", false, "desktop", false, false, null, "default")
+        );
+        TurnipLogic.OneTapGpuPlan pFresh = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            false, "", "", "", false, false, mixed, null);
+        check(pFresh.actionType == TurnipLogic.OneTapActionType.INSTALL_RECOMMENDED
+            && pFresh.needsHostAction && !pFresh.hostActionIsUpdate
+            && pFresh.needsGlobalGuestAction && !pFresh.globalGuestActionIsUpdate
+            && !pFresh.hasCustomGlobalGuest && pFresh.currentGlobalGuestSummary.isEmpty()
+            && pFresh.defaultFollowingInstanceCount == 1 && pFresh.pinnedOutdatedInstanceCount == 0
+            && pFresh.defaultSelectedInstanceCount == 0 && pFresh.runningSelectedInstanceCount == 0
+            && pFresh.hasAnyMissing && !pFresh.hasAnyUpdate,
+            "fresh global-default plan installs Host + Global Default covering default-following instance");
+        check("follows_default".equals(pFresh.instanceItems.get(0).skipReason)
+            && !pFresh.instanceItems.get(0).needsAction && !pFresh.instanceItems.get(0).defaultSelected
+            && !pFresh.instanceItems.get(0).switchToDefault
+            && "default".equals(pFresh.instanceItems.get(0).guestGpuMode),
+            "default-mode instance gets follows_default");
+        check("cli".equals(pFresh.instanceItems.get(1).skipReason)
+            && pFresh.instanceItems.get(1).needsAction && !pFresh.instanceItems.get(1).defaultSelected
+            && pFresh.instanceItems.get(1).switchToDefault,
+            "CLI mesa instance offers opt-in switchToDefault with skipReason=cli");
+        check("mesa_opt_out".equals(pFresh.instanceItems.get(2).skipReason)
+            && pFresh.instanceItems.get(2).needsAction && !pFresh.instanceItems.get(2).defaultSelected
+            && pFresh.instanceItems.get(2).switchToDefault,
+            "desktop mesa instance offers opt-in switchToDefault with skipReason=mesa_opt_out");
+        check("custom_icd".equals(pFresh.instanceItems.get(3).skipReason)
+            && !pFresh.instanceItems.get(3).needsAction,
+            "custom_icd excluded");
+        check("non_nix".equals(pFresh.instanceItems.get(4).skipReason)
+            && !pFresh.instanceItems.get(4).needsAction,
+            "non_nix excluded");
+
+        /* 2. Host up-to-date + missing global default -> SYNC_AND_UPDATE */
+        TurnipLogic.OneTapGpuPlan pHostOkNoGlobal = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", false, false,
+            Collections.singletonList(cDesk7), null);
+        check(pHostOkNoGlobal.actionType == TurnipLogic.OneTapActionType.SYNC_AND_UPDATE
+            && !pHostOkNoGlobal.needsHostAction
+            && pHostOkNoGlobal.needsGlobalGuestAction && !pHostOkNoGlobal.globalGuestActionIsUpdate
+            && pHostOkNoGlobal.hasAnyMissing && !pHostOkNoGlobal.hasAnyUpdate,
+            "Host up-to-date + missing Global Default -> SYNC_AND_UPDATE");
+
+        /* 3. Host up-to-date + outdated global default -> SYNC_AND_UPDATE with globalGuestActionIsUpdate=true */
+        TurnipLogic.OneTapGpuPlan pGlobalOutdated = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", false, false,
+            Arrays.asList(cDesk7, new TurnipLogic.InstanceGpuCandidate("d2", "Desk 2", true, "desktop", false, false, null, "default")),
+            oldGuest);
+        check(pGlobalOutdated.actionType == TurnipLogic.OneTapActionType.SYNC_AND_UPDATE
+            && pGlobalOutdated.needsGlobalGuestAction && pGlobalOutdated.globalGuestActionIsUpdate
+            && pGlobalOutdated.hasAnyUpdate && !pGlobalOutdated.hasAnyMissing
+            && pGlobalOutdated.defaultFollowingInstanceCount == 2
+            && "v26.0.0 · Standard".equals(pGlobalOutdated.currentGlobalGuestSummary),
+            "outdated Global Default sets globalGuestActionIsUpdate=true for all default followers");
+
+        /* 4. Custom local Global Default respected (no nag -> UP_TO_DATE) */
+        TurnipLogic.OneTapGpuPlan pCustomGlobal = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", false, false,
+            Collections.singletonList(cDesk7), localGuest);
+        check(pCustomGlobal.actionType == TurnipLogic.OneTapActionType.UP_TO_DATE
+            && pCustomGlobal.hasCustomGlobalGuest && !pCustomGlobal.needsGlobalGuestAction
+            && "Turnip · Local (a1b2c3d4)".equals(pCustomGlobal.currentGlobalGuestSummary),
+            "custom local Global Default is respected without update nag");
+
+        /* 5. Pinned instances: custom_local (opt-in), up_to_date, outdated (selected + switchToDefault), wrong variant (selected + switchToDefault) */
+        List<TurnipLogic.InstanceGpuCandidate> pinnedMix = Arrays.asList(
+            new TurnipLogic.InstanceGpuCandidate("p1", "Pinned Local", true, "desktop", false, false, localGuest, "pinned"),
+            new TurnipLogic.InstanceGpuCandidate("p2", "Pinned Fresh", true, "desktop", false, false, curGuest, "pinned"),
+            new TurnipLogic.InstanceGpuCandidate("p3", "Pinned Old", true, "desktop", false, true, oldGuest, "pinned"),
+            new TurnipLogic.InstanceGpuCandidate("p4", "Pinned WrongVar", true, "desktop", false, false, wrongVarGuest, "pinned")
+        );
+        TurnipLogic.OneTapGpuPlan pPinned = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", false, false,
+            pinnedMix, curGuest);
+        check(pPinned.actionType == TurnipLogic.OneTapActionType.SYNC_AND_UPDATE
+            && !pPinned.needsHostAction && !pPinned.needsGlobalGuestAction
+            && pPinned.pinnedOutdatedInstanceCount == 2
+            && pPinned.defaultSelectedInstanceCount == 2 && pPinned.runningSelectedInstanceCount == 1
+            && pPinned.hasAnyUpdate && pPinned.hasAnyMissing,
+            "outdated/mismatched pinned instances selected for zero-build switchToDefault");
+        check("custom_local".equals(pPinned.instanceItems.get(0).skipReason)
+            && pPinned.instanceItems.get(0).needsAction && !pPinned.instanceItems.get(0).defaultSelected
+            && pPinned.instanceItems.get(0).switchToDefault,
+            "pinned custom_local defaults unchecked with switchToDefault=true");
+        check("up_to_date".equals(pPinned.instanceItems.get(1).skipReason)
+            && !pPinned.instanceItems.get(1).needsAction && !pPinned.instanceItems.get(1).defaultSelected,
+            "pinned up_to_date needs no action");
+        check(pPinned.instanceItems.get(2).defaultSelected && pPinned.instanceItems.get(2).needsAction
+            && pPinned.instanceItems.get(2).isUpdate && pPinned.instanceItems.get(2).switchToDefault,
+            "pinned outdated instance selected as update + switchToDefault");
+        check(pPinned.instanceItems.get(3).defaultSelected && pPinned.instanceItems.get(3).needsAction
+            && !pPinned.instanceItems.get(3).isUpdate && pPinned.instanceItems.get(3).switchToDefault,
+            "pinned wrong-variant instance selected as switch + switchToDefault");
+
+        /* 6. All up-to-date with Global Default + CLI + Mesa + Pinned custom_local -> UP_TO_DATE */
+        TurnipLogic.OneTapGpuPlan pAllOk = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", false, false,
+            Arrays.asList(
+                cDesk7, cCli7,
+                new TurnipLogic.InstanceGpuCandidate("m1", "Desk Mesa", true, "desktop", false, false, null, "mesa"),
+                new TurnipLogic.InstanceGpuCandidate("p1", "Pinned Local", true, "desktop", false, false, localGuest, "pinned")),
+            curGuest);
+        check(pAllOk.actionType == TurnipLogic.OneTapActionType.UP_TO_DATE
+            && !pAllOk.needsHostAction && !pAllOk.needsGlobalGuestAction
+            && pAllOk.defaultSelectedInstanceCount == 0 && pAllOk.defaultFollowingInstanceCount == 1,
+            "Host + Global Default up-to-date with opt-out/custom_local instances -> UP_TO_DATE");
+
+        /* 7. Mali/PanVK AUTO + SysVk active + missing global default -> INSTALL_RECOMMENDED */
+        TurnipLogic.OneTapGpuPlan pMali = TurnipLogic.planOneTapGpu(
+            recPanvk, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            false, "", "", "", false, true,
+            Collections.singletonList(cDesk7), null);
+        check(pMali.actionType == TurnipLogic.OneTapActionType.INSTALL_RECOMMENDED
+            && !pMali.needsHostAction && pMali.hostAlreadySysVk
+            && pMali.needsGlobalGuestAction && !pMali.globalGuestActionIsUpdate,
+            "Mali AUTO + SysVk skips Host and plans Global Default PanVK");
+
+        /* 8. Zero Nix instances -> needsGlobalGuestAction=false */
+        TurnipLogic.OneTapGpuPlan pNoNix = TurnipLogic.planOneTapGpu(
+            recAdreno, catalog, GuestConfigLogic.HOST_GPU_MODE_AUTO,
+            true, TurnipLogic.FAMILY_TURNIP, "Standard", "v27.0.0-20261223-r2", false, false,
+            Collections.singletonList(new TurnipLogic.InstanceGpuCandidate("u1", "Ubuntu", false, "desktop", false, false, null)),
+            null);
+        check(pNoNix.actionType == TurnipLogic.OneTapActionType.UP_TO_DATE && !pNoNix.needsGlobalGuestAction,
+            "zero Nix instances skips Global Default Guest action");
     }
 }

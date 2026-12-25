@@ -43,6 +43,7 @@ public final class ConfigBundleLogicTest {
         testFilenameAndLabelHelpers();
         testCrossStageIntegration();
         testUpdatePrefsRoundTripAndLegacyCompat();
+        testGuestGpuModeBundlePortability();
 
         System.out.println("ConfigBundleLogicTest: ALL " + passed + " CHECKS PASSED");
     }
@@ -686,5 +687,110 @@ public final class ConfigBundleLogicTest {
         check(!reser.contains("autoCheckUpdates") && !reser.contains("updatesWifiOnly")
             && !reser.contains("skippedVersions") && !reser.contains("lastUpdateCheckMs"),
             "null update prefs and ignored machine-local keys are omitted from serialization");
+    }
+
+    private static void testGuestGpuModeBundlePortability() throws Exception {
+        check(ConfigBundleLogic.SCHEMA_VERSION == 1, "SCHEMA_VERSION stays 1 with guestGpuMode");
+
+        /* 1. Table-driven round-trip across instance (share) and backup modes */
+        String[][] cases = {
+            { "default", "default", "true" },
+            { "mesa", "mesa", "true" },
+            { "pinned", "default", "true" },
+            { "  PINNED  ", "default", "true" },
+            { " MESA ", "mesa", "true" },
+            { "", "", "false" },
+            { "bogus", "", "false" }
+        };
+        for (String[] tc : cases) {
+            String raw = tc[0];
+            String expected = tc[1];
+            boolean expectEmit = Boolean.parseBoolean(tc[2]);
+
+            /* hasBaseInstanceSettings reflects valid portable guestGpuMode alone */
+            ConfigBundleLogic.InstanceBundle solo = new ConfigBundleLogic.InstanceBundle();
+            solo.guestGpuMode = raw;
+            check(solo.hasBaseInstanceSettings() == expectEmit,
+                "hasBaseInstanceSettings(" + raw + ") == " + expectEmit);
+
+            /* Share mode (kind=instance) */
+            ConfigBundleLogic.ConfigBundle share = new ConfigBundleLogic.ConfigBundle();
+            share.kind = ConfigBundleLogic.KIND_INSTANCE;
+            ConfigBundleLogic.InstanceBundle si = new ConfigBundleLogic.InstanceBundle();
+            si.name = "GPU Box";
+            si.baseProfile = GuestConfigLogic.BASE_PROFILE_DESKTOP;
+            si.guestGpuMode = raw;
+            share.instance = si;
+
+            String shareJson = ConfigBundleLogic.serialize(share);
+            check(shareJson.contains("\"guestGpuMode\"") == expectEmit,
+                "share serialize guestGpuMode(" + raw + ") emitted=" + expectEmit);
+            if (expectEmit) {
+                check(shareJson.contains("\"guestGpuMode\": \"" + expected + "\""),
+                    "share serialize normalizes " + raw + " -> " + expected);
+            }
+            check(!shareJson.contains("\"guestGpuMode\": \"pinned\""),
+                "pinned never serialized verbatim in share bundle");
+
+            ConfigBundleLogic.ConfigBundle shareParsed = ConfigBundleLogic.parseJson(shareJson, false);
+            check(expected.equals(shareParsed.instance.guestGpuMode),
+                "share round-trip guestGpuMode(" + raw + ") -> " + expected);
+            check(!ConfigBundleLogic.inspectRisks(shareParsed).hasSensitiveItems(),
+                "guestGpuMode triggers zero sensitive risks in share bundle");
+
+            /* Backup mode (kind=backup) */
+            ConfigBundleLogic.ConfigBundle bk = new ConfigBundleLogic.ConfigBundle();
+            bk.kind = ConfigBundleLogic.KIND_BACKUP;
+            ConfigBundleLogic.InstanceBundle bi = new ConfigBundleLogic.InstanceBundle();
+            bi.name = "Backup Box";
+            bi.baseProfile = GuestConfigLogic.BASE_PROFILE_CLI;
+            bi.guestGpuMode = raw;
+            bk.instances.add(bi);
+
+            String bkJson = ConfigBundleLogic.serialize(bk);
+            check(bkJson.contains("\"guestGpuMode\"") == expectEmit,
+                "backup serialize guestGpuMode(" + raw + ") emitted=" + expectEmit);
+            if (expectEmit) {
+                check(bkJson.contains("\"guestGpuMode\": \"" + expected + "\""),
+                    "backup serialize normalizes " + raw + " -> " + expected);
+            }
+
+            ConfigBundleLogic.ConfigBundle bkParsed = ConfigBundleLogic.parseJson(bkJson, false);
+            check(bkParsed.instances.size() == 1
+                && expected.equals(bkParsed.instances.get(0).guestGpuMode),
+                "backup round-trip guestGpuMode(" + raw + ") -> " + expected);
+        }
+
+        /* 2. Parsing hand-crafted JSON with "pinned" normalizes to "default" in both instance and backup parsers */
+        String handInstance = "{\n"
+            + "  \"schemaVersion\": 1, \"format\": \"oronix-config\", \"kind\": \"instance\",\n"
+            + "  \"name\": \"PinnedShare\",\n"
+            + "  \"instance\": { \"guestGpuMode\": \"pinned\" }\n"
+            + "}";
+        ConfigBundleLogic.ConfigBundle pInst = ConfigBundleLogic.parseJson(handInstance, false);
+        check("default".equals(pInst.instance.guestGpuMode),
+            "instance parser normalizes pinned -> default and accepts guestGpuMode as sole setting");
+
+        String handBackup = "{\n"
+            + "  \"schemaVersion\": 1, \"format\": \"oronix-config\", \"kind\": \"backup\",\n"
+            + "  \"globalSettings\": {},\n"
+            + "  \"instances\": [\n"
+            + "    { \"name\": \"A\", \"instance\": { \"guestGpuMode\": \"PINNED\" } },\n"
+            + "    { \"name\": \"B\", \"instance\": { \"guestGpuMode\": \"mesa\" } },\n"
+            + "    { \"name\": \"C\", \"baseProfile\": \"desktop\", \"instance\": { \"guestGpuMode\": \"invalid\", \"zink\": true } },\n"
+            + "    { \"name\": \"D\", \"baseProfile\": \"desktop\", \"instance\": { \"zink\": true } }\n"
+            + "  ]\n"
+            + "}";
+        ConfigBundleLogic.ConfigBundle pBk = ConfigBundleLogic.parseJson(handBackup, false);
+        check(pBk.instances.size() == 4
+            && "default".equals(pBk.instances.get(0).guestGpuMode)
+            && "mesa".equals(pBk.instances.get(1).guestGpuMode)
+            && pBk.instances.get(2).guestGpuMode.isEmpty()
+            && pBk.instances.get(3).guestGpuMode.isEmpty(),
+            "backup parser normalizes pinned->default, preserves mesa, ignores invalid/omitted guestGpuMode");
+
+        String reserD = ConfigBundleLogic.serialize(pBk);
+        check(!reserD.contains("\"pinned\"") && !reserD.contains("\"invalid\""),
+            "re-serialized backup never emits pinned or invalid guestGpuMode");
     }
 }

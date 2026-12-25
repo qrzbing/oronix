@@ -80,6 +80,9 @@ public final class NixCommonLogicTest {
     private static void testNixCommonLogic() throws Exception {
         check("github:qrzbing/oronix-packages".equals(NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL), "flake url");
         check("https://raw.githubusercontent.com/qrzbing/oronix-packages/master".equals(NixCommonLogic.ORONIX_PACKAGES_RAW_BASE), "raw base");
+        check("default-opengl-driver".equals(NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_NAME), "default opengl-driver gcroot name");
+        check("/nix/var/nix/gcroots/oronix/default-opengl-driver".equals(NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH),
+            "default opengl-driver gcroot path");
         check(NixCommonLogic.NIX_ENV_PREFIX.contains("SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"), "env prefix");
 
         check(NixCommonLogic.isValidStorePath("/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source"), "valid store path");

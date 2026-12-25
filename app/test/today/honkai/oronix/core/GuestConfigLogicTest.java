@@ -778,6 +778,86 @@ public final class GuestConfigLogicTest {
             && "/home/dev".equals(GuestConfigLogic.normalizeHomePath("/home/dev/")),
             "normalizeHomePath normalizes guest home paths");
 
+        /* 10. 3-state per-instance guest GPU mode helpers */
+        check("default".equals(GuestConfigLogic.GUEST_GPU_MODE_DEFAULT)
+            && "pinned".equals(GuestConfigLogic.GUEST_GPU_MODE_PINNED)
+            && "mesa".equals(GuestConfigLogic.GUEST_GPU_MODE_MESA),
+            "guest GPU mode constants match contract");
+
+        String[][] explicitCases = {
+            { "default", "default" },
+            { "  DEFAULT  ", "default" },
+            { "pinned", "pinned" },
+            { " PiNnEd ", "pinned" },
+            { "mesa", "mesa" },
+            { "\tMESA\n", "mesa" },
+            { null, "" },
+            { "", "" },
+            { "   ", "" },
+            { "auto", "" },
+            { "custom", "" },
+            { "turnip", "" }
+        };
+        for (String[] tc : explicitCases) {
+            String got = GuestConfigLogic.normalizeExplicitGuestGpuMode(tc[0]);
+            check(tc[1].equals(got), "normalizeExplicitGuestGpuMode(" + tc[0] + ") -> " + tc[1] + " (got " + got + ")");
+        }
+
+        String[][] effectiveCases = {
+            { "default", "cli", "default" },
+            { "pinned", "desktop", "pinned" },
+            { "PINNED", "cli", "pinned" },
+            { "mesa", "desktop", "mesa" },
+            { "", "desktop", "default" },
+            { null, "desktop", "default" },
+            { "unknown", "desktop", "default" },
+            { "", "cli", "mesa" },
+            { null, "CLI", "mesa" },
+            { "bogus", "cli", "mesa" },
+            { null, null, "default" },
+            { "", "", "default" }
+        };
+        for (String[] tc : effectiveCases) {
+            String got = GuestConfigLogic.normalizeGuestGpuMode(tc[0], tc[1]);
+            check(tc[2].equals(got),
+                "normalizeGuestGpuMode(" + tc[0] + ", " + tc[1] + ") -> " + tc[2] + " (got " + got + ")");
+        }
+
+        String[][] bundleCases = {
+            { "mesa", "mesa" },
+            { " MESA ", "mesa" },
+            { "default", "default" },
+            { "DEFAULT", "default" },
+            { "pinned", "default" },
+            { "  PINNED  ", "default" },
+            { "", "" },
+            { null, "" },
+            { "unknown", "" }
+        };
+        for (String[] tc : bundleCases) {
+            String got = GuestConfigLogic.normalizeBundleGuestGpuMode(tc[0]);
+            check(tc[1].equals(got), "normalizeBundleGuestGpuMode(" + tc[0] + ") -> " + tc[1] + " (got " + got + ")");
+        }
+
+        Object[][] legacyCases = {
+            { "default", "desktop", Boolean.TRUE, "default" },
+            { "mesa", "desktop", Boolean.TRUE, "mesa" },
+            { "pinned", "cli", Boolean.FALSE, "pinned" },
+            { "", "desktop", Boolean.TRUE, "pinned" },
+            { null, "cli", Boolean.TRUE, "pinned" },
+            { "unknown", "desktop", Boolean.TRUE, "pinned" },
+            { "", "desktop", Boolean.FALSE, "default" },
+            { null, "desktop", Boolean.FALSE, "default" },
+            { "", "cli", Boolean.FALSE, "mesa" },
+            { null, "cli", Boolean.FALSE, "mesa" }
+        };
+        for (Object[] tc : legacyCases) {
+            String got = GuestConfigLogic.resolveLegacyGuestGpuMode(
+                (String) tc[0], (String) tc[1], (Boolean) tc[2]);
+            check(tc[3].equals(got),
+                "resolveLegacyGuestGpuMode(" + tc[0] + ", " + tc[1] + ", " + tc[2] + ") -> " + tc[3] + " (got " + got + ")");
+        }
+
         System.out.println("GuestConfigLogicTest: " + passed + " checks passed");
     }
 

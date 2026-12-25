@@ -156,6 +156,7 @@ public final class ConfigBundleLogic {
         public String shell = "";
         public String lang = "";
         public Boolean zink;
+        public String guestGpuMode = "";
         public Boolean compatGlycin;
         public Boolean compatSandbox;
         public int scale120;
@@ -187,7 +188,9 @@ public final class ConfigBundleLogic {
                 || (username != null && !username.isEmpty())
                 || (shell != null && !shell.isEmpty())
                 || (lang != null && !lang.isEmpty())
-                || zink != null || compatGlycin != null || compatSandbox != null
+                || zink != null
+                || !GuestConfigLogic.normalizeBundleGuestGpuMode(guestGpuMode).isEmpty()
+                || compatGlycin != null || compatSandbox != null
                 || scale120 > 0
                 || (extraEnv != null && !extraEnv.trim().isEmpty())
                 || (mirrorId != null && !mirrorId.isEmpty())
@@ -761,6 +764,8 @@ public final class ConfigBundleLogic {
         String lg = GuestConfigLogic.sanitizeLang(ib.lang);
         if (!lg.isEmpty()) w.fieldStr("lang", lg);
         if (ib.zink != null) w.fieldBool("zink", ib.zink);
+        String ggm = GuestConfigLogic.normalizeBundleGuestGpuMode(ib.guestGpuMode);
+        if (!ggm.isEmpty()) w.fieldStr("guestGpuMode", ggm);
         if (ib.compatGlycin != null) w.fieldBool("compatGlycin", ib.compatGlycin);
         if (ib.compatSandbox != null) w.fieldBool("compatSandbox", ib.compatSandbox);
         int sc = ViewportLayoutLogic.clampScale120(ib.scale120);
@@ -925,6 +930,12 @@ public final class ConfigBundleLogic {
                 String bp = TemplateLogic.parseOptionalBaseProfile(js.readString());
                 if (!bp.isEmpty()) {
                     topInstance.baseProfile = bp;
+                    hasStandaloneFields = true;
+                }
+            } else if ("guestGpuMode".equals(k) && js.peekNonWs() == '"') {
+                String ggm = GuestConfigLogic.normalizeBundleGuestGpuMode(js.readString());
+                if (!ggm.isEmpty()) {
+                    topInstance.guestGpuMode = ggm;
                     hasStandaloneFields = true;
                 }
             } else if ("packages".equals(k) && js.peekNonWs() == '[') {
@@ -1392,6 +1403,9 @@ public final class ConfigBundleLogic {
             } else if ("baseProfile".equals(k) && js.peekNonWs() == '"') {
                 String bp = TemplateLogic.parseOptionalBaseProfile(js.readString());
                 if (!bp.isEmpty()) ib.baseProfile = bp;
+            } else if ("guestGpuMode".equals(k) && js.peekNonWs() == '"') {
+                String ggm = GuestConfigLogic.normalizeBundleGuestGpuMode(js.readString());
+                if (!ggm.isEmpty()) ib.guestGpuMode = ggm;
             } else if ("packages".equals(k) && js.peekNonWs() == '[') {
                 readPackages(js, ib.packages, ib.effectiveDisplayName(), blocked);
             } else if ("instance".equals(k) && js.peekNonWs() == '{') {
@@ -1430,6 +1444,9 @@ public final class ConfigBundleLogic {
                 ib.lang = GuestConfigLogic.sanitizeLang(js.readString());
             } else if ("zink".equals(k)) {
                 ib.zink = readNullableBool(js);
+            } else if ("guestGpuMode".equals(k) && js.peekNonWs() == '"') {
+                String ggm = GuestConfigLogic.normalizeBundleGuestGpuMode(js.readString());
+                if (!ggm.isEmpty()) ib.guestGpuMode = ggm;
             } else if ("compatGlycin".equals(k)) {
                 ib.compatGlycin = readNullableBool(js);
             } else if ("compatSandbox".equals(k)) {

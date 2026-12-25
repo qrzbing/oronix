@@ -27,6 +27,9 @@ public final class NixCommonLogic {
     public static final String NIXPKGS_GCROOT_PREFIX = "nixpkgs-";
     public static final String GPU_ORONIX_PACKAGES_GCROOT_NAME = "gpu-oronix-packages";
     public static final String BASE_ORONIX_PACKAGES_GCROOT_NAME = "base-oronix-packages";
+    public static final String DEFAULT_OPENGL_DRIVER_GCROOT_NAME = "default-opengl-driver";
+    public static final String DEFAULT_OPENGL_DRIVER_GCROOT_PATH =
+        MirrorLogic.NIX_GCROOTS_ROOT + "/" + DEFAULT_OPENGL_DRIVER_GCROOT_NAME;
     public static final String NIX_ENV_PREFIX =
         "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
         + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt";
