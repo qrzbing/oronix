@@ -12,6 +12,89 @@ static pthread_mutex_t g_lifecycle_lock = PTHREAD_MUTEX_INITIALIZER;
 /* Serializes stream sink open/close/layout control calls (never acquired under g_lock or by server_loop). */
 static pthread_mutex_t g_stream_ctl_lock = PTHREAD_MUTEX_INITIALIZER;
 
+static int wl_write_all(int fd, const void *buf, size_t len) {
+    const uint8_t *p = (const uint8_t *)buf;
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, p + off, len - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return 0;
+        }
+        if (n == 0) return 0;
+        off += (size_t)n;
+    }
+    return 1;
+}
+
+int wl_create_keymap_fd_ex(const char *sock_path, int allow_proc_reopen) {
+    size_t len = MIN_XKB_KEYMAP_SIZE;
+    /* Prefer an unlinked O_RDONLY regular file next to the socket: Android SELinux denies
+     * reopening /proc/self/fd/<memfd> O_RDONLY, leaving a memfd O_RDWR; adding F_SEAL_WRITE
+     * on an O_RDWR memfd makes Linux < 6.7 kernels (without e8e17ee90eaf) reject
+     * mmap(PROT_READ, MAP_SHARED) with EPERM, breaking wl_seat <7 clients (Electron 43 SEGV
+     * on modifiers, Chromium XKB error). */
+    if (sock_path && sock_path[0]) {
+        char kpath[300];
+        int pn = snprintf(kpath, sizeof(kpath), "%s.xkb", sock_path);
+        if (pn > 0 && (size_t)pn < sizeof(kpath)) {
+            unlink(kpath);
+            int wfd = open(kpath, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC | O_NOFOLLOW, 0600);
+            if (wfd >= 0) {
+                int rfd = -1;
+                if (wl_write_all(wfd, MIN_XKB_KEYMAP, len)) {
+                    (void)fchmod(wfd, 0400);
+                    rfd = open(kpath, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+                    if (rfd >= 0) {
+                        struct stat wst, rst;
+                        if (fstat(wfd, &wst) != 0 || fstat(rfd, &rst) != 0 ||
+                            !S_ISREG(rst.st_mode) ||
+                            wst.st_dev != rst.st_dev || wst.st_ino != rst.st_ino ||
+                            (size_t)rst.st_size != len) {
+                            close(rfd);
+                            rfd = -1;
+                        }
+                    }
+                }
+                unlink(kpath);
+                close(wfd);
+                if (rfd >= 0) return rfd;
+            }
+        }
+    }
+
+    int kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (kfd < 0) kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC);
+    if (kfd >= 0) {
+        if (wl_write_all(kfd, MIN_XKB_KEYMAP, len)) {
+            lseek(kfd, 0, SEEK_SET);
+            int ro = -1;
+            if (allow_proc_reopen) {
+                char pfd[32];
+                snprintf(pfd, sizeof(pfd), "/proc/self/fd/%d", kfd);
+                ro = open(pfd, O_RDONLY | O_CLOEXEC);
+            }
+            if (ro >= 0) {
+                (void)fcntl(kfd, F_ADD_SEALS,
+                            F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
+                close(kfd);
+                kfd = ro;
+            } else {
+                /* Keep F_SEAL_WRITE off while fd is O_RDWR so MAP_SHARED+PROT_READ works on
+                 * Linux < 6.7; prefer F_SEAL_FUTURE_WRITE (Linux 5.1+) to block writes and
+                 * writable mmaps while permitting read-only MAP_SHARED. */
+                if (fcntl(kfd, F_ADD_SEALS,
+                          F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_FUTURE_WRITE | F_SEAL_SEAL) != 0) {
+                    (void)fcntl(kfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL);
+                }
+            }
+            return kfd;
+        }
+        close(kfd);
+    }
+    return -1;
+}
+
 static void set_sub_tree_stream_culled_locked(struct wl_client *c, struct wl_surf *s, int culled, int depth) {
     if (!c || !s || depth >= MAX_SUB_DEPTH) return;
     for (int i = 0; i < s->c_stack.n; i++) {
@@ -234,22 +317,7 @@ Java_today_honkai_oronix_WaylandServer_nativeStart(JNIEnv *env, jclass cls, jstr
     }
 
     if (g_keymap_fd < 0) {
-        int kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-        if (kfd < 0) kfd = (int)syscall(__NR_memfd_create, "wl-xkb", MFD_CLOEXEC);
-        if (kfd >= 0) {
-            size_t len = MIN_XKB_KEYMAP_SIZE;
-            if (write(kfd, MIN_XKB_KEYMAP, len) == (ssize_t)len) {
-                lseek(kfd, 0, SEEK_SET);
-                (void)fcntl(kfd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL);
-                char pfd[32];
-                snprintf(pfd, sizeof(pfd), "/proc/self/fd/%d", kfd);
-                int ro = open(pfd, O_RDONLY | O_CLOEXEC);
-                if (ro >= 0) { close(kfd); kfd = ro; }
-                g_keymap_fd = kfd;
-            } else {
-                close(kfd);
-            }
-        }
+        g_keymap_fd = wl_create_keymap_fd_ex(g_sock_path, 1);
     }
 
     g_disp_w = w > 0 ? w : 1920;
