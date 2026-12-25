@@ -885,6 +885,7 @@ public final class TurnipStore {
     public static TurnipLogic.InstalledGuestInfo readGlobalDefaultGuestDriver(Context ctx) {
         if (ctx == null) return null;
         String target = SharedNixStore.readSharedGcRoot(ctx, NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_NAME);
+        if (target.isEmpty() || !sharedStorePathExists(ctx, target)) return null;
         return TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
     }
 
@@ -897,14 +898,25 @@ public final class TurnipStore {
         File gcLink = new File(SharedNixStore.sharedNixDir(ctx),
             "var/nix/gcroots/oronix/" + SharedNixStore.safeNixId(inst.id) + "/opengl-driver");
         String target = PosixFs.readlinkOrNull(gcLink);
-        if (target == null || target.isEmpty()) {
-            String stateTarget = PosixFs.readlinkOrNull(
-                new File(inst.rootfsDir(), "root/.local/state/oronix/opengl-driver"));
-            if (stateTarget != null && stateTarget.startsWith("/nix/store/")) {
-                target = stateTarget;
+        if (target != null && !target.isEmpty()) {
+            if (!NixCommonLogic.isValidStorePath(target) || !sharedStorePathExists(ctx, target)) {
+                return null;
             }
+            return TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
         }
-        return TurnipLogic.parseInstalledGuestTurnipFromStorePath(target);
+        String stateTarget = PosixFs.readlinkOrNull(
+            new File(inst.rootfsDir(), "root/.local/state/oronix/opengl-driver"));
+        if (stateTarget != null && NixCommonLogic.isValidStorePath(stateTarget)) {
+            File resolved = GuestPathResolver.resolveGuestPath(inst.rootfsDir(), stateTarget);
+            if (resolved == null || !resolved.exists()) return null;
+            return TurnipLogic.parseInstalledGuestTurnipFromStorePath(stateTarget);
+        }
+        return null;
+    }
+
+    private static boolean sharedStorePathExists(Context ctx, String storePath) {
+        String sub = MirrorLogic.mapGuestNixSubpath(storePath);
+        return sub != null && !sub.isEmpty() && new File(SharedNixStore.sharedNixDir(ctx), sub).exists();
     }
 
     /** Returns true when {@code inst} has an explicit per-instance Guest GPU driver pinned. */

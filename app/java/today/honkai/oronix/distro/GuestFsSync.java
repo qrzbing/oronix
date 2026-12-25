@@ -440,9 +440,14 @@ public final class GuestFsSync {
 
     private static void syncOpenGlDriverLink(File rootfs) {
         try {
-            File target = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.OPENGL_DRIVER_STATE);
-            if (target == null || !target.exists()) return;
             File link = new File(rootfs, InstanceProvisioner.OPENGL_DRIVER_LINK.substring(1));
+            File target = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.OPENGL_DRIVER_STATE);
+            if (target == null || !target.exists()) {
+                if (InstanceProvisioner.OPENGL_DRIVER_STATE.equals(PosixFs.readlinkOrNull(link))) {
+                    PosixFs.removeIfFileOrSymlink(link);
+                }
+                return;
+            }
             try {
                 Os.lstat(link.getPath());
                 return;

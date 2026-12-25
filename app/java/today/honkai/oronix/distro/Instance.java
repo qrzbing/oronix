@@ -270,6 +270,8 @@ public final class Instance {
     }
 
     public String effectiveGuestGpuMode(Context ctx) {
+        String explicit = GuestConfigLogic.normalizeExplicitGuestGpuMode(guestGpuMode);
+        if (!explicit.isEmpty()) return explicit;
         return GuestConfigLogic.resolveLegacyGuestGpuMode(
             guestGpuMode, effectiveBaseProfile(), TurnipStore.hasPerInstanceGuestDriver(ctx, this));
     }

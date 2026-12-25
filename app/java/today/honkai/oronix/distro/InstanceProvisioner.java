@@ -920,11 +920,32 @@ public final class InstanceProvisioner {
         if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
     }
 
+    private static String resolveVariantReleaseSlug(String normFam, TurnipLogic.VariantRelease vr) {
+        String raw = vr.slug != null ? vr.slug.trim().toLowerCase(Locale.US) : "";
+        if (TurnipLogic.isValidDriverToken(raw)) return raw;
+        String prefix = "opengl-driver-" + normFam + "-";
+        if (vr.openglDriverAttr != null && vr.openglDriverAttr.startsWith(prefix)) {
+            String fromAttr = vr.openglDriverAttr.substring(prefix.length()).trim().toLowerCase(Locale.US);
+            if (TurnipLogic.isValidDriverToken(fromAttr)) return fromAttr;
+        }
+        return vr.guest != null ? resolveAssetSlug(normFam, vr.guest) : "release";
+    }
+
+    private static String resolveVariantReleaseTag(TurnipLogic.VariantRelease vr) throws IOException {
+        String raw = vr.tag != null ? vr.tag.trim() : "";
+        if (TurnipLogic.isValidDriverToken(raw)) return raw;
+        String sanitized = TurnipLogic.sanitizeNixStoreFileName(raw, "");
+        if (TurnipLogic.isValidDriverToken(sanitized)) return sanitized;
+        if (vr.guest != null) return resolveAssetTag(vr.guest);
+        throw new IOException(I18n.t(S.turnip_op_failed));
+    }
+
     /**
      * Installs the latest Guest GPU driver variant (globally when {@code targetInstOrNull == null},
      * or pinned to a single instance). Tries the Cachix binary fast path first and automatically
      * falls back to host SHA-256 verified ZIP download (OUTSIDE {@code NIX_LOCK}) + offline Nix
-     * repack via {@code nix-store --add-fixed sha256} when Cachix misses repackable driver drvs.
+     * repack via {@code nix-store --add-fixed sha256} (and {@code mkGuestGpuDriver} if CDN/tarball-ttl
+     * skew causes the flake tarball to differ from {@code drivers.json}).
      */
     public static void installGuestDriverLatest(Context ctx, Instance targetInstOrNull, String family,
                                                 TurnipLogic.VariantRelease vr,
@@ -943,6 +964,9 @@ public final class InstanceProvisioner {
                 && !TurnipLogic.FAMILY_PANVK.equals(normFam)) {
             throw new IOException(I18n.t(S.turnip_op_failed));
         }
+        String effFam = !normFam.isEmpty() ? normFam
+            : (vr.openglDriverAttr.startsWith("opengl-driver-panvk-")
+                ? TurnipLogic.FAMILY_PANVK : TurnipLogic.FAMILY_TURNIP);
         boolean isGlobal = (targetInstOrNull == null);
         Instance runner = isGlobal ? pickNixRunnerInstance(ctx) : targetInstOrNull;
         if (runner == null || !new File(runner.rootfsDir(), "usr/bin/nix").exists()) {
@@ -956,6 +980,7 @@ public final class InstanceProvisioner {
         ResolvedGpuFlake gpuFlake = resolveGpuOronixPackagesFlake(ctx, runner, false, cancel, listener);
 
         boolean needFallbackRepack = false;
+        boolean flakeAttrMissing = false;
         String fallbackFlakeRef = gpuFlake.effectiveFlakeRef;
         String fallbackStorePath = gpuFlake.storePath;
         List<String> fallbackInputs = gpuFlake.inputStorePaths;
@@ -984,16 +1009,19 @@ public final class InstanceProvisioner {
                 GuestCommandRunner.CmdResult r = GuestCommandRunner.runGuestCmdFull(
                     ctx, runner.rootfsDir(), runner.effectiveProxy(ctx), fastCmd, 64 * 1024, cancel, onFastLine);
                 if (r.exitCode != 0) {
+                    boolean repackableMiss = TurnipLogic.isCachixMissRepackable(r.output);
+                    boolean attrMissing = TurnipLogic.isFlakeAttrMissing(r.output);
                     boolean canRepack = r.exitCode != 137
-                        && TurnipLogic.isCachixMissRepackable(r.output)
+                        && (repackableMiss || attrMissing)
                         && vr.guest != null
                         && !vr.guest.url.isEmpty()
-                        && !MirrorLogic.normalizeSha256Digest(vr.guest.sha256).isEmpty()
-                        && isSafeStagedFileName(vr.guest.name);
+                        && !MirrorLogic.normalizeSha256Digest(vr.guest.sha256).isEmpty();
                     if (canRepack) {
                         needFallbackRepack = true;
+                        flakeAttrMissing = attrMissing;
                         logDistroEvent(runner.id,
-                            "Guest driver Cachix miss (" + vr.openglDriverAttr
+                            "Guest driver fast path missed (" + vr.openglDriverAttr
+                                + (attrMissing ? ", attr missing in flake" : ", Cachix miss")
                                 + "); falling back to host ZIP download + offline Nix repack");
                     } else {
                         String tail = r.output.length() > 768
@@ -1012,35 +1040,97 @@ public final class InstanceProvisioner {
             if (cancel != null) cancel.check();
             File downloadedZip = downloadVerifiedGuestZip(
                 ctx, vr.guest.url, vr.guest.sha256, vr.guest.size, vr.guest.name,
-                runner.effectiveProxy(ctx), cancel, listener, 30, 40);
+                runner.effectiveProxy(ctx), cancel, listener, 30, 35);
             try {
-                synchronized (SharedNixStore.NIX_LOCK) {
-                    SharedNixStore.enterNixLock();
-                    try {
-                        if (cancel != null) cancel.check();
-                        SharedNixStore.ensureSharedNix(ctx);
-                        FlakeAssetSync.syncRuntimeConfig(ctx, runner);
-                        if (!fallbackStorePath.isEmpty()
-                                && !GithubFlakeFetcher.isLocalStorePathPresent(ctx, fallbackStorePath)) {
-                            fallbackFlakeRef = NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL;
-                            fallbackInputs = Collections.emptyList();
-                        }
-                        Consumer<String> onPrefetchLine = listener != null
-                            ? (line -> listener.onStage(line, 72)) : null;
-                        GithubFlakeFetcher.prefetchFlakeInputsLocked(
-                            ctx, runner, fallbackInputs, cancel, onPrefetchLine);
-                        try (StagedGuestFile staged = stageFileIntoGuestTmp(
-                                runner.rootfsDir(), downloadedZip, vr.guest.name, cancel)) {
-                            if (listener != null) {
-                                listener.onStage(I18n.t(S.turnip_stage_flake_build, vr.openglDriverAttr), 75);
+                boolean flakeRepackOk = false;
+                if (!flakeAttrMissing && isSafeStagedFileName(vr.guest.name)) {
+                    synchronized (SharedNixStore.NIX_LOCK) {
+                        SharedNixStore.enterNixLock();
+                        try {
+                            if (cancel != null) cancel.check();
+                            SharedNixStore.ensureSharedNix(ctx);
+                            FlakeAssetSync.syncRuntimeConfig(ctx, runner);
+                            if (!fallbackStorePath.isEmpty()
+                                    && !GithubFlakeFetcher.isLocalStorePathPresent(ctx, fallbackStorePath)) {
+                                fallbackFlakeRef = NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL;
+                                fallbackStorePath = "";
+                                fallbackInputs = Collections.emptyList();
                             }
-                            String repackCmd = TurnipLogic.buildAddFixedAndFlakeRepackCmd(
-                                safeIdOrNull, fallbackFlakeRef, vr.openglDriverAttr, staged.guestPath);
-                            runStageCmd(ctx, runner.rootfsDir(), runner.effectiveProxy(ctx),
-                                repackCmd, cancel, listener, 85);
+                            Consumer<String> onPrefetchLine = listener != null
+                                ? (line -> listener.onStage(line, 68)) : null;
+                            GithubFlakeFetcher.prefetchFlakeInputsLocked(
+                                ctx, runner, fallbackInputs, cancel, onPrefetchLine);
+                            try (StagedGuestFile staged = stageFileIntoGuestTmp(
+                                    runner.rootfsDir(), downloadedZip, vr.guest.name, cancel)) {
+                                if (listener != null) {
+                                    listener.onStage(I18n.t(S.turnip_stage_flake_build, vr.openglDriverAttr), 72);
+                                }
+                                String repackCmd = TurnipLogic.buildAddFixedAndFlakeRepackCmd(
+                                    safeIdOrNull, fallbackFlakeRef, vr.openglDriverAttr, staged.guestPath);
+                                Consumer<String> onRepackLine = listener != null
+                                    ? (line -> listener.onStage(line, 80)) : null;
+                                GuestCommandRunner.CmdResult rr = GuestCommandRunner.runGuestCmdFull(
+                                    ctx, runner.rootfsDir(), runner.effectiveProxy(ctx),
+                                    repackCmd, 64 * 1024, cancel, onRepackLine);
+                                if (rr.exitCode == 0) {
+                                    flakeRepackOk = true;
+                                } else if (rr.exitCode == 137) {
+                                    String tail = rr.output.length() > 768
+                                        ? rr.output.substring(rr.output.length() - 768) : rr.output;
+                                    throw GuestCommandRunner.guestCommandFailed(
+                                        ctx, "guest", runner.rootfsDir().getName(), rr,
+                                        "command exit 137: " + tail.trim());
+                                } else {
+                                    logDistroEvent(runner.id,
+                                        "Pure flake repack failed for " + vr.openglDriverAttr
+                                            + " (exit " + rr.exitCode
+                                            + "; possible drivers.json/flake CDN skew); falling back to mkGuestGpuDriver");
+                                }
+                            }
+                        } finally {
+                            SharedNixStore.exitNixLock();
                         }
-                    } finally {
-                        SharedNixStore.exitNixLock();
+                    }
+                }
+
+                if (!flakeRepackOk) {
+                    if (cancel != null) cancel.check();
+                    String slug = resolveVariantReleaseSlug(effFam, vr);
+                    String tag = resolveVariantReleaseTag(vr);
+                    String safeName = TurnipLogic.sanitizeNixStoreFileName(vr.guest.name, "guest-driver.zip");
+                    if (!safeName.toLowerCase(Locale.US).endsWith(".zip")) {
+                        safeName = TurnipLogic.sanitizeNixStoreFileName(safeName + ".zip", "guest-driver.zip");
+                    }
+                    ResolvedGpuFlake mkFlake = resolveGpuOronixPackagesFlake(ctx, runner, true, cancel, listener);
+
+                    synchronized (SharedNixStore.NIX_LOCK) {
+                        SharedNixStore.enterNixLock();
+                        try {
+                            if (cancel != null) cancel.check();
+                            SharedNixStore.ensureSharedNix(ctx);
+                            FlakeAssetSync.syncRuntimeConfig(ctx, runner);
+                            if (!hasMkGuestGpuDriver(ctx, mkFlake.storePath)) {
+                                throw new IOException(I18n.t(S.repo_err_fetch_flake,
+                                    "oronix-packages missing lib/mk-guest-gpu-driver.nix"));
+                            }
+                            Consumer<String> onPrefetchLine = listener != null
+                                ? (line -> listener.onStage(line, 82)) : null;
+                            GithubFlakeFetcher.prefetchFlakeInputsLocked(
+                                ctx, runner, mkFlake.inputStorePaths, cancel, onPrefetchLine);
+                            try (StagedGuestFile staged = stageFileIntoGuestTmp(
+                                    runner.rootfsDir(), downloadedZip, safeName, cancel)) {
+                                if (listener != null) {
+                                    listener.onStage(I18n.t(S.turnip_stage_flake_build,
+                                        effFam + "-" + slug + "-" + tag), 85);
+                                }
+                                String mkCmd = TurnipLogic.buildGuestLocalRepackCmd(
+                                    safeIdOrNull, mkFlake.storePath, effFam, slug, tag, staged.guestPath);
+                                runStageCmd(ctx, runner.rootfsDir(), runner.effectiveProxy(ctx),
+                                    mkCmd, cancel, listener, 92);
+                            }
+                        } finally {
+                            SharedNixStore.exitNixLock();
+                        }
                     }
                 }
             } finally {
@@ -1471,6 +1561,10 @@ public final class InstanceProvisioner {
                     File rootfs = inst.rootfsDir();
                     listener.onStage(I18n.t(S.distro_stage_clean_old), 60);
                     SharedNixStore.removeInstanceNixRoots(ctx, inst.id);
+                    if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(
+                            GuestConfigLogic.normalizeExplicitGuestGpuMode(inst.guestGpuMode))) {
+                        inst.guestGpuMode = GuestConfigLogic.normalizeGuestGpuMode("", inst.effectiveBaseProfile());
+                    }
                     PosixFs.deleteRecursive(rootfs);
                     rootfs.mkdirs();
                     extractInto(ctx, tar, inst, listener);

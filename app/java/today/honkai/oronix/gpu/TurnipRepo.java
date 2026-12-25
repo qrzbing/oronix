@@ -91,6 +91,9 @@ public final class TurnipRepo {
 
         for (GithubMirrorPolicy.CandidateUrl cand : PrefsStore.githubCandidateUrls(a, TurnipLogic.DRIVERS_MANIFEST_URL, effProxy)) {
             if (cancel != null) cancel.check();
+            if (MirrorLogic.validateHttpRedirect("https://github.com/", "https://github.com/", cand.url) != null) {
+                continue;
+            }
             int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
             try {
                 HttpClient.FetchTextResult res = HttpClient.fetchSmallTextConditional(
@@ -177,7 +180,6 @@ public final class TurnipRepo {
             "turnip-host-" + System.currentTimeMillis() + "-" + PosixFs.TMP_SEQ.incrementAndGet() + ".zip");
         IOException lastErr = null;
         boolean ok = false;
-        HttpClient.CancelToken effCancel = cancel != null ? cancel : new HttpClient.CancelToken();
         try {
             for (GithubMirrorPolicy.CandidateUrl cand : cands) {
                 if (cancel != null) cancel.check();
@@ -189,21 +191,20 @@ public final class TurnipRepo {
                     progress.onStage(I18n.t(cand.isMirrored() ? S.turnip_stage_connect_mirror : S.turnip_stage_connect_gh), 0);
                 }
                 int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
-                final boolean[] tooLarge = { false };
                 try {
-                    HttpClient.downloadWithRedirects(a, cand.url, dst, proxy, timeout, effCancel, (done, total) -> {
-                        if (done > TurnipLogic.TURNIP_MAX_BYTES) { tooLarge[0] = true; effCancel.cancel(); return; }
-                        long denom = total > 0 ? total : expectedSize;
-                        if (onProgress != null) onProgress.onProgress(done, denom);
-                        if (progress != null) {
-                            int pct = denom > 0 ? Math.min(84, (int) ((done * 84L) / denom)) : 0;
-                            if (pct == 0 && done > 0) pct = 1;
-                            String sz = formatSize(done) + (denom > 0 ? (" / " + formatSize(denom)) : "");
-                            progress.onStage(I18n.t(S.turnip_stage_downloading,
-                                (assetName != null && !assetName.isEmpty()) ? assetName : "turnip.zip", sz), pct);
-                        }
-                    });
-                    if (tooLarge[0] || dst.length() > TurnipLogic.TURNIP_MAX_BYTES) throw new IOException(I18n.t(S.turnip_err_too_large));
+                    HttpClient.downloadWithRedirects(a, cand.url, dst, proxy, timeout,
+                        TurnipLogic.TURNIP_MAX_BYTES, cancel, (done, total) -> {
+                            long denom = total > 0 ? total : expectedSize;
+                            if (onProgress != null) onProgress.onProgress(done, denom);
+                            if (progress != null) {
+                                int pct = denom > 0 ? Math.min(84, (int) ((done * 84L) / denom)) : 0;
+                                if (pct == 0 && done > 0) pct = 1;
+                                String sz = formatSize(done) + (denom > 0 ? (" / " + formatSize(denom)) : "");
+                                progress.onStage(I18n.t(S.turnip_stage_downloading,
+                                    (assetName != null && !assetName.isEmpty()) ? assetName : "turnip.zip", sz), pct);
+                            }
+                        });
+                    if (dst.length() > TurnipLogic.TURNIP_MAX_BYTES) throw new IOException(I18n.t(S.turnip_err_too_large));
                     if (!isZipFile(dst)) throw new IOException(I18n.t(S.distro_err_zip_invalid));
                     if (progress != null) progress.onStage(I18n.t(S.turnip_stage_sha256), 88);
                     if (!normSha.equals(PosixFs.fileSha256(dst))) throw new IOException(I18n.t(S.turnip_err_sha256));
@@ -211,7 +212,6 @@ public final class TurnipRepo {
                     ok = true;
                     break;
                 } catch (HttpClient.CancelledException ce) {
-                    if (tooLarge[0]) throw new IOException(I18n.t(S.turnip_err_too_large));
                     throw ce;
                 } catch (IOException ioe) {
                     dst.delete();

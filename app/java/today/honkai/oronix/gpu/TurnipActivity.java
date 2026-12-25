@@ -179,7 +179,11 @@ public final class TurnipActivity extends OronixActivity {
     private int pendingScrollY = -1;
     private String instanceId, pendingGuestImportInstId, gpuRenderer = "", loadError = "";
     private String selectedFamily = "", selectedVariant = "", selectedGuestVariant = "";
-    private volatile File trackedGuestImportTmp;
+    private final Object guestImportLock = new Object();
+    private File pendingGuestImportTmp;
+    private boolean guestImportWorkerInFlight;
+    private boolean activityDestroyed;
+    private UiKit.StyledDialog activeGuestImportDialog;
     private TurnipLogic.DeviceRecommendation recommendation = TurnipLogic.DeviceRecommendation.unknown();
     private LocalGpuState localState = LocalGpuState.empty();
     private String lastNetSig = "";
@@ -261,11 +265,20 @@ public final class TurnipActivity extends OronixActivity {
         fetchGen.incrementAndGet();
         localGen.incrementAndGet();
         if (fetchCancel != null) fetchCancel.cancel();
-        File tmp = trackedGuestImportTmp;
-        if (tmp != null && !opRunning) {
-            trackedGuestImportTmp = null;
-            tmp.delete();
+        UiKit.StyledDialog impDlg = activeGuestImportDialog;
+        activeGuestImportDialog = null;
+        if (impDlg != null && impDlg.isShowing()) {
+            try { impDlg.dismiss(); } catch (Throwable ignored) {}
         }
+        File toDelete = null;
+        synchronized (guestImportLock) {
+            activityDestroyed = true;
+            if (!guestImportWorkerInFlight && pendingGuestImportTmp != null) {
+                toDelete = pendingGuestImportTmp;
+                pendingGuestImportTmp = null;
+            }
+        }
+        if (toDelete != null) toDelete.delete();
         super.onDestroy();
     }
 
@@ -927,7 +940,12 @@ public final class TurnipActivity extends OronixActivity {
                     }
                 }
 
-                for (Instance inst : switchTargets) {
+                boolean globalAvailableForSwitch = !doGlobalGuest
+                    || globalGuestSucceeded.get()
+                    || TurnipStore.readGlobalDefaultGuestDriver(app) != null;
+                if (!switchTargets.isEmpty() && !globalAvailableForSwitch) {
+                    step += switchTargets.size();
+                } else for (Instance inst : switchTargets) {
                     if (cancel.isCancelled()) throw new HttpClient.CancelledException();
                     int curStep = ++step;
                     int basePct = ((curStep - 1) * 100) / totalSteps;
@@ -2459,12 +2477,14 @@ public final class TurnipActivity extends OronixActivity {
 
     private void deleteGuestImportTmp(File tmp) {
         if (tmp == null) return;
-        if (trackedGuestImportTmp == tmp) trackedGuestImportTmp = null;
+        synchronized (guestImportLock) {
+            if (pendingGuestImportTmp == tmp) pendingGuestImportTmp = null;
+        }
         tmp.delete();
     }
 
     private void handleGuestImportUri(Uri uri, String targetInstId) {
-        if (opRunning) return;
+        if (opRunning || !isAlive()) return;
         Instance targetInst = null;
         if (targetInstId != null && !targetInstId.isEmpty()) {
             targetInst = InstanceStore.find(this, targetInstId);
@@ -2475,6 +2495,10 @@ public final class TurnipActivity extends OronixActivity {
         }
         final Instance finalTarget = targetInst;
         Context app = getApplicationContext();
+        synchronized (guestImportLock) {
+            if (activityDestroyed) return;
+            guestImportWorkerInFlight = true;
+        }
         opRunning = true;
         AtomicReference<File> stagedRef = new AtomicReference<>();
 
@@ -2482,13 +2506,17 @@ public final class TurnipActivity extends OronixActivity {
             I18n.t(S.turnip_op_imp_guest_prepare), I18n.t(S.turnip_stage_verify_save),
             true, I18n.t(S.turnip_op_failed),
             (cancel, progress) -> {
-                String displayName = queryUriDisplayName(app, uri);
-                File tmp = new File(app.getCacheDir(),
-                    "guest-import-" + System.currentTimeMillis() + "-" + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
-                stagedRef.set(tmp);
-                trackedGuestImportTmp = tmp;
+                File tmp = null;
                 boolean ok = false;
                 try {
+                    String displayName = queryUriDisplayName(app, uri);
+                    tmp = new File(app.getCacheDir(),
+                        "guest-import-" + System.currentTimeMillis() + "-" + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
+                    synchronized (guestImportLock) {
+                        if (activityDestroyed) throw new HttpClient.CancelledException();
+                        pendingGuestImportTmp = tmp;
+                    }
+                    stagedRef.set(tmp);
                     long total = 0L;
                     try (InputStream in = app.getContentResolver().openInputStream(uri)) {
                         if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
@@ -2513,13 +2541,21 @@ public final class TurnipActivity extends OronixActivity {
                     ok = true;
                     return new StagedLocalGuestImport(tmp, displayName, detectedFam, total);
                 } finally {
-                    if (!ok) deleteGuestImportTmp(tmp);
+                    boolean shouldDelete;
+                    synchronized (guestImportLock) {
+                        guestImportWorkerInFlight = false;
+                        shouldDelete = !ok || activityDestroyed || cancel.isCancelled();
+                        if (shouldDelete && tmp != null && pendingGuestImportTmp == tmp) {
+                            pendingGuestImportTmp = null;
+                        }
+                    }
+                    if (shouldDelete && tmp != null) tmp.delete();
                 }
             },
             staged -> {
                 opRunning = false;
                 if (staged == null || staged.tmpFile == null) return;
-                if (!isAlive()) {
+                if (!isAlive() || !staged.tmpFile.isFile()) {
                     deleteGuestImportTmp(staged.tmpFile);
                     return;
                 }
@@ -2532,11 +2568,13 @@ public final class TurnipActivity extends OronixActivity {
             },
             () -> {
                 opRunning = false;
+                synchronized (guestImportLock) { guestImportWorkerInFlight = false; }
                 deleteGuestImportTmp(stagedRef.get());
                 Toast.makeText(this, I18n.t(S.turnip_op_cancelled), Toast.LENGTH_SHORT).show();
             },
             err -> {
                 opRunning = false;
+                synchronized (guestImportLock) { guestImportWorkerInFlight = false; }
                 deleteGuestImportTmp(stagedRef.get());
                 AsyncActionRunner.showError(this, p, I18n.t(S.turnip_op_failed), err);
             });
@@ -2544,6 +2582,10 @@ public final class TurnipActivity extends OronixActivity {
 
     private void confirmImportLocalGuestFile(Instance targetInstOrNull, File tmpFile, String displayName,
                                              long sizeBytes, String family) {
+        if (!isAlive()) {
+            deleteGuestImportTmp(tmpFile);
+            return;
+        }
         String targetLbl = targetInstOrNull != null
             ? I18n.t(S.turnip_target_pinned_inst, targetInstOrNull.name)
             : I18n.t(S.turnip_target_global_default);
@@ -2566,17 +2608,26 @@ public final class TurnipActivity extends OronixActivity {
             sd.dismiss();
             runImportLocalGuestFile(targetInstOrNull, tmpFile, displayName, family);
         });
-        sd.dialog.setOnDismissListener(d -> main.post(() -> {
-            if (!handedOff.get()) deleteGuestImportTmp(tmpFile);
-        }));
+        sd.dialog.setOnDismissListener(d -> {
+            if (activeGuestImportDialog == sd) activeGuestImportDialog = null;
+            main.post(() -> {
+                if (!handedOff.get()) deleteGuestImportTmp(tmpFile);
+            });
+        });
         sd.show();
         if (!sd.isShowing()) {
             deleteGuestImportTmp(tmpFile);
+        } else {
+            activeGuestImportDialog = sd;
         }
     }
 
     private void showGuestImportFamilyDialog(Instance targetInstOrNull, File tmpFile, String displayName,
                                              long sizeBytes) {
+        if (!isAlive()) {
+            deleteGuestImportTmp(tmpFile);
+            return;
+        }
         String shownName = (!displayName.isEmpty() ? displayName : tmpFile.getName())
             + " (" + formatSize(sizeBytes) + ")";
         String targetShort = targetInstOrNull != null
@@ -2599,15 +2650,27 @@ public final class TurnipActivity extends OronixActivity {
             deleteGuestImportTmp(tmpFile);
             return;
         }
-        sd.dialog.setOnDismissListener(d -> main.post(() -> {
-            if (!handedOff.get()) deleteGuestImportTmp(tmpFile);
-        }));
+        activeGuestImportDialog = sd;
+        sd.dialog.setOnDismissListener(d -> {
+            if (activeGuestImportDialog == sd) activeGuestImportDialog = null;
+            main.post(() -> {
+                if (!handedOff.get()) deleteGuestImportTmp(tmpFile);
+            });
+        });
     }
 
     private void runImportLocalGuestFile(Instance targetInstOrNull, File tmpFile, String displayName, String family) {
-        if (opRunning) {
+        if (opRunning || !isAlive()) {
             deleteGuestImportTmp(tmpFile);
             return;
+        }
+        synchronized (guestImportLock) {
+            if (activityDestroyed) {
+                if (pendingGuestImportTmp == tmpFile) pendingGuestImportTmp = null;
+                tmpFile.delete();
+                return;
+            }
+            guestImportWorkerInFlight = true;
         }
         Context app = getApplicationContext();
         String targetShort = targetInstOrNull != null
@@ -2616,7 +2679,11 @@ public final class TurnipActivity extends OronixActivity {
             try {
                 InstanceProvisioner.importGuestDriverFile(app, targetInstOrNull, tmpFile, displayName, family, cancel, progress);
             } finally {
-                deleteGuestImportTmp(tmpFile);
+                synchronized (guestImportLock) {
+                    guestImportWorkerInFlight = false;
+                    if (pendingGuestImportTmp == tmpFile) pendingGuestImportTmp = null;
+                }
+                tmpFile.delete();
                 UpdateHubStore.refreshSnapshotAsync(app);
             }
         }, () -> {
@@ -2629,7 +2696,7 @@ public final class TurnipActivity extends OronixActivity {
     /* ======================== PROGRESS RUNNER ======================== */
 
     private void runOp(String title, boolean cancellable, AsyncActionRunner.VoidProgressTask task, Runnable onDone) {
-        if (opRunning) return;
+        if (opRunning || !isAlive()) return;
         opRunning = true;
         AsyncActionRunner.runWithProgress(this, p, title, I18n.t(S.common_preparing), cancellable,
             I18n.t(S.turnip_op_failed), task,

@@ -1918,16 +1918,29 @@ public final class TurnipLogicTest {
             check(!callsB.contains("nix-store") && !callsB.contains("--offline"),
                 "fast path Cachix miss stops before nix-store -r and --offline");
 
-            /* B2. Fast path Cachix miss on Mesa-PanVK-*.zip.drv + panvk-oronix-*.drv -> ORONIX_CACHIX_MISS_REPACKABLE */
-            java.nio.file.Files.deleteIfExists(log);
-            java.nio.file.Files.write(dryFile, (
-                "these 2 derivations will be built:\n"
-                + "  /nix/store/11111111111111111111111111111111-Mesa-PanVK-kbase-v26.3.1.zip.drv\n"
-                + "  /nix/store/22222222222222222222222222222222-panvk-oronix-universal-v26.3.1.drv\n"
-            ).getBytes(StandardCharsets.UTF_8));
-            StringBuilder bufB2 = new StringBuilder();
-            check(runStubSh(fastScript, bin, bufB2) == 1 && TurnipLogic.isCachixMissRepackable(bufB2.toString()),
-                "fast path Cachix miss on Mesa-PanVK zip + panvk-oronix emits ORONIX_CACHIX_MISS_REPACKABLE");
+            /* B2. Fast path Cachix miss on Mesa-PanVK / PanVK / panvk / turnip zip + driver drv -> ORONIX_CACHIX_MISS_REPACKABLE */
+            String[][] repackableZips = {
+                { "Mesa-PanVK-kbase-v26.3.1.zip.drv", "panvk-oronix-universal-v26.3.1.drv" },
+                { "PanVK-v26.3.1-Linux.zip.drv", "panvk-oronix-universal-v26.3.1.drv" },
+                { "panvk-v26.3.1-linux.zip.drv", "panvk-oronix-universal-v26.3.1.drv" },
+                { "turnip-v27.0.0-linux.zip.drv", "turnip-oronix-standard-v27.0.0.drv" }
+            };
+            for (String[] pair : repackableZips) {
+                java.nio.file.Files.deleteIfExists(log);
+                java.nio.file.Files.write(dryFile, (
+                    "these 2 derivations will be built:\n"
+                    + "  /nix/store/11111111111111111111111111111111-" + pair[0] + "\n"
+                    + "  /nix/store/22222222222222222222222222222222-" + pair[1] + "\n"
+                ).getBytes(StandardCharsets.UTF_8));
+                StringBuilder bufB2 = new StringBuilder();
+                check(runStubSh(fastScript, bin, bufB2) == 1 && TurnipLogic.isCachixMissRepackable(bufB2.toString()),
+                    "fast path Cachix miss on " + pair[0] + " emits ORONIX_CACHIX_MISS_REPACKABLE");
+            }
+            check(TurnipLogic.isFlakeAttrMissing(
+                    "error: flake 'path:/nix/store/abc-source' does not provide attribute 'packages.aarch64-linux.opengl-driver-turnip-new'")
+                && !TurnipLogic.isFlakeAttrMissing("error: network timeout")
+                && !TurnipLogic.isFlakeAttrMissing(null),
+                "isFlakeAttrMissing detects flake attr skew accurately");
 
             /* C. Fast path miss with mesa.drv alongside turnip-oronix-a8xx-*.drv (ALL orderings, incl. 2 repackable drvs before mesa.drv) -> NO marker! */
             String[] badCombos = {
@@ -2037,11 +2050,17 @@ public final class TurnipLogicTest {
             check(outLocalPanvk.equals(java.nio.file.Files.readSymbolicLink(instGc).toString()),
                 "buildGuestLocalRepackCmd pins per-instance PanVK opengl-driver");
 
-            /* E3. buildGuestLocalRepackCmd rejects mesa.drv, gcc.drv, *.zip.drv, auto-patchelf-hook.drv */
+            /* E3. buildGuestLocalRepackCmd rejects compilers, tools, *.zip.drv, auto-patchelf-hook.drv */
             for (String badDrv : Arrays.asList(
                     "/nix/store/99999999999999999999999999999999-mesa-26.0.0.drv",
                     "/nix/store/88888888888888888888888888888888-gcc-14.2.0.drv",
+                    "/nix/store/77777777777777777777777777777777-llvm-19.1.0.drv",
+                    "/nix/store/66666666666666666666666666666666-python3-3.12.8.drv",
+                    "/nix/store/55555555555555555555555555555555-binutils-2.43.1.drv",
+                    "/nix/store/33333333333333333333333333333333-unzip-6.0.drv",
+                    "/nix/store/22222222222222222222222222222222-patchelf-0.15.0.drv",
                     "/nix/store/11111111111111111111111111111111-Turnip-v27.0.0-Linux.zip.drv",
+                    "/nix/store/11111111111111111111111111111111-PanVK-v26.3.1-Linux.zip.drv",
                     "/nix/store/44444444444444444444444444444444-auto-patchelf-hook.drv")) {
                 java.nio.file.Files.deleteIfExists(log);
                 java.nio.file.Files.write(dryFile, ("this derivation will be built:\n  " + badDrv + "\n").getBytes(StandardCharsets.UTF_8));
@@ -2054,20 +2073,45 @@ public final class TurnipLogicTest {
                     "refused local repack drv never reaches fetch or offline build");
             }
 
-            /* E4. Malformed nix-store --add-fixed output rejected before constructing --expr */
+            /* E4. Strict POSIX allowlist rejects malformed nix-store --add-fixed outputs before --expr */
             for (String badSrc : Arrays.asList(
                     "/tmp/not-in-store",
-                    "/nix/store/abc\"injected",
-                    "/nix/store/abc with space",
-                    "/nix/store/abc\\escape")) {
+                    "/nix/store/",
+                    "/nix/store/abc/def",
+                    "/nix/store/nodash",
+                    "/nix/store/-leadingdash",
+                    "/nix/store/trailingdash-",
+                    "/nix/store/.dotprefix-foo",
+                    "/nix/store/abc-foo\"injected",
+                    "/nix/store/abc-foo'injected",
+                    "/nix/store/abc-foo with space",
+                    "/nix/store/abc-foo\ttab",
+                    "/nix/store/abc-foo\rcr",
+                    "/nix/store/abc-foo\\escape",
+                    "/nix/store/abc-foo$var",
+                    "/nix/store/abc-foo`id`",
+                    "/nix/store/abc-foo;id",
+                    "/nix/store/abc-foo|cat",
+                    "/nix/store/abc-foo\n/nix/store/def-bar")) {
                 java.nio.file.Files.deleteIfExists(log);
                 java.nio.file.Files.write(addFixedFile, (badSrc + "\n").getBytes(StandardCharsets.UTF_8));
                 StringBuilder bufSrc = new StringBuilder();
                 check(runStubSh(localGlobalScript, bin, bufSrc) == 1,
-                    "rejects malformed --add-fixed output: " + badSrc);
+                    "rejects malformed --add-fixed output: " + badSrc.replace("\n", "\\n").replace("\r", "\\r"));
                 String callsSrc = new String(java.nio.file.Files.readAllBytes(log), StandardCharsets.UTF_8);
                 check(!callsSrc.contains("nix build"), "malformed --add-fixed aborts before nix build");
             }
+            /* Valid store path with . _ + - chars passes strict allowlist */
+            java.nio.file.Files.write(addFixedFile,
+                "/nix/store/55555555555555555555555555555555-Turnip_v27.0.0+r2-Linux.zip\n".getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(dryFile, (
+                "these 2 derivations will be built:\n"
+                + "  /nix/store/22222222222222222222222222222222-turnip-oronix-local-a1b2c3d4.drv\n"
+                + "  /nix/store/33333333333333333333333333333333-oronix-opengl-driver-turnip-local-a1b2c3d4.drv\n"
+            ).getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.deleteIfExists(log);
+            check(runStubSh(localGlobalScript, bin, new StringBuilder()) == 0,
+                "valid --add-fixed store path with ._+ - succeeds");
         } finally {
             deleteRec(tmp.toFile());
         }

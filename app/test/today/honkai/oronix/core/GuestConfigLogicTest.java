@@ -858,6 +858,25 @@ public final class GuestConfigLogicTest {
                 "resolveLegacyGuestGpuMode(" + tc[0] + ", " + tc[1] + ", " + tc[2] + ") -> " + tc[3] + " (got " + got + ")");
         }
 
+        /* 13. Multi-hop /run/opengl-driver resolution through shared default-opengl-driver GC root */
+        final String glBuildEnv = "/nix/store/0123456789abcdef0123456789abcdef-oronix-opengl-driver-turnip-standard-v27.0.0";
+        final String glPkgIcd = "/nix/store/fedcba9876543210fedcba9876543210-turnip-oronix-standard-v27.0.0/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+        java.util.function.Function<String, String> glLinks = vp -> {
+            if ("/run/opengl-driver".equals(vp)) return "/root/.local/state/oronix/opengl-driver";
+            if ("/root/.local/state/oronix/opengl-driver".equals(vp)) {
+                return "/nix/var/nix/gcroots/oronix/default-opengl-driver";
+            }
+            if ("/nix/var/nix/gcroots/oronix/default-opengl-driver".equals(vp)) return glBuildEnv;
+            if ((glBuildEnv + "/share/vulkan/icd.d/freedreno_icd.aarch64.json").equals(vp)) return glPkgIcd;
+            return null;
+        };
+        check((glBuildEnv + "/share/vulkan/icd.d").equals(
+                GuestConfigLogic.resolveVirtualPath("/run/opengl-driver/share/vulkan/icd.d", glLinks)),
+            "resolves /run/opengl-driver/share/vulkan/icd.d through shared default-opengl-driver GC root");
+        check(glPkgIcd.equals(
+                GuestConfigLogic.resolveVirtualPath("/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json", glLinks)),
+            "resolves ICD JSON leaf through 4-hop default-opengl-driver + buildEnv symlink chain");
+
         System.out.println("GuestConfigLogicTest: " + passed + " checks passed");
     }
 

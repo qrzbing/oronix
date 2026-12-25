@@ -11,6 +11,7 @@ import android.widget.Toast;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicInteger;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.OronixDocumentsProvider;
@@ -56,6 +57,9 @@ public final class InstanceSettingsActivity extends OronixActivity {
     private String instanceId;
     private boolean pendingStorageCheck;
     private int pendingScrollY = -1;
+    private final AtomicInteger gpuSummaryGen = new AtomicInteger();
+    private String loadedGuestGpuSub = "";
+    private boolean guestGpuSubLoaded;
     private final Runnable stateListener = this::render;
 
     public static Intent intent(Context ctx, String instId) {
@@ -81,6 +85,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
         }
         initSubPage(I18n.t(S.inst_manage_title), formatSubtitle(inst), false);
         render();
+        refreshGuestGpuSummaryAsync();
     }
 
     @Override
@@ -96,6 +101,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
             }
         }
         render();
+        refreshGuestGpuSummaryAsync();
     }
 
     @Override
@@ -105,8 +111,50 @@ public final class InstanceSettingsActivity extends OronixActivity {
 
     @Override
     protected void onDestroy() {
+        gpuSummaryGen.incrementAndGet();
         LinuxService.removeStateListener(stateListener);
         super.onDestroy();
+    }
+
+    private void refreshGuestGpuSummaryAsync() {
+        int gen = gpuSummaryGen.incrementAndGet();
+        Context app = getApplicationContext();
+        String id = instanceId;
+        AsyncActionRunner.runAsync(this, () -> loadGuestGpuSummary(app, id), sub -> {
+            if (gen != gpuSummaryGen.get() || !isAlive()) return;
+            String next = sub != null ? sub : "";
+            boolean changed = !guestGpuSubLoaded || !next.equals(loadedGuestGpuSub);
+            loadedGuestGpuSub = next;
+            guestGpuSubLoaded = true;
+            if (changed) render();
+        }, null);
+    }
+
+    private static String loadGuestGpuSummary(Context app, String instId) {
+        Instance inst = InstanceStore.find(app, instId);
+        if (inst == null) return "";
+        String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(app)).trim();
+        if (!customIcd.isEmpty()) {
+            return I18n.t(S.inst_set_turnip_custom_icd, customIcd);
+        }
+        String guestMode = inst.effectiveGuestGpuMode(app);
+        TurnipLogic.InstalledGuestInfo guestTurnip = TurnipStore.readInstalledGuestTurnip(app, inst);
+        if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(guestMode)) {
+            return I18n.t(S.inst_set_turnip_mode_mesa);
+        }
+        if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(guestMode)) {
+            String drv = guestTurnip != null
+                ? guestTurnip.displayName(null)
+                : I18n.t(S.inst_set_turnip_mode_mesa);
+            return I18n.t(S.inst_set_turnip_mode_default, drv);
+        }
+        if (guestTurnip != null) {
+            String drv = (guestTurnip.isFlakeTurnip || guestTurnip.isCustomLocal)
+                ? guestTurnip.displayName(null)
+                : I18n.t(S.turnip_guest_legacy_local);
+            return I18n.t(S.inst_set_turnip_mode_pinned, drv);
+        }
+        return I18n.t(S.inst_set_turnip_mode_mesa);
     }
 
     private String formatSubtitle(Instance inst) {
@@ -231,24 +279,13 @@ public final class InstanceSettingsActivity extends OronixActivity {
         String turnipSub;
         if (!customIcd.isEmpty()) {
             turnipSub = I18n.t(S.inst_set_turnip_custom_icd, customIcd);
+        } else if (guestGpuSubLoaded && !loadedGuestGpuSub.isEmpty()) {
+            turnipSub = loadedGuestGpuSub;
         } else {
-            String guestMode = inst.effectiveGuestGpuMode(this);
-            TurnipLogic.InstalledGuestInfo guestTurnip = TurnipStore.readInstalledGuestTurnip(this, inst);
-            if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(guestMode)) {
-                turnipSub = I18n.t(S.inst_set_turnip_mode_mesa);
-            } else if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(guestMode)) {
-                String drv = guestTurnip != null
-                    ? guestTurnip.displayName(null)
-                    : I18n.t(S.inst_set_turnip_mode_mesa);
-                turnipSub = I18n.t(S.inst_set_turnip_mode_default, drv);
-            } else if (guestTurnip != null) {
-                String drv = (guestTurnip.isFlakeTurnip || guestTurnip.isCustomLocal)
-                    ? guestTurnip.displayName(null)
-                    : I18n.t(S.turnip_guest_legacy_local);
-                turnipSub = I18n.t(S.inst_set_turnip_mode_pinned, drv);
-            } else {
-                turnipSub = I18n.t(S.inst_set_turnip_mode_mesa);
-            }
+            String explicitMode = GuestConfigLogic.normalizeExplicitGuestGpuMode(inst.guestGpuMode);
+            turnipSub = GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(explicitMode)
+                ? I18n.t(S.inst_set_turnip_mode_mesa)
+                : I18n.t(S.common_preparing);
         }
 
         String globalVk = PrefsStore.getVkIcd(this);
@@ -447,6 +484,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
                 InstanceStore.save(this);
                 FlakeAssetSync.syncRuntimeConfigAsync(this, cur);
                 render();
+                refreshGuestGpuSummaryAsync();
                 String bpName = GuestConfigLogic.BASE_PROFILE_CLI.equals(newBase)
                     ? I18n.t(S.inst_base_cli_short) : I18n.t(S.inst_base_desktop_short);
                 UiKit.styledConfirmDialog(this, p,
@@ -629,6 +667,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
             FlakeAssetSync.syncRuntimeConfigAsync(this, cur);
             sd.dismiss();
             render();
+            refreshGuestGpuSummaryAsync();
             Toast.makeText(this, I18n.t(S.inst_set_saved_ok), Toast.LENGTH_SHORT).show();
         });
         sd.show();
@@ -709,6 +748,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
             }, () -> {
             AppCatalog.invalidate(inst.id);
             render();
+            refreshGuestGpuSummaryAsync();
             Toast.makeText(this, I18n.t(S.inst_runtime_updated), Toast.LENGTH_SHORT).show();
         });
     }
@@ -727,6 +767,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
             () -> {
                 AppCatalog.invalidate(inst.id);
                 render();
+                refreshGuestGpuSummaryAsync();
                 Toast.makeText(this, I18n.t(S.inst_base_updated), Toast.LENGTH_SHORT).show();
             }, null, null);
     }
@@ -741,6 +782,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
                 }, () -> {
                     AppCatalog.invalidate(inst.id);
                     render();
+                    refreshGuestGpuSummaryAsync();
                 });
             });
     }
@@ -814,6 +856,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
         if (cur == null || !isAlive()) return;
         AppCatalog.invalidate(cur.id);
         render();
+        refreshGuestGpuSummaryAsync();
     }
 
     private void openInstanceTurnip(Instance inst) {

@@ -1786,7 +1786,8 @@ public final class TurnipLogic {
     private static final String FAST_BUILD_ALLOWLIST =
         "oronix-opengl-driver.drv|oronix-opengl-driver-turnip-*.drv|oronix-opengl-driver-panvk-*.drv|builder.pl.drv";
     private static final String REPACKABLE_MISS_PATTERNS =
-        "turnip-oronix-*.drv|panvk-oronix-*.drv|Turnip-*.zip.drv|Mesa-PanVK-*.zip.drv";
+        "turnip-oronix-*.drv|panvk-oronix-*.drv|Turnip-*.zip.drv|turnip-*.zip.drv"
+        + "|Mesa-PanVK-*.zip.drv|PanVK-*.zip.drv|panvk-*.zip.drv";
     private static final String REPACK_BUILD_ALLOWLIST =
         "oronix-opengl-driver.drv|oronix-opengl-driver-turnip-*.drv|oronix-opengl-driver-panvk-*.drv"
         + "|turnip-oronix-*.drv|panvk-oronix-*.drv|builder.pl.drv";
@@ -1891,6 +1892,14 @@ public final class TurnipLogic {
     /** Returns true iff guest command output contains {@link #CACHIX_MISS_REPACKABLE_MARKER}. */
     public static boolean isCachixMissRepackable(String cmdOutput) {
         return cmdOutput != null && cmdOutput.contains(CACHIX_MISS_REPACKABLE_MARKER);
+    }
+
+    /**
+     * Returns true when {@code nix build} reports that the flake does not provide the requested attribute
+     * (e.g. a newly added variant in {@code drivers.json} ahead of a cached/mirrored flake tarball).
+     */
+    public static boolean isFlakeAttrMissing(String cmdOutput) {
+        return cmdOutput != null && cmdOutput.contains("does not provide attribute");
     }
 
     private static boolean isValidStagedGuestFilePath(String path) {
@@ -2068,8 +2077,12 @@ public final class TurnipLogic {
             sb.append("SRC=$(nix-store --add-fixed sha256 ").append(GuestConfigLogic.shQuote(stagedFileToAdd)).append(")\n")
                 .append("case \"$SRC\" in\n")
                 .append("  /nix/store/*)\n")
-                .append("    case \"$SRC\" in\n")
-                .append("      *\" \"*|*\"\t\"*|*\"$NL\"*|*\"'\"*|*\"\\\"\"*|*\"\\\\\"*|*\"\\$\"*|*\"\\`\"*)\n")
+                .append("    SRC_BASE=${SRC#/nix/store/}\n")
+                .append("    case \"$SRC_BASE\" in\n")
+                .append("      \"\"|.*|*/*|-*|*-|*[!abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._+-]*)\n")
+                .append("        echo \"invalid store path from nix-store --add-fixed: $SRC\" >&2; exit 1 ;;\n")
+                .append("      *-*) ;;\n")
+                .append("      *)\n")
                 .append("        echo \"invalid store path from nix-store --add-fixed: $SRC\" >&2; exit 1 ;;\n")
                 .append("    esac\n")
                 .append("    ;;\n")

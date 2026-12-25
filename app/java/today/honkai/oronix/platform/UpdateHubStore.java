@@ -552,7 +552,7 @@ public final class UpdateHubStore {
         int guestInstalledCount = 0;
         int guestOutdatedCount = 0;
         String guestAvailableTag = "";
-        if (globalDefaultGuest != null && gpuCatalog != null) {
+        if (!nixInstances.isEmpty() && globalDefaultGuest != null && gpuCatalog != null) {
             TurnipLogic.VariantRelease globalUpd = gpuCatalog.findGuestUpdateAcrossFamilies(globalDefaultGuest);
             if (globalUpd != null) {
                 guestOutdatedCount++;
