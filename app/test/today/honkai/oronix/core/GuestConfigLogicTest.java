@@ -237,7 +237,8 @@ public final class GuestConfigLogicTest {
         check(hostErr != null && hostErr.hostField, "host error sets hostField=true");
         GuestConfigLogic.BindValidationError guestErr = GuestConfigLogic.validateBindPairDetailed("/a", "/");
         check(guestErr != null && !guestErr.hostField, "guest error sets hostField=false");
-        check(GuestConfigLogic.MAX_BINDS == 128 && GuestConfigLogic.MAX_USER_BINDS == 116, "bind limits 128/116");
+        check(GuestConfigLogic.MAX_BINDS == 128 && GuestConfigLogic.RESERVED_SYSTEM_BINDS == 14
+            && GuestConfigLogic.MAX_USER_BINDS == 114, "bind limits 128/14/114");
 
         List<String> sysBinds = Arrays.asList(
             "/data/nix:/nix",
@@ -291,14 +292,15 @@ public final class GuestConfigLogicTest {
             "/cache/wl/wayland-0:/run/user/0/wayland-0",
             "/cache/wl/pulse-cookie:/run/user/0/pulse-cookie",
             "/lib/libzinkkopper.so:" + GuestConfigLogic.ZINK_SHIM_GUEST,
+            "/lib/libvgbm.so:" + GuestConfigLogic.VGBM_SHIM_GUEST,
             "/in/dev:/dev/input",
             "/in/sci:/sys/class/input",
             "/in/sdi:/sys/devices/virtual/input",
             "/in/sdc:/sys/dev/char",
             "/in/ud:/run/udev/data"
         );
-        check(fullSysBinds.size() <= GuestConfigLogic.RESERVED_SYSTEM_BINDS,
-            "full system bind set including shared ~/.ssh fits within RESERVED_SYSTEM_BINDS");
+        check(fullSysBinds.size() == 12 && fullSysBinds.size() <= GuestConfigLogic.RESERVED_SYSTEM_BINDS,
+            "full system bind set (12 incl. libvgbm.so & shared ~/.ssh) fits within RESERVED_SYSTEM_BINDS (14)");
 
         check("".equals(GuestConfigLogic.normalizeProxySpec("")) && "".equals(GuestConfigLogic.normalizeProxySpec("   ")), "empty proxy");
         check("127.0.0.1:7890".equals(GuestConfigLogic.normalizeProxySpec(" 127.0.0.1:7890 ")), "bare host:port proxy");
@@ -351,10 +353,130 @@ public final class GuestConfigLogicTest {
             && !gpZinkNoDirs.contains("PANVK_KBASE_DRI3"),
             "buildGpuProfile gates EGL/DRI exports on existence flags and omits PANVK_KBASE_DRI3 for Turnip");
 
-        /* 9b. Host GPU mode normalization & PanVK dynamic wl-dmabuf PANVK_KBASE_DRI3 profile (F3) */
+        /* 9b. Host GPU mode normalization, PanVK dynamic wl-dmabuf, vGBM profile stripping & CLI wrapper */
         check("wl-dmabuf".equals(GuestConfigLogic.WL_DMABUF_MARKER)
-            && "wl-dmabuf-nosync".equals(GuestConfigLogic.WL_DMABUF_NOSYNC_MARKER),
-            "wl-dmabuf marker constants match zinkkopper.c contract");
+            && "wl-dmabuf-nosync".equals(GuestConfigLogic.WL_DMABUF_NOSYNC_MARKER)
+            && "wl-dmabuf-heap".equals(GuestConfigLogic.WL_DMABUF_HEAP_MARKER)
+            && "/run/user/0/libvgbm.so".equals(GuestConfigLogic.VGBM_SHIM_GUEST),
+            "wl-dmabuf and vGBM constants match native shim contract");
+        check(!gpFull.contains("export LD_PRELOAD=\"" + GuestConfigLogic.VGBM_SHIM_GUEST),
+            "buildGpuProfile never adds libvgbm.so to global LD_PRELOAD");
+        if (new File("/bin/sh").canExecute()) {
+            File tmpRt = java.nio.file.Files.createTempDirectory("oronix-vgbm-prof-").toFile();
+            try {
+                /* 9b-1. buildGpuProfile Layer 1 LD_PRELOAD stripping (without libzinkkopper.so present) */
+                String rewrittenNoZink = gpFull.replace("/run/user/0", tmpRt.getAbsolutePath());
+                String vgbmPath = tmpRt.getAbsolutePath() + "/libvgbm.so";
+                String zinkPath = tmpRt.getAbsolutePath() + "/libzinkkopper.so";
+                check("UNSET".equals(evalGpuProfilePreload(null, rewrittenNoZink)),
+                    "unset LD_PRELOAD never gets libvgbm.so");
+                check("UNSET".equals(evalGpuProfilePreload(vgbmPath, rewrittenNoZink)),
+                    "sole libvgbm.so entry stripped cleanly to unset");
+                check("/opt/a.so".equals(evalGpuProfilePreload(vgbmPath + ":/opt/a.so", rewrittenNoZink)),
+                    "leading libvgbm.so stripped");
+                check("/opt/a.so:/opt/b.so".equals(evalGpuProfilePreload("/opt/a.so:" + vgbmPath + ":/opt/b.so", rewrittenNoZink)),
+                    "middle libvgbm.so stripped");
+                check("/opt/a.so".equals(evalGpuProfilePreload("/opt/a.so:" + vgbmPath, rewrittenNoZink)),
+                    "trailing libvgbm.so stripped");
+                check("/opt/a.so".equals(evalGpuProfilePreload(vgbmPath + ":/opt/a.so:" + vgbmPath, rewrittenNoZink)),
+                    "duplicate libvgbm.so occurrences all stripped");
+                check((vgbmPath + ".bak:/opt/a.so").equals(
+                        evalGpuProfilePreload(vgbmPath + ".bak:/opt/a.so", rewrittenNoZink)),
+                    "similar-prefix library name is not stripped");
+
+                /* 9b-2. With libzinkkopper.so readable, libvgbm.so is stripped and libzinkkopper.so is preserved/added */
+                java.nio.file.Files.write(new File(zinkPath).toPath(), new byte[] { 0x7f, 'E', 'L', 'F' });
+                check(zinkPath.equals(evalGpuProfilePreload(vgbmPath + ":" + zinkPath, rewrittenNoZink)),
+                    "libvgbm.so stripped while preserving libzinkkopper.so");
+                check((zinkPath + ":/opt/user.so").equals(
+                        evalGpuProfilePreload("/opt/user.so:" + vgbmPath, rewrittenNoZink)),
+                    "libvgbm.so stripped, user entry kept, libzinkkopper.so prepended");
+
+                /* 9b-3. buildVgbmWrapperScript end-to-end /bin/sh verification */
+                File fakeDev = new File(tmpRt, "dev");
+                File fakeDri = new File(fakeDev, "dri");
+                File fakeHeapDir = new File(fakeDev, "dma_heap");
+                fakeDri.mkdirs();
+                fakeHeapDir.mkdirs();
+                File fakeBin = new File(tmpRt, "fake-app.sh");
+                java.nio.file.Files.write(fakeBin.toPath(),
+                    ("#!/bin/sh\nprintf 'LD=%s|ARGS=' \"${LD_PRELOAD:-}\"\n"
+                        + "for a in \"$@\"; do printf '[%s]' \"$a\"; done\n").getBytes(StandardCharsets.UTF_8));
+                fakeBin.setExecutable(true);
+
+                String rawWrap = GuestConfigLogic.buildVgbmWrapperScript();
+                check(rawWrap.startsWith("#!/bin/sh\n"), "vgbm wrapper has POSIX shebang");
+                String testWrap = rawWrap
+                    .replace("/run/user/0", tmpRt.getAbsolutePath())
+                    .replace("/dev/dri/renderD128", new File(fakeDri, "renderD128").getAbsolutePath())
+                    .replace("/dev/kgsl-3d0", new File(fakeDev, "kgsl-3d0").getAbsolutePath())
+                    .replace("/dev/mali0", new File(fakeDev, "mali0").getAbsolutePath())
+                    .replace("/dev/dma_heap/system", new File(fakeHeapDir, "system").getAbsolutePath());
+                File wrapFile = new File(tmpRt, "oronix-vgbm");
+                java.nio.file.Files.write(wrapFile.toPath(), testWrap.getBytes(StandardCharsets.UTF_8));
+                wrapFile.setExecutable(true);
+
+                /* No args -> exit 2 + usage on stderr */
+                ProcessBuilder pbUsage = new ProcessBuilder("/bin/sh", wrapFile.getAbsolutePath());
+                Process pUsage = pbUsage.start();
+                String usageErr = new String(pUsage.getErrorStream().readAllBytes(), StandardCharsets.UTF_8);
+                check(pUsage.waitFor() == 2 && usageErr.contains("Usage: oronix-vgbm"),
+                    "vgbm wrapper exits 2 with usage on empty args: " + usageErr);
+
+                /* Populate all readiness markers + KGSL + dma_heap + libvgbm.so */
+                java.nio.file.Files.write(new File(tmpRt, GuestConfigLogic.WL_DMABUF_MARKER).toPath(), "1\n".getBytes(StandardCharsets.UTF_8));
+                java.nio.file.Files.write(new File(tmpRt, GuestConfigLogic.WL_DMABUF_HEAP_MARKER).toPath(), "1\n".getBytes(StandardCharsets.UTF_8));
+                java.nio.file.Files.write(new File(fakeDev, "kgsl-3d0").toPath(), new byte[0]);
+                java.nio.file.Files.write(new File(fakeHeapDir, "system").toPath(), new byte[0]);
+                java.nio.file.Files.write(new File(vgbmPath).toPath(), new byte[] { 0x7f, 'E', 'L', 'F' });
+
+                String readyOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, null, "my file.html");
+                check(("LD=" + vgbmPath + ":" + zinkPath
+                        + "|ARGS=[--ozone-platform=wayland][--use-gl=angle][--use-angle=vulkan]"
+                        + "[--render-node-override=/dev/dri/renderD191][my file.html]").equals(readyOut),
+                    "vgbm wrapper injects LD_PRELOAD + flags and preserves spaced args: " + readyOut);
+
+                String dedupOut = runVgbmWrapper(wrapFile, fakeBin, vgbmPath + ":" + zinkPath, sampleIcd, null);
+                check(dedupOut.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|"),
+                    "vgbm wrapper dedups existing libvgbm.so in LD_PRELOAD: " + dedupOut);
+
+                String disOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, "1", "--foo");
+                check(("LD=" + zinkPath + "|ARGS=[--foo]").equals(disOut),
+                    "vgbm wrapper respects ORONIX_DISABLE_VGBM=1: " + disOut);
+
+                String disGpuOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, null, "--disable-gpu");
+                check(("LD=" + zinkPath + "|ARGS=[--disable-gpu]").equals(disGpuOut),
+                    "vgbm wrapper respects --disable-gpu: " + disGpuOut);
+
+                String customNodeOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, null, "--render-node-override=/dev/dri/renderD129");
+                check(("LD=" + zinkPath + "|ARGS=[--render-node-override=/dev/dri/renderD129]").equals(customNodeOut),
+                    "vgbm wrapper respects explicit --render-node-override: " + customNodeOut);
+
+                String x11Out = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, null, "--ozone-platform=x11");
+                check(("LD=" + zinkPath + "|ARGS=[--ozone-platform=x11]").equals(x11Out),
+                    "vgbm wrapper respects --ozone-platform=x11: " + x11Out);
+
+                String explicitOzoneOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, null, "--ozone-platform=wayland");
+                check(explicitOzoneOut.equals("LD=" + vgbmPath + ":" + zinkPath
+                        + "|ARGS=[--use-gl=angle][--use-angle=vulkan][--render-node-override=/dev/dri/renderD191][--ozone-platform=wayland]"),
+                    "vgbm wrapper avoids duplicating user --ozone-platform: " + explicitOzoneOut);
+
+                /* Missing wl-dmabuf-heap marker suppresses injection */
+                new File(tmpRt, GuestConfigLogic.WL_DMABUF_HEAP_MARKER).delete();
+                String noHeapOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, null, "--bar");
+                check(("LD=" + zinkPath + "|ARGS=[--bar]").equals(noHeapOut),
+                    "vgbm wrapper stays inert without wl-dmabuf-heap marker: " + noHeapOut);
+
+                /* Restore wl-dmabuf-heap, create readable renderD128 -> suppresses injection */
+                java.nio.file.Files.write(new File(tmpRt, GuestConfigLogic.WL_DMABUF_HEAP_MARKER).toPath(), "1\n".getBytes(StandardCharsets.UTF_8));
+                java.nio.file.Files.write(new File(fakeDri, "renderD128").toPath(), new byte[0]);
+                String realDrmOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, null, "--baz");
+                check(("LD=" + zinkPath + "|ARGS=[--baz]").equals(realDrmOut),
+                    "vgbm wrapper stays inert when /dev/dri/renderD128 is readable: " + realDrmOut);
+            } finally {
+                deleteRec(tmpRt);
+            }
+        }
         check(GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(GuestConfigLogic.normalizeHostGpuMode(null))
             && GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(GuestConfigLogic.normalizeHostGpuMode("bogus"))
             && GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(GuestConfigLogic.normalizeHostGpuMode(" SYSTEM "))
@@ -539,6 +661,48 @@ public final class GuestConfigLogicTest {
             for (File k : kids) deleteRec(k);
         }
         f.delete();
+    }
+
+    private static String evalGpuProfilePreload(String initialPreload, String snippet) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c",
+                snippet + "printf '%s' \"${LD_PRELOAD-UNSET}\"");
+            if (initialPreload == null) pb.environment().remove("LD_PRELOAD");
+            else pb.environment().put("LD_PRELOAD", initialPreload);
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "gpu profile sh exit " + rc);
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("gpu profile sh eval failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static String runVgbmWrapper(File wrapFile, File fakeBin, String initPreload,
+                                         String vkIcd, String disableVgbm, String... extraArgs) {
+        try {
+            List<String> cmd = new ArrayList<>();
+            cmd.add("/bin/sh");
+            cmd.add(wrapFile.getAbsolutePath());
+            cmd.add(fakeBin.getAbsolutePath());
+            cmd.addAll(Arrays.asList(extraArgs));
+            ProcessBuilder pb = new ProcessBuilder(cmd);
+            if (initPreload == null) pb.environment().remove("LD_PRELOAD");
+            else pb.environment().put("LD_PRELOAD", initPreload);
+            if (vkIcd == null) pb.environment().remove("VK_DRIVER_FILES");
+            else pb.environment().put("VK_DRIVER_FILES", vkIcd);
+            pb.environment().remove("VK_ICD_FILENAMES");
+            if (disableVgbm == null) pb.environment().remove("ORONIX_DISABLE_VGBM");
+            else pb.environment().put("ORONIX_DISABLE_VGBM", disableVgbm);
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "vgbm wrapper exit " + rc);
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("vgbm wrapper eval failed: " + e.getMessage(), e);
+        }
     }
 
     private static String evalXdgConfigDirs(String initial, String snippet) {

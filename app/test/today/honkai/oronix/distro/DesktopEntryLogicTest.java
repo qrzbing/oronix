@@ -301,7 +301,211 @@ public final class DesktopEntryLogicTest {
                 "per-app extraEnv APPIMAGE_EXTRACT_AND_RUN=0 overrides inherited value in /bin/sh");
         }
 
+        /* 8. Opt-in experimental vGBM (virtual DRM/GBM) guard, extraEnv ordering, flag hygiene, and Paseo */
+        for (int r : new int[] {
+            DesktopEntryLogic.RECIPE_NONE, DesktopEntryLogic.RECIPE_FIREFOX,
+            DesktopEntryLogic.RECIPE_ZED, DesktopEntryLogic.RECIPE_X11, DesktopEntryLogic.RECIPE_WINE
+        }) {
+            String nonElec = DesktopEntryLogic.buildLaunchScript(
+                "/usr/bin/app", "app", "App", "app.desktop", r, "", false, true, true, "", "", true);
+            check(!nonElec.contains("libvgbm.so") && !nonElec.contains("--render-node-override"),
+                "non-Electron recipe " + r + " never emits vGBM even when experimentalVgbm=true");
+        }
+
+        /* Suppressed flags on Electron */
+        for (String badArgs : new String[] {
+            "--use-angle=swiftshader", "--use-angle gl", "--use-gl=disabled", "--use-gl=egl",
+            "--use-gl=angle", "--disable-gpu", "--render-node-override=/dev/dri/renderD129",
+            "--render-node-override /dev/dri/renderD129", "--ozone-platform=x11"
+        }) {
+            String sup = DesktopEntryLogic.buildLaunchScript(
+                "/usr/bin/chromium", "chromium", "Chromium", "chromium.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, badArgs, "", true);
+            check(!sup.contains("libvgbm.so") && !sup.contains("--render-node-override=" + GuestConfigLogic.VGBM_RENDER_NODE),
+                "Electron suppresses vGBM for extraArgs=" + badArgs);
+        }
+
+        /* Explicit --use-gl=angle --use-angle=vulkan still allows vGBM */
+        String explicitVk = DesktopEntryLogic.buildLaunchScript(
+            "/usr/bin/chromium", "chromium", "Chromium", "chromium.desktop",
+            DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true,
+            "--use-gl=angle --use-angle=vulkan", "", true);
+        check(explicitVk.contains(GuestConfigLogic.VGBM_SHIM_GUEST)
+            && explicitVk.contains("--render-node-override=" + GuestConfigLogic.VGBM_RENDER_NODE)
+            && !explicitVk.contains("ORONIX_GPU_ARGS"),
+            "explicit --use-gl=angle --use-angle=vulkan still enables vGBM without duplicating GPU args");
+
+        /* --disable-gpu-sandbox must not be confused with --disable-gpu */
+        String disGpuSb = DesktopEntryLogic.buildLaunchScript(
+            "/usr/bin/chromium", "chromium", "Chromium", "chromium.desktop",
+            DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true,
+            "--disable-gpu-sandbox", "", true);
+        check(disGpuSb.contains("ORONIX_GPU_ARGS") && disGpuSb.contains("ORONIX_VGBM_ARGS"),
+            "--disable-gpu-sandbox does not suppress ANGLE Vulkan or vGBM");
+
+        /* Real /bin/sh end-to-end verification of vGBM guards, extraEnv ordering, dedup, atomicity, and Paseo */
+        if (new File("/bin/sh").canExecute()) {
+            try {
+                testVgbmLaunchScriptsInShell();
+            } catch (Exception ex) {
+                throw new AssertionError("vGBM shell tests failed: " + ex.getMessage(), ex);
+            }
+        }
+
         System.out.println("DesktopEntryLogicTest: " + passed + " checks passed");
+    }
+
+    private static void testVgbmLaunchScriptsInShell() throws Exception {
+        File tmp = java.nio.file.Files.createTempDirectory("oronix-desktop-vgbm-").toFile();
+        try {
+            File fakeDev = new File(tmp, "dev");
+            File fakeDri = new File(fakeDev, "dri");
+            File fakeHeap = new File(fakeDev, "dma_heap");
+            fakeDri.mkdirs();
+            fakeHeap.mkdirs();
+            String vgbmPath = tmp.getAbsolutePath() + "/libvgbm.so";
+            String zinkPath = tmp.getAbsolutePath() + "/libzinkkopper.so";
+            java.nio.file.Files.write(new File(tmp, GuestConfigLogic.WL_DMABUF_MARKER).toPath(), "1\n".getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(new File(tmp, GuestConfigLogic.WL_DMABUF_HEAP_MARKER).toPath(), "1\n".getBytes(StandardCharsets.UTF_8));
+            java.nio.file.Files.write(new File(fakeDev, "kgsl-3d0").toPath(), new byte[0]);
+            java.nio.file.Files.write(new File(fakeHeap, "system").toPath(), new byte[0]);
+            java.nio.file.Files.write(new File(vgbmPath).toPath(), new byte[] { 0x7f, 'E', 'L', 'F' });
+
+            File probeBin = new File(tmp, "probe.sh");
+            java.nio.file.Files.write(probeBin.toPath(),
+                ("#!/bin/sh\nprintf 'LD=%s|PASEO=%s|ARGS=' \"${LD_PRELOAD:-}\" \"${PASEO_ELECTRON_FLAGS:-}\"\n"
+                    + "for a in \"$@\"; do printf '[%s]' \"$a\"; done\n").getBytes(StandardCharsets.UTF_8));
+            probeBin.setExecutable(true);
+            String probeCmd = probeBin.getAbsolutePath();
+            String icd = "/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json";
+
+            /* 1. Default experimentalVgbm=false stays inert even when all markers exist */
+            String defOff = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "chromium", "Chromium", "chromium.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, "", "", false);
+            String rOff = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, defOff, zinkPath, icd);
+            check(rOff.startsWith("LD=" + zinkPath + "|") && !rOff.contains("libvgbm.so") && !rOff.contains("--render-node-override"),
+                "experimentalVgbm=false keeps vGBM inert by default: " + rOff);
+
+            /* 2. Per-app extraEnv ORONIX_ENABLE_VGBM=1 enables both even when experimentalVgbm=false */
+            String perAppOn = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "chromium", "Chromium", "chromium.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, "", "ORONIX_ENABLE_VGBM=1\n", false);
+            String rPerAppOn = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, perAppOn, zinkPath, icd);
+            check(rPerAppOn.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|")
+                && rPerAppOn.contains("[--render-node-override=/dev/dri/renderD191]")
+                && rPerAppOn.contains("[--use-gl=angle][--use-angle=vulkan]"),
+                "per-app ORONIX_ENABLE_VGBM=1 enables vGBM when global toggle off: " + rPerAppOn);
+
+            /* 3. experimentalVgbm=true activates atomically and dedups LD_PRELOAD */
+            String globOn = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "chromium", "Chromium", "chromium.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, "", "", true);
+            String rGlobOn = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, globOn, zinkPath, icd);
+            check(rGlobOn.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|")
+                && rGlobOn.contains("[--render-node-override=/dev/dri/renderD191]"),
+                "experimentalVgbm=true activates LD_PRELOAD + --render-node-override: " + rGlobOn);
+            String rDedup = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, globOn, vgbmPath + ":" + zinkPath, icd);
+            check(rDedup.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|"),
+                "experimentalVgbm=true dedups libvgbm.so in LD_PRELOAD: " + rDedup);
+
+            /* 4. Per-app extraEnv ORONIX_DISABLE_VGBM=1 suppresses BOTH even when experimentalVgbm=true */
+            String perAppOff = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "chromium", "Chromium", "chromium.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, "", "ORONIX_DISABLE_VGBM=1\n", true);
+            String rPerAppOff = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, perAppOff, zinkPath, icd);
+            check(rPerAppOff.startsWith("LD=" + zinkPath + "|") && !rPerAppOff.contains("libvgbm.so")
+                && !rPerAppOff.contains("--render-node-override"),
+                "per-app ORONIX_DISABLE_VGBM=1 suppresses both LD_PRELOAD and render-node-override: " + rPerAppOff);
+
+            /* 5. Per-app extraEnv VK_DRIVER_FILES works even when inherited VK_DRIVER_FILES is unset */
+            String perAppVk = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "chromium", "Chromium", "chromium.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, "", "VK_DRIVER_FILES=" + icd + "\n", true);
+            String rPerAppVk = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, perAppVk, zinkPath, null);
+            check(rPerAppVk.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|")
+                && rPerAppVk.contains("[--use-gl=angle][--use-angle=vulkan]")
+                && rPerAppVk.contains("[--render-node-override=/dev/dri/renderD191]"),
+                "per-app VK_DRIVER_FILES enables both ANGLE Vulkan and vGBM: " + rPerAppVk);
+
+            /* 6. Explicit --use-gl=angle --use-angle=vulkan still activates vGBM in /bin/sh */
+            String explVk = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "chromium", "Chromium", "chromium.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true,
+                "--use-gl=angle --use-angle=vulkan", "", true);
+            String rExplVk = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, explVk, zinkPath, icd);
+            check(rExplVk.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|")
+                && rExplVk.contains("[--render-node-override=/dev/dri/renderD191]"),
+                "explicit --use-gl=angle --use-angle=vulkan activates vGBM in /bin/sh: " + rExplVk);
+
+            /* 7. Paseo updates PASEO_ELECTRON_FLAGS and LD_PRELOAD cleanly and respects ORONIX_DISABLE_VGBM=1 */
+            String paseoOn = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "paseo-desktop", "Paseo", "Paseo.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, "", "", true);
+            String rPaseoOn = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, paseoOn, zinkPath, icd);
+            check(rPaseoOn.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|")
+                && rPaseoOn.contains("PASEO=--ozone-platform=wayland --enable-wayland-ime --wayland-text-input-version=3 --use-gl=angle --use-angle=vulkan --render-node-override=/dev/dri/renderD191|ARGS=[--no-sandbox]"),
+                "paseo vGBM sets LD_PRELOAD + PASEO_ELECTRON_FLAGS and keeps argv clean: " + rPaseoOn);
+
+            String paseoDis = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "paseo-desktop", "Paseo", "Paseo.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, "", "ORONIX_DISABLE_VGBM=1\n", true);
+            String rPaseoDis = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, paseoDis, zinkPath, icd);
+            check(rPaseoDis.startsWith("LD=" + zinkPath + "|") && !rPaseoDis.contains("libvgbm.so")
+                && !rPaseoDis.contains("--render-node-override"),
+                "paseo respects ORONIX_DISABLE_VGBM=1: " + rPaseoDis);
+
+            String paseoCustomVk = DesktopEntryLogic.buildLaunchScript(
+                probeCmd, "paseo-desktop", "Paseo", "Paseo.desktop",
+                DesktopEntryLogic.RECIPE_ELECTRON, "", false, true, true, "",
+                "PASEO_ELECTRON_FLAGS=--ozone-platform=wayland --use-gl=angle --use-angle=vulkan\n", true);
+            String rPaseoCustomVk = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, paseoCustomVk, zinkPath, icd);
+            check(rPaseoCustomVk.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|")
+                && rPaseoCustomVk.contains("PASEO=--ozone-platform=wayland --use-gl=angle --use-angle=vulkan --render-node-override=/dev/dri/renderD191|"),
+                "paseo with custom Vulkan PASEO_ELECTRON_FLAGS appends render-node-override: " + rPaseoCustomVk);
+
+            /* 8. Missing wl-dmabuf-heap marker suppresses BOTH LD_PRELOAD and --render-node-override atomically */
+            new File(tmp, GuestConfigLogic.WL_DMABUF_HEAP_MARKER).delete();
+            String rNoHeap = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, globOn, zinkPath, icd);
+            check(rNoHeap.startsWith("LD=" + zinkPath + "|") && !rNoHeap.contains("libvgbm.so")
+                && !rNoHeap.contains("--render-node-override"),
+                "missing wl-dmabuf-heap marker keeps vGBM atomically inert: " + rNoHeap);
+        } finally {
+            deleteRec(tmp);
+        }
+    }
+
+    private static String runSandboxedLaunch(File tmpRt, File fakeDev, File fakeDri, File fakeHeap,
+                                             String rawScript, String initPreload, String vkIcd) throws Exception {
+        String rewritten = rawScript
+            .replace("/run/user/0", tmpRt.getAbsolutePath())
+            .replace("/dev/dri/renderD128", new File(fakeDri, "renderD128").getAbsolutePath())
+            .replace("/dev/kgsl-3d0", new File(fakeDev, "kgsl-3d0").getAbsolutePath())
+            .replace("/dev/mali0", new File(fakeDev, "mali0").getAbsolutePath())
+            .replace("/dev/dma_heap/system", new File(fakeHeap, "system").getAbsolutePath());
+        ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", rewritten);
+        if (initPreload == null) pb.environment().remove("LD_PRELOAD");
+        else pb.environment().put("LD_PRELOAD", initPreload);
+        if (vkIcd == null) pb.environment().remove("VK_DRIVER_FILES");
+        else pb.environment().put("VK_DRIVER_FILES", vkIcd);
+        pb.environment().remove("VK_ICD_FILENAMES");
+        pb.environment().remove("ORONIX_ENABLE_VGBM");
+        pb.environment().remove("ORONIX_DISABLE_VGBM");
+        pb.environment().remove("PASEO_ELECTRON_FLAGS");
+        Process p = pb.start();
+        byte[] out = p.getInputStream().readAllBytes();
+        int rc = p.waitFor();
+        check(rc == 0, "sandboxed launch sh exit " + rc);
+        return new String(out, StandardCharsets.UTF_8);
+    }
+
+    private static void deleteRec(File f) {
+        if (f == null || !f.exists()) return;
+        File[] kids = f.listFiles();
+        if (kids != null) {
+            for (File k : kids) deleteRec(k);
+        }
+        f.delete();
     }
 
     private static String evalLaunchScript(String initialAppImageEnv, String script) {

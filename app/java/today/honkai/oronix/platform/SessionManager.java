@@ -259,31 +259,43 @@ public final class SessionManager {
 
     /* ---------------- Instance Session Lifecycle ---------------- */
 
-    private static void syncDmabufMarker(File rtDir, boolean gpuAvailable, boolean needsGuestSync) {
-        if (rtDir == null || !rtDir.isDirectory()) return;
-        File marker = new File(rtDir, GuestConfigLogic.WL_DMABUF_MARKER);
-        if (gpuAvailable) {
+    private static void syncRuntimeFlagFile(File rtDir, String name, boolean active) {
+        File f = new File(rtDir, name);
+        if (active) {
             try {
-                PosixFs.writeTextIfChanged(marker, "1\n");
+                PosixFs.writeTextIfChanged(f, "1\n");
             } catch (Throwable e) {
-                Log.w(TAG, "Failed to write wl-dmabuf marker in " + rtDir, e);
+                Log.w(TAG, "Failed to write " + name + " marker in " + rtDir, e);
                 AppLogStore.append("", AppLogStore.CAT_EVENT, "instance",
-                    "Failed to write wl-dmabuf marker: " + e.getMessage());
+                    "Failed to write " + name + " marker: " + e.getMessage());
             }
-        } else if (marker.exists()) {
-            marker.delete();
+        } else if (f.exists()) {
+            f.delete();
         }
-        File nosync = new File(rtDir, GuestConfigLogic.WL_DMABUF_NOSYNC_MARKER);
-        if (gpuAvailable && needsGuestSync) {
+    }
+
+    private static void syncDmabufMarker(File rtDir, boolean gpuAvailable,
+                                         boolean needsGuestSync, boolean hasDmaheapImport) {
+        if (rtDir == null || !rtDir.isDirectory()) return;
+        syncRuntimeFlagFile(rtDir, GuestConfigLogic.WL_DMABUF_MARKER, gpuAvailable);
+        syncRuntimeFlagFile(rtDir, GuestConfigLogic.WL_DMABUF_NOSYNC_MARKER, gpuAvailable && needsGuestSync);
+        syncRuntimeFlagFile(rtDir, GuestConfigLogic.WL_DMABUF_HEAP_MARKER, gpuAvailable && hasDmaheapImport);
+    }
+
+    private static void syncVgbmWrapper(File rtDir, boolean active) {
+        if (rtDir == null || !rtDir.isDirectory()) return;
+        File binDir = new File(rtDir, "bin");
+        File wrapper = new File(binDir, GuestConfigLogic.VGBM_WRAPPER_NAME);
+        if (active) {
             try {
-                PosixFs.writeTextIfChanged(nosync, "1\n");
+                binDir.mkdirs();
+                PosixFs.writeTextIfChanged(wrapper, GuestConfigLogic.buildVgbmWrapperScript());
+                Os.chmod(wrapper.getPath(), 0755);
             } catch (Throwable e) {
-                Log.w(TAG, "Failed to write wl-dmabuf-nosync marker in " + rtDir, e);
-                AppLogStore.append("", AppLogStore.CAT_EVENT, "instance",
-                    "Failed to write wl-dmabuf-nosync marker: " + e.getMessage());
+                Log.w(TAG, "Failed to write " + GuestConfigLogic.VGBM_WRAPPER_NAME + " wrapper in " + binDir, e);
             }
-        } else if (nosync.exists()) {
-            nosync.delete();
+        } else if (wrapper.exists()) {
+            wrapper.delete();
         }
     }
 
@@ -332,9 +344,14 @@ public final class SessionManager {
             }
         }
         if (wlOk) {
-            File shim = new File(ctx.getApplicationInfo().nativeLibraryDir, "libzinkkopper.so");
+            String nativeLibDir = ctx.getApplicationInfo().nativeLibraryDir;
+            File shim = new File(nativeLibDir, "libzinkkopper.so");
             if (shim.isFile()) {
                 sysBinds.add(shim.getAbsolutePath() + ":" + GuestConfigLogic.ZINK_SHIM_GUEST);
+            }
+            File vgbmShim = new File(nativeLibDir, "libvgbm.so");
+            if (vgbmShim.isFile()) {
+                sysBinds.add(vgbmShim.getAbsolutePath() + ":" + GuestConfigLogic.VGBM_SHIM_GUEST);
             }
         }
         if (gpOk && vinputDir != null) {
@@ -392,7 +409,10 @@ public final class SessionManager {
                 PosixFs.deleteRecursive(new File(rtDir, ".sysv"));
                 PosixFs.deleteRecursive(new File(rtDir, "dnd"));
                 boolean gpuAvail = wlOk && WaylandServer.isGpuAvailable();
-                syncDmabufMarker(rtDir, gpuAvail, gpuAvail && WaylandServer.needsGuestPresentSync());
+                syncDmabufMarker(rtDir, gpuAvail,
+                    gpuAvail && WaylandServer.needsGuestPresentSync(),
+                    gpuAvail && WaylandServer.hasDmaheapImport());
+                syncVgbmWrapper(rtDir, wlOk);
             }
             String[] binds = buildSessionBinds(ctx, inst, userBinds, wlDir, rtDir, vinputDir, wlOk, paOk, gpRegistered);
             String janux = ctx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
@@ -535,7 +555,8 @@ public final class SessionManager {
                 "Cleaned up " + orphans + " orphan process(es)");
         }
         if (sess.rtDir != null) {
-            syncDmabufMarker(sess.rtDir, false, false);
+            syncDmabufMarker(sess.rtDir, false, false, false);
+            syncVgbmWrapper(sess.rtDir, false);
             XwaylandSupervisor.cleanRuntimeFiles(sess.rtDir);
             PosixFs.deleteRecursive(new File(sess.rtDir, ".sysv"));
             PosixFs.deleteRecursive(new File(sess.rtDir, "dnd"));
@@ -554,12 +575,13 @@ public final class SessionManager {
         }
         boolean gpuAvail = WaylandServer.isGpuAvailable();
         boolean needsGuestSync = gpuAvail && WaylandServer.needsGuestPresentSync();
+        boolean hasDmaheapImport = gpuAvail && WaylandServer.hasDmaheapImport();
         List<InstanceSession> toRespawn = new ArrayList<>();
         for (InstanceSession sess : sessions) {
             if (sess.closed) continue;
             if (sess.rtDir != null) {
                 boolean instGpu = sess.waylandAcquired && gpuAvail;
-                syncDmabufMarker(sess.rtDir, instGpu, instGpu && needsGuestSync);
+                syncDmabufMarker(sess.rtDir, instGpu, instGpu && needsGuestSync, instGpu && hasDmaheapImport);
             }
             if (!sess.waylandAcquired || sess.xwayland == null) continue;
             sess.xwayland.markUserStoppedForRestart();

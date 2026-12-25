@@ -47,6 +47,7 @@ public final class WaylandServer {
     public static final int WLGPU_TARGET_CUSTOM_ICD = 1;
     public static final int WLGPU_TARGET_SYSVK = 2;
     public static final int GPU_FLAG_NEEDS_GUEST_SYNC = 1 << 9;
+    public static final int GPU_FLAG_DMAHEAP_IMPORT = 1 << 10;
 
     public interface WindowListener {
         void onWindowOpened(int winId, String title, String appId, String instanceId);
@@ -191,6 +192,10 @@ public final class WaylandServer {
 
     public static boolean needsGuestPresentSync() {
         return started && (nativeGpuStatus() & GPU_FLAG_NEEDS_GUEST_SYNC) != 0;
+    }
+
+    public static boolean hasDmaheapImport() {
+        return started && (nativeGpuStatus() & GPU_FLAG_DMAHEAP_IMPORT) != 0;
     }
 
     /**

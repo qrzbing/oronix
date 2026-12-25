@@ -158,6 +158,8 @@
   "main.set_theme": "主题",
   "main.set_turnip_installed": "已安装 · %s",
   "main.set_turnip_tripped": "已熔断 · %s",
+  "main.set_vgbm": "Chromium / Electron 硬件合成（实验性）",
+  "main.set_vgbm_sub": "在宿主与客体 Vulkan 就绪时，为 Electron 与 Chromium Wayland 应用启用独立虚拟 DRM/GBM（dmabuf）零拷贝合成；下次启动应用生效",
   "main.set_vk_icd": "Vulkan ICD JSON",
   "main.set_vk_icd_auto": "自动探测 %s",
   "main.set_zink": "启用 Zink (OpenGL / GLES)",

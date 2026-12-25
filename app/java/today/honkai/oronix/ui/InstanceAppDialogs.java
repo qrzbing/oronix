@@ -221,7 +221,8 @@ final class InstanceAppDialogs {
                 app.execClean, app.execBase, app.wmClass, app.key, effRecipe, app.workDir, inst.fakeRoot,
                 gVal != null ? gVal : inst.effectiveCompatGlycin(act),
                 sVal != null ? sVal : inst.effectiveCompatSandbox(act),
-                argsField.getTrimmed(), envField.getText());
+                argsField.getTrimmed(), envField.getText(),
+                PrefsStore.isExperimentalVgbmEnabled(act));
             showPreviewDialog(act, p, preview);
         });
         sd.addPrimaryAction(p, I18n.t(S.common_save), () -> {

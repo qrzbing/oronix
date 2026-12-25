@@ -339,13 +339,21 @@ public final class DesktopEntryLogic {
                                     boolean compatGlycin, boolean compatSandbox,
                                     String extraArgs, String extraEnv) {
         return buildLaunchScript(execClean, execBase, wmClass, key, matchRecipe(execBase, wmClass, key),
-            workDir, fakeRoot, compatGlycin, compatSandbox, extraArgs, extraEnv);
+            workDir, fakeRoot, compatGlycin, compatSandbox, extraArgs, extraEnv, false);
     }
 
     public static String buildLaunchScript(String execClean, String execBase, String wmClass,
                                     String key, int recipe, String workDir, boolean fakeRoot,
                                     boolean compatGlycin, boolean compatSandbox,
                                     String extraArgs, String extraEnv) {
+        return buildLaunchScript(execClean, execBase, wmClass, key, recipe, workDir, fakeRoot,
+            compatGlycin, compatSandbox, extraArgs, extraEnv, false);
+    }
+
+    public static String buildLaunchScript(String execClean, String execBase, String wmClass,
+                                    String key, int recipe, String workDir, boolean fakeRoot,
+                                    boolean compatGlycin, boolean compatSandbox,
+                                    String extraArgs, String extraEnv, boolean experimentalVgbm) {
         StringBuilder sb = new StringBuilder();
         sb.append("export XDG_SESSION_TYPE=\"${XDG_SESSION_TYPE:-wayland}\"\n");
         sb.append("export XDG_CURRENT_DESKTOP=\"${XDG_CURRENT_DESKTOP:-Oronix}\"\n");
@@ -375,6 +383,11 @@ public final class DesktopEntryLogic {
         }
 
         boolean electronX11 = false;
+        boolean electronPaseo = false;
+        boolean electronWantAngle = false;
+        boolean electronWantRenderNode = false;
+        String electronPaseoEnv = null;
+        String electronPaseoBaseFlags = "";
         StringBuilder recipeArgs = new StringBuilder();
         if (recipe == RECIPE_FIREFOX) {
             /* Skip Mesa's pbuffer-only EGL_MESA_device_software and enable HW WebRender over Zink */
@@ -388,42 +401,41 @@ public final class DesktopEntryLogic {
                 sb.append('\n');
             }
         } else if (recipe == RECIPE_ELECTRON) {
-            boolean paseo = isPaseoApp(execBase, wmClass, key);
-            String paseoEnv = paseo ? findEnvValue(extraEnv, "PASEO_ELECTRON_FLAGS") : null;
+            electronPaseo = isPaseoApp(execBase, wmClass, key);
+            electronPaseoEnv = electronPaseo ? findEnvValue(extraEnv, "PASEO_ELECTRON_FLAGS") : null;
             boolean hasOzone = containsFlagOption(execClean, "--ozone-platform")
                 || containsFlagOption(extraArgs, "--ozone-platform")
-                || containsFlagOption(paseoEnv, "--ozone-platform");
+                || containsFlagOption(electronPaseoEnv, "--ozone-platform");
             electronX11 = hasFlagValue(execClean, "--ozone-platform", "x11")
                 || hasFlagValue(extraArgs, "--ozone-platform", "x11")
-                || hasFlagValue(paseoEnv, "--ozone-platform", "x11")
+                || hasFlagValue(electronPaseoEnv, "--ozone-platform", "x11")
                 || "x11".equals(findEnvValue(extraEnv, "ELECTRON_OZONE_PLATFORM_HINT"));
-            boolean wantAngle = !electronX11
-                && !containsFlag(execClean, "--use-gl") && !containsFlag(extraArgs, "--use-gl") && !containsFlag(paseoEnv, "--use-gl")
-                && !containsFlag(execClean, "--use-angle") && !containsFlag(extraArgs, "--use-angle") && !containsFlag(paseoEnv, "--use-angle")
-                && !containsFlag(execClean, "--disable-gpu") && !containsFlag(extraArgs, "--disable-gpu") && !containsFlag(paseoEnv, "--disable-gpu");
-            StringBuilder flagDst = paseo ? new StringBuilder() : recipeArgs;
+            electronWantAngle = !electronX11
+                && !containsFlagOption(execClean, "--use-gl") && !containsFlagOption(extraArgs, "--use-gl") && !containsFlagOption(electronPaseoEnv, "--use-gl")
+                && !containsFlagOption(execClean, "--use-angle") && !containsFlagOption(extraArgs, "--use-angle") && !containsFlagOption(electronPaseoEnv, "--use-angle")
+                && !containsFlagOption(execClean, "--disable-gpu") && !containsFlagOption(extraArgs, "--disable-gpu") && !containsFlagOption(electronPaseoEnv, "--disable-gpu");
+            electronWantRenderNode = !electronX11
+                && !containsFlagOption(execClean, "--disable-gpu")
+                && !containsFlagOption(extraArgs, "--disable-gpu")
+                && !containsFlagOption(electronPaseoEnv, "--disable-gpu")
+                && !containsFlagOption(execClean, "--render-node-override")
+                && !containsFlagOption(extraArgs, "--render-node-override")
+                && !containsFlagOption(electronPaseoEnv, "--render-node-override")
+                && !hasNonVulkanGlOrAngle(execClean, extraArgs, electronPaseoEnv);
+            StringBuilder flagDst = electronPaseo ? new StringBuilder() : recipeArgs;
             if (!hasOzone && !electronX11) {
                 flagDst.append(" --ozone-platform=wayland --enable-wayland-ime");
                 if (!containsFlag(execClean, "--wayland-text-input-version")
                     && !containsFlag(extraArgs, "--wayland-text-input-version")
-                    && !containsFlag(paseoEnv, "--wayland-text-input-version")) {
+                    && !containsFlag(electronPaseoEnv, "--wayland-text-input-version")) {
                     flagDst.append(" --wayland-text-input-version=3");
                 }
             }
-            /* Route ANGLE straight to Vulkan (Turnip) when an ICD is configured, skipping Mesa GLES->Zink */
-            if (paseo) {
-                String baseFlags = flagDst.toString().trim();
-                if (!baseFlags.isEmpty() || wantAngle) {
-                    sb.append("ORONIX_PASEO_FLAGS=").append(GuestConfigLogic.shQuote(baseFlags)).append('\n');
-                    if (wantAngle) {
-                        sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_PASEO_FLAGS=\"${ORONIX_PASEO_FLAGS:+$ORONIX_PASEO_FLAGS }--use-gl=angle --use-angle=vulkan\"; fi\n");
-                    }
-                    sb.append("if [ -n \"$ORONIX_PASEO_FLAGS\" ]; then export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$ORONIX_PASEO_FLAGS}\"; fi\n");
-                }
-            } else if (wantAngle) {
-                sb.append("ORONIX_GPU_ARGS=''\n");
-                sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
-                recipeArgs.append(" $ORONIX_GPU_ARGS");
+            if (electronPaseo) {
+                electronPaseoBaseFlags = flagDst.toString().trim();
+            } else {
+                if (electronWantAngle) recipeArgs.append(" $ORONIX_GPU_ARGS");
+                if (electronWantRenderNode) recipeArgs.append(" $ORONIX_VGBM_ARGS");
             }
             if (compatSandbox && !containsFlag(execClean, "--no-sandbox") && !containsFlag(extraArgs, "--no-sandbox")) {
                 recipeArgs.append(" --no-sandbox");
@@ -476,6 +488,59 @@ public final class DesktopEntryLogic {
             }
         }
 
+        /* Route ANGLE straight to Vulkan (Turnip/PanVK) and evaluate opt-in virtual DRM/GBM
+         * AFTER extraEnv so per-app VK_DRIVER_FILES, ORONIX_ENABLE_VGBM, ORONIX_DISABLE_VGBM,
+         * and PASEO_ELECTRON_FLAGS overrides take effect cleanly. */
+        if (recipe == RECIPE_ELECTRON) {
+            if (electronPaseo) {
+                if (electronPaseoEnv == null && (!electronPaseoBaseFlags.isEmpty() || electronWantAngle)) {
+                    sb.append("ORONIX_PASEO_FLAGS=").append(GuestConfigLogic.shQuote(electronPaseoBaseFlags)).append('\n');
+                    if (electronWantAngle) {
+                        sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_PASEO_FLAGS=\"${ORONIX_PASEO_FLAGS:+$ORONIX_PASEO_FLAGS }--use-gl=angle --use-angle=vulkan\"; fi\n");
+                    }
+                    sb.append("if [ -n \"$ORONIX_PASEO_FLAGS\" ]; then export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$ORONIX_PASEO_FLAGS}\"; fi\n");
+                }
+            } else if (electronWantAngle) {
+                sb.append("ORONIX_GPU_ARGS=''\n");
+                sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
+            }
+            if (electronWantRenderNode) {
+                if (!electronPaseo) {
+                    sb.append("ORONIX_VGBM_ARGS=''\n");
+                }
+                String enableCond = experimentalVgbm
+                    ? "[ \"${ORONIX_DISABLE_VGBM:-0}\" != 1 ]"
+                    : "[ \"${ORONIX_ENABLE_VGBM:-0}\" = 1 ] && [ \"${ORONIX_DISABLE_VGBM:-0}\" != 1 ]";
+                sb.append("if ").append(enableCond)
+                    .append(" && [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]")
+                    .append(" && [ ! -r /dev/dri/renderD128 ]")
+                    .append(" && [ -e /run/user/0/").append(GuestConfigLogic.WL_DMABUF_MARKER).append(" ]")
+                    .append(" && [ -e /run/user/0/").append(GuestConfigLogic.WL_DMABUF_HEAP_MARKER).append(" ]")
+                    .append(" && { [ -r /dev/kgsl-3d0 ] || [ -r /dev/mali0 ]; }")
+                    .append(" && [ -r /dev/dma_heap/system ]")
+                    .append(" && [ -r ").append(GuestConfigLogic.VGBM_SHIM_GUEST).append(" ]; then\n");
+                if (electronPaseo) {
+                    sb.append("  case \" ${PASEO_ELECTRON_FLAGS:-} \" in\n")
+                        .append("    *\" --render-node-override \"*|*\" --render-node-override=\"*|*\" --disable-gpu \"*|*\" --ozone-platform=x11 \"*|*\" --ozone-platform x11 \"*) ;;\n")
+                        .append("    *\" --use-angle=vulkan \"*|*\" --use-angle vulkan \"*)\n")
+                        .append("      case \":${LD_PRELOAD:-}:\" in\n")
+                        .append("        *:").append(GuestConfigLogic.VGBM_SHIM_GUEST).append(":*) ;;\n")
+                        .append("        *) export LD_PRELOAD=\"").append(GuestConfigLogic.VGBM_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
+                        .append("      esac\n")
+                        .append("      export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:+$PASEO_ELECTRON_FLAGS }--render-node-override=").append(GuestConfigLogic.VGBM_RENDER_NODE).append("\"\n")
+                        .append("      ;;\n")
+                        .append("  esac\n");
+                } else {
+                    sb.append("  case \":${LD_PRELOAD:-}:\" in\n")
+                        .append("    *:").append(GuestConfigLogic.VGBM_SHIM_GUEST).append(":*) ;;\n")
+                        .append("    *) export LD_PRELOAD=\"").append(GuestConfigLogic.VGBM_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
+                        .append("  esac\n")
+                        .append("  ORONIX_VGBM_ARGS='--render-node-override=").append(GuestConfigLogic.VGBM_RENDER_NODE).append("'\n");
+                }
+                sb.append("fi\n");
+            }
+        }
+
         if (workDir != null && !workDir.trim().isEmpty()) {
             sb.append("cd ").append(GuestConfigLogic.shQuote(workDir.trim())).append(" 2>/dev/null || true\n");
         }
@@ -492,6 +557,35 @@ public final class DesktopEntryLogic {
         }
         sb.append("exec ").append(cmd);
         return sb.toString();
+    }
+
+    private static boolean hasNonVulkanGlOrAngle(String... sources) {
+        boolean sawGlAngle = false;
+        boolean sawAngleVulkan = false;
+        for (String s : sources) {
+            if (s == null || s.isEmpty()) continue;
+            String[] toks = splitHeadTokens(s, 64);
+            for (int i = 0; i < toks.length; i++) {
+                String t = toks[i];
+                if ("--".equals(t)) break;
+                if (t.startsWith("--use-gl=")) {
+                    if (!"angle".equals(t.substring(9))) return true;
+                    sawGlAngle = true;
+                } else if ("--use-gl".equals(t)) {
+                    if (i + 1 >= toks.length || !"angle".equals(toks[i + 1])) return true;
+                    sawGlAngle = true;
+                    i++;
+                } else if (t.startsWith("--use-angle=")) {
+                    if (!"vulkan".equals(t.substring(12))) return true;
+                    sawAngleVulkan = true;
+                } else if ("--use-angle".equals(t)) {
+                    if (i + 1 >= toks.length || !"vulkan".equals(toks[i + 1])) return true;
+                    sawAngleVulkan = true;
+                    i++;
+                }
+            }
+        }
+        return sawGlAngle && !sawAngleVulkan;
     }
 
     private static boolean containsFlag(String s, String flag) {

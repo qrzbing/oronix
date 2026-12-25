@@ -19,9 +19,13 @@ import today.honkai.oronix.S;
  */
 public final class GuestConfigLogic {
     public static final String ZINK_SHIM_GUEST = "/run/user/0/libzinkkopper.so";
+    public static final String VGBM_SHIM_GUEST = "/run/user/0/libvgbm.so";
+    public static final String VGBM_RENDER_NODE = "/dev/dri/renderD191";
+    public static final String VGBM_WRAPPER_NAME = "oronix-vgbm";
     public static final String PORTAL_USE_ANDROID_MARKER = "portal-use-android-filechooser";
     public static final String WL_DMABUF_MARKER = "wl-dmabuf";
     public static final String WL_DMABUF_NOSYNC_MARKER = "wl-dmabuf-nosync";
+    public static final String WL_DMABUF_HEAP_MARKER = "wl-dmabuf-heap";
     public static final String HOST_GPU_MODE_AUTO = "auto";
     public static final String HOST_GPU_MODE_SYSTEM = "system";
     public static final String HOST_GPU_MODE_CUSTOM = "custom";
@@ -52,7 +56,7 @@ public final class GuestConfigLogic {
     public static final String DEFAULT_USERNAME = "user";
 
     static final int MAX_BINDS = 128;
-    static final int RESERVED_SYSTEM_BINDS = 12;
+    static final int RESERVED_SYSTEM_BINDS = 14;
     public static final int MAX_USER_BINDS = MAX_BINDS - RESERVED_SYSTEM_BINDS;
 
     public static final String MANAGED_MENU_MARKER = "<!-- Managed by Oronix -->";
@@ -170,6 +174,23 @@ public final class GuestConfigLogic {
             sb.append("export MESA_LOADER_DRIVER_OVERRIDE=zink\n");
             sb.append("export GALLIUM_DRIVER=zink\n");
         }
+        /* Layer 1 defense: strip libvgbm.so if inherited from a parent Electron/VS Code process into
+         * an integrated login shell (never add libvgbm.so globally here), preserving all other entries. */
+        sb.append("case \":${LD_PRELOAD:-}:\" in\n")
+            .append("  *:").append(VGBM_SHIM_GUEST).append(":*)\n")
+            .append("    _oronix_lp=\":$LD_PRELOAD:\"\n")
+            .append("    while :; do\n")
+            .append("      case \"$_oronix_lp\" in\n")
+            .append("        *:").append(VGBM_SHIM_GUEST).append(":*) _oronix_lp=\"${_oronix_lp%%:").append(VGBM_SHIM_GUEST).append(":*}:${_oronix_lp#*:").append(VGBM_SHIM_GUEST).append(":}\" ;;\n")
+            .append("        *) break ;;\n")
+            .append("      esac\n")
+            .append("    done\n")
+            .append("    _oronix_lp=\"${_oronix_lp#:}\"\n")
+            .append("    _oronix_lp=\"${_oronix_lp%:}\"\n")
+            .append("    if [ -n \"$_oronix_lp\" ]; then export LD_PRELOAD=\"$_oronix_lp\"; else unset LD_PRELOAD; fi\n")
+            .append("    unset _oronix_lp\n")
+            .append("    ;;\n")
+            .append("esac\n");
         /* libzinkkopper.so handles both Zink/Kopper EGL and KGSL Turnip VK_KHR_display filtering,
          * and passes through transparently on musl; keep LD_PRELOAD strictly inside login profile. */
         sb.append("if [ -r ").append(ZINK_SHIM_GUEST).append(" ]; then\n")
@@ -179,6 +200,55 @@ public final class GuestConfigLogic {
             .append("  esac\n")
             .append("fi\n");
         return sb.toString();
+    }
+
+    /** Generates the opt-in {@code /run/user/0/bin/oronix-vgbm} CLI wrapper for Chromium/Electron apps. */
+    public static String buildVgbmWrapperScript() {
+        return "#!/bin/sh\n"
+            + MANAGED_SH_MARKER + "\n"
+            + "if [ \"$#\" -eq 0 ]; then\n"
+            + "  echo \"Usage: oronix-vgbm <chromium|code|obsidian|...> [args...]\" >&2\n"
+            + "  exit 2\n"
+            + "fi\n"
+            + "cmd=\"$1\"\n"
+            + "shift\n"
+            + "_skip=0 _ozone=0 _gl=0 _angle=0 _prev=\"\"\n"
+            + "for _a in \"$@\"; do\n"
+            + "  case \"$_prev\" in\n"
+            + "    --ozone-platform) _ozone=1; [ \"$_a\" = x11 ] && _skip=1; _prev=\"\"; continue ;;\n"
+            + "    --use-gl) _gl=1; [ \"$_a\" != angle ] && _skip=1; _prev=\"\"; continue ;;\n"
+            + "    --use-angle) _angle=1; [ \"$_a\" != vulkan ] && _skip=1; _prev=\"\"; continue ;;\n"
+            + "  esac\n"
+            + "  case \"$_a\" in\n"
+            + "    --) break ;;\n"
+            + "    --disable-gpu|--render-node-override|--render-node-override=*|--ozone-platform=x11) _skip=1 ;;\n"
+            + "    --ozone-platform) _ozone=1; _prev=\"$_a\" ;;\n"
+            + "    --ozone-platform=*) _ozone=1 ;;\n"
+            + "    --use-gl) _gl=1; _prev=\"$_a\" ;;\n"
+            + "    --use-gl=angle) _gl=1 ;;\n"
+            + "    --use-gl=*) _gl=1; _skip=1 ;;\n"
+            + "    --use-angle) _angle=1; _prev=\"$_a\" ;;\n"
+            + "    --use-angle=vulkan) _angle=1 ;;\n"
+            + "    --use-angle=*) _angle=1; _skip=1 ;;\n"
+            + "  esac\n"
+            + "done\n"
+            + "[ -n \"$_prev\" ] && _skip=1\n"
+            + "if [ \"$_skip\" -eq 0 ] && [ \"${ORONIX_DISABLE_VGBM:-0}\" != 1 ] \\\n"
+            + "  && [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ] \\\n"
+            + "  && [ ! -r /dev/dri/renderD128 ] \\\n"
+            + "  && [ -e /run/user/0/" + WL_DMABUF_MARKER + " ] && [ -e /run/user/0/" + WL_DMABUF_HEAP_MARKER + " ] \\\n"
+            + "  && { [ -r /dev/kgsl-3d0 ] || [ -r /dev/mali0 ]; } \\\n"
+            + "  && [ -r /dev/dma_heap/system ] && [ -r " + VGBM_SHIM_GUEST + " ]; then\n"
+            + "  case \":${LD_PRELOAD:-}:\" in\n"
+            + "    *:" + VGBM_SHIM_GUEST + ":*) ;;\n"
+            + "    *) export LD_PRELOAD=\"" + VGBM_SHIM_GUEST + "${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n"
+            + "  esac\n"
+            + "  set -- --render-node-override=" + VGBM_RENDER_NODE + " \"$@\"\n"
+            + "  [ \"$_angle\" -eq 0 ] && set -- --use-angle=vulkan \"$@\"\n"
+            + "  [ \"$_gl\" -eq 0 ] && set -- --use-gl=angle \"$@\"\n"
+            + "  [ \"$_ozone\" -eq 0 ] && set -- --ozone-platform=wayland \"$@\"\n"
+            + "fi\n"
+            + "exec \"$cmd\" \"$@\"\n";
     }
 
     public static String buildSshdGpuConf(String icd, String effectiveHome) {
