@@ -226,19 +226,22 @@ int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int
     return chosen;
 }
 
-int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int *out_sf_rel_fd) {
+int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int wait_ms, int *out_sf_rel_fd) {
     pthread_mutex_lock(&gw->lock);
     if (win_aborted(gw, expected_gen)) {
         pthread_mutex_unlock(&gw->lock);
         return SLOT_ABORTED;
     }
     int chosen = scan_free_slot_locked(gw, prefer_reuse, 1);
-    if (chosen < 0) {
-        /* Wait up to 40 ms (> 30 Hz VSync) so 50/60 Hz callbacks aren't invalidated by premature slot stealing. */
+    if (chosen < 0 && wait_ms > 0) {
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
-        ts.tv_nsec += 40000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        ts.tv_sec += wait_ms / 1000;
+        ts.tv_nsec += (long)(wait_ms % 1000) * 1000000L;
+        if (ts.tv_nsec >= 1000000000L) {
+            ts.tv_sec++;
+            ts.tv_nsec -= 1000000000L;
+        }
         while (chosen < 0 && !win_aborted(gw, expected_gen)) {
             int rc = pthread_cond_timedwait(&gw->cond, &gw->lock, &ts);
             if (win_aborted(gw, expected_gen)) break;

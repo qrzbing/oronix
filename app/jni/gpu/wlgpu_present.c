@@ -205,7 +205,7 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
     }
 
     int slot_idx = nonblock ? try_pick_slot(gw, expected_gen, max_busy, &sf_rel_fd)
-                            : pick_slot(gw, expected_gen, 0, &sf_rel_fd);
+                            : pick_slot(gw, expected_gen, 0, 100, &sf_rel_fd);
     if (slot_idx == SLOT_ABORTED) { rc = WLGPU_PRESENT_ABORTED; goto fail; }
     if (slot_idx < 0) { rc = WLGPU_PRESENT_BUSY; goto fail; }
 
@@ -343,7 +343,7 @@ static int present_cpu_ahb_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANa
     }
 
     int sf_rel_fd = -1;
-    int slot_idx = pick_slot(gw, expected_gen, 1, &sf_rel_fd);
+    int slot_idx = pick_slot(gw, expected_gen, 1, 40, &sf_rel_fd);
     if (slot_idx == SLOT_ABORTED) { rc = WLGPU_PRESENT_ABORTED; goto fail; }
 
     s = &gw->slots[slot_idx];
