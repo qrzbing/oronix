@@ -352,6 +352,39 @@ public final class DesktopEntryLogicTest {
             }
         }
 
+        /* 9. Narrow idempotent migration of legacy built-in vkcube-wayland custom apps */
+        String migStarter = DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:starter-vkcube", "vkcube-wayland");
+        check("vkcube --wsi wayland".equals(migStarter), "migrates builtin:starter-vkcube vkcube-wayland");
+        check("vkcube --wsi wayland".equals(
+                DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:starter-vkcube", migStarter)),
+            "migration is idempotent for builtin:starter-vkcube");
+        check("vkcube --wsi wayland".equals(
+                DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:gpu-vkcube", "  vkcube-wayland  ")),
+            "migrates trimmed builtin:gpu-vkcube vkcube-wayland");
+        check("vkcube --wsi wayland".equals(
+                DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:gpu-vkcube", "vkcube --wsi wayland")),
+            "migration is idempotent for builtin:gpu-vkcube");
+        check("vkcube --wsi wayland".equals(DesktopEntryLogic.stripFieldCodes(migStarter))
+            && "vkcube".equals(DesktopEntryLogic.extractExecBase(migStarter)),
+            "migrated vkcube exec parses cleanly as execBase=vkcube");
+        check("vkcube-wayland".equals(
+                DesktopEntryLogic.migrateLegacyPresetCustomAppExec("custom:user-vkcube", "vkcube-wayland")),
+            "user custom app with vkcube-wayland untouched");
+        check("vkcube-wayland".equals(
+                DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:other", "vkcube-wayland")),
+            "unrelated builtin key untouched");
+        check("vkcube-wayland".equals(
+                DesktopEntryLogic.migrateLegacyPresetCustomAppExec(null, "vkcube-wayland")),
+            "null key untouched");
+        check("vkcube-wayland --validate".equals(
+                DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:starter-vkcube", "vkcube-wayland --validate")),
+            "user-edited builtin vkcube command untouched");
+        check("vkcube".equals(
+                DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:gpu-vkcube", "vkcube")),
+            "edited builtin:gpu-vkcube untouched");
+        check(DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:starter-vkcube", null) == null,
+            "null exec returns null");
+
         System.out.println("DesktopEntryLogicTest: " + passed + " checks passed");
     }
 

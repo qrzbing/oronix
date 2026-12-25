@@ -51,8 +51,8 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 - **硬件加速未生效时的快速排查**：
   - **性能浮窗显示 `wl_shm`**：检查宿主后端（Turnip / PanVK / 系统 Vulkan）与客体驱动是否均已生效，并确认熔断器未触发。在 Mali 设备上需确保应用沙盒可打开 `/dev/mali0` 与 `/dev/dma_heap/system`。
   - **应用在 Vulkan / Zink 下渲染异常或闪退**：检查宿主与客体是否使用同一款本机推荐变体（例如 Adreno 710/720 需在宿主与客体**双侧**均安装 `710-720-Test` 而非 `Standard`），或在该实例内临时关闭 Zink 排查。
-  - **Mali PanVK 在 Linux `>= 6.0` 下触发 `vkAcquireNextImageKHR: ErrorOutOfHostMemory` 或长时掉帧**：上游未打补丁的 `panvk-kbase`（`v26.3.1` / 未合入 PR #66 的 `v27.0.0`）在 `kbase_cpu_sync_wait_one` 中存在每帧 `sync_file` FD 泄漏。建议宿主模式保持「自动」或「系统 Vulkan」（优先使用原厂 `SysVk`），在实例内运行 `oronix-doctor` 核查当前客体 `libvulkan_panfrost.so` 是否受影响，并在 `oronix-packages` 发布含 PR #66 修复的 PanVK 构建后及时更新客体驱动。
-  - **Mali PanVK CSF 致命错误（`exception 0xc1` / `0x88`、`VK_ERROR_DEVICE_LOST` / `zink: DEVICE LOST!`）**：较旧的 `panvk-kbase-v26.3.1` 客体构建在 OpenGL/Zink 负载下可能触发 Mali CSF 队列异常。请在 **设置 → 客体 GPU 驱动** 中将客体 PanVK 升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）；若个别 OpenGL 应用仍触发上游 PanVK CSF 故障，可在该实例设置中关闭 Zink（或在对应应用的**环境变量**覆盖中设置 `MESA_LOADER_DRIVER_OVERRIDE=llvmpipe` 与 `GALLIUM_DRIVER=llvmpipe`）。
+  - **Mali PanVK 在 Linux `>= 6.0` 下触发 `vkAcquireNextImageKHR: ErrorOutOfHostMemory` 或长时掉帧**：上游未打补丁的 `panvk-kbase`（`v26.3.1` / 未合入 PR #66 的 `v27.0.0`）在 `kbase_cpu_sync_wait_one` 中存在每帧 `sync_file` FD 泄漏。建议宿主模式保持「自动」或「系统 Vulkan」（优先使用原厂 `SysVk`），在实例内运行 `oronix-doctor` 核查当前客体 `libvulkan_panfrost.so` 是否受影响，并在 **设置 → 客体 GPU 驱动** 中将客体 PanVK 升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）。
+  - **Mali PanVK CSF 致命错误（`exception 0xc1` / `0x88`、`VK_ERROR_DEVICE_LOST` / `zink: DEVICE LOST!`）**：属于上游 `panvk-kbase` 尚未完全解决的已知问题（如 `zenithblue-oss/panvk-kbase-android#73`，在 `panvk-kbase-v26.3.1` 上可见，且不保证在 `v27.0.0-oronix.1` / Mesa 27 中彻底消除），可能在 OpenGL/Zink 负载下触发 Mali CSF 队列异常。仍建议在 **设置 → 客体 GPU 驱动** 中升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）以获得 Mesa 27 与 PR #66 修复；对受影响的 OpenGL 应用，可在实例设置中关闭 Zink，或在对应应用的**环境变量**覆盖中设置 `LIBGL_ALWAYS_SOFTWARE=1`、`MESA_LOADER_DRIVER_OVERRIDE=swrast` 与 `GALLIUM_DRIVER=llvmpipe`。
   - **暂不支持的 GPU**：玄戒 O3（Mali-G2 v15）、PowerVR、Maleoon 与 Xclipse 默认保持 `wl_shm` 软渲染属于预期行为。
 
 ---

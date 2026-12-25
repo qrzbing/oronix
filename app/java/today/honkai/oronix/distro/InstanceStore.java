@@ -187,6 +187,14 @@ public final class InstanceStore {
                     Instance inst = Instance.fromJson(o);
                     if (inst.id.isEmpty() || inst.rootfsPath.isEmpty()) continue;
                     if (!inst.rootfsDir().isDirectory()) { dirty = true; continue; }
+                    for (Instance.CustomApp ca : inst.customApps) {
+                        if (ca == null) continue;
+                        String migrated = DesktopEntryLogic.migrateLegacyPresetCustomAppExec(ca.key, ca.exec);
+                        if (migrated != null && !migrated.equals(ca.exec)) {
+                            ca.exec = migrated;
+                            dirty = true;
+                        }
+                    }
                     list.add(inst);
                     knownIds.add(inst.id);
                     knownPaths.add(inst.rootfsPath);
