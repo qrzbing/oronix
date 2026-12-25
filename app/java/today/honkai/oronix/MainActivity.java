@@ -1073,7 +1073,7 @@ public final class MainActivity extends OronixActivity {
             ? hubSnap.byId(UpdateManifestLogic.ID_GPU_DRIVER) : null;
         boolean gpuHasUpdate = gpuHubSt != null && gpuHubSt.actionableUpdate && !gpuHubSt.skipped;
 
-        String gpuDriversSub = ComponentsActivity.gpuRowSummary(this);
+        String gpuDriversSub = ComponentsActivity.gpuRowSummary(hubSnap);
         String gpuDriversVal = gpuHasUpdate ? I18n.t(S.main_set_gpu_update_badge) : null;
 
         String componentsSub;

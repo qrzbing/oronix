@@ -57,15 +57,24 @@ public final class SourcesActivity extends OronixActivity {
     private static final class LoadResult {
         final Map<String, NixStoreLogic.SourceState> states;
         final Map<String, Integer> counts;
-        LoadResult(Map<String, NixStoreLogic.SourceState> states, Map<String, Integer> counts) {
+        final Map<String, Integer> tplCounts;
+        final Map<String, Long> tplUpdatedMs;
+
+        LoadResult(Map<String, NixStoreLogic.SourceState> states, Map<String, Integer> counts,
+                   Map<String, Integer> tplCounts, Map<String, Long> tplUpdatedMs) {
             this.states = states;
             this.counts = counts;
+            this.tplCounts = tplCounts;
+            this.tplUpdatedMs = tplUpdatedMs;
         }
     }
 
     private final AtomicInteger loadGen = new AtomicInteger();
     private Map<String, NixStoreLogic.SourceState> states = new HashMap<>();
     private Map<String, Integer> counts = new HashMap<>();
+    private Map<String, Integer> tplCounts = new HashMap<>();
+    private Map<String, Long> tplUpdatedMs = new HashMap<>();
+    private boolean tplMetaLoaded;
     private int pendingScrollY = -1;
 
     @Override
@@ -123,11 +132,20 @@ public final class SourcesActivity extends OronixActivity {
                 nextStates.put(s.id, st);
                 nextCounts.put(s.id, NixStoreRepo.countIndexedPackages(app, st));
             }
-            return new LoadResult(nextStates, nextCounts);
+            Map<String, Integer> nextTplCounts = new HashMap<>();
+            Map<String, Long> nextTplUpdated = new HashMap<>();
+            for (TemplateSourceLogic.TemplateSourceSpec src : TemplateStore.listSources(app)) {
+                nextTplCounts.put(src.id, TemplatesActivity.templateSourcePresetCount(app, src));
+                nextTplUpdated.put(src.id, TemplatesActivity.templateSourceLastUpdatedAtMs(app, src.id));
+            }
+            return new LoadResult(nextStates, nextCounts, nextTplCounts, nextTplUpdated);
         }, res -> {
             if (gen != loadGen.get()) return;
             states = res.states;
             counts = res.counts;
+            tplCounts = res.tplCounts;
+            tplUpdatedMs = res.tplUpdatedMs;
+            tplMetaLoaded = true;
             render();
         }, null);
     }
@@ -190,21 +208,26 @@ public final class SourcesActivity extends OronixActivity {
             })
             .section(I18n.t(S.source_sec_template_sources), card -> {
                 TemplateSourceLogic.TemplateSourceSpec official = TemplateSourceLogic.officialSource();
-                long offUpdated = TemplatesActivity.templateSourceLastUpdatedAtMs(this, official.id);
-                int offCount = TemplatesActivity.templateSourcePresetCount(this, official);
-                String offMeta = I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, offCount, offCount)
-                    + " · " + (offUpdated > 0L ? I18n.t(S.tpl_src_updated_at, formatTime(offUpdated))
-                        : I18n.t(S.tpl_subtitle_seed_short));
+                long offUpdated = tplUpdatedMs.containsKey(official.id) ? tplUpdatedMs.get(official.id) : 0L;
+                int offCount = tplCounts.containsKey(official.id) ? tplCounts.get(official.id) : 0;
+                String offMeta = tplMetaLoaded
+                    ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, offCount, offCount)
+                        + " · " + (offUpdated > 0L ? I18n.t(S.tpl_src_updated_at, formatTime(offUpdated))
+                            : I18n.t(S.tpl_subtitle_seed_short)))
+                    : I18n.t(S.common_preparing);
                 card.custom(buildTemplateSourceRow(official, offMeta, true,
                     () -> refreshSingleTemplateSource(official), null));
 
                 for (TemplateSourceLogic.TemplateSourceSpec src : customTemplateSources) {
-                    int cnt = TemplatesActivity.templateSourcePresetCount(this, src);
-                    long upd = TemplatesActivity.templateSourceLastUpdatedAtMs(this, src.id);
-                    String meta = (upd > 0L)
-                        ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, cnt, cnt)
-                            + " · " + I18n.t(S.tpl_src_updated_at, formatTime(upd)))
-                        : I18n.t(S.tpl_src_not_cached);
+                    boolean known = tplMetaLoaded && tplUpdatedMs.containsKey(src.id);
+                    int cnt = tplCounts.containsKey(src.id) ? tplCounts.get(src.id) : 0;
+                    long upd = tplUpdatedMs.containsKey(src.id) ? tplUpdatedMs.get(src.id) : 0L;
+                    String meta = !known
+                        ? I18n.t(S.common_preparing)
+                        : ((upd > 0L)
+                            ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, cnt, cnt)
+                                + " · " + I18n.t(S.tpl_src_updated_at, formatTime(upd)))
+                            : I18n.t(S.tpl_src_not_cached));
                     card.custom(buildTemplateSourceRow(src, meta, false,
                         () -> refreshSingleTemplateSource(src),
                         () -> confirmDeleteTemplateSource(src)));
@@ -713,7 +736,10 @@ public final class SourcesActivity extends OronixActivity {
                     return added;
                 },
                 added -> {
+                    tplCounts.put(added.source.id, added.refresh.count);
+                    tplUpdatedMs.put(added.source.id, added.refresh.updatedAtMs);
                     render();
+                    reloadStatusesAsync();
                     Toast.makeText(this, I18n.p(S.tpl_src_added_toast_one, S.tpl_src_added_toast_other,
                         added.refresh.count, added.source.name, added.refresh.count), Toast.LENGTH_LONG).show();
                 },
@@ -738,7 +764,12 @@ public final class SourcesActivity extends OronixActivity {
                 return res;
             },
             res -> {
+                if (!res.notModified) {
+                    tplCounts.put(src.id, res.count);
+                    if (res.updatedAtMs > 0L) tplUpdatedMs.put(src.id, res.updatedAtMs);
+                }
                 render();
+                reloadStatusesAsync();
                 Toast.makeText(this, res.notModified
                     ? I18n.t(S.tpl_src_refresh_up_to_date, src.name)
                     : I18n.p(S.tpl_src_refresh_updated_one, S.tpl_src_refresh_updated_other,
@@ -755,10 +786,18 @@ public final class SourcesActivity extends OronixActivity {
     private void confirmDeleteTemplateSource(TemplateSourceLogic.TemplateSourceSpec src) {
         UiKit.styledConfirmDialog(this, p, I18n.t(S.tpl_src_del_title, src.name),
             I18n.t(S.tpl_src_del_msg, src.url), I18n.t(S.common_delete), true, () -> {
-                TemplatesActivity.removeTemplateSource(this, src.id);
-                UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
-                render();
-                Toast.makeText(this, I18n.t(S.tpl_src_deleted_toast, src.name), Toast.LENGTH_SHORT).show();
+                Context app = getApplicationContext();
+                AsyncActionRunner.runAsync(this, () -> {
+                    TemplatesActivity.removeTemplateSource(app, src.id);
+                    UpdateHubStore.refreshSnapshotAsync(app);
+                    return Boolean.TRUE;
+                }, ok -> {
+                    tplCounts.remove(src.id);
+                    tplUpdatedMs.remove(src.id);
+                    render();
+                    reloadStatusesAsync();
+                    Toast.makeText(this, I18n.t(S.tpl_src_deleted_toast, src.name), Toast.LENGTH_SHORT).show();
+                }, null);
             });
     }
 

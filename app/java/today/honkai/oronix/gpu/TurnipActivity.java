@@ -79,14 +79,70 @@ public final class TurnipActivity extends OronixActivity {
         return i;
     }
 
+    private static final class LocalGpuState {
+        final File hostFile;
+        final String hostSummary;
+        final boolean hasHostFile;
+        final TurnipStore.TurnipMeta hostMeta;
+        final String hostBlockedErr;
+        final String sysBlockedErr;
+        final boolean autoSysVkEligible;
+        final boolean hasSystemVulkanFeature;
+        final String hostMetaFamily;
+        final String hostMetaVariant;
+        final String hostMetaTag;
+        final TurnipStore.InstalledHostInfo activeHostInfo;
+        final String liveWaylandGpuLabel;
+        final List<Instance> nixInsts;
+        final Map<String, TurnipLogic.InstalledGuestInfo> guestById;
+        final List<TurnipLogic.InstanceGpuCandidate> candidates;
+        final TurnipLogic.InstalledGuestInfo focusedGuest;
+
+        LocalGpuState(File hostFile, String hostSummary, boolean hasHostFile,
+                      TurnipStore.TurnipMeta hostMeta, String hostBlockedErr, String sysBlockedErr,
+                      boolean autoSysVkEligible, boolean hasSystemVulkanFeature,
+                      String hostMetaFamily, String hostMetaVariant, String hostMetaTag,
+                      TurnipStore.InstalledHostInfo activeHostInfo, String liveWaylandGpuLabel,
+                      List<Instance> nixInsts,
+                      Map<String, TurnipLogic.InstalledGuestInfo> guestById,
+                      List<TurnipLogic.InstanceGpuCandidate> candidates,
+                      TurnipLogic.InstalledGuestInfo focusedGuest) {
+            this.hostFile = hostFile;
+            this.hostSummary = hostSummary != null ? hostSummary : "";
+            this.hasHostFile = hasHostFile;
+            this.hostMeta = hostMeta;
+            this.hostBlockedErr = hostBlockedErr != null ? hostBlockedErr : "";
+            this.sysBlockedErr = sysBlockedErr != null ? sysBlockedErr : "";
+            this.autoSysVkEligible = autoSysVkEligible;
+            this.hasSystemVulkanFeature = hasSystemVulkanFeature;
+            this.hostMetaFamily = hostMetaFamily != null ? hostMetaFamily : "";
+            this.hostMetaVariant = hostMetaVariant != null ? hostMetaVariant : "";
+            this.hostMetaTag = hostMetaTag != null ? hostMetaTag : "";
+            this.activeHostInfo = activeHostInfo;
+            this.liveWaylandGpuLabel = liveWaylandGpuLabel != null ? liveWaylandGpuLabel : "";
+            this.nixInsts = nixInsts != null ? nixInsts : Collections.emptyList();
+            this.guestById = guestById != null ? guestById : Collections.emptyMap();
+            this.candidates = candidates != null ? candidates : Collections.emptyList();
+            this.focusedGuest = focusedGuest;
+        }
+
+        static LocalGpuState empty() {
+            return new LocalGpuState(null, "", false, null, "", "",
+                false, false, "", "", "", null, "",
+                Collections.emptyList(), Collections.emptyMap(), Collections.emptyList(), null);
+        }
+    }
+
     private final Handler main = new Handler(Looper.getMainLooper());
     private final AtomicInteger fetchGen = new AtomicInteger();
+    private final AtomicInteger localGen = new AtomicInteger();
 
     private boolean focusHost, isArm64, loading, fromCache, familyInitialized, variantInitialized;
-    private boolean hostCatalogExpanded, opRunning;
+    private boolean hostCatalogExpanded, opRunning, localStateLoaded;
     private int pendingScrollY = -1;
     private String instanceId, gpuRenderer = "", loadError = "", selectedFamily = "", selectedVariant = "";
     private TurnipLogic.DeviceRecommendation recommendation = TurnipLogic.DeviceRecommendation.unknown();
+    private LocalGpuState localState = LocalGpuState.empty();
     private String lastNetSig = "";
     private TurnipLogic.DriverCatalog catalog;
     private HttpClient.CancelToken fetchCancel;
@@ -116,7 +172,7 @@ public final class TurnipActivity extends OronixActivity {
         isArm64 = "arm64-v8a".equals(InstanceProvisioner.deviceAbi());
         if (isArm64) {
             gpuRenderer = GpuDeviceProbe.cachedGpuRenderer();
-            recommendation = GpuDeviceProbe.probeRecommendation(this, gpuRenderer);
+            recommendation = recFor(null, gpuRenderer);
         }
         lastNetSig = currentNetSig();
 
@@ -131,11 +187,15 @@ public final class TurnipActivity extends OronixActivity {
         }
 
         render();
-        if (isArm64) fetchCatalog(false);
+        if (isArm64) {
+            refreshLocalStateAsync();
+            fetchCatalog(false);
+        }
     }
 
     @Override
     protected void onOronixResume() {
+        if (isArm64) refreshLocalStateAsync();
         String sig = currentNetSig();
         if (isArm64 && !sig.equals(lastNetSig)) {
             lastNetSig = sig;
@@ -148,8 +208,68 @@ public final class TurnipActivity extends OronixActivity {
     @Override
     protected void onDestroy() {
         fetchGen.incrementAndGet();
+        localGen.incrementAndGet();
         if (fetchCancel != null) fetchCancel.cancel();
         super.onDestroy();
+    }
+
+    private void refreshLocalStateAsync() {
+        if (!isArm64) return;
+        int gen = localGen.incrementAndGet();
+        Context app = getApplicationContext();
+        String focusId = instanceId;
+        AsyncActionRunner.runAsync(this, () -> loadLocalGpuState(app, focusId), next -> {
+            if (gen != localGen.get() || !isAlive()) return;
+            localState = next != null ? next : LocalGpuState.empty();
+            localStateLoaded = true;
+            render();
+        }, null);
+    }
+
+    private static LocalGpuState loadLocalGpuState(Context app, String focusInstanceId) {
+        File hostFile = TurnipStore.hostTurnipFile(app);
+        String hostSummary = TurnipStore.hostTurnipSummary(hostFile);
+        boolean hasHostFile = !hostSummary.isEmpty();
+        TurnipStore.TurnipMeta hostMeta = hasHostFile ? TurnipStore.getHostTurnipMeta(app, hostFile) : null;
+        String hostBlockedErr = TurnipStore.hostTurnipBlockedError(app);
+        String sysBlockedErr = TurnipStore.hostSysVkBlockedError(app);
+        boolean autoSysVkEligible = TurnipStore.isAutoSysVkEligible(app);
+        boolean hasSysVkFeature = TurnipStore.hasSystemVulkanFeature(app);
+        String hostMetaFamily = (hostMeta != null && !hostMeta.family.isEmpty())
+            ? hostMeta.family : (hasHostFile ? TurnipLogic.inferFamilyFromFileName(hostFile.getName()) : "");
+        String hostMetaVariant = hostMeta != null ? hostMeta.variant : "";
+        String hostMetaTag = hostMeta != null ? hostMeta.tag : "";
+        TurnipStore.InstalledHostInfo activeHostInfo = TurnipStore.readActiveHostDriver(app);
+        String liveWaylandGpuLabel = WaylandServer.isRunning() ? WaylandServer.gpuStatusLabel(app) : "";
+
+        List<Instance> nixInsts = new ArrayList<>();
+        for (Instance i : InstanceStore.list(app)) {
+            if (i != null && new File(i.rootfsDir(), "usr/bin/nix").exists()) nixInsts.add(i);
+        }
+        Map<String, TurnipLogic.InstalledGuestInfo> guestById = new HashMap<>(nixInsts.size());
+        List<TurnipLogic.InstanceGpuCandidate> candidates = new ArrayList<>(nixInsts.size());
+        String globalVkIcd = PrefsStore.getVkIcd(app);
+        for (Instance item : nixInsts) {
+            String customIcd = (item.vkIcd != null ? item.vkIcd : globalVkIcd).trim();
+            TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(app, item);
+            guestById.put(item.id, gi);
+            candidates.add(new TurnipLogic.InstanceGpuCandidate(
+                item.id, item.name, true, item.effectiveBaseProfile(),
+                !customIcd.isEmpty(), LinuxService.isRunning(item.id), gi));
+        }
+        TurnipLogic.InstalledGuestInfo focusedGuest = null;
+        if (focusInstanceId != null && !focusInstanceId.isEmpty()) {
+            if (guestById.containsKey(focusInstanceId)) {
+                focusedGuest = guestById.get(focusInstanceId);
+            } else {
+                Instance fi = InstanceStore.find(app, focusInstanceId);
+                if (fi != null) focusedGuest = TurnipStore.readInstalledGuestTurnip(app, fi);
+            }
+        }
+        return new LocalGpuState(
+            hostFile, hostSummary, hasHostFile, hostMeta, hostBlockedErr, sysBlockedErr,
+            autoSysVkEligible, hasSysVkFeature, hostMetaFamily, hostMetaVariant, hostMetaTag,
+            activeHostInfo, liveWaylandGpuLabel, nixInsts, guestById, candidates, focusedGuest);
     }
 
     private ScrollView pageScrollView() {
@@ -243,56 +363,42 @@ public final class TurnipActivity extends OronixActivity {
                 return;
             }
 
-            /* Gather live Host + Guest state once for unified sections & one-tap planner */
-            File hostFile = TurnipStore.hostTurnipFile(this);
-            String hostSummary = TurnipStore.hostTurnipSummary(hostFile);
-            boolean hasHostFile = !hostSummary.isEmpty();
-            TurnipStore.TurnipMeta hostMeta = hasHostFile ? TurnipStore.getHostTurnipMeta(this, hostFile) : null;
-            String hostBlockedErr = TurnipStore.hostTurnipBlockedError(this);
-            String sysBlockedErr = TurnipStore.hostSysVkBlockedError(this);
+            /* Read off-thread computed LocalGpuState (zero UI-thread disk/PM/SHA-256 I/O). */
+            LocalGpuState ls = localState;
+            String hostSummary = ls.hostSummary;
+            boolean hasHostFile = ls.hasHostFile;
+            TurnipStore.TurnipMeta hostMeta = ls.hostMeta;
+            String hostBlockedErr = ls.hostBlockedErr;
+            String sysBlockedErr = ls.sysBlockedErr;
             String hostMode = PrefsStore.getHostGpuMode(this);
             boolean hostTripped = hasHostFile && !hostBlockedErr.isEmpty();
-            boolean sysVkEligibleAndActive = TurnipStore.isAutoSysVkEligible(this)
-                && TurnipStore.hasSystemVulkanFeature(this)
+            boolean sysVkEligibleAndActive = ls.autoSysVkEligible
+                && ls.hasSystemVulkanFeature
                 && sysBlockedErr.isEmpty();
-            String hostMetaFamily = (hostMeta != null && !hostMeta.family.isEmpty())
-                ? hostMeta.family : (hasHostFile ? TurnipLogic.inferFamilyFromFileName(hostFile.getName()) : "");
-            String hostMetaVariant = hostMeta != null ? hostMeta.variant : "";
-            String hostMetaTag = hostMeta != null ? hostMeta.tag : "";
 
-            List<Instance> nixInsts = listNixInstances();
-            Map<String, TurnipLogic.InstalledGuestInfo> guestById = new HashMap<>(nixInsts.size());
-            List<TurnipLogic.InstanceGpuCandidate> candidates = new ArrayList<>(nixInsts.size());
-            for (Instance item : nixInsts) {
-                String customIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
-                TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(this, item);
-                guestById.put(item.id, gi);
-                candidates.add(new TurnipLogic.InstanceGpuCandidate(
-                    item.id, item.name, true, item.effectiveBaseProfile(),
-                    !customIcd.isEmpty(), LinuxService.isRunning(item.id), gi));
-            }
-            TurnipLogic.InstalledGuestInfo focusedGuest = inst != null
-                ? (guestById.containsKey(inst.id) ? guestById.get(inst.id) : TurnipStore.readInstalledGuestTurnip(this, inst))
-                : null;
+            List<Instance> nixInsts = ls.nixInsts;
+            Map<String, TurnipLogic.InstalledGuestInfo> guestById = ls.guestById;
+            List<TurnipLogic.InstanceGpuCandidate> candidates = ls.candidates;
+            TurnipLogic.InstalledGuestInfo focusedGuest = ls.focusedGuest;
 
-            if (catalog != null) {
+            if (catalog != null && localStateLoaded) {
                 initSelectedFamilyIfNeeded(hostMeta, focusedGuest);
             }
 
             TurnipLogic.OneTapGpuPlan plan = TurnipLogic.planOneTapGpu(
                 recommendation, catalog, hostMode, hasHostFile,
-                hostMetaFamily, hostMetaVariant, hostMetaTag,
+                ls.hostMetaFamily, ls.hostMetaVariant, ls.hostMetaTag,
                 hostTripped, sysVkEligibleAndActive, candidates);
 
             /* Section 1: Top Primary Path — Recommended One-Tap Setup / Sync Update */
             boolean catalogCardRendered = renderOneTapSection(form, plan, nixInsts);
 
             /* Section 2: Host GPU Driver (Android / Wayland Compositor) */
-            catalogCardRendered = renderHostSection(form, hostFile, hostSummary, hasHostFile, hostMeta,
+            catalogCardRendered = renderHostSection(form, ls, hostSummary, hasHostFile, hostMeta,
                 hostBlockedErr, sysBlockedErr, hostMode, catalogCardRendered);
 
             /* Section 3: Guest GPU Drivers (Linux Instances · oronix-packages) */
-            renderGuestSection(form, inst, focusedGuest, nixInsts, guestById, catalogCardRendered);
+            renderGuestSection(form, inst, focusedGuest, ls.activeHostInfo, nixInsts, guestById, catalogCardRendered);
         } finally {
             restoreScrollPosition(sv, savedScrollY);
         }
@@ -652,7 +758,7 @@ public final class TurnipActivity extends OronixActivity {
             setResult(RESULT_OK);
             if (!plan.familyId.isEmpty()) selectedFamily = plan.familyId;
             if (!plan.targetVariant.isEmpty()) selectedVariant = plan.targetVariant;
-            render();
+            refreshLocalStateAsync();
 
             boolean hasRunningGuest = runningGuestUpdated.get() > 0;
             String runningSuffix = hasRunningGuest ? ("\n\n" + I18n.t(S.turnip_onetap_done_running_note)) : "";
@@ -696,12 +802,13 @@ public final class TurnipActivity extends OronixActivity {
 
     /* ======================== SECTION 2: HOST GPU DRIVER ======================== */
 
-    private boolean renderHostSection(FormBuilder form, File file, String summary, boolean hasFile,
+    private boolean renderHostSection(FormBuilder form, LocalGpuState ls, String summary, boolean hasFile,
                                       TurnipStore.TurnipMeta meta, String blockedErr, String sysBlockedErr,
                                       String hostMode, boolean catalogCardShown) {
         boolean sysAllowed = GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(hostMode)
-            || (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostMode) && TurnipStore.isAutoSysVkEligible(this));
-        boolean hasSysVk = sysAllowed && TurnipStore.hasSystemVulkanFeature(this);
+            || (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostMode) && ls.autoSysVkEligible);
+        boolean hasSysVk = sysAllowed && ls.hasSystemVulkanFeature;
+        String liveGpuLine = !ls.liveWaylandGpuLabel.isEmpty() ? ("\n" + ls.liveWaylandGpuLabel) : "";
         String label = (meta != null && !meta.displayName().isEmpty()) ? meta.displayName() : "";
 
         TurnipLogic.DriverAsset updateAsset = (catalog != null && meta != null)
@@ -729,8 +836,7 @@ public final class TurnipActivity extends OronixActivity {
                         UiKit.pill(this, I18n.t(S.turnip_pill_tripped), p.dangerSoft, p.danger, 0, 22, 11f, 999f));
                 } else {
                     card.info(I18n.t(S.turnip_status_sysvk_ready),
-                        I18n.t(S.turnip_status_sysvk_sub)
-                            + (WaylandServer.isRunning() ? ("\n" + WaylandServer.gpuStatusLabel(this)) : ""),
+                        I18n.t(S.turnip_status_sysvk_sub) + liveGpuLine,
                         UiKit.pill(this, I18n.t(S.turnip_pill_sysvk), p.greenPill, p.greenPillText, 0, 22, 11f, 999f));
                 }
             } else if (hasFile && !blockedErr.isEmpty()) {
@@ -739,7 +845,7 @@ public final class TurnipActivity extends OronixActivity {
                     UiKit.pill(this, I18n.t(S.turnip_pill_tripped), p.dangerSoft, p.danger, 0, 22, 11f, 999f));
             } else if (hasFile) {
                 card.info(label.isEmpty() ? I18n.t(S.turnip_installed_custom) : label,
-                    summary + (WaylandServer.isRunning() ? ("\n" + WaylandServer.gpuStatusLabel(this)) : ""),
+                    summary + liveGpuLine,
                     UiKit.pill(this, I18n.t(S.turnip_pill_installed), p.greenPill, p.greenPillText, 0, 22, 11f, 999f));
             } else if (hasSysVk) {
                 if (!sysBlockedErr.isEmpty()) {
@@ -747,8 +853,7 @@ public final class TurnipActivity extends OronixActivity {
                         UiKit.pill(this, I18n.t(S.turnip_pill_tripped), p.dangerSoft, p.danger, 0, 22, 11f, 999f));
                 } else {
                     card.info(I18n.t(S.turnip_status_sysvk_ready),
-                        I18n.t(S.turnip_status_sysvk_sub)
-                            + (WaylandServer.isRunning() ? ("\n" + WaylandServer.gpuStatusLabel(this)) : ""),
+                        I18n.t(S.turnip_status_sysvk_sub) + liveGpuLine,
                         UiKit.pill(this, I18n.t(S.turnip_pill_sysvk), p.greenPill, p.greenPillText, 0, 22, 11f, 999f));
                 }
             } else {
@@ -770,20 +875,30 @@ public final class TurnipActivity extends OronixActivity {
 
             if (hasFile && !blockedErr.isEmpty()) {
                 card.nav(I18n.t(S.turnip_reset_breaker), I18n.t(S.turnip_reset_breaker_sub), () -> {
-                    TurnipStore.resetHostTurnipBreaker(getApplicationContext());
-                    WaylandServer.clearCachedGpuFlags();
-                    UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
-                    render();
-                    Toast.makeText(this, I18n.t(S.turnip_breaker_reset_toast), Toast.LENGTH_SHORT).show();
+                    Context app = getApplicationContext();
+                    AsyncActionRunner.runAsync(this, () -> {
+                        TurnipStore.resetHostTurnipBreaker(app);
+                        WaylandServer.clearCachedGpuFlags();
+                        UpdateHubStore.refreshSnapshotAsync(app);
+                        return Boolean.TRUE;
+                    }, ok -> {
+                        refreshLocalStateAsync();
+                        Toast.makeText(this, I18n.t(S.turnip_breaker_reset_toast), Toast.LENGTH_SHORT).show();
+                    }, null);
                 });
             }
             if (!sysBlockedErr.isEmpty()) {
                 card.nav(I18n.t(S.turnip_reset_sysvk_breaker), I18n.t(S.turnip_reset_sysvk_breaker_sub), () -> {
-                    TurnipStore.resetHostSysVkBreaker(getApplicationContext());
-                    WaylandServer.clearCachedGpuFlags();
-                    UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
-                    render();
-                    Toast.makeText(this, I18n.t(S.turnip_breaker_reset_toast), Toast.LENGTH_SHORT).show();
+                    Context app = getApplicationContext();
+                    AsyncActionRunner.runAsync(this, () -> {
+                        TurnipStore.resetHostSysVkBreaker(app);
+                        WaylandServer.clearCachedGpuFlags();
+                        UpdateHubStore.refreshSnapshotAsync(app);
+                        return Boolean.TRUE;
+                    }, ok -> {
+                        refreshLocalStateAsync();
+                        Toast.makeText(this, I18n.t(S.turnip_breaker_reset_toast), Toast.LENGTH_SHORT).show();
+                    }, null);
                 });
             }
             if (hasFile) {
@@ -914,6 +1029,7 @@ public final class TurnipActivity extends OronixActivity {
             UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
             setResult(RESULT_OK);
             render();
+            refreshLocalStateAsync();
             String modeLabel = PrefsStore.hostGpuModeLabel(chosen);
             if (WaylandServer.isRunning()) {
                 promptRestartWayland(I18n.t(S.turnip_host_mode_title),
@@ -963,10 +1079,10 @@ public final class TurnipActivity extends OronixActivity {
     /* ======================== SECTION 3: GUEST GPU DRIVERS ======================== */
 
     private void renderGuestSection(FormBuilder form, Instance inst, TurnipLogic.InstalledGuestInfo installed,
+                                    TurnipStore.InstalledHostInfo hostInfo,
                                     List<Instance> nixInsts,
                                     Map<String, TurnipLogic.InstalledGuestInfo> guestById,
                                     boolean catalogCardShown) {
-        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? TurnipStore.readActiveHostDriver(this) : null;
         String hostFam = hostInfo != null ? hostInfo.family : "";
         String hostVar = hostInfo != null ? hostInfo.variant : "";
         boolean[] globalMismatched = new boolean[nixInsts.size()];
@@ -1152,14 +1268,6 @@ public final class TurnipActivity extends OronixActivity {
             return vr;
         }
         return null;
-    }
-
-    private List<Instance> listNixInstances() {
-        List<Instance> out = new ArrayList<>();
-        for (Instance i : InstanceStore.list(this)) {
-            if (new File(i.rootfsDir(), "usr/bin/nix").exists()) out.add(i);
-        }
-        return out;
     }
 
     /* ======================== SHARED UI HELPERS ======================== */
@@ -1373,10 +1481,11 @@ public final class TurnipActivity extends OronixActivity {
         if (!isArm64 || famId == null || famId.isEmpty() || candidateHostVariant == null || candidateHostVariant.isEmpty()) {
             return "";
         }
-        for (Instance item : listNixInstances()) {
+        LocalGpuState ls = localState;
+        for (Instance item : ls.nixInsts) {
             String customIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
             if (!customIcd.isEmpty()) continue;
-            TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(this, item);
+            TurnipLogic.InstalledGuestInfo gi = ls.guestById.get(item.id);
             if (gi == null || !famId.equals(gi.family)) continue;
             String gv = gi.variantName(catalog);
             if (!gv.isEmpty() && !gv.equalsIgnoreCase(candidateHostVariant)) {
@@ -1481,7 +1590,7 @@ public final class TurnipActivity extends OronixActivity {
                 }, () -> {
                     UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
                     setResult(RESULT_OK);
-                    render();
+                    refreshLocalStateAsync();
                     if (WaylandServer.isRunning()) promptRestartWayland(I18n.t(S.turnip_removed_host_title), I18n.t(S.turnip_removed_host_msg));
                     else Toast.makeText(this, I18n.t(S.turnip_removed_host_toast), Toast.LENGTH_SHORT).show();
                 });
@@ -1491,7 +1600,7 @@ public final class TurnipActivity extends OronixActivity {
     private void onHostDriverChanged(int hostState, String liveGpu, String toast) {
         UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
         setResult(RESULT_OK);
-        render();
+        refreshLocalStateAsync();
         if (hostState == HOST_RESTARTED_OK) {
             Toast.makeText(this, I18n.t(S.turnip_host_live_toast, liveGpu), Toast.LENGTH_LONG).show();
         } else if (hostState == HOST_WINDOWS_OPEN || hostState == HOST_RESTART_FAILED) {
@@ -1527,9 +1636,11 @@ public final class TurnipActivity extends OronixActivity {
                 progress.onStage(I18n.t(S.turnip_stage_done), 100);
             }, () -> {
                 UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
-                render();
+                refreshLocalStateAsync();
                 String lbl = st.get();
-                Toast.makeText(this, (lbl == null || lbl.isEmpty()) ? WaylandServer.gpuStatusLabel(this) : lbl, Toast.LENGTH_LONG).show();
+                if (lbl != null && !lbl.isEmpty()) {
+                    Toast.makeText(this, lbl, Toast.LENGTH_LONG).show();
+                }
             });
         });
         sd.show();
@@ -1539,7 +1650,7 @@ public final class TurnipActivity extends OronixActivity {
 
     private void confirmInstallGuestFlake(Instance inst, TurnipLogic.DriverFamily fam, TurnipLogic.VariantRelease vr) {
         StringBuilder msg = new StringBuilder();
-        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? TurnipStore.readActiveHostDriver(this) : null;
+        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? localState.activeHostInfo : null;
         String hostFam = hostInfo != null ? hostInfo.family : "";
         String hostVar = hostInfo != null ? hostInfo.variant : "";
         String varWarn = installVariantWarning(false, fam, vr.variant, hostFam, hostVar);
@@ -1557,7 +1668,8 @@ public final class TurnipActivity extends OronixActivity {
     }
 
     private void openGuestInstancePicker(TurnipLogic.DriverFamily fam, TurnipLogic.VariantRelease vr) {
-        List<Instance> nixInsts = listNixInstances();
+        LocalGpuState ls = localState;
+        List<Instance> nixInsts = ls.nixInsts;
         if (nixInsts.isEmpty()) {
             UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_guest_global_no_instances),
                 I18n.t(S.turnip_guest_global_no_instances_sub), I18n.t(S.common_ok), false, null);
@@ -1568,12 +1680,12 @@ public final class TurnipActivity extends OronixActivity {
         boolean[] checked = new boolean[nixInsts.size()];
         for (int i = 0; i < nixInsts.size(); i++) {
             Instance inst = nixInsts.get(i);
-            TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(this, inst);
+            TurnipLogic.InstalledGuestInfo gi = ls.guestById.get(inst.id);
             opts.add(SelectionDialog.Option.of(inst.id, inst.name,
                 gi != null ? gi.displayName(catalog) : I18n.t(S.turnip_using_mesa)));
             checked[i] = true;
         }
-        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? TurnipStore.readActiveHostDriver(this) : null;
+        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? ls.activeHostInfo : null;
         String hostFam = hostInfo != null ? hostInfo.family : "";
         String hostVar = hostInfo != null ? hostInfo.variant : "";
         String varWarn = installVariantWarning(false, fam, vr.variant, hostFam, hostVar);
@@ -1616,7 +1728,7 @@ public final class TurnipActivity extends OronixActivity {
         }, () -> {
             UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
             setResult(RESULT_OK);
-            render();
+            refreshLocalStateAsync();
             if (errs.isEmpty()) {
                 Toast.makeText(this, total == 1
                     ? I18n.t(S.turnip_flake_installed_toast, vr.variant + " · " + vr.tag)
@@ -1638,7 +1750,7 @@ public final class TurnipActivity extends OronixActivity {
                     () -> {
                         UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
                         setResult(RESULT_OK);
-                        render();
+                        refreshLocalStateAsync();
                         Toast.makeText(this, I18n.t(S.turnip_reset_mesa_toast, inst.name), Toast.LENGTH_LONG).show();
                     });
             });
@@ -1658,13 +1770,13 @@ public final class TurnipActivity extends OronixActivity {
             () -> {
                 opRunning = false;
                 UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
-                render();
+                refreshLocalStateAsync();
                 Toast.makeText(this, I18n.t(S.turnip_op_cancelled), Toast.LENGTH_SHORT).show();
             },
             e -> {
                 opRunning = false;
                 UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
-                render();
+                refreshLocalStateAsync();
                 AsyncActionRunner.showError(this, p, I18n.t(S.turnip_op_failed), e);
             });
     }

@@ -333,6 +333,12 @@ public final class UpdateManifestLogicTest {
             + "      \"sha256\": \"" + VALID_SHA + "\",\n"
             + "      \"sizeBytes\": " + UpdateManifestLogic.MAX_APK_BYTES + ",\n"
             + "      \"apkUrl\": \"" + VALID_APK + "\"\n"
+            + "    },\n"
+            + "    \"zero_vercode\": {\n"
+            + "      \"versionCode\": 0,\n"
+            + "      \"sha256\": \"" + VALID_SHA + "\",\n"
+            + "      \"sizeBytes\": 1024,\n"
+            + "      \"apkUrl\": \"" + VALID_APK + "\"\n"
             + "    }\n"
             + "  }\n"
             + "}";
@@ -346,6 +352,7 @@ public final class UpdateManifestLogicTest {
         check(!m.packageRelease("zero_size").isValidDirectDownload(), "sizeBytes == 0 fails isValidDirectDownload");
         check(!m.packageRelease("oversized_apk").isValidDirectDownload(), "sizeBytes > MAX_APK_BYTES fails isValidDirectDownload");
         check(m.packageRelease("max_size_ok").isValidDirectDownload(), "sizeBytes == MAX_APK_BYTES passes isValidDirectDownload");
+        check(!m.packageRelease("zero_vercode").isValidDirectDownload(), "versionCode == 0 fails isValidDirectDownload");
 
         /* Direct constructor null/negative clamping */
         UpdateManifestLogic.UpdateManifest emptyM = new UpdateManifestLogic.UpdateManifest(

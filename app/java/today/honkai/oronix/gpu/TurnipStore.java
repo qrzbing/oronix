@@ -50,6 +50,38 @@ public final class TurnipStore {
     public static final Object HOST_SYSVK_LOCK = new Object();
     private static volatile boolean sysVkOpInFlight;
 
+    private static final class FileShaMemo {
+        final String path;
+        final long len;
+        final long mtime;
+        final String sha;
+
+        FileShaMemo(String path, long len, long mtime, String sha) {
+            this.path = path;
+            this.len = len;
+            this.mtime = mtime;
+            this.sha = sha;
+        }
+    }
+
+    private static volatile FileShaMemo cachedHostSha;
+
+    private static String memoizedHostSha256(File f) {
+        if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return "";
+        String path = f.getPath();
+        long len = f.length();
+        long mtime = f.lastModified();
+        FileShaMemo memo = cachedHostSha;
+        if (memo != null && len == memo.len && mtime == memo.mtime && path.equals(memo.path)) {
+            return memo.sha;
+        }
+        String sha = PosixFs.fileSha256(f);
+        if (!sha.isEmpty()) {
+            cachedHostSha = new FileShaMemo(path, len, mtime, sha);
+        }
+        return sha;
+    }
+
     static final class TurnipMeta {
         final String family;
         final String repo;
@@ -285,6 +317,7 @@ public final class TurnipStore {
                     }
                 }
             }
+            cachedHostSha = new FileShaMemo(dst.getPath(), dst.length(), dst.lastModified(), sha);
             return dst;
         }
     }
@@ -295,7 +328,7 @@ public final class TurnipStore {
 
     static TurnipMeta getHostTurnipMeta(Context ctx, File f) {
         if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return null;
-        return getHostTurnipMetaForSha(ctx, PosixFs.fileSha256(f));
+        return getHostTurnipMetaForSha(ctx, memoizedHostSha256(f));
     }
 
     private static TurnipMeta getHostTurnipMetaForSha(Context ctx, String fileSha) {
@@ -322,14 +355,14 @@ public final class TurnipStore {
 
     static String hostTurnipSummary(File f) {
         if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return "";
-        String sha = PosixFs.fileSha256(f);
+        String sha = memoizedHostSha256(f);
         return InstanceStore.formatBytes(f.length()) + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
     }
 
     public static String hostTurnipSummaryWithMeta(Context ctx) {
         File f = hostTurnipFile(ctx);
         if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return "";
-        String sha = PosixFs.fileSha256(f);
+        String sha = memoizedHostSha256(f);
         String base = InstanceStore.formatBytes(f.length()) + (sha.length() >= 8 ? (" · SHA-256 " + sha.substring(0, 8)) : "");
         TurnipMeta meta = getHostTurnipMetaForSha(ctx, sha);
         String name = meta != null ? meta.displayName() : "";
@@ -522,6 +555,7 @@ public final class TurnipStore {
                     }
                 }
             }
+            cachedHostSha = null;
         }
         PrefsStore.prefs(app).edit().remove(HOST_META_KEY).apply();
         resetHostTurnipBreaker(app);
@@ -538,7 +572,7 @@ public final class TurnipStore {
     public static String hostTurnipBlockedError(Context ctx) {
         File f = hostTurnipFile(ctx);
         if (!f.isFile() || PosixFs.isSymlink(f)) return "";
-        String sha = PosixFs.fileSha256(f);
+        String sha = memoizedHostSha256(f);
         if (sha.isEmpty()) return "";
         SharedPreferences sp = PrefsStore.prefs(ctx);
         if (sha.equals(sp.getString(PrefsStore.KEY_HOST_TURNIP_BLOCKED, ""))) {

@@ -22,6 +22,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
@@ -70,6 +71,9 @@ public final class UpdateHubStore {
     private static final CopyOnWriteArrayList<Runnable> LISTENERS = new CopyOnWriteArrayList<>();
     private static final AtomicBoolean PASSIVE_RUNNING = new AtomicBoolean(false);
     private static final AtomicBoolean SNAPSHOT_REFRESHING = new AtomicBoolean(false);
+    private static final AtomicBoolean SNAPSHOT_DIRTY = new AtomicBoolean(false);
+    private static final AtomicLong SNAPSHOT_SEQ = new AtomicLong(0L);
+    private static final AtomicLong CACHED_SEQ = new AtomicLong(0L);
     private static volatile HubSnapshot CACHED_SNAPSHOT;
 
     private UpdateHubStore() {}
@@ -97,6 +101,42 @@ public final class UpdateHubStore {
         }
     }
 
+    public static final class GpuSummaryInfo {
+        public final String hostGpuMode;
+        public final boolean hasHostFile;
+        public final boolean hostTripped;
+        public final boolean sysVkEligible;
+        public final boolean sysVkTripped;
+        public final int guestTurnipCount;
+        public final int totalInstanceCount;
+
+        public GpuSummaryInfo(String hostGpuMode, boolean hasHostFile, boolean hostTripped,
+                              boolean sysVkEligible, boolean sysVkTripped,
+                              int guestTurnipCount, int totalInstanceCount) {
+            this.hostGpuMode = hostGpuMode != null ? hostGpuMode : GuestConfigLogic.HOST_GPU_MODE_AUTO;
+            this.hasHostFile = hasHostFile;
+            this.hostTripped = hostTripped;
+            this.sysVkEligible = sysVkEligible;
+            this.sysVkTripped = sysVkTripped;
+            this.guestTurnipCount = Math.max(0, guestTurnipCount);
+            this.totalInstanceCount = Math.max(0, totalInstanceCount);
+        }
+    }
+
+    public static final class BaseInstanceEntry {
+        public final String id;
+        public final String name;
+        public final String baseProfile;
+        public final String baseRev;
+
+        public BaseInstanceEntry(String id, String name, String baseProfile, String baseRev) {
+            this.id = id != null ? id : "";
+            this.name = name != null ? name : "";
+            this.baseProfile = baseProfile != null ? baseProfile : GuestConfigLogic.BASE_PROFILE_DESKTOP;
+            this.baseRev = baseRev != null ? baseRev : "";
+        }
+    }
+
     public static final class HubSnapshot {
         public final List<ComponentHubLogic.ComponentStatus> components;
         public final ComponentHubLogic.HubSummary summary;
@@ -107,6 +147,8 @@ public final class UpdateHubStore {
         public final List<String> unknownBaseInstanceIds;
         public final boolean manifestPublished;
         public final TurnipLogic.OneTapGpuPlan gpuPlan;
+        public final GpuSummaryInfo gpuSummary;
+        public final List<BaseInstanceEntry> nixBaseInstances;
         private final Map<String, ComponentHubLogic.ComponentStatus> byIdMap;
 
         public HubSnapshot(List<ComponentHubLogic.ComponentStatus> components,
@@ -117,7 +159,9 @@ public final class UpdateHubStore {
                            List<String> outdatedBaseInstanceIds,
                            List<String> unknownBaseInstanceIds,
                            boolean manifestPublished,
-                           TurnipLogic.OneTapGpuPlan gpuPlan) {
+                           TurnipLogic.OneTapGpuPlan gpuPlan,
+                           GpuSummaryInfo gpuSummary,
+                           List<BaseInstanceEntry> nixBaseInstances) {
             List<ComponentHubLogic.ComponentStatus> list = components != null
                 ? new ArrayList<>(components) : Collections.emptyList();
             this.components = Collections.unmodifiableList(list);
@@ -140,6 +184,10 @@ public final class UpdateHubStore {
                 : Collections.emptyList();
             this.manifestPublished = manifestPublished;
             this.gpuPlan = gpuPlan;
+            this.gpuSummary = gpuSummary;
+            this.nixBaseInstances = nixBaseInstances != null
+                ? Collections.unmodifiableList(new ArrayList<>(nixBaseInstances))
+                : Collections.emptyList();
         }
 
         public ComponentHubLogic.ComponentStatus byId(String id) {
@@ -195,17 +243,31 @@ public final class UpdateHubStore {
         return CACHED_SNAPSHOT;
     }
 
-    /** Asynchronously rebuilds {@link #CACHED_SNAPSHOT} off the UI thread and notifies listeners. */
+    /**
+     * Asynchronously rebuilds {@link #CACHED_SNAPSHOT} off the UI thread and notifies listeners.
+     * Coalesces concurrent invalidations via {@link #SNAPSHOT_DIRTY} so post-mutation refreshes
+     * are never silently dropped while an earlier snapshot build is in flight.
+     */
     public static void refreshSnapshotAsync(Context ctx) {
         if (ctx == null) return;
+        SNAPSHOT_DIRTY.set(true);
         if (!SNAPSHOT_REFRESHING.compareAndSet(false, true)) return;
         Context app = ctx.getApplicationContext();
         Thread t = new Thread(() -> {
             try {
-                buildSnapshot(app);
-                notifyListeners();
+                while (true) {
+                    while (SNAPSHOT_DIRTY.getAndSet(false)) {
+                        try {
+                            buildSnapshot(app);
+                            notifyListeners();
+                        } catch (Throwable ignored) {}
+                    }
+                    SNAPSHOT_REFRESHING.set(false);
+                    if (!SNAPSHOT_DIRTY.get() || !SNAPSHOT_REFRESHING.compareAndSet(false, true)) {
+                        return;
+                    }
+                }
             } catch (Throwable ignored) {
-            } finally {
                 SNAPSHOT_REFRESHING.set(false);
             }
         }, "OronixHubSnapshot");
@@ -304,6 +366,9 @@ public final class UpdateHubStore {
             if (cancel != null && cancel.isCancelled()) {
                 return new ManifestFetchResult(ManifestFetchStatus.FAILED, cached, I18n.t(S.distro_err_cancelled));
             }
+            if (MirrorLogic.validateHttpRedirect("https://github.com/", "https://github.com/", cand.url) != null) {
+                continue;
+            }
             int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
             try {
                 HttpClient.FetchTextResult res = HttpClient.fetchSmallTextConditional(
@@ -356,8 +421,9 @@ public final class UpdateHubStore {
     public static HubSnapshot buildSnapshot(Context ctx) {
         if (ctx == null) {
             return new HubSnapshot(Collections.emptyList(), null, null, 0L, 0,
-                Collections.emptyList(), Collections.emptyList(), false, null);
+                Collections.emptyList(), Collections.emptyList(), false, null, null, Collections.emptyList());
         }
+        final long mySeq = SNAPSHOT_SEQ.incrementAndGet();
         Context app = ctx.getApplicationContext();
         PackageManager pm = app.getPackageManager();
         boolean zh = I18n.isChinese();
@@ -454,9 +520,10 @@ public final class UpdateHubStore {
         boolean hostTripped = hasHostFile && !TurnipStore.hostTurnipBlockedError(app).isEmpty();
         boolean hostCustomMode = GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostGpuMode)
             || GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(hostGpuMode);
-        boolean sysVkEligible = TurnipStore.isAutoSysVkEligible(app)
-            && TurnipStore.hasSystemVulkanFeature(app)
-            && TurnipStore.hostSysVkBlockedError(app).isEmpty();
+        boolean sysVkFeature = TurnipStore.isAutoSysVkEligible(app)
+            && TurnipStore.hasSystemVulkanFeature(app);
+        boolean sysVkTripped = !TurnipStore.hostSysVkBlockedError(app).isEmpty();
+        boolean sysVkEligible = sysVkFeature && !sysVkTripped;
         boolean preferSysVkOverCustom = TurnipStore.shouldPreferSysVkBeforeCustomHost(app, hostGpuMode);
 
         boolean hostNeedsUpdate = false;
@@ -470,6 +537,7 @@ public final class UpdateHubStore {
             }
         }
 
+        int guestInstalledCount = 0;
         int guestOutdatedCount = 0;
         String guestAvailableTag = "";
         List<TurnipLogic.InstanceGpuCandidate> gpuCandidates = new ArrayList<>(nixInstances.size());
@@ -477,6 +545,7 @@ public final class UpdateHubStore {
             String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(app)).trim();
             boolean hasCustomIcd = !customIcd.isEmpty();
             TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(app, inst);
+            if (gi != null) guestInstalledCount++;
             gpuCandidates.add(new TurnipLogic.InstanceGpuCandidate(
                 inst.id, inst.name, true, inst.effectiveBaseProfile(),
                 hasCustomIcd, SessionManager.isRunning(inst.id), gi));
@@ -490,6 +559,9 @@ public final class UpdateHubStore {
                 }
             }
         }
+        GpuSummaryInfo gpuSummary = new GpuSummaryInfo(
+            hostGpuMode, hasHostFile, hostTripped, sysVkFeature, sysVkTripped,
+            guestInstalledCount, allInstances.size());
 
         TurnipLogic.OneTapGpuPlan gpuPlan = TurnipLogic.planOneTapGpu(
             gpuRec, gpuCatalog, hostGpuMode, hasHostFile,
@@ -529,9 +601,11 @@ public final class UpdateHubStore {
         List<String> installedBaseRevs = new ArrayList<>(nixInstances.size());
         List<String> outdatedBaseIds = new ArrayList<>();
         List<String> unknownBaseIds = new ArrayList<>();
+        List<BaseInstanceEntry> baseEntries = new ArrayList<>(nixInstances.size());
         for (Instance inst : nixInstances) {
             String rev = InstanceProvisioner.readInstanceBaseRev(inst);
             installedBaseRevs.add(rev);
+            baseEntries.add(new BaseInstanceEntry(inst.id, inst.name, inst.effectiveBaseProfile(), rev));
             if (!UpdateManifestLogic.isValidCommitRev(rev)) {
                 unknownBaseIds.add(inst.id);
             } else if (!remoteBaseRev.isEmpty() && !remoteBaseRev.equals(rev)) {
@@ -551,8 +625,16 @@ public final class UpdateHubStore {
 
         HubSnapshot snap = new HubSnapshot(
             components, summary, manifest, lastCheckMs, nixInstances.size(),
-            outdatedBaseIds, unknownBaseIds, manifest != null, gpuPlan);
-        CACHED_SNAPSHOT = snap;
+            outdatedBaseIds, unknownBaseIds, manifest != null, gpuPlan, gpuSummary, baseEntries);
+        /* Prevent an older concurrent buildSnapshot() from clobbering a newer cached snapshot. */
+        while (true) {
+            long prevSeq = CACHED_SEQ.get();
+            if (mySeq < prevSeq) break;
+            if (CACHED_SEQ.compareAndSet(prevSeq, mySeq)) {
+                CACHED_SNAPSHOT = snap;
+                break;
+            }
+        }
         return snap;
     }
 
@@ -566,32 +648,17 @@ public final class UpdateHubStore {
         if (ctx == null) return;
         Context app = ctx.getApplicationContext();
 
-        boolean isConnected = false;
-        boolean isUnmeteredOrWifi = false;
-        try {
-            ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
-            if (cm != null) {
-                Network active = cm.getActiveNetwork();
-                NetworkCapabilities caps = active != null ? cm.getNetworkCapabilities(active) : null;
-                if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
-                    isConnected = true;
-                    isUnmeteredOrWifi = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
-                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
-                        || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
-                }
-            }
-        } catch (Throwable ignored) {}
-
+        /* Cheap in-memory preference & cooldown pre-filter avoids spawning a thread or querying ConnectivityManager on every resume. */
         long now = System.currentTimeMillis();
-        ComponentHubLogic.PassiveCheckDecision decision = ComponentHubLogic.evaluatePassiveCheckEligibility(
+        ComponentHubLogic.PassiveCheckDecision preCheck = ComponentHubLogic.evaluatePassiveCheckEligibility(
             PrefsStore.isAutoCheckUpdatesEnabled(app),
-            PrefsStore.isUpdatesWifiOnly(app),
-            isConnected,
-            isUnmeteredOrWifi,
+            false,
+            true,
+            true,
             PrefsStore.getLastUpdateCheckMs(app),
             now,
             ComponentHubLogic.DEFAULT_PASSIVE_COOLDOWN_MS);
-        if (!decision.shouldRun) {
+        if (!preCheck.shouldRun) {
             if (CACHED_SNAPSHOT == null) {
                 refreshSnapshotAsync(app);
             }
@@ -601,6 +668,38 @@ public final class UpdateHubStore {
 
         Thread t = new Thread(() -> {
             try {
+                boolean isConnected = false;
+                boolean isUnmeteredOrWifi = false;
+                try {
+                    ConnectivityManager cm = (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+                    if (cm != null) {
+                        Network active = cm.getActiveNetwork();
+                        NetworkCapabilities caps = active != null ? cm.getNetworkCapabilities(active) : null;
+                        if (caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) {
+                            isConnected = true;
+                            isUnmeteredOrWifi = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED)
+                                || caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                                || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET);
+                        }
+                    }
+                } catch (Throwable ignored) {}
+
+                ComponentHubLogic.PassiveCheckDecision decision = ComponentHubLogic.evaluatePassiveCheckEligibility(
+                    PrefsStore.isAutoCheckUpdatesEnabled(app),
+                    PrefsStore.isUpdatesWifiOnly(app),
+                    isConnected,
+                    isUnmeteredOrWifi,
+                    PrefsStore.getLastUpdateCheckMs(app),
+                    System.currentTimeMillis(),
+                    ComponentHubLogic.DEFAULT_PASSIVE_COOLDOWN_MS);
+                if (!decision.shouldRun) {
+                    if (CACHED_SNAPSHOT == null) {
+                        buildSnapshot(app);
+                        notifyListeners();
+                    }
+                    return;
+                }
+
                 /* Tier 1 silent data refreshes (official ETag-validated only). */
                 try {
                     AppCompatStore.refreshWithStatus(app, null);

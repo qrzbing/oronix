@@ -251,7 +251,8 @@ public final class UpdateManifestLogic {
         }
 
         public boolean isValidDirectDownload() {
-            return !apkUrl.isEmpty()
+            return versionCode > 0
+                && !apkUrl.isEmpty()
                 && isValidSha256(sha256)
                 && sizeBytes > 0L
                 && sizeBytes <= MAX_APK_BYTES;

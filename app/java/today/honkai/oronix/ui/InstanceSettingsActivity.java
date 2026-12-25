@@ -32,6 +32,7 @@ import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.platform.ReliabilityMonitor;
+import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.template.ConfigBundleLogic;
 import today.honkai.oronix.template.ConfigTransferHelper;
 import today.honkai.oronix.template.TemplateApplyHelper;
@@ -685,8 +686,15 @@ public final class InstanceSettingsActivity extends OronixActivity {
     }
 
     private void installRuntimeBase(Instance inst) {
+        Context app = getApplicationContext();
         runProgress(I18n.t(S.inst_runtime_updating),
-            (cancel, l) -> InstanceProvisioner.installRuntimeBase(getApplicationContext(), inst, cancel, l), () -> {
+            (cancel, l) -> {
+                try {
+                    InstanceProvisioner.installRuntimeBase(app, inst, cancel, l);
+                } finally {
+                    UpdateHubStore.refreshSnapshotAsync(app);
+                }
+            }, () -> {
             AppCatalog.invalidate(inst.id);
             render();
             Toast.makeText(this, I18n.t(S.inst_runtime_updated), Toast.LENGTH_SHORT).show();
@@ -694,9 +702,16 @@ public final class InstanceSettingsActivity extends OronixActivity {
     }
 
     private void updateManagedBase(Instance inst) {
+        Context app = getApplicationContext();
         AsyncActionRunner.runWithProgress(this, p, I18n.t(S.inst_base_updating), I18n.t(S.common_preparing), true,
             I18n.t(S.inst_op_failed_short),
-            (cancel, l) -> InstanceProvisioner.updateManagedBase(getApplicationContext(), inst, cancel, l),
+            (cancel, l) -> {
+                try {
+                    InstanceProvisioner.updateManagedBase(app, inst, cancel, l);
+                } finally {
+                    UpdateHubStore.refreshSnapshotAsync(app);
+                }
+            },
             () -> {
                 AppCatalog.invalidate(inst.id);
                 render();

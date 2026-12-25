@@ -5,9 +5,9 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageInfo;
 import android.net.Uri;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,7 +16,6 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
-import java.io.File;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -25,7 +24,6 @@ import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
-import today.honkai.oronix.core.CompanionPackageVerifier;
 import today.honkai.oronix.core.ComponentHubLogic;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PrefsStore;
@@ -37,7 +35,6 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.gpu.TurnipActivity;
-import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.platform.CastWebLogic;
 import today.honkai.oronix.platform.CastWebStore;
 import today.honkai.oronix.platform.CompanionApkInstaller;
@@ -72,38 +69,33 @@ public final class ComponentsActivity extends OronixActivity {
         }
     }
 
-    /** Concise combined Host + Guest GPU summary shared by MainActivity and ComponentsActivity. */
-    public static String gpuRowSummary(Context ctx) {
-        if (ctx == null) return "";
-        String hostGpuMode = PrefsStore.getHostGpuMode(ctx);
-        String hostInfo = TurnipStore.hostTurnipSummaryWithMeta(ctx);
-        String hostErr = TurnipStore.hostTurnipBlockedError(ctx);
-        String sysVkErr = TurnipStore.hostSysVkBlockedError(ctx);
+    /** Concise combined Host + Guest GPU summary formatted purely from off-thread {@link UpdateHubStore.HubSnapshot}. */
+    public static String gpuRowSummary(UpdateHubStore.HubSnapshot snap) {
+        if (snap == null || snap.gpuSummary == null) {
+            return "Turnip / PanVK / System Vulkan";
+        }
+        UpdateHubStore.GpuSummaryInfo g = snap.gpuSummary;
         String hostPart;
-        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(hostGpuMode)) {
+        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(g.hostGpuMode)) {
             hostPart = I18n.t(S.main_set_gpu_host_off);
-        } else if (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(hostGpuMode)) {
-            hostPart = !sysVkErr.isEmpty()
+        } else if (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(g.hostGpuMode)) {
+            hostPart = g.sysVkTripped
                 ? I18n.t(S.main_set_gpu_host_tripped)
                 : I18n.t(S.main_set_gpu_host_sysvk);
-        } else if (!hostErr.isEmpty()) {
+        } else if (g.hostTripped) {
             hostPart = I18n.t(S.main_set_gpu_host_tripped);
-        } else if (!hostInfo.isEmpty()) {
+        } else if (g.hasHostFile) {
             hostPart = I18n.t(S.main_set_gpu_host_installed);
-        } else if (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostGpuMode)
-                && TurnipStore.isAutoSysVkEligible(ctx)
-                && TurnipStore.hasSystemVulkanFeature(ctx)) {
-            hostPart = !sysVkErr.isEmpty()
+        } else if (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(g.hostGpuMode) && g.sysVkEligible) {
+            hostPart = g.sysVkTripped
                 ? I18n.t(S.main_set_gpu_host_tripped)
                 : I18n.t(S.main_set_gpu_host_sysvk);
         } else {
             hostPart = I18n.t(S.main_set_gpu_host_none);
         }
 
-        List<Instance> all = InstanceStore.list(ctx);
-        int guestCnt = TurnipStore.countInstancesWithGuestTurnip(ctx, all);
-        String guestPart = guestCnt > 0
-            ? I18n.t(S.main_set_gpu_guest_ratio, guestCnt, all.size())
+        String guestPart = g.guestTurnipCount > 0
+            ? I18n.t(S.main_set_gpu_guest_ratio, g.guestTurnipCount, g.totalInstanceCount)
             : I18n.t(S.main_set_gpu_guest_none);
         return I18n.t(S.main_set_gpu_drivers_sub, hostPart, guestPart);
     }
@@ -407,7 +399,7 @@ public final class ComponentsActivity extends OronixActivity {
             /* 1. GPU Drivers */
             card.row(
                 I18n.t(S.main_set_gpu_drivers),
-                gpuRowSummary(this),
+                gpuRowSummary(snap),
                 gpuPillWithChevron(gpuSt),
                 () -> startActivity(TurnipActivity.intent(this, false, null)));
 
@@ -525,7 +517,7 @@ public final class ComponentsActivity extends OronixActivity {
                                            UpdateHubStore.HubSnapshot snap) {
         if (UpdateManifestLogic.ID_GPU_DRIVER.equals(c.id)) {
             return !c.availableVersion.isEmpty()
-                ? (gpuRowSummary(this) + " \u00b7 " + c.availableVersion)
+                ? (gpuRowSummary(snap) + " \u00b7 " + c.availableVersion)
                 : I18n.t(S.setsec_comp_upd_gpu_delta);
         }
         if (UpdateManifestLogic.ID_MANAGED_BASE.equals(c.id)) {
@@ -653,31 +645,25 @@ public final class ComponentsActivity extends OronixActivity {
     }
 
     private String compatRowSubtitle(ComponentHubLogic.ComponentStatus st) {
-        boolean cached = (st != null && "cached".equals(st.installedVersion))
-            || AppCompatStore.isUsingCachedCopy(this);
-        long ts = AppCompatStore.lastUpdatedAtMs(this);
-        if (cached && ts > 0L) {
-            return I18n.t(S.setsec_comp_compat_updated_sub, SettingsSectionActivity.formatShortTimestamp(ts));
+        if (st != null && "cached".equals(st.installedVersion) && !st.detailNote.isEmpty()) {
+            try {
+                long ts = Long.parseLong(st.detailNote);
+                if (ts > 0L) {
+                    return I18n.t(S.setsec_comp_compat_updated_sub, SettingsSectionActivity.formatShortTimestamp(ts));
+                }
+            } catch (NumberFormatException ignored) {}
         }
         return I18n.t(S.setsec_comp_compat_bundled_sub);
     }
 
     private String oronixRowSubtitle(ComponentHubLogic.ComponentStatus st) {
         String curVer = (st != null && !st.installedVersion.isEmpty()) ? st.installedVersion : appVersionName();
-        int curCode = (st != null && st.installedCode > 0) ? st.installedCode : selfVersionCode();
+        int curCode = (st != null && st.installedCode > 0) ? st.installedCode : 0;
         if (st != null && st.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE
                 && !st.availableVersion.isEmpty()) {
             return I18n.t(S.setsec_comp_oronix_sub_upd, curVer, curCode, st.availableVersion, st.availableCode);
         }
-        return I18n.t(S.setsec_comp_oronix_sub, curVer, curCode);
-    }
-
-    private int selfVersionCode() {
-        PackageInfo pi = CompanionPackageVerifier.getPackageInfoCompat(
-            getPackageManager(), getPackageName(), 0);
-        if (pi == null) return 0;
-        long v = pi.getLongVersionCode();
-        return v > Integer.MAX_VALUE ? Integer.MAX_VALUE : Math.max(0, (int) v);
+        return curCode > 0 ? I18n.t(S.setsec_comp_oronix_sub, curVer, curCode) : ("v" + curVer);
     }
 
     private View pillWithChevron(ComponentHubLogic.ComponentStatus st) {
@@ -834,15 +820,24 @@ public final class ComponentsActivity extends OronixActivity {
         infoTv.setPadding(dp(2), 0, dp(2), dp(8));
         body.addView(infoTv);
 
+        int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+        int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
         if (st != null && !st.detailNote.isEmpty()
                 && (st.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE
                     || st.state == ComponentHubLogic.InstallState.NOT_INSTALLED)) {
-            int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
-            int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
             body.addView(UiKit.bannerBox(this, st.detailNote, amberBg, amberFg), UiKit.lpMatchWrap(this, 0, 8));
         } else if (st != null && st.state == ComponentHubLogic.InstallState.SIGNATURE_MISMATCH) {
-            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_kb_state_mismatch_sub), p.dangerSoft, p.danger),
-                UiKit.lpMatchWrap(this, 0, 8));
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_sig_mismatch, title),
+                p.dangerSoft, p.danger), UiKit.lpMatchWrap(this, 0, 8));
+        } else if (st != null && st.state == ComponentHubLogic.InstallState.DISABLED) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_disabled, title),
+                amberBg, amberFg), UiKit.lpMatchWrap(this, 0, 8));
+        } else if (st != null && st.state == ComponentHubLogic.InstallState.INCOMPATIBLE_SPI) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_incompat_spi, title),
+                amberBg, amberFg), UiKit.lpMatchWrap(this, 0, 8));
+        } else if (st != null && st.state == ComponentHubLogic.InstallState.BREAKER_TRIPPED) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_breaker, title),
+                p.dangerSoft, p.danger), UiKit.lpMatchWrap(this, 0, 8));
         }
 
         if (st != null && !st.releaseSummary.isEmpty()) {
@@ -877,6 +872,14 @@ public final class ComponentsActivity extends OronixActivity {
             cb.nav(I18n.t(S.setsec_comp_action_kb_settings), I18n.t(S.setsec_comp_action_kb_settings_sub), () -> {
                 if (dlgRef[0] != null) dlgRef[0].dismiss();
                 startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_KEYBINDINGS));
+            });
+        }
+
+        if (st != null && (st.state == ComponentHubLogic.InstallState.SIGNATURE_MISMATCH
+                || st.state == ComponentHubLogic.InstallState.DISABLED)) {
+            cb.nav(I18n.t(S.setsec_comp_action_app_info), I18n.t(S.setsec_comp_action_app_info_sub), () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                openPackageAppInfo(pkgName);
             });
         }
 
@@ -934,10 +937,11 @@ public final class ComponentsActivity extends OronixActivity {
         body.setOrientation(LinearLayout.VERTICAL);
 
         String curVer = (st != null && !st.installedVersion.isEmpty()) ? st.installedVersion : appVersionName();
-        int curCode = (st != null && st.installedCode > 0) ? st.installedCode : selfVersionCode();
+        int curCode = (st != null && st.installedCode > 0) ? st.installedCode : 0;
         StringBuilder info = new StringBuilder();
         info.append(I18n.t(S.setsec_comp_dlg_pkg, getPackageName()));
-        info.append('\n').append(I18n.t(S.setsec_comp_dlg_inst, "v" + curVer + " (" + curCode + ")"));
+        info.append('\n').append(I18n.t(S.setsec_comp_dlg_inst,
+            curCode > 0 ? ("v" + curVer + " (" + curCode + ")") : ("v" + curVer)));
         if (st != null && !st.availableVersion.isEmpty()) {
             String avail = formatVerTag(st.availableVersion, UpdateManifestLogic.ID_ORONIX)
                 + (st.availableCode > 0 ? (" (" + st.availableCode + ")") : "")
@@ -1108,17 +1112,17 @@ public final class ComponentsActivity extends OronixActivity {
     }
 
     private void showBaseRuntimeDialog(UpdateHubStore.HubSnapshot snap, ComponentHubLogic.ComponentStatus st) {
-        List<Instance> nixInstances = listNixInstances();
-        if (nixInstances.isEmpty()) {
+        List<UpdateHubStore.BaseInstanceEntry> entries = snap != null ? snap.nixBaseInstances : null;
+        if (entries == null || entries.isEmpty()) {
             Toast.makeText(this, I18n.t(S.setsec_comp_base_empty_sub), Toast.LENGTH_SHORT).show();
             return;
         }
         String targetRev = (snap != null && snap.manifest != null && snap.manifest.base != null
             && snap.manifest.base.isValid()) ? snap.manifest.base.rev : null;
         Set<String> outdatedIds = snap != null ? new HashSet<>(snap.outdatedBaseInstanceIds) : new HashSet<>();
-        List<Instance> outdatedList = new ArrayList<>();
-        for (Instance inst : nixInstances) {
-            if (outdatedIds.contains(inst.id)) outdatedList.add(inst);
+        List<UpdateHubStore.BaseInstanceEntry> outdatedEntries = new ArrayList<>();
+        for (UpdateHubStore.BaseInstanceEntry e : entries) {
+            if (outdatedIds.contains(e.id)) outdatedEntries.add(e);
         }
 
         LinearLayout body = new LinearLayout(this);
@@ -1149,7 +1153,7 @@ public final class ComponentsActivity extends OronixActivity {
 
         cb.nav(I18n.t(S.setsec_comp_base_choose_btn), I18n.t(S.setsec_comp_base_choose_sub), () -> {
             if (dlgRef[0] != null) dlgRef[0].dismiss();
-            showChooseBaseInstancesDialog(nixInstances, outdatedIds, targetRev);
+            showChooseBaseInstancesDialog(entries, outdatedIds, targetRev);
         });
 
         if (st != null && st.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE && !st.skipVersionKey.isEmpty()) {
@@ -1176,66 +1180,65 @@ public final class ComponentsActivity extends OronixActivity {
         UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.setsec_comp_base_title), body);
         dlgRef[0] = sd;
         sd.addSecondaryAction(p, I18n.t(S.common_close), sd::dismiss);
-        if (!outdatedList.isEmpty()) {
-            sd.addPrimaryAction(p, I18n.t(S.setsec_comp_base_upd_outdated_btn, outdatedList.size()), () -> {
+        if (!outdatedEntries.isEmpty()) {
+            sd.addPrimaryAction(p, I18n.t(S.setsec_comp_base_upd_outdated_btn, outdatedEntries.size()), () -> {
                 sd.dismiss();
-                runBaseUpdateBatch(outdatedList, targetRev);
+                runBaseUpdateBatch(resolveInstances(outdatedEntries), targetRev);
             });
-        } else if (nixInstances.size() == 1) {
+        } else if (entries.size() == 1) {
             sd.addPrimaryAction(p, I18n.t(S.common_update), () -> {
                 sd.dismiss();
-                runBaseUpdateBatch(nixInstances, targetRev);
+                runBaseUpdateBatch(resolveInstances(entries), targetRev);
             });
         }
         sd.show();
     }
 
-    private void showChooseBaseInstancesDialog(List<Instance> nixInstances, Set<String> outdatedIds,
+    private void showChooseBaseInstancesDialog(List<UpdateHubStore.BaseInstanceEntry> entries, Set<String> outdatedIds,
                                                String targetRev) {
         String shortTarget = UpdateManifestLogic.isValidCommitRev(targetRev) ? targetRev.substring(0, 7) : "";
-        List<SelectionDialog.Option> opts = new ArrayList<>(nixInstances.size());
-        boolean[] initial = new boolean[nixInstances.size()];
+        List<SelectionDialog.Option> opts = new ArrayList<>(entries.size());
+        boolean[] initial = new boolean[entries.size()];
         boolean hasOutdated = !outdatedIds.isEmpty();
 
-        for (int i = 0; i < nixInstances.size(); i++) {
-            Instance inst = nixInstances.get(i);
-            String curRev = InstanceProvisioner.readInstanceBaseRev(inst);
+        for (int i = 0; i < entries.size(); i++) {
+            UpdateHubStore.BaseInstanceEntry entry = entries.get(i);
+            String curRev = entry.baseRev;
             boolean validCur = UpdateManifestLogic.isValidCommitRev(curRev);
             String sub;
             if (!validCur) {
                 sub = I18n.t(S.setsec_comp_base_inst_rev_legacy);
-            } else if (outdatedIds.contains(inst.id) && !shortTarget.isEmpty()) {
+            } else if (outdatedIds.contains(entry.id) && !shortTarget.isEmpty()) {
                 sub = I18n.t(S.setsec_comp_base_inst_rev_outdated, curRev.substring(0, 7), shortTarget);
             } else {
                 sub = I18n.t(S.setsec_comp_base_inst_rev, curRev.substring(0, 7));
             }
-            opts.add(SelectionDialog.Option.of(inst.id, inst.name + " (" + inst.effectiveBaseProfile() + ")", sub));
-            initial[i] = hasOutdated ? outdatedIds.contains(inst.id) : true;
+            opts.add(SelectionDialog.Option.of(entry.id, entry.name + " (" + entry.baseProfile + ")", sub));
+            initial[i] = hasOutdated ? outdatedIds.contains(entry.id) : true;
         }
 
         SelectionDialog.showMultiChoice(this, p,
             I18n.t(S.setsec_comp_base_choose_title),
             I18n.t(S.setsec_comp_base_dlg_note),
             opts, initial, I18n.t(S.common_update), checked -> {
-                List<Instance> selected = new ArrayList<>();
-                for (int i = 0; i < nixInstances.size() && i < checked.length; i++) {
-                    if (checked[i]) selected.add(nixInstances.get(i));
+                List<UpdateHubStore.BaseInstanceEntry> selected = new ArrayList<>();
+                for (int i = 0; i < entries.size() && i < checked.length; i++) {
+                    if (checked[i]) selected.add(entries.get(i));
                 }
-                if (selected.isEmpty()) {
+                List<Instance> resolved = resolveInstances(selected);
+                if (resolved.isEmpty()) {
                     Toast.makeText(this, I18n.t(S.setsec_comp_base_none_selected), Toast.LENGTH_SHORT).show();
                     return;
                 }
-                runBaseUpdateBatch(selected, targetRev);
+                runBaseUpdateBatch(resolved, targetRev);
             });
     }
 
-    private List<Instance> listNixInstances() {
-        List<Instance> all = InstanceStore.list(this);
-        List<Instance> out = new ArrayList<>();
-        for (Instance inst : all) {
-            if (inst != null && new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
-                out.add(inst);
-            }
+    private List<Instance> resolveInstances(List<UpdateHubStore.BaseInstanceEntry> entries) {
+        List<Instance> out = new ArrayList<>(entries.size());
+        for (UpdateHubStore.BaseInstanceEntry entry : entries) {
+            Instance inst = InstanceStore.find(this, entry.id);
+            if (inst != null) out.add(inst);
         }
         return out;
     }
@@ -1346,19 +1349,23 @@ public final class ComponentsActivity extends OronixActivity {
             I18n.t(S.common_preparing),
             true, I18n.t(S.inst_op_failed_short),
             (cancel, progress) -> {
-                for (int i = 0; i < total; i++) {
-                    if (cancel != null) cancel.check();
-                    Instance inst = targets.get(i);
-                    final int idx = i;
-                    InstanceProvisioner.updateManagedBase(app, inst, targetRev, cancel, (stage, pct) -> {
-                        if (progress == null) return;
-                        int clamped = Math.max(0, Math.min(100, pct));
-                        int overall = ((idx * 100) + clamped) / total;
-                        progress.onStage(
-                            I18n.t(S.setsec_comp_base_prog_item, idx + 1, total, inst.name, stage),
-                            overall);
-                    });
-                    AppCatalog.invalidate(inst.id);
+                try {
+                    for (int i = 0; i < total; i++) {
+                        if (cancel != null) cancel.check();
+                        Instance inst = targets.get(i);
+                        final int idx = i;
+                        InstanceProvisioner.updateManagedBase(app, inst, targetRev, cancel, (stage, pct) -> {
+                            if (progress == null) return;
+                            int clamped = Math.max(0, Math.min(100, pct));
+                            int overall = ((idx * 100) + clamped) / total;
+                            progress.onStage(
+                                I18n.t(S.setsec_comp_base_prog_item, idx + 1, total, inst.name, stage),
+                                overall);
+                        });
+                        AppCatalog.invalidate(inst.id);
+                    }
+                } finally {
+                    UpdateHubStore.refreshSnapshotAsync(app);
                 }
             },
             () -> {
@@ -1389,6 +1396,17 @@ public final class ComponentsActivity extends OronixActivity {
                 UpdateHubStore.refreshSnapshotAsync(this);
             },
             null, null);
+    }
+
+    private void openPackageAppInfo(String pkgName) {
+        if (pkgName == null || pkgName.isEmpty()) return;
+        try {
+            Intent i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + pkgName));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Throwable ignored) {
+            Toast.makeText(this, I18n.t(S.common_open_app_settings_failed), Toast.LENGTH_LONG).show();
+        }
     }
 
     private void openExternalUrl(String url) {

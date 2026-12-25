@@ -149,6 +149,9 @@ public final class CompanionApkInstaller {
         if (expectedSizeBytes < 0L || expectedSizeBytes > UpdateManifestLogic.MAX_APK_BYTES) {
             throw new IOException("APK size exceeds allowed limit");
         }
+        if (expectedMinVersionCode <= 0) {
+            throw new IOException("Invalid expected APK versionCode");
+        }
         if (!canRequestPackageInstalls(act)) {
             throw new IOException("Install unknown apps permission required");
         }
@@ -210,6 +213,10 @@ public final class CompanionApkInstaller {
         IOException lastErr = null;
         for (GithubMirrorPolicy.CandidateUrl cand : candidates) {
             if (cancel != null) cancel.check();
+            /* Strictly enforce HTTPS-only and non-loopback even when user configured a custom mirror. */
+            if (MirrorLogic.validateHttpRedirect("https://github.com/", "https://github.com/", cand.url) != null) {
+                continue;
+            }
             PosixFs.removeIfFileOrSymlink(dst);
             reportProgress(progress, Stage.CONNECTING, 0, 0L, expectedSizeBytes);
             int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
@@ -324,9 +331,14 @@ public final class CompanionApkInstaller {
                 + ", got " + archivePi.packageName);
         }
         long archiveCode = archivePi.getLongVersionCode();
-        if (expectedMinVersionCode > 0 && archiveCode < expectedMinVersionCode) {
+        if (archiveCode <= 0L || (expectedMinVersionCode > 0 && archiveCode < expectedMinVersionCode)) {
             throw new IOException("APK versionCode mismatch: expected >= "
                 + expectedMinVersionCode + ", got " + archiveCode);
+        }
+        if (expectedPkg.equals(app.getPackageName()) && selfPi != null
+                && archiveCode < selfPi.getLongVersionCode()) {
+            throw new IOException("Refusing host APK downgrade: installed "
+                + selfPi.getLongVersionCode() + ", got " + archiveCode);
         }
         byte[] archiveSigner = CompanionPackageVerifier.singleSignerSha256(archivePi);
         if (archiveSigner == null || !MessageDigest.isEqual(selfSigner, archiveSigner)) {
@@ -357,14 +369,18 @@ public final class CompanionApkInstaller {
         AtomicBoolean unregistered = new AtomicBoolean(false);
         AtomicReference<BroadcastReceiver> receiverRef = new AtomicReference<>();
 
+        final Runnable[] unregisterRef = { null };
         Runnable unregisterSafe = () -> {
             if (unregistered.compareAndSet(false, true)) {
+                Runnable selfCb = unregisterRef[0];
+                if (selfCb != null) MAIN.removeCallbacks(selfCb);
                 BroadcastReceiver r = receiverRef.getAndSet(null);
                 if (r != null) {
                     try { app.unregisterReceiver(r); } catch (Throwable ignored) {}
                 }
             }
         };
+        unregisterRef[0] = unregisterSafe;
 
         BroadcastReceiver receiver = new BroadcastReceiver() {
             @Override
@@ -375,6 +391,7 @@ public final class CompanionApkInstaller {
                     Intent confirm = getParcelableIntentExtra(intent, Intent.EXTRA_INTENT);
                     if (confirm == null) {
                         unregisterSafe.run();
+                        try { installer.abandonSession(sessionId); } catch (Throwable ignored) {}
                         resultRef.compareAndSet(null, InstallResult.failed("Missing installer confirmation intent"));
                         latch.countDown();
                         return;
@@ -391,6 +408,7 @@ public final class CompanionApkInstaller {
                             resultRef.compareAndSet(null, InstallResult.launched());
                         } catch (Throwable t) {
                             unregisterSafe.run();
+                            try { installer.abandonSession(sessionId); } catch (Throwable ignored) {}
                             String msg = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                             resultRef.compareAndSet(null, InstallResult.failed("Unable to launch installer UI: " + msg));
                         } finally {
@@ -421,16 +439,36 @@ public final class CompanionApkInstaller {
             registerNotExportedReceiver(app, receiver, filter);
 
             try (PackageInstaller.Session session = installer.openSession(sessionId)) {
-                try (InputStream in = new BufferedInputStream(new FileInputStream(apkFile), 65536);
-                     OutputStream out = session.openWrite("base.apk", 0L, apkSize)) {
-                    byte[] buf = new byte[65536];
-                    int n;
-                    while ((n = in.read(buf)) > 0) {
-                        if (cancel != null) cancel.check();
-                        out.write(buf, 0, n);
+                FileDescriptor inFd = null;
+                try {
+                    inFd = Os.open(apkFile.getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW, 0);
+                    FileInputStream fis = new FileInputStream(inFd);
+                    inFd = null; /* Ownership transferred to FileInputStream. */
+                    long written = 0L;
+                    try (InputStream in = new BufferedInputStream(fis, 65536);
+                         OutputStream out = session.openWrite("base.apk", 0L, apkSize)) {
+                        byte[] buf = new byte[65536];
+                        int n;
+                        while ((n = in.read(buf)) > 0) {
+                            if (cancel != null) cancel.check();
+                            written += n;
+                            if (written > apkSize) {
+                                throw new IOException("Staged APK size changed before install");
+                            }
+                            out.write(buf, 0, n);
+                        }
+                        if (written != apkSize) {
+                            throw new IOException("Incomplete write to PackageInstaller session");
+                        }
+                        out.flush();
+                        session.fsync(out);
                     }
-                    out.flush();
-                    session.fsync(out);
+                } catch (ErrnoException ee) {
+                    throw new IOException("Failed to open staged APK: " + ee.getMessage(), ee);
+                } finally {
+                    if (inFd != null) {
+                        try { Os.close(inFd); } catch (Throwable ignored) {}
+                    }
                 }
                 if (cancel != null) cancel.check();
 

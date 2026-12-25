@@ -67,9 +67,7 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
                 hubListenerRegistered = true;
                 UpdateHubStore.addListener(hubListener);
             }
-            if (UpdateHubStore.getCachedSnapshot() == null) {
-                UpdateHubStore.refreshSnapshotAsync(host.activity());
-            }
+            UpdateHubStore.refreshSnapshotAsync(host.activity());
             host.render();
         }
     }
