@@ -31,6 +31,7 @@ On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so O
 
 2. **Install or Switch Guest GPU Driver (Linux glibc)**
    - Open **Settings → Guest GPU Driver (Shared)** (or **Guest GPU Driver (This Instance)** inside an individual instance) and install a variant directly from `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` or `#opengl-driver-panvk-<slug>`.
+   - The Guest catalog automatically pins your device's recommended variant to the top (for example `710-720-Test` on Adreno 720), highlights matches with the installed Host driver, warns before installing a mismatched variant, and surfaces a one-tap repair banner on the Instance Detail / GPU screens and in diagnostics reports if Host and Guest variants diverge.
    - Each instance's driver is atomically pinned to `/nix/var/nix/gcroots/oronix/<id>/opengl-driver` using `--max-jobs 0` (zero on-device C/C++ compilation).
    - You can revert any instance to upstream `nixpkgs` Mesa in one tap using **Reset to Stock Mesa**.
 
@@ -48,7 +49,7 @@ On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so O
 - **Consistent Vulkan ICD environment**: Oronix keeps `VK_DRIVER_FILES` and `VK_ICD_FILENAMES` aligned across login shells, GUI app launches, `/etc/vulkan/icd.d/`, and SSH sessions so CLI tools, desktop apps, and remote shells all see the same driver. To point an instance at a custom local ICD JSON, use **Settings → Vulkan ICD JSON**.
 - **Quick checks when GPU acceleration isn't active**:
   - **HUD shows `wl_shm`**: Verify the Host backend (Turnip / PanVK / System Vulkan) and Guest driver are active, and confirm neither circuit breaker is tripped. On Mali devices, `/dev/mali0` and `/dev/dma_heap/system` must be accessible by the app sandbox.
-  - **App fails to render under Zink**: Temporarily disable Zink on that instance or try a different driver variant from the catalog.
+  - **App fails to render or crashes under Vulkan / Zink**: Verify that Host and Guest drivers use the same device-recommended variant (for example, Adreno 710/720 requires `710-720-Test` on **both** Host and Guest rather than `Standard`), or temporarily disable Zink on that instance.
   - **Unsupported GPU**: Mali-G2 v15 (XRing O3), PowerVR, Maleoon, and Xclipse stay on `wl_shm` software rendering by default.
 
 ---

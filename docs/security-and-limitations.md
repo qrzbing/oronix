@@ -69,8 +69,8 @@ Aquicast (experimental multi-window & VR browser streaming; see [Desktop, Extern
 
 ### Background Survival
 
-- `LinuxService` runs with `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions.
-- Exclude `today.honkai.oronix` from battery optimization (via **Settings → Battery Optimization** or `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) and use **Settings → Android 12+ Phantom Process Limit** (**Background & Process Restrictions**) for long-running sessions. See [Getting Started](./getting-started.md) for Android 12+ phantom-process guidance.
+- `LinuxService` runs with `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze, vendor task managers (such as Honor MagicOS / Huawei EMUI `iAware`), and `lmkd` can still kill background sessions.
+- Exclude `today.honkai.oronix` from battery optimization (via **Settings → Battery Optimization** or `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) and use **Settings → Android 12+ Phantom Process Limit** (**Background & Process Restrictions**) for long-running sessions. On Honor MagicOS / Huawei EMUI, also switch **App Launch** to **Manual management** (Auto-launch, Secondary launch, Run in background) and swipe down to lock Oronix in Recents. Oronix's post-mortem monitor filters out WebView isolated-process exits (`[ISOLATED NOT NEEDED]`) and classifies `iAwareF` background and Recents swipe-up force-stops with targeted guidance. See [Getting Started](./getting-started.md) for Android 12+ phantom-process guidance.
 
 ### janux Runtime
 
