@@ -24,6 +24,15 @@ public final class GamepadLogicTest {
         passed++;
     }
 
+    private static void checkEq(String actual, String expected, String msg) {
+        boolean eq = (actual == null && expected == null)
+            || (actual != null && actual.equals(expected));
+        if (!eq) {
+            throw new AssertionError("FAIL: " + msg + " (expected=" + expected + ", actual=" + actual + ")");
+        }
+        passed++;
+    }
+
     private static void testButtonMappingAndLinuxConstants() {
         /* Exact Linux <linux/input-event-codes.h> & app/jni/gp_proto.h verification:
          * BTN_A == BTN_SOUTH == 0x130 (304)
@@ -182,6 +191,276 @@ public final class GamepadLogicTest {
             "DirectInput gamepad (JOYSTICK + standard BUTTON_A..MODE, non-alpha) accepted");
         check(!GamepadLogic.isGamepadDevice(xbox, true, true, false, true, true, false),
             "virtual Xbox controller rejected");
+
+        /* Touchscreen source bitmask exactness (never collides with DualSense TOUCHPAD or MOUSE) */
+        check(GamepadLogic.isTouchscreenSource(GamepadLogic.SOURCE_TOUCHSCREEN), "SOURCE_TOUCHSCREEN matched");
+        check(GamepadLogic.isTouchscreenSource(GamepadLogic.SOURCE_GAMEPAD | GamepadLogic.SOURCE_TOUCHSCREEN),
+            "GAMEPAD|TOUCHSCREEN matched as touchscreen");
+        check(!GamepadLogic.isTouchscreenSource(GamepadLogic.SOURCE_TOUCHPAD),
+            "SOURCE_TOUCHPAD (0x100008) must NOT match SOURCE_TOUCHSCREEN (0x1002)");
+        check(!GamepadLogic.isTouchscreenSource(dualSense),
+            "DualSense with SOURCE_TOUCHPAD must NOT match SOURCE_TOUCHSCREEN");
+        check(!GamepadLogic.isTouchscreenSource(dualSense | GamepadLogic.SOURCE_MOUSE),
+            "DualSense with SOURCE_TOUCHPAD|SOURCE_MOUSE must NOT match SOURCE_TOUCHSCREEN");
+        check(!GamepadLogic.isTouchscreenSource(GamepadLogic.SOURCE_STYLUS),
+            "SOURCE_STYLUS must NOT match SOURCE_TOUCHSCREEN");
+
+        /* SOURCE_TOUCHSCREEN omni-injectors rejected across all overloads */
+        int gamepadPlusTouchscreen = GamepadLogic.SOURCE_GAMEPAD | GamepadLogic.SOURCE_TOUCHSCREEN;
+        int omniSources = GamepadLogic.SOURCE_GAMEPAD | GamepadLogic.SOURCE_JOYSTICK
+            | GamepadLogic.SOURCE_TOUCHSCREEN | GamepadLogic.SOURCE_KEYBOARD;
+        check(!GamepadLogic.isGamepadDevice(gamepadPlusTouchscreen, false, true),
+            "3-arg: GAMEPAD|TOUCHSCREEN rejected");
+        check(!GamepadLogic.hasRealGamepadCapabilities(gamepadPlusTouchscreen, true, false, true, true, false),
+            "capabilities: GAMEPAD|TOUCHSCREEN rejected");
+        check(!GamepadLogic.isGamepadDevice(gamepadPlusTouchscreen, false, true, false, true, true, false),
+            "7-arg: GAMEPAD|TOUCHSCREEN rejected");
+        check(!GamepadLogic.isGamepadDevice(omniSources, false, true, true, true, true, true),
+            "7-arg: omni GAMEPAD|JOYSTICK|TOUCHSCREEN|KEYBOARD rejected");
+        check(!GamepadLogic.isGamepadDevice("vendor-touch-injector", gamepadPlusTouchscreen,
+            false, false, 0, 0, true, false, true, true, false),
+            "internal GAMEPAD|TOUCHSCREEN injector rejected");
+        checkEq(GamepadLogic.gamepadRejectReason("vendor-touch-injector", gamepadPlusTouchscreen,
+            false, false, 0, 0, true, false, true, true, false), "touchscreen_source",
+            "GAMEPAD|TOUCHSCREEN rejection reason");
+        check(!GamepadLogic.isGamepadDevice("ext-touch-injector", gamepadPlusTouchscreen,
+            false, true, 0x1234, 0x5678, true, false, true, true, false),
+            "even external GAMEPAD|TOUCHSCREEN injector rejected");
+        check(!GamepadLogic.isGamepadDevice("touch-joystick",
+            GamepadLogic.SOURCE_JOYSTICK | GamepadLogic.SOURCE_TOUCHSCREEN,
+            false, false, 0, 0, true, false, true, true, false),
+            "JOYSTICK|TOUCHSCREEN rejected");
+    }
+
+    private static void testOemUinputAndOmniInjectorFiltering() {
+        int padAndJoy = GamepadLogic.SOURCE_GAMEPAD | GamepadLogic.SOURCE_JOYSTICK | GamepadLogic.SOURCE_DPAD;
+        int padAndKbd = GamepadLogic.SOURCE_GAMEPAD | GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_DPAD;
+        int omniPad = GamepadLogic.SOURCE_GAMEPAD | GamepadLogic.SOURCE_JOYSTICK
+            | GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_TOUCHSCREEN;
+        int dualSense = GamepadLogic.SOURCE_GAMEPAD | GamepadLogic.SOURCE_JOYSTICK | GamepadLogic.SOURCE_TOUCHPAD;
+
+        /* 1. OEM kernel /dev/uinput virtual injectors (regardless of BUS_USB/isExternal or placeholder VID/PID) */
+        String[] oemUinputNames = {
+            "uinput-xiaomi",
+            "UINPUT-XIAOMI",
+            "  uinput-xiaomi  ",
+            "uinput-goodix",
+            "uinput-fpc",
+            "uinput-fpc_irq",
+            "uinput-silead",
+            "uinput-focal",
+            "uinput-elan",
+            "uinput-synaptics",
+            "uinput-novatek",
+            "uinput-himax",
+            "uinput_xiaomi",
+            "uinput goodix",
+            "uinput",
+        };
+        for (String name : oemUinputNames) {
+            check(GamepadLogic.isOemUinputVirtualDevice(name),
+                "OEM uinput guard matches '" + name + "'");
+            check(!GamepadLogic.isGamepadDevice(name, padAndJoy, false, false, 0, 0,
+                true, false, true, true, false),
+                "OEM uinput '" + name + "' (internal 0:0) rejected even with full gamepad capabilities");
+            checkEq(GamepadLogic.gamepadRejectReason(name, padAndJoy, false, false, 0, 0,
+                true, false, true, true, false), "oem_uinput",
+                "OEM uinput '" + name + "' reports oem_uinput reason");
+        }
+
+        /* Exact reproduction of Xiaomi Pad 7S Pro diagnostics report (OX-CD3EA7), including
+         * OEM HAL variants that set non-zero placeholder VID/PID and/or BUS_USB (isExternal=true)
+         * and advertise BTN_C without SOURCE_TOUCHSCREEN or KEYBOARD_TYPE_ALPHABETIC. */
+        check(!GamepadLogic.isGamepadDevice("uinput-xiaomi", padAndKbd, false, false, 0, 0,
+            true, false, false, false, false),
+            "Xiaomi Pad 7S Pro uinput-xiaomi (internal 0:0, GAMEPAD|KEYBOARD) rejected");
+        check(!GamepadLogic.isGamepadDevice("uinput-xiaomi", GamepadLogic.SOURCE_GAMEPAD,
+            false, true, 0x2717, 0x0001, true, false, false, false, false),
+            "uinput-xiaomi with isExternal=true and non-zero VID=0x2717/PID=0x0001 rejected");
+        checkEq(GamepadLogic.gamepadRejectReason("uinput-xiaomi", GamepadLogic.SOURCE_GAMEPAD,
+            false, true, 0x2717, 0x0001, true, false, false, false, false), "oem_uinput",
+            "uinput-xiaomi (external, non-zero VID/PID) rejection reason");
+        check(!GamepadLogic.isGamepadDevice("uinput-goodix", GamepadLogic.SOURCE_GAMEPAD,
+            false, false, 0x0001, 0x0001, true, false, false, false, false),
+            "uinput-goodix with placeholder VID=1/PID=1 rejected");
+        check(!GamepadLogic.isGamepadDevice("uinput-fpc", padAndJoy,
+            false, true, 0x1234, 0x5678, true, false, true, true, false),
+            "uinput-fpc with BUS_USB isExternal=true and VID/PID rejected");
+        check(!GamepadLogic.isGamepadDevice("uinput-xiaomi", omniPad, false, false, 0, 0,
+            true, true, true, true, true),
+            "Xiaomi Pad 7S Pro uinput-xiaomi (omni sources) rejected");
+
+        /* Non-uinput names never match OEM uinput guard */
+        check(!GamepadLogic.isOemUinputVirtualDevice(null),
+            "null name not flagged as OEM uinput");
+        check(!GamepadLogic.isOemUinputVirtualDevice(""),
+            "empty name not flagged as OEM uinput");
+        check(!GamepadLogic.isOemUinputVirtualDevice("my-uinput-pad"),
+            "non-prefix uinput substring not flagged as OEM uinput");
+        check(!GamepadLogic.isOemUinputVirtualDevice("Xiaomi Gamepad"),
+            "Xiaomi Gamepad not flagged as OEM uinput");
+        check(!GamepadLogic.isOemUinputVirtualDevice("MI Gamepad"),
+            "MI Gamepad not flagged as OEM uinput");
+
+        /* 2. Internal zero-VID/PID full alphabetic keyboard advertising SOURCE_GAMEPAD (omni-injector) */
+        check(!GamepadLogic.isGamepadDevice("oplus-virtual-input", padAndKbd, false, false, 0, 0,
+            true, false, true, true, true),
+            "internal zero-VID/PID omni-keyboard+gamepad rejected");
+        checkEq(GamepadLogic.gamepadRejectReason("oplus-virtual-input", padAndKbd, false, false, 0, 0,
+            true, false, true, true, true), "internal_alpha_keyboard",
+            "internal omni-keyboard+gamepad rejection reason");
+        check(!GamepadLogic.isGamepadDevice("vivo-input-inject",
+            GamepadLogic.SOURCE_JOYSTICK | GamepadLogic.SOURCE_KEYBOARD,
+            false, false, 0, 0, true, false, true, true, true),
+            "internal zero-VID/PID omni-keyboard+joystick rejected");
+
+        /* 3. ZERO-FALSE-POSITIVE INVARIANTS: Built-in physical Android handheld controllers
+         *    (!isExternal, VID=0, PID=0 over GPIO/I2C/SoC, NOT uinput-*, NOT touchscreen, NOT alpha kbd) */
+        String[] handheldNames = {
+            "odin-gamepad",
+            "retroid-pocket",
+            "gpio-keys",
+            "sunxi-gamepad",
+            "ayaneo_gamepad",
+            "Odin Controller",
+            "Retroid Pocket Controller",
+            null,
+            "",
+        };
+        for (String name : handheldNames) {
+            check(!GamepadLogic.isOemUinputVirtualDevice(name),
+                "handheld '" + name + "' not flagged as OEM uinput");
+            check(GamepadLogic.isGamepadDevice(name, padAndJoy, false, false, 0, 0,
+                true, false, true, true, false),
+                "built-in handheld '" + name + "' (!isExternal, VID=0, PID=0) MUST be accepted");
+            checkEq(GamepadLogic.gamepadRejectReason(name, padAndJoy, false, false, 0, 0,
+                true, false, true, true, false), null,
+                "built-in handheld '" + name + "' reject reason is null");
+        }
+        /* Digital-only GPIO built-in gamepad (!isExternal, VID=0, PID=0) */
+        check(GamepadLogic.isGamepadDevice("gpio-keys", GamepadLogic.SOURCE_GAMEPAD,
+            false, false, 0, 0, true, false, false, false, false),
+            "built-in digital-only gpio-keys gamepad accepted");
+        /* Internal handheld with real USB/HID VID/PID even if fake alpha-keyboard flag set */
+        check(GamepadLogic.isGamepadDevice("AYN Odin2 Gamepad", padAndKbd,
+            false, false, 0x045e, 0x028e, true, false, true, true, true),
+            "internal handheld with real VID/PID and fake alpha-kbd flag accepted");
+
+        /* 4. ZERO-FALSE-POSITIVE INVARIANTS: Real Xiaomi Bluetooth/USB gamepads */
+        check(GamepadLogic.isGamepadDevice("Xiaomi Gamepad", padAndJoy,
+            false, true, 0x2717, 0x3144, true, false, true, true, false),
+            "real Xiaomi Gamepad (BT/USB, VID 0x2717) accepted");
+        check(GamepadLogic.isGamepadDevice("MI Gamepad", padAndJoy,
+            false, true, 0x2717, 0x3144, true, false, true, true, false),
+            "real MI Gamepad (BT/USB, VID 0x2717) accepted");
+
+        /* 5. ZERO-FALSE-POSITIVE INVARIANTS: Real non-rumble gamepads (digital / retro / BT) */
+        check(GamepadLogic.isGamepadDevice("8BitDo Zero 2", GamepadLogic.SOURCE_GAMEPAD | GamepadLogic.SOURCE_DPAD,
+            false, true, 0x2dc8, 0x9018, true, false, false, false, false),
+            "external non-rumble digital retro gamepad accepted");
+        check(GamepadLogic.isGamepadDevice("Generic USB Gamepad", GamepadLogic.SOURCE_GAMEPAD,
+            false, true, 0x0079, 0x0011, true, false, false, false, false),
+            "external non-rumble USB gamepad accepted");
+
+        /* 6. ZERO-FALSE-POSITIVE INVARIANTS: DualSense / DualShock 4 with SOURCE_TOUCHPAD */
+        check(GamepadLogic.isGamepadDevice("Wireless Controller", dualSense,
+            false, true, 0x054c, 0x0ce6, true, false, true, true, false),
+            "DualSense with SOURCE_TOUCHPAD (0x100008) accepted");
+        check(GamepadLogic.isGamepadDevice("DualSense Wireless Controller",
+            dualSense | GamepadLogic.SOURCE_MOUSE,
+            false, true, 0x054c, 0x0ce6, true, false, true, true, false),
+            "DualSense with SOURCE_TOUCHPAD|SOURCE_MOUSE accepted");
+
+        /* 7. External USB/BT gamepad-keyboard combos remain accepted when SOURCE_GAMEPAD is set,
+         *    while BLE HOGP keyboards with SOURCE_JOYSTICK only remain rejected */
+        check(GamepadLogic.isGamepadDevice("Flydigi Vader 4 Pro", padAndKbd,
+            false, true, 0x045e, 0x028e, true, false, true, true, true),
+            "external USB/BT gamepad+keyboard combo with real VID/PID accepted");
+        check(GamepadLogic.isGamepadDevice("Mini BT Gamepad Keyboard", padAndKbd,
+            false, true, 0, 0, true, false, false, false, true),
+            "external gamepad+keyboard combo (isExternal=true) accepted");
+        check(!GamepadLogic.isGamepadDevice("Keychron K3",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_DPAD | GamepadLogic.SOURCE_JOYSTICK,
+            false, true, 0x05ac, 0x024f, false, true, false, false, true),
+            "external BLE HOGP keyboard with SOURCE_JOYSTICK (no SOURCE_GAMEPAD) still rejected");
+        checkEq(GamepadLogic.gamepadRejectReason("Keychron K3",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_DPAD | GamepadLogic.SOURCE_JOYSTICK,
+            false, true, 0x05ac, 0x024f, false, true, false, false, true), "joystick_alpha_keyboard",
+            "external BLE HOGP keyboard rejection reason");
+        check(GamepadLogic.isGamepadDevice("Logitech Extreme 3D", GamepadLogic.SOURCE_JOYSTICK,
+            false, true, 0x046d, 0xc215, false, true, true, false, false),
+            "external DirectInput flight stick accepted");
+        check(!GamepadLogic.isGamepadDevice("Virtual", padAndJoy,
+            true, false, 0, 0, true, false, true, true, false),
+            "Android virtual device still rejected");
+
+        /* 8. HardwareKeyboardObserver helper: exclude non-physical OEM uinput / touchscreen /
+         *    internal zero-VID/PID omni-injectors while preserving all real physical keyboards */
+        check(GamepadLogic.isNonPhysicalVirtualInputDevice("uinput-xiaomi",
+            GamepadLogic.SOURCE_KEYBOARD, false, 0, 0),
+            "hwKbd filter: internal uinput-xiaomi excluded");
+        check(GamepadLogic.isNonPhysicalVirtualInputDevice("uinput-xiaomi",
+            GamepadLogic.SOURCE_KEYBOARD, true, 0x2717, 0x0001),
+            "hwKbd filter: external non-zero VID/PID uinput-xiaomi excluded");
+        check(GamepadLogic.isNonPhysicalVirtualInputDevice("uinput-goodix",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_GAMEPAD, false, 1, 1),
+            "hwKbd filter: uinput-goodix excluded");
+        check(GamepadLogic.isNonPhysicalVirtualInputDevice("vendor-touch-kbd",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_TOUCHSCREEN, false, 0, 0),
+            "hwKbd filter: touchscreen omni-injector excluded");
+        check(GamepadLogic.isNonPhysicalVirtualInputDevice("ext-touch-kbd",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_TOUCHSCREEN, true, 0x1234, 0x5678),
+            "hwKbd filter: external touchscreen omni-injector excluded");
+        check(GamepadLogic.isNonPhysicalVirtualInputDevice("oplus-virtual-input",
+            padAndKbd, false, 0, 0),
+            "hwKbd filter: internal zero-VID/PID gamepad+keyboard omni-injector excluded");
+        check(GamepadLogic.isNonPhysicalVirtualInputDevice("vivo-input-inject",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_JOYSTICK, false, 0, 0),
+            "hwKbd filter: internal zero-VID/PID joystick+keyboard omni-injector excluded");
+
+        /* Real physical keyboards MUST NOT be excluded */
+        check(!GamepadLogic.isNonPhysicalVirtualInputDevice("HHKB Professional",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_DPAD, true, 0x04fe, 0x0021),
+            "hwKbd filter: external USB keyboard preserved");
+        check(!GamepadLogic.isNonPhysicalVirtualInputDevice("Alice's Keychron K3",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_DPAD | GamepadLogic.SOURCE_JOYSTICK,
+            true, 0x05ac, 0x024f),
+            "hwKbd filter: external BLE HOGP keyboard with ABS_VOLUME (SOURCE_JOYSTICK) preserved");
+        check(!GamepadLogic.isNonPhysicalVirtualInputDevice("Logitech K400 Plus",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_TOUCHPAD | GamepadLogic.SOURCE_MOUSE,
+            true, 0x046d, 0x404d),
+            "hwKbd filter: external keyboard with SOURCE_TOUCHPAD|SOURCE_MOUSE preserved");
+        check(!GamepadLogic.isNonPhysicalVirtualInputDevice("Xiaomi Keyboard",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_TOUCHPAD, false, 0, 0),
+            "hwKbd filter: internal zero-VID/PID tablet pogo keyboard with touchpad preserved");
+        check(!GamepadLogic.isNonPhysicalVirtualInputDevice("Xiaomi Keyboard",
+            GamepadLogic.SOURCE_KEYBOARD | GamepadLogic.SOURCE_TOUCHPAD, true, 0x2717, 0x5011),
+            "hwKbd filter: external tablet pogo keyboard preserved");
+        check(!GamepadLogic.isNonPhysicalVirtualInputDevice("stmpe-keypad",
+            GamepadLogic.SOURCE_KEYBOARD, false, 0, 0),
+            "hwKbd filter: built-in QWERTY phone keyboard (!isExternal, 0:0) preserved");
+
+        /* 9. Diagnostics logcat privacy: never log personal BT keyboard/accessory aliases */
+        check(GamepadLogic.shouldLogRejectedDeviceName("oem_uinput", false),
+            "log name allowed for internal oem_uinput");
+        check(GamepadLogic.shouldLogRejectedDeviceName("oem_uinput", true),
+            "log name allowed for BUS_USB oem_uinput");
+        check(GamepadLogic.shouldLogRejectedDeviceName("internal_alpha_keyboard", false),
+            "log name allowed for internal_alpha_keyboard");
+        check(GamepadLogic.shouldLogRejectedDeviceName("touchscreen_source", false),
+            "log name allowed for internal touchscreen_source");
+        check(!GamepadLogic.shouldLogRejectedDeviceName("touchscreen_source", true),
+            "log name suppressed for external touchscreen_source");
+        check(!GamepadLogic.shouldLogRejectedDeviceName("joystick_alpha_keyboard", true),
+            "log name suppressed for external BT keyboard (joystick_alpha_keyboard)");
+        check(!GamepadLogic.shouldLogRejectedDeviceName("joystick_alpha_keyboard", false),
+            "log name suppressed for joystick_alpha_keyboard");
+        check(!GamepadLogic.shouldLogRejectedDeviceName("missing_capabilities", true),
+            "log name suppressed for external missing_capabilities accessory");
+        check(!GamepadLogic.shouldLogRejectedDeviceName("missing_capabilities", false),
+            "log name suppressed for missing_capabilities");
+        check(!GamepadLogic.shouldLogRejectedDeviceName(null, false),
+            "log name suppressed for null reason");
     }
 
     private static void testStickAndTriggerNormalization() {
@@ -451,6 +730,7 @@ public final class GamepadLogicTest {
         testButtonMappingAndLinuxConstants();
         testGamepadBackAndKeyClassification();
         testDeviceSourceClassification();
+        testOemUinputAndOmniInjectorFiltering();
         testStickAndTriggerNormalization();
         testTriggerDeduplication();
         testHatDpadDeduplication();

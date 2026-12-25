@@ -1,5 +1,7 @@
 package today.honkai.oronix.input;
 
+import java.util.Locale;
+
 /**
  * Pure-JVM gamepad button mapping, axis/trigger normalization, Hat/D-Pad and
  * L2/R2 trigger deduplication state machines, device source classification,
@@ -155,12 +157,103 @@ public final class GamepadLogic {
     }
 
     /**
+     * Returns true iff sources contains full SOURCE_TOUCHSCREEN (0x00001002) bits.
+     * Uses exact Android InputDevice.supportsSource() semantics so SOURCE_MOUSE (0x2002),
+     * SOURCE_STYLUS (0x4002), and DualSense/DualShock 4 SOURCE_TOUCHPAD (0x00100008)
+     * never falsely match.
+     */
+    public static boolean isTouchscreenSource(int sources) {
+        return (sources & SOURCE_TOUCHSCREEN) == SOURCE_TOUCHSCREEN;
+    }
+
+    /**
+     * Returns true when a device has a synthetic internal kernel identity (not external
+     * and zero USB/Bluetooth VID/PID). OEM kernel /dev/uinput system injectors expose
+     * this identity while Android's InputDevice.isVirtual() remains false (isVirtual()
+     * is only true for deviceId < 0, i.e. VIRTUAL_KEYBOARD).
+     *
+     * Note: Built-in physical Android handheld controllers (AYN Odin, Retroid Pocket,
+     * AYANEO, GPD, etc.) may also be internal with zero VID/PID over GPIO/I2C, so this
+     * predicate must NEVER be used alone to reject a device.
+     */
+    static boolean isSyntheticInternalIdentity(boolean isExternal, int vendorId, int productId) {
+        return !isExternal && vendorId == 0 && productId == 0;
+    }
+
+    /**
+     * Returns true for OEM kernel /dev/uinput virtual input injectors (such as Xiaomi
+     * HyperOS "uinput-xiaomi" and fingerprint/touch daemons "uinput-goodix", "uinput-fpc*",
+     * "uinput-silead", "uinput-focal", "uinput-elan", "uinput-synaptics", "uinput-novatek",
+     * "uinput-himax", etc.).
+     *
+     * Intentionally does NOT gate on !isExternal && vendorId == 0 && productId == 0 because
+     * real Android OEM /dev/uinput HAL daemons routinely assign placeholder VID/PIDs (e.g.
+     * 0x0001/0x0001, 0x1234, or the OEM's VID) and/or BUS_USB (making isExternal() true).
+     * No physical USB/BT gamepad (including real Xiaomi Gamepad / MI Gamepad) or built-in
+     * Android handheld controller uses a kernel name equal to "uinput" or prefixed with
+     * "uinput-", "uinput_", or "uinput ".
+     */
+    public static boolean isOemUinputVirtualDevice(String name) {
+        if (name == null) {
+            return false;
+        }
+        String lower = name.trim().toLowerCase(Locale.ROOT);
+        return lower.equals("uinput")
+            || lower.startsWith("uinput-")
+            || lower.startsWith("uinput_")
+            || lower.startsWith("uinput ");
+    }
+
+    /**
+     * Returns true when an InputDevice is a non-physical OEM virtual injector or impossible
+     * omni-injector that must never be misclassified as a physical hardware keyboard (or
+     * gamepad):
+     * - OEM kernel /dev/uinput daemons ("uinput", "uinput-*", "uinput_*", "uinput *")
+     * - Any device declaring SOURCE_TOUCHSCREEN (trackpad SOURCE_TOUCHPAD 0x100008 and
+     *   SOURCE_MOUSE 0x2002 never match)
+     * - Internal zero-VID/PID omni-injectors (!isExternal && vid==0 && pid==0) advertising
+     *   SOURCE_GAMEPAD or SOURCE_JOYSTICK alongside keyboard capabilities
+     *
+     * Real physical keyboards — external USB/BT keyboards (including BLE HOGP keyboards with
+     * Consumer Control ABS_VOLUME -> SOURCE_JOYSTICK), tablet pogo-pin keyboards (with or
+     * without SOURCE_TOUCHPAD), and built-in QWERTY phone keyboards — always return false.
+     */
+    public static boolean isNonPhysicalVirtualInputDevice(String name,
+                                                          int sources,
+                                                          boolean isExternal,
+                                                          int vendorId,
+                                                          int productId) {
+        if (isOemUinputVirtualDevice(name)) {
+            return true;
+        }
+        if (isTouchscreenSource(sources)) {
+            return true;
+        }
+        return isSyntheticInternalIdentity(isExternal, vendorId, productId)
+            && isGamepadSource(sources);
+    }
+
+    /**
+     * Returns true when a rejected gamepad candidate's device name is safe to include in
+     * diagnostics logcat. Allows OEM kernel/internal injector names ("oem_uinput",
+     * "internal_alpha_keyboard", and internal "touchscreen_source") while omitting names
+     * for external devices such as personal Bluetooth keyboards ("joystick_alpha_keyboard")
+     * or accessories ("missing_capabilities") so diagnostics reports do not leak user aliases.
+     */
+    public static boolean shouldLogRejectedDeviceName(String rejectReason, boolean isExternal) {
+        if ("oem_uinput".equals(rejectReason) || "internal_alpha_keyboard".equals(rejectReason)) {
+            return true;
+        }
+        return !isExternal && "touchscreen_source".equals(rejectReason);
+    }
+
+    /**
      * Classifies whether an Android InputDevice should be registered as a virtual gamepad.
      * Filters out virtual devices, pure keyboards, mice, touchscreens, volume/power nodes,
      * and non-gamepad sensors reporting SOURCE_JOYSTICK without gamepad keys or axes.
      */
     public static boolean isGamepadDevice(int sources, boolean isVirtual, boolean hasGamepadKeysOrAxes) {
-        if (isVirtual || !hasGamepadKeysOrAxes) {
+        if (isVirtual || !hasGamepadKeysOrAxes || isTouchscreenSource(sources)) {
             return false;
         }
         return isGamepadSource(sources);
@@ -168,9 +261,10 @@ public final class GamepadLogic {
 
     /**
      * Evaluates whether a physical Android InputDevice has genuine gamepad/joystick
-     * capabilities rather than being a sensor, media knob, or alphabetic keyboard
-     * (such as BLE HOGP keyboards whose Consumer Control HID report exposes
-     * ABS_VOLUME -> SOURCE_JOYSTICK/AXIS_GENERIC_1 and BTN_MISC -> KEYCODE_BUTTON_1).
+     * capabilities rather than being a sensor, touchscreen omni-injector, media knob,
+     * or alphabetic keyboard (such as BLE HOGP keyboards whose Consumer Control HID
+     * report exposes ABS_VOLUME -> SOURCE_JOYSTICK/AXIS_GENERIC_1 and
+     * BTN_MISC -> KEYCODE_BUTTON_1).
      */
     public static boolean hasRealGamepadCapabilities(int sources,
                                                      boolean hasStandardGamepadKeys,
@@ -178,6 +272,9 @@ public final class GamepadLogic {
                                                      boolean hasStick,
                                                      boolean hasHat,
                                                      boolean isAlphaKeyboard) {
+        if (isTouchscreenSource(sources)) {
+            return false;
+        }
         boolean isExplicitGamepad = (sources & SOURCE_GAMEPAD) == SOURCE_GAMEPAD;
         boolean isJoystick = (sources & SOURCE_JOYSTICK) == SOURCE_JOYSTICK;
         if (!isExplicitGamepad && !isJoystick) {
@@ -212,6 +309,73 @@ public final class GamepadLogic {
         }
         return hasRealGamepadCapabilities(sources, hasStandardGamepadKeys, hasGenericButtons,
             hasStick, hasHat, isAlphaKeyboard);
+    }
+
+    /**
+     * Returns a concise rejection reason if an Android InputDevice must NOT be admitted
+     * as a virtual gamepad, or {@code null} when the device should be admitted.
+     *
+     * Guards against OEM kernel /dev/uinput system injectors (e.g. "uinput-xiaomi") and
+     * impossible omni-injector combinations (SOURCE_TOUCHSCREEN, or internal zero-VID/PID
+     * full alphabetic keyboards advertising SOURCE_GAMEPAD) while preserving built-in
+     * physical handheld controllers, DualSense/DS4 touchpads, real non-rumble gamepads,
+     * and external USB/BT gamepad-keyboard combos.
+     */
+    public static String gamepadRejectReason(String name,
+                                             int sources,
+                                             boolean isVirtual,
+                                             boolean isExternal,
+                                             int vendorId,
+                                             int productId,
+                                             boolean hasStandardGamepadKeys,
+                                             boolean hasGenericButtons,
+                                             boolean hasStick,
+                                             boolean hasHat,
+                                             boolean isAlphaKeyboard) {
+        if (isVirtual) {
+            return "virtual";
+        }
+        if (!isGamepadSource(sources)) {
+            return "non_gamepad_source";
+        }
+        if (isOemUinputVirtualDevice(name)) {
+            return "oem_uinput";
+        }
+        if (isTouchscreenSource(sources)) {
+            return "touchscreen_source";
+        }
+        if (isAlphaKeyboard && isSyntheticInternalIdentity(isExternal, vendorId, productId)) {
+            return "internal_alpha_keyboard";
+        }
+        if (!hasRealGamepadCapabilities(sources, hasStandardGamepadKeys, hasGenericButtons,
+                hasStick, hasHat, isAlphaKeyboard)) {
+            boolean isExplicitGamepad = (sources & SOURCE_GAMEPAD) == SOURCE_GAMEPAD;
+            if (!isExplicitGamepad && isAlphaKeyboard) {
+                return "joystick_alpha_keyboard";
+            }
+            return "missing_capabilities";
+        }
+        return null;
+    }
+
+    /**
+     * Identity- and capability-aware gamepad classification combining device identity
+     * (name, external bus flag, VID/PID), source flags, virtuality, button/axis probes,
+     * OEM uinput filtering, and omni-injector / alphabetic-keyboard guards.
+     */
+    public static boolean isGamepadDevice(String name,
+                                          int sources,
+                                          boolean isVirtual,
+                                          boolean isExternal,
+                                          int vendorId,
+                                          int productId,
+                                          boolean hasStandardGamepadKeys,
+                                          boolean hasGenericButtons,
+                                          boolean hasStick,
+                                          boolean hasHat,
+                                          boolean isAlphaKeyboard) {
+        return gamepadRejectReason(name, sources, isVirtual, isExternal, vendorId, productId,
+            hasStandardGamepadKeys, hasGenericButtons, hasStick, hasHat, isAlphaKeyboard) == null;
     }
 
     /* ---- Standard Button Mapping ---- */

@@ -246,6 +246,7 @@ public final class GamepadServer {
     private static final SparseArray<TrackedDevice> BY_DEV_ID = new SparseArray<>();
     private static final SparseBooleanArray PROBE_PENDING = new SparseBooleanArray();
     private static final SparseBooleanArray PROBE_FAILED = new SparseBooleanArray();
+    private static final SparseBooleanArray LOGGED_REJECTED_IDS = new SparseBooleanArray();
     private static final CopyOnWriteArrayList<Runnable> DEVICE_LISTENERS = new CopyOnWriteArrayList<>();
     private static final Handler MAIN_HANDLER = new Handler(Looper.getMainLooper());
 
@@ -341,6 +342,7 @@ public final class GamepadServer {
             synchronized (STATE_LOCK) {
                 PROBE_PENDING.clear();
                 PROBE_FAILED.clear();
+                LOGGED_REJECTED_IDS.clear();
             }
             if (enabled) {
                 scanConnectedDevicesLocked();
@@ -374,6 +376,7 @@ public final class GamepadServer {
                 BY_DEV_ID.clear();
                 PROBE_PENDING.clear();
                 PROBE_FAILED.clear();
+                LOGGED_REJECTED_IDS.clear();
             }
             for (TrackedDevice td : snapshot) {
                 invalidateDeviceRumble(td);
@@ -483,6 +486,7 @@ public final class GamepadServer {
                         synchronized (STATE_LOCK) {
                             PROBE_PENDING.clear();
                             PROBE_FAILED.clear();
+                            LOGGED_REJECTED_IDS.clear();
                         }
                         scanConnectedDevicesLocked();
                         synchronized (FOCUS_LOCK) {
@@ -715,13 +719,25 @@ public final class GamepadServer {
         }
     }
 
-    public static boolean isGamepadInputDevice(InputDevice dev) {
-        if (dev == null) return false;
+    private static String classifyGamepadRejectReason(InputDevice dev) {
+        if (dev == null) return "null";
         boolean isVirtual = dev.isVirtual();
-        if (isVirtual) return false;
-        if (!dev.isEnabled()) return false;
+        if (isVirtual) return "virtual";
+        if (!dev.isEnabled()) return "disabled";
         int sources = dev.getSources();
-        if (!GamepadLogic.isGamepadSource(sources)) return false;
+        if (!GamepadLogic.isGamepadSource(sources)) return "non_gamepad_source";
+
+        String name = dev.getName();
+        if (GamepadLogic.isOemUinputVirtualDevice(name)) {
+            return "oem_uinput";
+        }
+        if (GamepadLogic.isTouchscreenSource(sources)) {
+            return "touchscreen_source";
+        }
+
+        boolean isExternal = dev.isExternal();
+        int vendorId = dev.getVendorId();
+        int productId = dev.getProductId();
 
         boolean hasStandardKeys = hasAnyKey(dev, STANDARD_GAMEPAD_PROBE_KEYS);
         boolean hasStick = getJoystickRange(dev, MotionEvent.AXIS_X) != null
@@ -734,8 +750,53 @@ public final class GamepadServer {
             && dev.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC
             && hasAllKeys(dev, ALPHA_KEYBOARD_PROBE_KEYS);
 
-        return GamepadLogic.isGamepadDevice(sources, isVirtual,
-            hasStandardKeys, hasGenericButtons, hasStick, hasHat, isAlphaKeyboard);
+        return GamepadLogic.gamepadRejectReason(name, sources, isVirtual, isExternal,
+            vendorId, productId, hasStandardKeys, hasGenericButtons, hasStick, hasHat,
+            isAlphaKeyboard);
+    }
+
+    public static boolean isGamepadInputDevice(InputDevice dev) {
+        return classifyGamepadRejectReason(dev) == null;
+    }
+
+    private static boolean admitGamepadDeviceLocked(InputDevice dev) {
+        String reason = classifyGamepadRejectReason(dev);
+        if (reason == null) {
+            int devId = dev.getId();
+            synchronized (STATE_LOCK) {
+                LOGGED_REJECTED_IDS.delete(devId);
+            }
+            return true;
+        }
+        if (dev != null && !dev.isVirtual() && dev.isEnabled()
+                && GamepadLogic.isGamepadSource(dev.getSources())) {
+            int devId = dev.getId();
+            boolean shouldLog = false;
+            synchronized (STATE_LOCK) {
+                if (!LOGGED_REJECTED_IDS.get(devId)) {
+                    LOGGED_REJECTED_IDS.put(devId, true);
+                    shouldLog = true;
+                }
+            }
+            if (shouldLog) {
+                boolean isExternal = dev.isExternal();
+                StringBuilder sb = new StringBuilder(96);
+                sb.append("Ignored gamepad candidate devId=").append(devId);
+                if (GamepadLogic.shouldLogRejectedDeviceName(reason, isExternal)) {
+                    String rawName = dev.getName();
+                    String safeName = rawName != null
+                        ? rawName.replace('\n', ' ').replace('\r', ' ') : "";
+                    sb.append(" name='").append(safeName).append('\'');
+                }
+                sb.append(" sources=0x").append(Integer.toHexString(dev.getSources()))
+                    .append(" ext=").append(isExternal)
+                    .append(" vid=0x").append(Integer.toHexString(dev.getVendorId()))
+                    .append(" pid=0x").append(Integer.toHexString(dev.getProductId()))
+                    .append(" reason=").append(reason);
+                Log.i(TAG, sb.toString());
+            }
+        }
+        return false;
     }
 
     private static void scanConnectedDevicesLocked() {
@@ -748,7 +809,7 @@ public final class GamepadServer {
         if (ids == null) return;
         for (int id : ids) {
             InputDevice dev = getInputDeviceSafe(id);
-            if (dev != null && isGamepadInputDevice(dev)) {
+            if (dev != null && admitGamepadDeviceLocked(dev)) {
                 addOrUpdateDeviceLocked(dev);
             } else if (dev != null && id > 0) {
                 synchronized (STATE_LOCK) {
@@ -765,6 +826,7 @@ public final class GamepadServer {
             BY_DEV_ID.clear();
             PROBE_PENDING.clear();
             PROBE_FAILED.clear();
+            LOGGED_REJECTED_IDS.clear();
         }
         Handler h = bgHandler;
         for (TrackedDevice td : snapshot) {
@@ -789,7 +851,7 @@ public final class GamepadServer {
                 PROBE_FAILED.delete(deviceId);
             }
             InputDevice dev = getInputDeviceSafe(deviceId);
-            if (dev != null && isGamepadInputDevice(dev)) {
+            if (dev != null && admitGamepadDeviceLocked(dev)) {
                 changed = addOrUpdateDeviceLocked(dev) != null;
             } else {
                 changed = removeDeviceByIdLocked(deviceId);
@@ -810,6 +872,7 @@ public final class GamepadServer {
             synchronized (STATE_LOCK) {
                 PROBE_PENDING.delete(deviceId);
                 PROBE_FAILED.delete(deviceId);
+                LOGGED_REJECTED_IDS.delete(deviceId);
             }
             removed = removeDeviceByIdLocked(deviceId);
         }
@@ -932,7 +995,7 @@ public final class GamepadServer {
                 return;
             }
             InputDevice dev = getInputDeviceSafe(devId);
-            TrackedDevice added = (dev != null && isGamepadInputDevice(dev))
+            TrackedDevice added = (dev != null && admitGamepadDeviceLocked(dev))
                 ? addOrUpdateDeviceLocked(dev) : null;
             synchronized (STATE_LOCK) {
                 PROBE_PENDING.delete(devId);

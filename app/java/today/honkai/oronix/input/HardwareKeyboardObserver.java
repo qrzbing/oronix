@@ -96,8 +96,8 @@ final class HardwareKeyboardObserver {
     void refreshCache() {
         externalKeyboardCacheInitialized = true;
         boolean foundExternal = false;
-        boolean foundAnyNonGamepadAlpha = false;
-        boolean foundGamepadAlpha = false;
+        boolean foundAnyRealAlpha = false;
+        boolean foundNonPhysicalAlpha = false;
         try {
             InputManager im = getInputManager();
             int[] ids = im != null ? im.getInputDeviceIds() : InputDevice.getDeviceIds();
@@ -107,22 +107,25 @@ final class HardwareKeyboardObserver {
                     if (dev == null || dev.isVirtual() || !dev.isEnabled()) continue;
                     int sources = dev.getSources();
                     if (dev.getKeyboardType() != InputDevice.KEYBOARD_TYPE_ALPHABETIC) continue;
-                    if (GamepadServer.isGamepadInputDevice(dev)) {
-                        foundGamepadAlpha = true;
+                    if (GamepadLogic.isNonPhysicalVirtualInputDevice(
+                                dev.getName(), sources, dev.isExternal(),
+                                dev.getVendorId(), dev.getProductId())
+                            || GamepadServer.isGamepadInputDevice(dev)) {
+                        foundNonPhysicalAlpha = true;
                         continue;
                     }
                     if ((sources & InputDevice.SOURCE_KEYBOARD) != InputDevice.SOURCE_KEYBOARD) continue;
                     boolean[] keys = dev.hasKeys(
                         KeyEvent.KEYCODE_A, KeyEvent.KEYCODE_Z, KeyEvent.KEYCODE_SPACE, KeyEvent.KEYCODE_ENTER);
                     if (keys != null && keys.length == 4 && keys[0] && keys[1] && keys[2] && keys[3]) {
-                        foundAnyNonGamepadAlpha = true;
+                        foundAnyRealAlpha = true;
                         if (dev.isExternal()) foundExternal = true;
                     }
                 }
             }
         } catch (Throwable ignored) {}
         cachedExternalAlphaKeyboard = foundExternal;
-        cachedSuppressConfigHwKbd = foundGamepadAlpha && !foundAnyNonGamepadAlpha;
+        cachedSuppressConfigHwKbd = foundNonPhysicalAlpha && !foundAnyRealAlpha;
     }
 
     boolean isHardKeyboardActive(Configuration cfg) {
