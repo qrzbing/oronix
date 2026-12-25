@@ -175,20 +175,24 @@ public final class GuestConfigLogic {
             sb.append("export GALLIUM_DRIVER=zink\n");
         }
         /* Layer 1 defense: strip libvgbm.so if inherited from a parent Electron/VS Code process into
-         * an integrated login shell (never add libvgbm.so globally here), preserving all other entries. */
+         * an integrated login shell (never add libvgbm.so globally here), tokenizing on both ':' and
+         * space while preserving glob state, IFS, and all other entries. */
         sb.append("case \":${LD_PRELOAD:-}:\" in\n")
-            .append("  *:").append(VGBM_SHIM_GUEST).append(":*)\n")
-            .append("    _oronix_lp=\":$LD_PRELOAD:\"\n")
-            .append("    while :; do\n")
-            .append("      case \"$_oronix_lp\" in\n")
-            .append("        *:").append(VGBM_SHIM_GUEST).append(":*) _oronix_lp=\"${_oronix_lp%%:").append(VGBM_SHIM_GUEST).append(":*}:${_oronix_lp#*:").append(VGBM_SHIM_GUEST).append(":}\" ;;\n")
-            .append("        *) break ;;\n")
-            .append("      esac\n")
+            .append("  *:").append(VGBM_SHIM_GUEST).append(":*|*\" ").append(VGBM_SHIM_GUEST)
+            .append(":\"*|*\":").append(VGBM_SHIM_GUEST).append(" \"*|*\" ").append(VGBM_SHIM_GUEST).append(" \"*)\n")
+            .append("    case \"$-\" in *f*) _oronix_noglob=1 ;; *) _oronix_noglob=0; set -f ;; esac\n")
+            .append("    if [ \"${IFS+x}\" = x ]; then _oronix_has_ifs=1; _oronix_ifs=\"$IFS\"; else _oronix_has_ifs=0; fi\n")
+            .append("    _oronix_lp=\"\"\n")
+            .append("    IFS=': '\n")
+            .append("    for _oronix_e in $LD_PRELOAD; do\n")
+            .append("      if [ -n \"$_oronix_e\" ] && [ \"$_oronix_e\" != \"").append(VGBM_SHIM_GUEST).append("\" ]; then\n")
+            .append("        _oronix_lp=\"${_oronix_lp:+$_oronix_lp:}$_oronix_e\"\n")
+            .append("      fi\n")
             .append("    done\n")
-            .append("    _oronix_lp=\"${_oronix_lp#:}\"\n")
-            .append("    _oronix_lp=\"${_oronix_lp%:}\"\n")
+            .append("    if [ \"$_oronix_has_ifs\" -eq 1 ]; then IFS=\"$_oronix_ifs\"; else unset IFS; fi\n")
+            .append("    if [ \"$_oronix_noglob\" -eq 0 ]; then set +f; fi\n")
             .append("    if [ -n \"$_oronix_lp\" ]; then export LD_PRELOAD=\"$_oronix_lp\"; else unset LD_PRELOAD; fi\n")
-            .append("    unset _oronix_lp\n")
+            .append("    unset _oronix_lp _oronix_e _oronix_ifs _oronix_has_ifs _oronix_noglob\n")
             .append("    ;;\n")
             .append("esac\n");
         /* libzinkkopper.so handles both Zink/Kopper EGL and KGSL Turnip VK_KHR_display filtering,
@@ -693,16 +697,19 @@ public final class GuestConfigLogic {
     }
 
     /**
-     * Generates /etc/profile.d/oronix-portal.sh: exposes xdg-open shim and enables GTK3
+     * Generates /etc/profile.d/oronix-portal.sh: puts /run/user/0/bin on PATH whenever xdg-open or
+     * oronix-vgbm is present, exposes BROWSER=xdg-open when xdg-open exists, and enables GTK3
      * ({@code GTK_USE_PORTAL=1}) and GTK 4.18+ ({@code GDK_DEBUG=...portals}) portal file dialogs
-     * only when the positive opt-in marker is present.
+     * only when xdg-open and the positive opt-in marker are present.
      */
     public static String buildPortalProfile() {
-        return "if [ -x /run/user/0/bin/xdg-open ]; then\n"
+        return "if [ -x /run/user/0/bin/xdg-open ] || [ -x /run/user/0/bin/" + VGBM_WRAPPER_NAME + " ]; then\n"
             + "  case \":${PATH:-}:\" in\n"
             + "    *:/run/user/0/bin:*) ;;\n"
             + "    *) export PATH=\"/run/user/0/bin:${PATH:-/usr/bin:/bin}\" ;;\n"
             + "  esac\n"
+            + "fi\n"
+            + "if [ -x /run/user/0/bin/xdg-open ]; then\n"
             + "  export BROWSER=\"${BROWSER:-/run/user/0/bin/xdg-open}\"\n"
             + "  if [ -e /run/user/0/" + PORTAL_USE_ANDROID_MARKER + " ]; then\n"
             + "    export GTK_USE_PORTAL=\"${GTK_USE_PORTAL:-1}\"\n"

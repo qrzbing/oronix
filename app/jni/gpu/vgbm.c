@@ -61,6 +61,7 @@ struct dl_phdr_info {
 };
 
 __attribute__((weak)) extern void *dlvsym(void *handle, const char *symbol, const char *version);
+__attribute__((weak)) extern int *__errno_location(void);
 extern int dladdr(const void *addr, Dl_info *info);
 extern int dl_iterate_phdr(int (*cb)(struct dl_phdr_info *, size_t, void *), void *data);
 extern unsigned long getauxval(unsigned long type);
@@ -96,6 +97,8 @@ __attribute__((weak)) extern long vgbm_test_sc6(long nr, long a0, long a1, long 
 
 #define Z_AT_FDCWD                (-100)
 #define Z_AT_SYMLINK_NOFOLLOW     0x100
+#define Z_AT_EMPTY_PATH           0x1000
+#define Z_O_ACCMODE               3
 #define Z_O_RDONLY                0
 #define Z_O_RDWR                  2
 #define Z_O_CREAT                 0100
@@ -186,6 +189,7 @@ _Static_assert(sizeof(struct z_drm_get_cap_ioc) == 16, "drm_get_cap ioctl size")
  * ============================================================================ */
 
 #if defined(__aarch64__)
+#define Z_STAT_VER                0
 #define Z_NR_dup                  23L
 #define Z_NR_dup3                 24L
 #define Z_NR_fcntl                25L
@@ -231,6 +235,7 @@ static inline long z_raw_sc6(long nr, long a0, long a1, long a2, long a3, long a
     return x0;
 }
 #elif defined(__x86_64__)
+#define Z_STAT_VER                1
 #define Z_NR_close                3L
 #define Z_NR_fstat                5L
 #define Z_NR_mmap                 9L
@@ -510,9 +515,16 @@ static int (*g_real_stat)(const char *, struct z_kstat *);
 static int (*g_real_stat64)(const char *, struct z_kstat *);
 static int (*g_real_fstatat)(int, const char *, struct z_kstat *, int);
 static int (*g_real_fstatat64)(int, const char *, struct z_kstat *, int);
+static int (*g_real_xstat)(int, const char *, struct z_kstat *);
+static int (*g_real_xstat64)(int, const char *, struct z_kstat *);
+static int (*g_real_fxstat)(int, int, struct z_kstat *);
+static int (*g_real_fxstat64)(int, int, struct z_kstat *);
+static int (*g_real_fxstatat)(int, int, const char *, struct z_kstat *, int);
+static int (*g_real_fxstatat64)(int, int, const char *, struct z_kstat *, int);
 
 static void set_errno(int err) {
     int *(*loc)(void) = __atomic_load_n(&g_real_errno_loc, __ATOMIC_ACQUIRE);
+    if (!loc) loc = __errno_location;
     if (loc) {
         int *p = loc();
         if (p) *p = err;
@@ -789,6 +801,12 @@ static void vgbm_ctor(void) {
         RESOLVE_LIBC(g_real_stat64, int (*)(const char *, struct z_kstat *), "stat64");
         RESOLVE_LIBC(g_real_fstatat, int (*)(int, const char *, struct z_kstat *, int), "fstatat");
         RESOLVE_LIBC(g_real_fstatat64, int (*)(int, const char *, struct z_kstat *, int), "fstatat64");
+        RESOLVE_LIBC(g_real_xstat, int (*)(int, const char *, struct z_kstat *), "__xstat");
+        RESOLVE_LIBC(g_real_xstat64, int (*)(int, const char *, struct z_kstat *), "__xstat64");
+        RESOLVE_LIBC(g_real_fxstat, int (*)(int, int, struct z_kstat *), "__fxstat");
+        RESOLVE_LIBC(g_real_fxstat64, int (*)(int, int, struct z_kstat *), "__fxstat64");
+        RESOLVE_LIBC(g_real_fxstatat, int (*)(int, int, const char *, struct z_kstat *, int), "__fxstatat");
+        RESOLVE_LIBC(g_real_fxstatat64, int (*)(int, int, const char *, struct z_kstat *, int), "__fxstatat64");
 #undef RESOLVE_LIBC
     }
 
@@ -942,11 +960,17 @@ static int vdrm_lookup_cap(uint64_t cap, uint64_t *out) {
 static int vdrm_try_open(const char *path, int flags) {
     if (!path || path[0] != '/' || path[1] != 'd') return -2;
     if (!streq(path, VDRM_NODE_PATH) || !vgbm_active()) return -2;
+    int keep = flags & (Z_O_CLOEXEC | Z_O_NONBLOCK);
+    int acc = flags & Z_O_ACCMODE;
     long fd;
     do {
-        fd = z_sys_openat(Z_AT_FDCWD, "/dev/null",
-                          Z_O_RDONLY | (flags & (Z_O_CLOEXEC | Z_O_NONBLOCK)), 0);
+        fd = z_sys_openat(Z_AT_FDCWD, "/dev/null", acc | keep, 0);
     } while (fd == -Z_EINTR);
+    if (fd < 0 && acc != Z_O_RDONLY) {
+        do {
+            fd = z_sys_openat(Z_AT_FDCWD, "/dev/null", Z_O_RDONLY | keep, 0);
+        } while (fd == -Z_EINTR);
+    }
     if (fd < 0) {
         set_errno((int)(-fd));
         return -1;
@@ -1237,10 +1261,82 @@ static int fstatat_impl(int dirfd, const char *path, struct z_kstat *st, int fla
         fill_vdrm_stat(st);
         return 0;
     }
+    if (path && path[0] == '\0' && (flags & Z_AT_EMPTY_PATH) && is_vdrm_fd(dirfd)) {
+        if (!st) { set_errno(Z_EFAULT); return -1; }
+        z_zero_mem(st, sizeof(*st));
+        (void)z_sys_fstat(dirfd, st);
+        fill_vdrm_stat(st);
+        return 0;
+    }
     int (*real_fn)(int, const char *, struct z_kstat *, int) =
         __atomic_load_n(is64 ? &g_real_fstatat64 : &g_real_fstatat, __ATOMIC_ACQUIRE);
     if (!real_fn) real_fn = __atomic_load_n(&g_real_fstatat, __ATOMIC_ACQUIRE);
     if (real_fn) return real_fn(dirfd, path, st, flags);
+    long sr = z_sys_newfstatat(dirfd, path, st, flags);
+    if (sr < 0) { set_errno((int)(-sr)); return -1; }
+    return 0;
+}
+
+static int xstat_impl(int ver, const char *path, struct z_kstat *st, int is64) {
+    if (ver == Z_STAT_VER && path && path[0] == '/' && path[1] == 'd' &&
+        streq(path, VDRM_NODE_PATH) && vgbm_active()) {
+        if (!st) { set_errno(Z_EFAULT); return -1; }
+        z_zero_mem(st, sizeof(*st));
+        (void)z_sys_newfstatat(Z_AT_FDCWD, "/dev/null", st, 0);
+        fill_vdrm_stat(st);
+        return 0;
+    }
+    int (*real_fn)(int, const char *, struct z_kstat *) =
+        __atomic_load_n(is64 ? &g_real_xstat64 : &g_real_xstat, __ATOMIC_ACQUIRE);
+    if (!real_fn) real_fn = __atomic_load_n(&g_real_xstat, __ATOMIC_ACQUIRE);
+    if (real_fn) return real_fn(ver, path, st);
+    if (ver != Z_STAT_VER) { set_errno(Z_EINVAL); return -1; }
+    long sr = z_sys_newfstatat(Z_AT_FDCWD, path, st, 0);
+    if (sr < 0) { set_errno((int)(-sr)); return -1; }
+    return 0;
+}
+
+static int fxstat_impl(int ver, int fd, struct z_kstat *st, int is64) {
+    if (ver == Z_STAT_VER && is_vdrm_fd(fd)) {
+        if (!st) { set_errno(Z_EFAULT); return -1; }
+        z_zero_mem(st, sizeof(*st));
+        (void)z_sys_fstat(fd, st);
+        fill_vdrm_stat(st);
+        return 0;
+    }
+    int (*real_fn)(int, int, struct z_kstat *) =
+        __atomic_load_n(is64 ? &g_real_fxstat64 : &g_real_fxstat, __ATOMIC_ACQUIRE);
+    if (!real_fn) real_fn = __atomic_load_n(&g_real_fxstat, __ATOMIC_ACQUIRE);
+    if (real_fn) return real_fn(ver, fd, st);
+    if (ver != Z_STAT_VER) { set_errno(Z_EINVAL); return -1; }
+    long sr = z_sys_fstat(fd, st);
+    if (sr < 0) { set_errno((int)(-sr)); return -1; }
+    return 0;
+}
+
+static int fxstatat_impl(int ver, int dirfd, const char *path, struct z_kstat *st, int flags, int is64) {
+    if (ver == Z_STAT_VER) {
+        if (path && path[0] == '/' && path[1] == 'd' &&
+            streq(path, VDRM_NODE_PATH) && vgbm_active()) {
+            if (!st) { set_errno(Z_EFAULT); return -1; }
+            z_zero_mem(st, sizeof(*st));
+            (void)z_sys_newfstatat(Z_AT_FDCWD, "/dev/null", st, 0);
+            fill_vdrm_stat(st);
+            return 0;
+        }
+        if (path && path[0] == '\0' && (flags & Z_AT_EMPTY_PATH) && is_vdrm_fd(dirfd)) {
+            if (!st) { set_errno(Z_EFAULT); return -1; }
+            z_zero_mem(st, sizeof(*st));
+            (void)z_sys_fstat(dirfd, st);
+            fill_vdrm_stat(st);
+            return 0;
+        }
+    }
+    int (*real_fn)(int, int, const char *, struct z_kstat *, int) =
+        __atomic_load_n(is64 ? &g_real_fxstatat64 : &g_real_fxstatat, __ATOMIC_ACQUIRE);
+    if (!real_fn) real_fn = __atomic_load_n(&g_real_fxstatat, __ATOMIC_ACQUIRE);
+    if (real_fn) return real_fn(ver, dirfd, path, st, flags);
+    if (ver != Z_STAT_VER) { set_errno(Z_EINVAL); return -1; }
     long sr = z_sys_newfstatat(dirfd, path, st, flags);
     if (sr < 0) { set_errno((int)(-sr)); return -1; }
     return 0;
@@ -2049,7 +2145,7 @@ static struct vgbm_bo *vgbm_create_bo_internal(struct vgbm_device *dev, uint32_t
     uint64_t pitch_align = (bpp >= 8U) ? 512ULL : 256ULL;
     uint64_t stride = z_align_up((uint64_t)width * (uint64_t)bpp, pitch_align);
     uint64_t alloc_h = z_align_up((uint64_t)height, 16ULL);
-    uint64_t size = z_align_up(stride * alloc_h, 4096ULL);
+    uint64_t size = z_align_up(stride * alloc_h, (uint64_t)vgbm_page_size());
     if (stride > 0x7fffffffULL || size == 0ULL || size > (256ULL * 1024ULL * 1024ULL)) {
         set_errno(Z_EINVAL);
         return NULL;
@@ -2840,6 +2936,36 @@ int fstatat(int dirfd, const char *path, struct z_kstat *st, int flags) {
 __attribute__((visibility("default")))
 int fstatat64(int dirfd, const char *path, struct z_kstat *st, int flags) {
     return fstatat_impl(dirfd, path, st, flags, 1);
+}
+
+__attribute__((visibility("default")))
+int __xstat(int ver, const char *path, struct z_kstat *st) {
+    return xstat_impl(ver, path, st, 0);
+}
+
+__attribute__((visibility("default")))
+int __xstat64(int ver, const char *path, struct z_kstat *st) {
+    return xstat_impl(ver, path, st, 1);
+}
+
+__attribute__((visibility("default")))
+int __fxstat(int ver, int fd, struct z_kstat *st) {
+    return fxstat_impl(ver, fd, st, 0);
+}
+
+__attribute__((visibility("default")))
+int __fxstat64(int ver, int fd, struct z_kstat *st) {
+    return fxstat_impl(ver, fd, st, 1);
+}
+
+__attribute__((visibility("default")))
+int __fxstatat(int ver, int dirfd, const char *path, struct z_kstat *st, int flags) {
+    return fxstatat_impl(ver, dirfd, path, st, flags, 0);
+}
+
+__attribute__((visibility("default")))
+int __fxstatat64(int ver, int dirfd, const char *path, struct z_kstat *st, int flags) {
+    return fxstatat_impl(ver, dirfd, path, st, flags, 1);
 }
 
 __attribute__((visibility("default")))

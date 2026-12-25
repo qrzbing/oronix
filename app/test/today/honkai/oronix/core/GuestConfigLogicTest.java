@@ -383,6 +383,32 @@ public final class GuestConfigLogicTest {
                 check((vgbmPath + ".bak:/opt/a.so").equals(
                         evalGpuProfilePreload(vgbmPath + ".bak:/opt/a.so", rewrittenNoZink)),
                     "similar-prefix library name is not stripped");
+                check("/opt/a.so".equals(evalGpuProfilePreload(vgbmPath + " /opt/a.so", rewrittenNoZink)),
+                    "space-delimited leading libvgbm.so stripped");
+                check("/opt/a.so".equals(evalGpuProfilePreload("/opt/a.so " + vgbmPath, rewrittenNoZink)),
+                    "space-delimited trailing libvgbm.so stripped");
+                check("/opt/a.so:/opt/b.so".equals(
+                        evalGpuProfilePreload("/opt/a.so " + vgbmPath + ":/opt/b.so", rewrittenNoZink)),
+                    "mixed space and colon delimited libvgbm.so stripped");
+                check("UNSET".equals(evalGpuProfilePreload(":" + vgbmPath + ":", rewrittenNoZink)),
+                    "colon-padded sole libvgbm.so stripped cleanly to unset without bare colon");
+                check("UNSET".equals(evalGpuProfilePreload(" " + vgbmPath + " ", rewrittenNoZink)),
+                    "space-padded sole libvgbm.so stripped cleanly to unset");
+                check("/opt/a*.so".equals(evalGpuProfilePreload("/opt/a*.so " + vgbmPath, rewrittenNoZink)),
+                    "glob characters in LD_PRELOAD are not expanded while stripping libvgbm.so");
+
+                /* Verify IFS and noglob state are preserved and temporary vars are unset */
+                ProcessBuilder pbState = new ProcessBuilder("/bin/sh", "-c",
+                    "unset IFS; set +f; " + rewrittenNoZink
+                        + "case \"$-\" in *f*) ng=1 ;; *) ng=0 ;; esac; "
+                        + "printf 'LP=%s|IFS=%s|NG=%s|TMP=%s%s%s%s%s' "
+                        + "\"${LD_PRELOAD-UNSET}\" \"${IFS-UNSET}\" \"$ng\" "
+                        + "\"${_oronix_lp-}\" \"${_oronix_e-}\" \"${_oronix_ifs-}\" \"${_oronix_has_ifs-}\" \"${_oronix_noglob-}\"");
+                pbState.environment().put("LD_PRELOAD", "/opt/a.so " + vgbmPath + ":/opt/b.so");
+                Process pState = pbState.start();
+                String stateOut = new String(pState.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                check(pState.waitFor() == 0 && "LP=/opt/a.so:/opt/b.so|IFS=UNSET|NG=0|TMP=".equals(stateOut),
+                    "buildGpuProfile restores unset IFS, globbing, and cleans temp vars: " + stateOut);
 
                 /* 9b-2. With libzinkkopper.so readable, libvgbm.so is stripped and libzinkkopper.so is preserved/added */
                 java.nio.file.Files.write(new File(zinkPath).toPath(), new byte[] { 0x7f, 'E', 'L', 'F' });
@@ -391,6 +417,8 @@ public final class GuestConfigLogicTest {
                 check((zinkPath + ":/opt/user.so").equals(
                         evalGpuProfilePreload("/opt/user.so:" + vgbmPath, rewrittenNoZink)),
                     "libvgbm.so stripped, user entry kept, libzinkkopper.so prepended");
+                check(zinkPath.equals(evalGpuProfilePreload(":" + vgbmPath + ":", rewrittenNoZink)),
+                    "colon-padded sole libvgbm.so leaves only libzinkkopper.so when readable");
 
                 /* 9b-3. buildVgbmWrapperScript end-to-end /bin/sh verification */
                 File fakeDev = new File(tmpRt, "dev");
@@ -619,6 +647,23 @@ public final class GuestConfigLogicTest {
                     "marker respects comma-separated no-portals");
                 check("GTK=0|GDK=portals".equals(evalPortalEnv("0", null, rewritten)),
                     "explicit GTK_USE_PORTAL=0 preserved");
+
+                /* Only oronix-vgbm present (no xdg-open): PATH gets /run/user/0/bin, BROWSER/GTK_USE_PORTAL/GDK_DEBUG stay unset */
+                check(xdgOpen.delete(), "removed xdg-open for vgbm-only PATH check");
+                String neitherOut = evalPortalFullEnv("/usr/bin:/bin", rewritten);
+                check("PATH=/usr/bin:/bin|BROWSER=|GTK=|GDK=".equals(neitherOut),
+                    "neither xdg-open nor oronix-vgbm leaves PATH/BROWSER/GTK/GDK untouched: " + neitherOut);
+
+                File vgbmWrap = new File(binDir, GuestConfigLogic.VGBM_WRAPPER_NAME);
+                java.nio.file.Files.write(vgbmWrap.toPath(), "#!/bin/sh\n".getBytes(StandardCharsets.UTF_8));
+                vgbmWrap.setExecutable(true);
+                String vgbmOnlyOut = evalPortalFullEnv("/usr/bin:/bin", rewritten);
+                String expectedBin = binDir.getAbsolutePath();
+                check(("PATH=" + expectedBin + ":/usr/bin:/bin|BROWSER=|GTK=|GDK=").equals(vgbmOnlyOut),
+                    "oronix-vgbm alone adds bin dir to PATH while keeping BROWSER and GTK_USE_PORTAL unset: " + vgbmOnlyOut);
+                String vgbmDedupOut = evalPortalFullEnv(expectedBin + ":/usr/bin:/bin", rewritten);
+                check(("PATH=" + expectedBin + ":/usr/bin:/bin|BROWSER=|GTK=|GDK=").equals(vgbmDedupOut),
+                    "oronix-vgbm does not duplicate bin dir already on PATH: " + vgbmDedupOut);
             } finally {
                 deleteRec(tmpRt);
             }
@@ -651,6 +696,25 @@ public final class GuestConfigLogicTest {
             return new String(out, StandardCharsets.UTF_8);
         } catch (Exception e) {
             throw new AssertionError("portal sh eval failed: " + e.getMessage(), e);
+        }
+    }
+
+    private static String evalPortalFullEnv(String initPath, String snippet) {
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c",
+                snippet + "printf 'PATH=%s|BROWSER=%s|GTK=%s|GDK=%s' \"${PATH:-}\" \"${BROWSER:-}\" \"${GTK_USE_PORTAL:-}\" \"${GDK_DEBUG:-}\"");
+            if (initPath == null) pb.environment().remove("PATH");
+            else pb.environment().put("PATH", initPath);
+            pb.environment().remove("BROWSER");
+            pb.environment().remove("GTK_USE_PORTAL");
+            pb.environment().remove("GDK_DEBUG");
+            Process p = pb.start();
+            byte[] out = p.getInputStream().readAllBytes();
+            int rc = p.waitFor();
+            check(rc == 0, "portal full sh exit " + rc);
+            return new String(out, StandardCharsets.UTF_8);
+        } catch (Exception e) {
+            throw new AssertionError("portal full sh eval failed: " + e.getMessage(), e);
         }
     }
 

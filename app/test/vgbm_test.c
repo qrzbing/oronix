@@ -11,11 +11,13 @@
  *       sign-extension, zero collision with real /dev/dma_heap/system fds, and dlsym handle check
  *   B6: Layer 2 self-check inertness (non-Chromium binary, ELECTRON_RUN_AS_NODE=1 even with
  *       ORONIX_VGBM_FORCE_SELF=1, ORONIX_DISABLE_VGBM=1, chrome_crashpad_handler, real icudtl+pak)
+ *   B7: Real DT_NEEDED constructor errno regression (open/stat before vgbm_ctor() runs)
  *
- * Tri-compiled:
- *   -DMOCK_GBM_SO -> build/host/libgbm_mock.so
- *   -DMOCK_DRM_SO -> build/host/libdrm_mock.so
- *   default       -> build/vgbm_test
+ * Quad-compiled:
+ *   -DMOCK_GBM_SO           -> build/host/libgbm_mock.so
+ *   -DMOCK_DRM_SO           -> build/host/libdrm_mock.so
+ *   -DMOCK_DTNEEDED_CTOR_SO -> build/host/libmock_dtneeded_ctor.so
+ *   default                 -> build/vgbm_test
  */
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
@@ -129,6 +131,48 @@ int drmGetDevices2(uint32_t flags, MockDrmDevice **devices, int max_devices) {
         return g_mock_drm_real_count;
     }
     return 0;
+}
+
+#elif defined(MOCK_DTNEEDED_CTOR_SO)
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+
+static int g_dt_ctor_ran;
+static int g_dt_open_ret;
+static int g_dt_open_errno;
+static int g_dt_stat_ret;
+static int g_dt_stat_errno;
+static void *g_dt_open_addr;
+static void *g_dt_stat_addr;
+
+__attribute__((constructor))
+static void mock_dtneeded_ctor(void) {
+    const char *volatile bad_path = "/nonexistent-vgbm-ctor-test";
+    struct stat st;
+    errno = EPERM;
+    g_dt_open_ret = open(bad_path, O_RDONLY);
+    g_dt_open_errno = errno;
+    errno = EAGAIN;
+    g_dt_stat_ret = stat(bad_path, &st);
+    g_dt_stat_errno = errno;
+    g_dt_open_addr = (void *)open;
+    g_dt_stat_addr = (void *)stat;
+    g_dt_ctor_ran = 1;
+}
+
+__attribute__((visibility("default")))
+void mock_dtneeded_get_results(int *ran, int *open_ret, int *open_err,
+                               int *stat_ret, int *stat_err,
+                               void **open_addr, void **stat_addr) {
+    if (ran) *ran = g_dt_ctor_ran;
+    if (open_ret) *open_ret = g_dt_open_ret;
+    if (open_err) *open_err = g_dt_open_errno;
+    if (stat_ret) *stat_ret = g_dt_stat_ret;
+    if (stat_err) *stat_err = g_dt_stat_errno;
+    if (open_addr) *open_addr = g_dt_open_addr;
+    if (stat_addr) *stat_addr = g_dt_stat_addr;
 }
 
 #else /* Test driver */
@@ -553,6 +597,21 @@ typedef void (*fn_gbm_bo_destroy)(void *);
 
 extern int __open_2(const char *path, int flags);
 extern int __openat_2(int dirfd, const char *path, int flags);
+extern void mock_dtneeded_get_results(int *ran, int *open_ret, int *open_err,
+                                      int *stat_ret, int *stat_err,
+                                      void **open_addr, void **stat_addr);
+
+#if defined(__aarch64__)
+#define TEST_STAT_VER 0
+#elif defined(__x86_64__)
+#define TEST_STAT_VER 1
+#else
+#error "unsupported arch"
+#endif
+
+typedef int (*fn_xstat)(int, const char *, struct stat *);
+typedef int (*fn_fxstat)(int, int, struct stat *);
+typedef int (*fn_fxstatat)(int, int, const char *, struct stat *, int);
 
 static void copy_file(const char *src, const char *dst) {
     int in = open(src, O_RDONLY);
@@ -730,6 +789,20 @@ static void test_b4_gbm_lifecycle(void) {
     void *bo64 = p_bo_create(dev, 10, 10, T_DRM_FMT_ABGR16161616F, 0);
     assert(bo64 != NULL && p_bo_stride(bo64) == 512U && p_bo_bpp(bo64) == 64U);
     p_bo_destroy(bo64);
+
+    /* Allocation size is aligned to runtime page size (4 KB / 16 KB safe) */
+    long host_pg = sysconf(_SC_PAGESIZE);
+    assert(host_pg >= 4096L);
+    void *bo_small = p_bo_create(dev, 1, 1, T_DRM_FMT_ARGB8888, 0);
+    assert(bo_small != NULL);
+    int small_fd = p_bo_fd(bo_small);
+    assert(small_fd >= 0);
+    struct stat small_st;
+    memset(&small_st, 0, sizeof(small_st));
+    assert(fstat(small_fd, &small_st) == 0);
+    assert(small_st.st_size >= (off_t)host_pg && (small_st.st_size % (off_t)host_pg) == 0);
+    close(small_fd);
+    p_bo_destroy(bo_small);
 
     /* gbm_bo_get_fd sets FD_CLOEXEC */
     int bfd = p_bo_fd(bo);
@@ -921,16 +994,19 @@ static void test_b5_fd_tracking_and_ioctl(void) {
     fn_drmGetCap p_get_cap = (fn_drmGetCap)dlsym(RTLD_DEFAULT, "drmGetCap");
     assert(p_node_type && p_get_devs2 && p_get_devs && p_get_dev2 && p_free_dev && p_free_devs && p_get_ver && p_free_ver && p_get_cap);
 
-    /* open / openat / __open_2 / __openat_2 preserve O_CLOEXEC */
+    /* open / openat / __open_2 / __openat_2 preserve O_CLOEXEC and O_ACCMODE */
     int fd1 = open("/dev/dri/renderD191", O_RDWR | O_CLOEXEC);
     int fd2 = openat(AT_FDCWD, "/dev/dri/renderD191", O_RDWR | O_CLOEXEC);
     int fd3 = __open_2("/dev/dri/renderD191", O_RDWR | O_CLOEXEC);
     int fd4 = __openat_2(AT_FDCWD, "/dev/dri/renderD191", O_RDWR | O_CLOEXEC);
-    assert(fd1 >= 0 && fd2 >= 0 && fd3 >= 0 && fd4 >= 0);
-    assert((fcntl(fd1, F_GETFD) & FD_CLOEXEC) != 0);
-    assert((fcntl(fd2, F_GETFD) & FD_CLOEXEC) != 0);
-    assert((fcntl(fd3, F_GETFD) & FD_CLOEXEC) != 0);
-    assert((fcntl(fd4, F_GETFD) & FD_CLOEXEC) != 0);
+    int fd_ro = open("/dev/dri/renderD191", O_RDONLY | O_CLOEXEC);
+    assert(fd1 >= 0 && fd2 >= 0 && fd3 >= 0 && fd4 >= 0 && fd_ro >= 0);
+    assert((fcntl(fd1, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(fd1, F_GETFL) & O_ACCMODE) == O_RDWR);
+    assert((fcntl(fd2, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(fd2, F_GETFL) & O_ACCMODE) == O_RDWR);
+    assert((fcntl(fd3, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(fd3, F_GETFL) & O_ACCMODE) == O_RDWR);
+    assert((fcntl(fd4, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(fd4, F_GETFL) & O_ACCMODE) == O_RDWR);
+    assert((fcntl(fd_ro, F_GETFD) & FD_CLOEXEC) != 0 && (fcntl(fd_ro, F_GETFL) & O_ACCMODE) == O_RDONLY);
+    close(fd_ro);
 
     /* fstat / stat / fstatat report S_IFCHR + makedev(226, 191) */
     struct stat st;
@@ -943,6 +1019,64 @@ static void test_b5_fd_tracking_and_ioctl(void) {
     memset(&st, 0, sizeof(st));
     assert(fstatat(AT_FDCWD, "/dev/dri/renderD191", &st, 0) == 0);
     assert(S_ISCHR(st.st_mode) && major(st.st_rdev) == 226U && minor(st.st_rdev) == 191U);
+
+    /* glibc < 2.33 __xstat/__xstat64/__fxstat/__fxstat64/__fxstatat/__fxstatat64 interceptors */
+    fn_xstat p_xstat = (fn_xstat)dlsym(RTLD_DEFAULT, "__xstat");
+    fn_xstat p_xstat64 = (fn_xstat)dlsym(RTLD_DEFAULT, "__xstat64");
+    fn_fxstat p_fxstat = (fn_fxstat)dlsym(RTLD_DEFAULT, "__fxstat");
+    fn_fxstat p_fxstat64 = (fn_fxstat)dlsym(RTLD_DEFAULT, "__fxstat64");
+    fn_fxstatat p_fxstatat = (fn_fxstatat)dlsym(RTLD_DEFAULT, "__fxstatat");
+    fn_fxstatat p_fxstatat64 = (fn_fxstatat)dlsym(RTLD_DEFAULT, "__fxstatat64");
+    assert(p_xstat && p_xstat64 && p_fxstat && p_fxstat64 && p_fxstatat && p_fxstatat64);
+
+    memset(&st, 0, sizeof(st));
+    assert(p_xstat(TEST_STAT_VER, "/dev/dri/renderD191", &st) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == makedev(226, 191));
+    memset(&st, 0, sizeof(st));
+    assert(p_xstat64(TEST_STAT_VER, "/dev/dri/renderD191", &st) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == makedev(226, 191));
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstat(TEST_STAT_VER, fd1, &st) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == makedev(226, 191));
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstat64(TEST_STAT_VER, fd1, &st) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == makedev(226, 191));
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstatat(TEST_STAT_VER, AT_FDCWD, "/dev/dri/renderD191", &st, 0) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == makedev(226, 191));
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstatat64(TEST_STAT_VER, AT_FDCWD, "/dev/dri/renderD191", &st, 0) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == makedev(226, 191));
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstatat(TEST_STAT_VER, fd1, "", &st, AT_EMPTY_PATH) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == makedev(226, 191));
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstatat64(TEST_STAT_VER, fd1, "", &st, AT_EMPTY_PATH) == 0);
+    assert(S_ISCHR(st.st_mode) && st.st_rdev == makedev(226, 191));
+
+    /* Non-virtual path & fd passthrough + invalid version rejection on __xstat family */
+    int xstat_plain = open("/dev/null", O_RDONLY | O_CLOEXEC);
+    assert(xstat_plain >= 0);
+    struct stat null_ref;
+    memset(&null_ref, 0, sizeof(null_ref));
+    assert(stat("/dev/null", &null_ref) == 0);
+    memset(&st, 0, sizeof(st));
+    assert(p_xstat(TEST_STAT_VER, "/dev/null", &st) == 0 && st.st_rdev == null_ref.st_rdev);
+    memset(&st, 0, sizeof(st));
+    assert(p_xstat64(TEST_STAT_VER, "/dev/null", &st) == 0 && st.st_rdev == null_ref.st_rdev);
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstat(TEST_STAT_VER, xstat_plain, &st) == 0 && st.st_rdev == null_ref.st_rdev);
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstat64(TEST_STAT_VER, xstat_plain, &st) == 0 && st.st_rdev == null_ref.st_rdev);
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstatat(TEST_STAT_VER, AT_FDCWD, "/dev/null", &st, 0) == 0 && st.st_rdev == null_ref.st_rdev);
+    memset(&st, 0, sizeof(st));
+    assert(p_fxstatat64(TEST_STAT_VER, AT_FDCWD, "/dev/null", &st, 0) == 0 && st.st_rdev == null_ref.st_rdev);
+    close(xstat_plain);
+    errno = 0;
+    assert(p_xstat(TEST_STAT_VER, "/nonexistent-vgbm-xstat-test", &st) == -1 && errno == ENOENT);
+    errno = 0;
+    assert(p_xstat(99, "/dev/dri/renderD191", &st) == -1 && errno == EINVAL);
 
     /* dup / dup2 / dup3 / fcntl(F_DUPFD_CLOEXEC) preserve tracking; dup2 from non-vdrm clears it */
     int d1 = dup(fd1);
@@ -1081,6 +1215,22 @@ static void test_b5_fd_tracking_and_ioctl(void) {
     int ok_fd = open("/dev/dri/renderD191", O_RDWR | O_CLOEXEC);
     assert(ok_fd >= 0);
     close(ok_fd);
+}
+
+/* ---- B7: Real DT_NEEDED constructor errno regression (before vgbm_ctor() runs) ---- */
+static void test_b7_dtneeded_ctor_errno(void) {
+    int ran = 0, open_ret = 0, open_err = 0, stat_ret = 0, stat_err = 0;
+    void *open_addr = NULL, *stat_addr = NULL;
+    mock_dtneeded_get_results(&ran, &open_ret, &open_err, &stat_ret, &stat_err,
+                              &open_addr, &stat_addr);
+    assert(ran == 1);
+    assert(open_ret == -1 && open_err == ENOENT);
+    assert(stat_ret == -1 && stat_err == ENOENT);
+    Dl_info di_open = {0}, di_stat = {0};
+    assert(open_addr && dladdr(open_addr, &di_open) != 0 &&
+           di_open.dli_fname && strstr(di_open.dli_fname, "libvgbm") != NULL);
+    assert(stat_addr && dladdr(stat_addr, &di_stat) != 0 &&
+           di_stat.dli_fname && strstr(di_stat.dli_fname, "libvgbm") != NULL);
 }
 
 /* ---- B2 child: dual-LD_PRELOAD with libzinkkopper_host.so in both orders ---- */
@@ -1236,7 +1386,8 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    /* Run in-process test groups B1, B3, B4, B5 */
+    /* Run in-process test groups B1, B3, B4, B5, B7 */
+    test_b7_dtneeded_ctor_errno();
     test_b1_abi_layout();
     test_b3_guest_strdup_allocator();
     test_b4_gbm_lifecycle();
