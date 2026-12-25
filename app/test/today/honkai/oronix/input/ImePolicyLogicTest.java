@@ -135,6 +135,50 @@ public final class ImePolicyLogicTest {
         check(ImePolicyLogic.shouldAutoShowSoftIme(false, false, false, false),
             "autoShowSoftIme: touch-only unrestricted field allows auto-show");
 
+        /* 8. Pre-IME key interception guard */
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, true, false, false, false),
+            "preIme: Ctrl/Alt/Meta shortcut intercepted");
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, true, false, false),
+            "preIme: Shift+Space intercepted");
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, false, true, false),
+            "preIme: forcePreImeKey seam intercepted");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, false, false, false),
+            "preIme: bare Shift / normal typing passes to IME");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, true, true, false, false, false),
+            "preIme: active CJK composing blocks new Ctrl/Alt/Meta intercept");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, true, false, true, false, false),
+            "preIme: active CJK composing blocks new Shift+Space intercept");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, true, false, false, true, false),
+            "preIme: active CJK composing blocks new forcePreImeKey intercept");
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, false, false, true),
+            "preIme: tracked DOWN pairs repeat/UP even after releasing modifiers");
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, true, false, false, false, true),
+            "preIme: tracked DOWN still pairs UP even if composing became active");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, true, true, true, true),
+            "preIme: virtual keyboard never intercepted");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, true, false, false, true, true, true, true),
+            "preIme: system keys never intercepted");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, true, false, true, true, true, true),
+            "preIme: gamepad/joystick source never intercepted");
+
+        /* Exhaustive 8-bit truth table (256 combinations) */
+        for (int mask = 0; mask < 256; mask++) {
+            boolean isVirtual = (mask & 1) != 0;
+            boolean isSystem = (mask & 2) != 0;
+            boolean isGamepad = (mask & 4) != 0;
+            boolean imeComposing = (mask & 8) != 0;
+            boolean hasCtrlAltMeta = (mask & 16) != 0;
+            boolean isShiftSpace = (mask & 32) != 0;
+            boolean forcePreIme = (mask & 64) != 0;
+            boolean trackedDown = (mask & 128) != 0;
+            boolean expected = !(isVirtual || isSystem || isGamepad)
+                && (trackedDown || (!imeComposing && (hasCtrlAltMeta || isShiftSpace || forcePreIme)));
+            boolean actual = ImePolicyLogic.shouldInterceptKeyPreIme(
+                isVirtual, isSystem, isGamepad, imeComposing,
+                hasCtrlAltMeta, isShiftSpace, forcePreIme, trackedDown);
+            check(actual == expected, "preIme truth table mask=" + mask);
+        }
+
         System.out.println("ImePolicyLogicTest: " + passed + " checks passed");
     }
 }

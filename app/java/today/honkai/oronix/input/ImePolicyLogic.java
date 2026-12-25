@@ -138,4 +138,24 @@ public final class ImePolicyLogic {
                                          boolean hwKeyboardActive, boolean suppressEditorBinding) {
         return !autoImeDisabled && !suppressAuto && !hwKeyboardActive && !suppressEditorBinding;
     }
+
+    /**
+     * Decides whether a key event should be intercepted in View.onKeyPreIme() before Android IME
+     * receives it. Protects Ctrl/Alt/Meta shortcuts, Shift+Space, and forced pre-IME keys (plus
+     * paired repeat/UP of already-intercepted DOWN keys) from IME theft while preserving virtual
+     * keyboards, system keys, gamepads, bare Shift EN/CN toggles, and active CJK composition.
+     */
+    public static boolean shouldInterceptKeyPreIme(boolean isVirtualKeyboard,
+                                                   boolean isSystemKey,
+                                                   boolean isGamepadSource,
+                                                   boolean imeComposing,
+                                                   boolean hasCtrlAltMeta,
+                                                   boolean isShiftSpace,
+                                                   boolean forcePreImeKey,
+                                                   boolean trackedPreImeDown) {
+        if (isVirtualKeyboard || isSystemKey || isGamepadSource) return false;
+        if (trackedPreImeDown) return true;
+        if (imeComposing) return false;
+        return hasCtrlAltMeta || isShiftSpace || forcePreImeKey;
+    }
 }

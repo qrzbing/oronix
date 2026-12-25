@@ -78,6 +78,12 @@ public final class WaylandActivity extends Activity
         public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
             return ime.createInputConnection(this, outAttrs);
         }
+
+        @Override
+        public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            if (input.dispatchKeyEventPreIme(event)) return true;
+            return super.onKeyPreIme(keyCode, event);
+        }
     }
 
     final WaylandViewportController viewport = new WaylandViewportController(this);

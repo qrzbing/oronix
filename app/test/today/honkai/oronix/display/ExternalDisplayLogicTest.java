@@ -814,6 +814,70 @@ public final class ExternalDisplayLogicTest {
             ExternalDisplayLogic.RECOVERY_NONE, "post-stream no live host -> none");
     }
 
+    private static void testStartMenuDirectTypingPolicy() {
+        /* shouldStartMenuPreFocusSearch: all 4 truth-table cases */
+        check(ExternalDisplayLogic.shouldStartMenuPreFocusSearch(true, true),
+            "preFocus: search visible + hw keyboard -> true");
+        check(!ExternalDisplayLogic.shouldStartMenuPreFocusSearch(true, false),
+            "preFocus: touch-only must not pre-focus search");
+        check(!ExternalDisplayLogic.shouldStartMenuPreFocusSearch(false, true),
+            "preFocus: hidden search (no instances) -> false");
+        check(!ExternalDisplayLogic.shouldStartMenuPreFocusSearch(false, false),
+            "preFocus: hidden search + touch-only -> false");
+
+        /* shouldStartMenuAutoFocusSearch: named real-world scenarios */
+        check(ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, true, false, false, true, false, false, true, false),
+            "autoFocus: printable non-space (including Shift+letter) triggers focus");
+        check(ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, true, false, false, true, false, true, false, false),
+            "autoFocus: backspace triggers focus");
+        check(ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, true, false, false, true, false, false, false, true),
+            "autoFocus: dead-key combining accent triggers focus");
+        check(!ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                false, true, false, false, true, false, false, true, false),
+            "autoFocus: menu closed -> false");
+        check(!ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, false, false, false, true, false, false, true, false),
+            "autoFocus: search hidden -> false");
+        check(!ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, true, true, false, true, false, false, true, false),
+            "autoFocus: search already focused -> false");
+        check(!ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, true, false, true, true, false, false, true, false),
+            "autoFocus: virtual keyboard ignored -> false");
+        check(!ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, true, false, false, false, false, false, true, false),
+            "autoFocus: ACTION_UP ignored -> false");
+        check(!ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, true, false, false, true, true, false, true, false),
+            "autoFocus: disallowed modifiers (Ctrl/Alt/Meta/Sym/Fn) ignored -> false");
+        check(!ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                true, true, false, false, true, false, false, false, false),
+            "autoFocus: Space/Enter/arrows/non-printable ignored -> false");
+
+        /* Exhaustive 9-bit truth table (512 combinations) */
+        for (int mask = 0; mask < 512; mask++) {
+            boolean showing = (mask & 1) != 0;
+            boolean searchVisible = (mask & 2) != 0;
+            boolean searchFocused = (mask & 4) != 0;
+            boolean isVirtual = (mask & 8) != 0;
+            boolean isDown = (mask & 16) != 0;
+            boolean disallowedMods = (mask & 32) != 0;
+            boolean isBackspace = (mask & 64) != 0;
+            boolean isPrintableNonSpace = (mask & 128) != 0;
+            boolean isCombining = (mask & 256) != 0;
+            boolean expected = showing && searchVisible && !searchFocused && !isVirtual
+                && isDown && !disallowedMods
+                && (isBackspace || isPrintableNonSpace || isCombining);
+            boolean actual = ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                showing, searchVisible, searchFocused, isVirtual,
+                isDown, disallowedMods, isBackspace, isPrintableNonSpace, isCombining);
+            check(actual == expected, "autoFocus truth table mask=" + mask);
+        }
+    }
+
     public static void main(String[] args) {
         testViewportPolicy();
         testDisplaySelection();
@@ -829,6 +893,7 @@ public final class ExternalDisplayLogicTest {
         testHwKbdAndFileDialogModes();
         testDesktopModeAutoYield();
         testCastConflictPolicy();
+        testStartMenuDirectTypingPolicy();
         System.out.println("ExternalDisplayLogicTest: " + passed + " checks passed");
     }
 }

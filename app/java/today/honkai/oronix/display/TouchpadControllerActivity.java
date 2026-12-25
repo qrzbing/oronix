@@ -77,6 +77,10 @@ public final class TouchpadControllerActivity extends Activity
         }
         @Override public boolean onCheckIsTextEditor() { return ime.isTextEditor(); }
         @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) { return ime.createInputConnection(this, outAttrs); }
+        @Override public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            if (!isStartMenuOpen() && keyboard != null && keyboard.dispatchKeyEventPreIme(event)) return true;
+            return super.onKeyPreIme(keyCode, event);
+        }
         @Override public void onPointerCaptureChange(boolean hasCapture) {
             super.onPointerCaptureChange(hasCapture);
             if (mouseController != null) mouseController.handleExternalPointerCaptureChange(hasCapture);
@@ -465,10 +469,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         if (isStartMenuOpen()) {
-            if (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && ev.getAction() == KeyEvent.ACTION_DOWN) {
-                dismissStartMenu();
-                return true;
-            }
+            if (startMenu.dispatchKeyEvent(ev)) return true;
             return super.dispatchKeyEvent(ev);
         }
         if (GamepadServer.dispatchKeyEvent(ev)) return true;
@@ -607,6 +608,7 @@ public final class TouchpadControllerActivity extends Activity
             @Override public String getActiveWindowInstanceId() { return resolveActiveWindowInstanceId(); }
             @Override public String getDockPos() { return dockView.getDockPos(); }
             @Override public int getDockClearancePx() { return dockView.computeClearancePx(); }
+            @Override public boolean isHardwareKeyboardActive() { return ime != null && ime.isHardwareKeyboardActive(); }
             @Override public void onStartMenuVisibilityChanged(boolean open) { handleStartMenuVisibilityChanged(open); }
             @Override public void onLaunchApp(Instance inst, AppCatalog.LinuxApp app) { launchAppFromStartMenu(inst, app); }
             @Override public void onOpenOronix() { openOronixMain(); }
@@ -750,8 +752,10 @@ public final class TouchpadControllerActivity extends Activity
     private void handleStartMenuVisibilityChanged(boolean open) {
         if (dockView != null) dockView.rebuildLauncherTile();
         syncGamepadFocus(!open && hasWindowFocus());
-        if (open) dismissDockMenu();
-        else if (trackpadView != null && isAlive()) trackpadView.requestFocus();
+        if (open) {
+            dismissDockMenu();
+            if (keyboard != null) keyboard.resetEscapeState();
+        } else if (trackpadView != null && isAlive()) trackpadView.requestFocus();
         mouseController.onExternalStartMenuVisibilityChanged(open);
     }
 
@@ -850,6 +854,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }
     @Override public boolean isWaylandImeEnabled() { return ime != null && ime.isWaylandImeEnabled(); }
+    @Override public boolean isImeComposing() { return ime != null && ime.isImeComposing(); }
     @Override public void commitImeKeyChars(String text) { ime.commitKeyChars(text); }
     @Override public boolean isPointerLockedOrCaptured() { return mouseController != null && mouseController.isPointerLockedOrCaptured(); }
     @Override public void onEscapePointerConstraint(long timeMs) { escapePointerConstraint(timeMs, true); }

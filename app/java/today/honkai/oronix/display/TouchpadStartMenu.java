@@ -15,7 +15,9 @@ import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -52,6 +54,7 @@ final class TouchpadStartMenu {
         String getActiveWindowInstanceId();
         String getDockPos();
         int getDockClearancePx();
+        boolean isHardwareKeyboardActive();
         void onStartMenuVisibilityChanged(boolean open);
         void onLaunchApp(Instance inst, AppCatalog.LinuxApp app);
         void onOpenOronix();
@@ -111,6 +114,7 @@ final class TouchpadStartMenu {
     private Instance firstShownInst = null;
     private AppCatalog.LinuxApp firstShownApp = null;
     private boolean pendingEnterKeyLaunch = false;
+    private boolean pendingEscDismiss = false;
 
     TouchpadStartMenu(Host host) {
         this.host = host;
@@ -224,6 +228,12 @@ final class TouchpadStartMenu {
         searchEt.setTextColor(Color.WHITE);
         searchEt.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f);
         searchEt.setPadding(0, dp(6), dp(4), dp(6));
+        searchEt.setOnTouchListener((v, ev) -> {
+            if (ev != null && ev.getActionMasked() == MotionEvent.ACTION_DOWN) {
+                searchEt.setShowSoftInputOnFocus(true);
+            }
+            return false;
+        });
         searchEt.addTextChangedListener(new TextWatcher() {
             @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
             @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
@@ -392,8 +402,16 @@ final class TouchpadStartMenu {
 
         refreshInstances(true);
         scrim.setVisibility(View.VISIBLE);
-        /* Hold focus on the card (not searchEt) so opening never pops the soft keyboard. */
-        card.requestFocus();
+        pendingEscDismiss = false;
+        if (ExternalDisplayLogic.shouldStartMenuPreFocusSearch(
+                searchBox.getVisibility() == View.VISIBLE, host.isHardwareKeyboardActive())) {
+            searchEt.setShowSoftInputOnFocus(false);
+            searchEt.requestFocus();
+        } else {
+            /* Hold focus on the card (not searchEt) so opening never pops the soft keyboard. */
+            searchEt.setShowSoftInputOnFocus(true);
+            card.requestFocus();
+        }
         host.onStartMenuVisibilityChanged(true);
         loadSelectedInstanceApps(false);
     }
@@ -405,10 +423,64 @@ final class TouchpadStartMenu {
         firstShownInst = null;
         firstShownApp = null;
         pendingEnterKeyLaunch = false;
+        pendingEscDismiss = false;
         hideSearchIme();
         searchEt.clearFocus();
+        searchEt.setShowSoftInputOnFocus(true);
         scrim.setVisibility(View.GONE);
         host.onStartMenuVisibilityChanged(false);
+    }
+
+    boolean dispatchKeyEvent(KeyEvent ev) {
+        if (!showing || ev == null) return false;
+        int kc = ev.getKeyCode();
+        int action = ev.getAction();
+        if (kc == KeyEvent.KEYCODE_ESCAPE) {
+            if (action == KeyEvent.ACTION_DOWN) {
+                if (ev.isAltPressed() || ev.isCtrlPressed() || ev.isMetaPressed()) {
+                    pendingEscDismiss = false;
+                    return false;
+                }
+                if (ev.getRepeatCount() == 0) {
+                    pendingEscDismiss = true;
+                }
+                return true;
+            }
+            if (action == KeyEvent.ACTION_UP) {
+                if (!pendingEscDismiss
+                        && (ev.isAltPressed() || ev.isCtrlPressed() || ev.isMetaPressed())) {
+                    return false;
+                }
+                boolean doDismiss = pendingEscDismiss && !ev.isCanceled();
+                pendingEscDismiss = false;
+                if (doDismiss) dismiss();
+                return true;
+            }
+            return false;
+        }
+
+        boolean isVirtual = ev.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
+        int meta = ev.getMetaState();
+        boolean hasDisallowedMods = (meta & (KeyEvent.META_CTRL_MASK
+            | KeyEvent.META_ALT_MASK
+            | KeyEvent.META_META_MASK
+            | KeyEvent.META_SYM_ON
+            | KeyEvent.META_FUNCTION_ON)) != 0;
+        boolean isBackspace = kc == KeyEvent.KEYCODE_DEL;
+        int uni = ev.getUnicodeChar();
+        boolean isCombining = (uni & KeyCharacterMap.COMBINING_ACCENT) != 0;
+        boolean isPrintableNonSpace = !isCombining && uni > 0x20
+            && kc != KeyEvent.KEYCODE_SPACE && !Character.isISOControl(uni);
+        if (ExternalDisplayLogic.shouldStartMenuAutoFocusSearch(
+                showing, searchBox.getVisibility() == View.VISIBLE, searchEt.hasFocus(),
+                isVirtual, action == KeyEvent.ACTION_DOWN, hasDisallowedMods,
+                isBackspace, isPrintableNonSpace, isCombining)) {
+            searchEt.setShowSoftInputOnFocus(false);
+            searchEt.requestFocus();
+            searchEt.setSelection(searchEt.length());
+            return searchEt.dispatchKeyEvent(ev);
+        }
+        return false;
     }
 
     void applyDockPosition(String dockPos) {

@@ -700,6 +700,39 @@ public final class ExternalDisplayLogic {
     }
 
     /**
+     * Pre-focuses the Start Menu search box on open only when search is visible and a physical
+     * keyboard is active (so CJK hardware IME can start composing from the very first keystroke
+     * without popping the soft keyboard on touch-only devices).
+     */
+    static boolean shouldStartMenuPreFocusSearch(boolean searchVisible, boolean hwKeyboardActive) {
+        return searchVisible && hwKeyboardActive;
+    }
+
+    /**
+     * Fallback type-to-search trigger when the Start Menu is open without search focus (e.g. an
+     * unrecognized BT/HID keyboard or after tapping blank space in the card). Allows Shift,
+     * CapsLock, and NumLock, while ignoring virtual keyboards, Ctrl/Alt/Meta/Sym/Function combos,
+     * Space, and non-printable control keys (except Backspace and combining dead keys).
+     */
+    static boolean shouldStartMenuAutoFocusSearch(boolean showing,
+                                                  boolean searchVisible,
+                                                  boolean searchFocused,
+                                                  boolean isVirtualKeyboard,
+                                                  boolean isActionDown,
+                                                  boolean hasDisallowedMods,
+                                                  boolean isBackspace,
+                                                  boolean isPrintableNonSpace,
+                                                  boolean isCombiningAccent) {
+        return showing
+            && searchVisible
+            && !searchFocused
+            && !isVirtualKeyboard
+            && isActionDown
+            && !hasDisallowedMods
+            && (isBackspace || isPrintableNonSpace || isCombiningAccent);
+    }
+
+    /**
      * Overflow-safe nearest-even scaling: round_even(numerator / denominator).
      * Assumes numerator > 0 and denominator > 0.
      */

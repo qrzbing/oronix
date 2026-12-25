@@ -81,8 +81,12 @@ public final class WaylandKeyboardController {
         KEYMAP.put(KeyEvent.KEYCODE_FORWARD, EVDEV_FORWARD);
     }
 
+    private static final int MAX_PRE_IME_TRACKED_KEYS = 16;
+
     private final WaylandKeyHost host;
     private final ModifierRailLogic railLogic;
+    private final int[] preImeInterceptedKeyCodes = new int[MAX_PRE_IME_TRACKED_KEYS];
+    private int preImeInterceptedCount = 0;
     private boolean swallowEscapeKeyUp = false;
     private boolean swallowAltTabKeyUp = false;
 
@@ -97,9 +101,84 @@ public final class WaylandKeyboardController {
             || evdev == 125 || evdev == 126;
     }
 
+    private static boolean isSystemKey(int kc) {
+        return kc == KeyEvent.KEYCODE_BACK
+            || kc == KeyEvent.KEYCODE_VOLUME_UP
+            || kc == KeyEvent.KEYCODE_VOLUME_DOWN
+            || kc == KeyEvent.KEYCODE_VOLUME_MUTE
+            || kc == KeyEvent.KEYCODE_POWER
+            || kc == KeyEvent.KEYCODE_HOME
+            || kc == KeyEvent.KEYCODE_APP_SWITCH;
+    }
+
+    private boolean isPreImeKeyTracked(int kc) {
+        for (int i = 0; i < preImeInterceptedCount; i++) {
+            if (preImeInterceptedKeyCodes[i] == kc) return true;
+        }
+        return false;
+    }
+
+    private void trackPreImeKeyDown(int kc) {
+        if (isPreImeKeyTracked(kc)) return;
+        if (preImeInterceptedCount < preImeInterceptedKeyCodes.length) {
+            preImeInterceptedKeyCodes[preImeInterceptedCount++] = kc;
+        } else {
+            System.arraycopy(preImeInterceptedKeyCodes, 1, preImeInterceptedKeyCodes, 0,
+                preImeInterceptedKeyCodes.length - 1);
+            preImeInterceptedKeyCodes[preImeInterceptedKeyCodes.length - 1] = kc;
+        }
+    }
+
+    private void untrackPreImeKeyDown(int kc) {
+        for (int i = 0; i < preImeInterceptedCount; i++) {
+            if (preImeInterceptedKeyCodes[i] == kc) {
+                int remaining = --preImeInterceptedCount - i;
+                if (remaining > 0) {
+                    System.arraycopy(preImeInterceptedKeyCodes, i + 1, preImeInterceptedKeyCodes, i, remaining);
+                }
+                preImeInterceptedKeyCodes[preImeInterceptedCount] = 0;
+                return;
+            }
+        }
+    }
+
     public void resetEscapeState() {
         swallowEscapeKeyUp = false;
         swallowAltTabKeyUp = false;
+        preImeInterceptedCount = 0;
+    }
+
+    public boolean dispatchKeyEventPreIme(KeyEvent ev) {
+        if (ev == null) return false;
+        int action = ev.getAction();
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false;
+
+        int kc = ev.getKeyCode();
+        int src = ev.getSource();
+        boolean isVirtualKeyboard = ev.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
+        boolean sysKey = isSystemKey(kc);
+        boolean isGamepadSource =
+            (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+            || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
+        boolean imeComposing = host.isImeComposing();
+        boolean hasCtrlAltMeta = ev.isCtrlPressed() || ev.isAltPressed() || ev.isMetaPressed();
+        boolean isShiftSpace = kc == KeyEvent.KEYCODE_SPACE && ev.isShiftPressed() && !hasCtrlAltMeta;
+        boolean forcePreImeKey = false;
+        boolean trackedPreImeDown = isPreImeKeyTracked(kc);
+
+        if (!ImePolicyLogic.shouldInterceptKeyPreIme(
+                isVirtualKeyboard, sysKey, isGamepadSource, imeComposing,
+                hasCtrlAltMeta, isShiftSpace, forcePreImeKey, trackedPreImeDown)) {
+            return false;
+        }
+
+        boolean handled = dispatchKeyEvent(ev);
+        if (action == KeyEvent.ACTION_UP) {
+            untrackPreImeKeyDown(kc);
+        } else if (handled) {
+            trackPreImeKeyDown(kc);
+        }
+        return handled;
     }
 
     public void sendSyntheticKey(int evdev, boolean shift) {
@@ -222,10 +301,7 @@ public final class WaylandKeyboardController {
             && host.shouldSuppressMouseNavKey(kc, SystemClock.uptimeMillis())) {
             return true;
         }
-        if (kc == KeyEvent.KEYCODE_BACK || kc == KeyEvent.KEYCODE_VOLUME_UP
-            || kc == KeyEvent.KEYCODE_VOLUME_DOWN || kc == KeyEvent.KEYCODE_VOLUME_MUTE
-            || kc == KeyEvent.KEYCODE_POWER || kc == KeyEvent.KEYCODE_HOME
-            || kc == KeyEvent.KEYCODE_APP_SWITCH) {
+        if (isSystemKey(kc)) {
             return false;
         }
         if (action == KeyEvent.ACTION_MULTIPLE && wid > 0) {

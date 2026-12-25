@@ -86,6 +86,7 @@ public final class WaylandInputController {
         @Override public int getKeyWinId() { return act.winId; }
         @Override public boolean isImeTextEditor() { return act.ime.isTextEditor(); }
         @Override public boolean isWaylandImeEnabled() { return act.ime.isWaylandImeEnabled(); }
+        @Override public boolean isImeComposing() { return act.ime.isImeComposing(); }
         @Override public void commitImeKeyChars(String text) { act.ime.commitKeyChars(text); }
         @Override public boolean isPointerLockedOrCaptured() { return pointer.isPointerLockedOrCaptured(); }
         @Override public void onEscapePointerConstraint(long timeMs) {
@@ -272,6 +273,10 @@ public final class WaylandInputController {
 
     public void sendIsolatedChord(int evdev, int chordMods) {
         keyboard.sendIsolatedChord(evdev, chordMods);
+    }
+
+    public boolean dispatchKeyEventPreIme(KeyEvent ev) {
+        return keyboard.dispatchKeyEventPreIme(ev);
     }
 
     public boolean dispatchKeyEvent(KeyEvent ev) {

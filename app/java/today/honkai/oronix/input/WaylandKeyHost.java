@@ -9,6 +9,7 @@ public interface WaylandKeyHost {
     int getKeyWinId();
     boolean isImeTextEditor();
     default boolean isWaylandImeEnabled() { return false; }
+    default boolean isImeComposing() { return false; }
     void commitImeKeyChars(String text);
     boolean isPointerLockedOrCaptured();
     void onEscapePointerConstraint(long timeMs);
