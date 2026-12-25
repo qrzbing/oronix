@@ -129,6 +129,8 @@
   "main.set_ime_mode_sub": "Resize Linux windows or float keyboard above content (overridable per app)",
   "main.set_input_controls": "Input Controls",
   "main.set_input_controls_sub": "Touch input mode (Direct / Relative Trackpad), floating modifier rail, and 3-finger middle click",
+  "main.set_keybindings": "Keyboard Shortcuts & Remapping",
+  "main.set_keybindings_sub": "Customize host shortcuts (unlock pointer, window cycle, Start Menu) and remap physical keys",
   "main.set_lang": "Guest Locale (LANG)",
   "main.set_lang_default": "Default %s (glibcLocales included)",
   "main.set_mirrors": "Mirrors",

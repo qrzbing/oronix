@@ -967,6 +967,14 @@ public final class KeybindingLogic {
             swallowedCount = 0;
         }
 
+        public void resetGuestPressed() {
+            pressedCount = 0;
+        }
+
+        public boolean hasSwallowed(int rawEvdev) {
+            return rawEvdev > 0 && isSwallowed(rawEvdev);
+        }
+
         private int indexOfPressed(int rawEvdev) {
             for (int i = 0; i < pressedCount; i++) {
                 if (pressedRaw[i] == rawEvdev) return i;
@@ -1161,6 +1169,58 @@ public final class KeybindingLogic {
             return EvalResult.forward(effEvdev, effDep, effLock, !isDown && !isModifierEvdev(effEvdev));
         }
 
+        public EvalResult evaluateModalStartMenu(
+                Config config,
+                int rawEvdev,
+                boolean isDown,
+                int repeatCount,
+                int rawSideMods,
+                int rawLockMods,
+                int virtualMods,
+                int contextFlags) {
+            if (rawEvdev <= 0) return null;
+            Config cfg = config != null ? config : Config.DEFAULT;
+
+            /* 1. Swallow trailing repeats/UP of the chord that opened the Start Menu. */
+            if (isSwallowed(rawEvdev)) {
+                if (isDown && repeatCount > 0) {
+                    return EvalResult.swallow();
+                }
+                if (!isDown) {
+                    removeSwallowed(rawEvdev);
+                    removePressed(rawEvdev, EVDEV_NONE);
+                    return EvalResult.swallow();
+                }
+                /* Fresh initial DOWN after a missed UP: clear stale swallow entry and evaluate normally. */
+                removeSwallowed(rawEvdev);
+            }
+
+            /* 2. Track remapped modifier keys held during modal so e.g. CapsLock(->Ctrl)+Alt+Space closes it. */
+            int effEvdev;
+            if (isDown) {
+                effEvdev = cfg.remapFor(rawEvdev);
+                if (repeatCount == 0 && effEvdev != rawEvdev && modifierBitForEvdev(effEvdev) != 0) {
+                    recordPressed(rawEvdev, effEvdev);
+                }
+            } else {
+                removePressed(rawEvdev, EVDEV_NONE);
+                return null;
+            }
+
+            /* 3. Only intercept EXT_START_MENU on initial key-down to close the modal cleanly. */
+            if (repeatCount == 0 && effEvdev > 0) {
+                int effDep = computeEffectiveDepressed(cfg, rawSideMods, EVDEV_NONE, EVDEV_NONE);
+                EvalResult hostMatch = matchHostAction(
+                    cfg, effEvdev, effDep, virtualMods, contextFlags | CTX_START_MENU_OPEN);
+                if (hostMatch != null && hostMatch.action == Action.EXT_START_MENU) {
+                    removePressed(rawEvdev, EVDEV_NONE);
+                    addSwallowed(rawEvdev);
+                    return hostMatch;
+                }
+            }
+            return null;
+        }
+
         public boolean shouldForcePreIme(
                 Config config,
                 int rawEvdev,
@@ -1177,6 +1237,7 @@ public final class KeybindingLogic {
             int effEvdev = cfg.remapFor(rawEvdev);
             if (effEvdev <= 0) return false;
             int effDep = computeEffectiveDepressed(cfg, rawSideMods, EVDEV_NONE, EVDEV_NONE);
+            if ((effDep & (MOD_CTRL | MOD_ALT | MOD_SUPER)) != 0) return true;
             return matchHostAction(cfg, effEvdev, effDep, virtualMods, contextFlags) != null;
         }
     }

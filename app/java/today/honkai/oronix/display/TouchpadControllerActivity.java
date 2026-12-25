@@ -39,6 +39,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.input.CapturedMouseController;
 import today.honkai.oronix.input.ExternalStylusController;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.input.KeybindingLogic;
 import today.honkai.oronix.input.ModifierRailLogic;
 import today.honkai.oronix.input.TrackpadSessionAdapter;
 import today.honkai.oronix.input.WaylandImeController;
@@ -469,6 +470,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         if (isStartMenuOpen()) {
+            if (keyboard != null && keyboard.dispatchStartMenuModalKeyEvent(ev)) return true;
             if (startMenu.dispatchKeyEvent(ev)) return true;
             return super.dispatchKeyEvent(ev);
         }
@@ -754,8 +756,11 @@ public final class TouchpadControllerActivity extends Activity
         syncGamepadFocus(!open && hasWindowFocus());
         if (open) {
             dismissDockMenu();
-            if (keyboard != null) keyboard.resetEscapeState();
-        } else if (trackpadView != null && isAlive()) trackpadView.requestFocus();
+            if (keyboard != null) keyboard.resetForModalOverlay();
+        } else {
+            if (keyboard != null) keyboard.resetForModalOverlay();
+            if (trackpadView != null && isAlive()) trackpadView.requestFocus();
+        }
         mouseController.onExternalStartMenuVisibilityChanged(open);
     }
 
@@ -861,6 +866,19 @@ public final class TouchpadControllerActivity extends Activity
     @Override public boolean shouldSuppressMouseNavKey(int keyCode, long nowMs) { return mouseController != null && mouseController.shouldSuppressMouseNavKey(keyCode, nowMs); }
     @Override public void onStylusEraserToggle() { if (stylusController != null) stylusController.toggleStylusEraser(); }
     @Override public boolean onExternalAltTab(boolean reverse) { return ExternalDisplayController.getInstance().cycleWindow(reverse); }
+    @Override public KeybindingLogic.Config getKeybindingConfig() { return PrefsStore.getKeybindings(this); }
+    @Override public int getKeyContextFlags() {
+        return KeybindingLogic.CTX_EXTERNAL_DISPLAY
+            | (isPointerLockedOrCaptured() ? KeybindingLogic.CTX_POINTER_LOCKED : 0)
+            | (isStartMenuOpen() ? KeybindingLogic.CTX_START_MENU_OPEN : 0);
+    }
+    @Override public boolean onToggleStartMenu() {
+        if (startMenu != null) {
+            startMenu.toggle();
+            return true;
+        }
+        return false;
+    }
 
     @Override
     public void onProjectedWindowChanged(int winId, String title, int cachedImeState, int cachedImeHint,

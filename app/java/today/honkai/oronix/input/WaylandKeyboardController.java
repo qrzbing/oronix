@@ -79,26 +79,83 @@ public final class WaylandKeyboardController {
         KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_EQUALS, 117); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_COMMA, 121);
         KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_LEFT_PAREN, 179); KEYMAP.put(KeyEvent.KEYCODE_NUMPAD_RIGHT_PAREN, 180);
         KEYMAP.put(KeyEvent.KEYCODE_FORWARD, EVDEV_FORWARD);
+        KEYMAP.put(KeyEvent.KEYCODE_MENU, KeybindingLogic.EVDEV_MENU);
+        KEYMAP.put(KeyEvent.KEYCODE_BREAK, KeybindingLogic.EVDEV_PAUSE);
+        KEYMAP.put(KeyEvent.KEYCODE_SYSRQ, 99);
+        KEYMAP.put(KeyEvent.KEYCODE_SCROLL_LOCK, 70);
     }
 
     private static final int MAX_PRE_IME_TRACKED_KEYS = 16;
 
     private final WaylandKeyHost host;
     private final ModifierRailLogic railLogic;
+    private final KeybindingLogic.RuntimeState runtimeState = new KeybindingLogic.RuntimeState();
     private final int[] preImeInterceptedKeyCodes = new int[MAX_PRE_IME_TRACKED_KEYS];
     private int preImeInterceptedCount = 0;
-    private boolean swallowEscapeKeyUp = false;
-    private boolean swallowAltTabKeyUp = false;
 
     public WaylandKeyboardController(WaylandKeyHost host, ModifierRailLogic railLogic) {
         this.host = host;
         this.railLogic = railLogic;
     }
 
-    private static boolean isModifierEvdev(int evdev) {
-        return evdev == 29 || evdev == 42 || evdev == 54 || evdev == 56
-            || evdev == 58 || evdev == 69 || evdev == 97 || evdev == 100
-            || evdev == 125 || evdev == 126;
+    public static int resolveRawEvdev(KeyEvent ev) {
+        if (ev == null) return 0;
+        int scan = ev.getScanCode();
+        if (scan > 0 && scan < 256) return scan;
+        return KEYMAP.get(ev.getKeyCode(), 0);
+    }
+
+    public static int extractRawSideMods(KeyEvent ev) {
+        if (ev == null) return 0;
+        int meta = ev.getMetaState();
+        int raw = 0;
+        if ((meta & KeyEvent.META_SHIFT_LEFT_ON) != 0) raw |= KeybindingLogic.RAW_SHIFT_L;
+        if ((meta & KeyEvent.META_SHIFT_RIGHT_ON) != 0) raw |= KeybindingLogic.RAW_SHIFT_R;
+        if ((meta & KeyEvent.META_SHIFT_ON) != 0
+                && (raw & (KeybindingLogic.RAW_SHIFT_L | KeybindingLogic.RAW_SHIFT_R)) == 0) {
+            raw |= KeybindingLogic.RAW_SHIFT_L;
+        }
+        if ((meta & KeyEvent.META_CTRL_LEFT_ON) != 0) raw |= KeybindingLogic.RAW_CTRL_L;
+        if ((meta & KeyEvent.META_CTRL_RIGHT_ON) != 0) raw |= KeybindingLogic.RAW_CTRL_R;
+        if ((meta & KeyEvent.META_CTRL_ON) != 0
+                && (raw & (KeybindingLogic.RAW_CTRL_L | KeybindingLogic.RAW_CTRL_R)) == 0) {
+            raw |= KeybindingLogic.RAW_CTRL_L;
+        }
+        if ((meta & KeyEvent.META_ALT_LEFT_ON) != 0) raw |= KeybindingLogic.RAW_ALT_L;
+        if ((meta & KeyEvent.META_ALT_RIGHT_ON) != 0) raw |= KeybindingLogic.RAW_ALT_R;
+        if ((meta & KeyEvent.META_ALT_ON) != 0
+                && (raw & (KeybindingLogic.RAW_ALT_L | KeybindingLogic.RAW_ALT_R)) == 0) {
+            raw |= KeybindingLogic.RAW_ALT_L;
+        }
+        if ((meta & KeyEvent.META_META_LEFT_ON) != 0) raw |= KeybindingLogic.RAW_SUPER_L;
+        if ((meta & KeyEvent.META_META_RIGHT_ON) != 0) raw |= KeybindingLogic.RAW_SUPER_R;
+        if ((meta & KeyEvent.META_META_ON) != 0
+                && (raw & (KeybindingLogic.RAW_SUPER_L | KeybindingLogic.RAW_SUPER_R)) == 0) {
+            raw |= KeybindingLogic.RAW_SUPER_L;
+        }
+        return raw;
+    }
+
+    public static int extractRawLockMods(KeyEvent ev, int scan, int kc) {
+        if (ev == null) return 0;
+        int meta = ev.getMetaState();
+        int lock = 0;
+        if ((meta & KeyEvent.META_CAPS_LOCK_ON) != 0) lock |= KeybindingLogic.LOCK_CAPS;
+        if ((meta & KeyEvent.META_NUM_LOCK_ON) != 0) lock |= KeybindingLogic.LOCK_NUM;
+        if (scan == 0 && ((kc >= KeyEvent.KEYCODE_NUMPAD_0 && kc <= KeyEvent.KEYCODE_NUMPAD_9)
+                || kc == KeyEvent.KEYCODE_NUMPAD_DOT)) {
+            lock |= KeybindingLogic.LOCK_NUM;
+        }
+        return lock;
+    }
+
+    private int resolveContextFlags(int wid) {
+        int flags = host.getKeyContextFlags();
+        if (host.isPointerLockedOrCaptured()
+                || (wid > 0 && WaylandServer.hasActivePointerConstraint(wid))) {
+            flags |= KeybindingLogic.CTX_POINTER_LOCKED;
+        }
+        return flags;
     }
 
     private static boolean isSystemKey(int kc) {
@@ -143,8 +200,12 @@ public final class WaylandKeyboardController {
     }
 
     public void resetEscapeState() {
-        swallowEscapeKeyUp = false;
-        swallowAltTabKeyUp = false;
+        runtimeState.reset();
+        preImeInterceptedCount = 0;
+    }
+
+    public void resetForModalOverlay() {
+        runtimeState.resetGuestPressed();
         preImeInterceptedCount = 0;
     }
 
@@ -163,7 +224,13 @@ public final class WaylandKeyboardController {
         boolean imeComposing = host.isImeComposing();
         boolean hasCtrlAltMeta = ev.isCtrlPressed() || ev.isAltPressed() || ev.isMetaPressed();
         boolean isShiftSpace = kc == KeyEvent.KEYCODE_SPACE && ev.isShiftPressed() && !hasCtrlAltMeta;
-        boolean forcePreImeKey = false;
+        int wid = host.getKeyWinId();
+        int rawEvdev = resolveRawEvdev(ev);
+        int rawSideMods = extractRawSideMods(ev);
+        int contextFlags = resolveContextFlags(wid);
+        KeybindingLogic.Config cfg = host.getKeybindingConfig();
+        boolean forcePreImeKey = runtimeState.shouldForcePreIme(
+            cfg, rawEvdev, rawSideMods, railLogic.getActiveVirtualModMask(), contextFlags);
         boolean trackedPreImeDown = isPreImeKeyTracked(kc);
 
         if (!ImePolicyLogic.shouldInterceptKeyPreIme(
@@ -181,6 +248,43 @@ public final class WaylandKeyboardController {
         return handled;
     }
 
+    public boolean dispatchStartMenuModalKeyEvent(KeyEvent ev) {
+        if (ev == null) return false;
+        int action = ev.getAction();
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) return false;
+
+        int kc = ev.getKeyCode();
+        if (isSystemKey(kc)) return false;
+        if (ev.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD) return false;
+        int src = ev.getSource();
+        if ((src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD
+                || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK) {
+            return false;
+        }
+
+        int rawEvdev = resolveRawEvdev(ev);
+        if (rawEvdev <= 0) return false;
+
+        int wid = host.getKeyWinId();
+        KeybindingLogic.Config cfg = host.getKeybindingConfig();
+        int rawSideMods = extractRawSideMods(ev);
+        int rawLockMods = extractRawLockMods(ev, ev.getScanCode(), kc);
+        int contextFlags = resolveContextFlags(wid) | KeybindingLogic.CTX_START_MENU_OPEN;
+        KeybindingLogic.EvalResult res = runtimeState.evaluateModalStartMenu(
+            cfg, rawEvdev, action == KeyEvent.ACTION_DOWN, ev.getRepeatCount(),
+            rawSideMods, rawLockMods, railLogic.getActiveVirtualModMask(), contextFlags);
+        if (res == null) return false;
+        if (res.kind == KeybindingLogic.EvalResult.Kind.SWALLOW) return true;
+        if (res.kind == KeybindingLogic.EvalResult.Kind.HOST_ACTION
+                && res.action == KeybindingLogic.Action.EXT_START_MENU) {
+            if (host.onToggleStartMenu() && res.consumeVirtualOneShot) {
+                railLogic.onNonModifierKeyCompleted();
+            }
+            return true;
+        }
+        return false;
+    }
+
     public void sendSyntheticKey(int evdev, boolean shift) {
         int wid = host.getKeyWinId();
         if (wid <= 0) return;
@@ -195,7 +299,7 @@ public final class WaylandKeyboardController {
         if (tempShift) {
             WaylandServer.setVirtualModifiers(wid, savedVirt);
         }
-        if (!isModifierEvdev(evdev)) railLogic.onNonModifierKeyCompleted();
+        if (!KeybindingLogic.isModifierEvdev(evdev)) railLogic.onNonModifierKeyCompleted();
     }
 
     public void sendIsolatedChord(int evdev, int chordMods) {
@@ -253,50 +357,6 @@ public final class WaylandKeyboardController {
             if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() == 0) host.onStylusEraserToggle();
             return true;
         }
-        if (kc == KeyEvent.KEYCODE_G) {
-            if (action == KeyEvent.ACTION_UP && swallowEscapeKeyUp) {
-                swallowEscapeKeyUp = false;
-                return true;
-            }
-            if (action == KeyEvent.ACTION_DOWN && swallowEscapeKeyUp && ev.getRepeatCount() > 0) {
-                return true;
-            }
-            if (action == KeyEvent.ACTION_DOWN
-                && ev.isCtrlPressed() && ev.isAltPressed()
-                && !ev.isShiftPressed() && !ev.isMetaPressed()
-                && (host.isPointerLockedOrCaptured()
-                    || (wid > 0 && WaylandServer.hasActivePointerConstraint(wid)))) {
-                if (ev.getRepeatCount() == 0) {
-                    swallowEscapeKeyUp = true;
-                    long t = ev.getEventTime() > 0 ? ev.getEventTime() : SystemClock.uptimeMillis();
-                    host.onEscapePointerConstraint(t);
-                }
-                return true;
-            }
-        }
-        if (kc == KeyEvent.KEYCODE_TAB) {
-            if (action == KeyEvent.ACTION_UP && swallowAltTabKeyUp) {
-                swallowAltTabKeyUp = false;
-                return true;
-            }
-            if (action == KeyEvent.ACTION_DOWN && swallowAltTabKeyUp && ev.getRepeatCount() > 0) {
-                return true;
-            }
-            int virt = railLogic.getActiveVirtualModMask();
-            boolean alt = ev.isAltPressed() || (virt & ModifierRailLogic.MOD_ALT) != 0;
-            boolean ctrl = ev.isCtrlPressed() || (virt & ModifierRailLogic.MOD_CTRL) != 0;
-            boolean meta = ev.isMetaPressed() || (virt & ModifierRailLogic.MOD_SUPER) != 0;
-            if (action == KeyEvent.ACTION_DOWN && alt && !ctrl && !meta) {
-                if (ev.getRepeatCount() == 0) {
-                    boolean reverse = ev.isShiftPressed() || (virt & ModifierRailLogic.MOD_SHIFT) != 0;
-                    if (host.onExternalAltTab(reverse)) {
-                        swallowAltTabKeyUp = true;
-                        railLogic.onNonModifierKeyCompleted();
-                        return true;
-                    }
-                }
-            }
-        }
         if ((ev.isFromSource(InputDevice.SOURCE_MOUSE) || ev.isFromSource(InputDevice.SOURCE_MOUSE_RELATIVE))
             && host.shouldSuppressMouseNavKey(kc, SystemClock.uptimeMillis())) {
             return true;
@@ -312,14 +372,14 @@ public final class WaylandKeyboardController {
                 return true;
             }
         }
-        if ((action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) || wid <= 0) {
+        if (action != KeyEvent.ACTION_DOWN && action != KeyEvent.ACTION_UP) {
             return false;
         }
-        if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() > 0) return true; /* client repeats via repeat_info */
 
-        int scan = ev.getScanCode();
-        int evdev = (scan > 0 && scan < 256) ? scan : KEYMAP.get(kc, 0);
-        if (evdev == 0) {
+        int rawEvdev = resolveRawEvdev(ev);
+        if (rawEvdev == 0) {
+            if (wid <= 0) return false;
+            if (action == KeyEvent.ACTION_DOWN && ev.getRepeatCount() > 0) return true;
             if (action == KeyEvent.ACTION_DOWN) {
                 int uni = ev.getUnicodeChar();
                 if (uni > 0 && (uni & KeyCharacterMap.COMBINING_ACCENT) == 0
@@ -332,22 +392,48 @@ public final class WaylandKeyboardController {
             return false;
         }
 
-        int meta = ev.getMetaState();
-        int dep = 0;
-        if ((meta & KeyEvent.META_SHIFT_ON) != 0) dep |= 1;
-        if ((meta & KeyEvent.META_CTRL_ON) != 0)  dep |= 4;
-        if ((meta & KeyEvent.META_ALT_ON) != 0)   dep |= 8;
-        if ((meta & KeyEvent.META_META_ON) != 0)  dep |= 64;
-        int lock = 0;
-        if ((meta & KeyEvent.META_CAPS_LOCK_ON) != 0) lock |= 2;
-        if ((meta & KeyEvent.META_NUM_LOCK_ON) != 0)  lock |= 16;
-        if (scan == 0 && ((kc >= KeyEvent.KEYCODE_NUMPAD_0 && kc <= KeyEvent.KEYCODE_NUMPAD_9)
-            || kc == KeyEvent.KEYCODE_NUMPAD_DOT)) {
-            lock |= 16;
+        boolean isDown = action == KeyEvent.ACTION_DOWN;
+        KeybindingLogic.Config cfg = host.getKeybindingConfig();
+        int scan = ev.getScanCode();
+        int rawSideMods = extractRawSideMods(ev);
+        int rawLockMods = extractRawLockMods(ev, scan, kc);
+        int virtualMods = railLogic.getActiveVirtualModMask();
+        int contextFlags = resolveContextFlags(wid);
+
+        KeybindingLogic.EvalResult res = runtimeState.evaluate(
+            cfg, rawEvdev, isDown, ev.getRepeatCount(), rawSideMods, rawLockMods, virtualMods, contextFlags);
+
+        if (res.kind == KeybindingLogic.EvalResult.Kind.HOST_ACTION) {
+            if (res.action == KeybindingLogic.Action.UNLOCK_POINTER) {
+                long t = ev.getEventTime() > 0 ? ev.getEventTime() : SystemClock.uptimeMillis();
+                host.onEscapePointerConstraint(t);
+                return true;
+            }
+            if (res.action == KeybindingLogic.Action.EXT_CYCLE_WINDOW) {
+                boolean cycled = host.onExternalAltTab(res.reverse);
+                if (cycled && res.consumeVirtualOneShot) {
+                    railLogic.onNonModifierKeyCompleted();
+                }
+                return true;
+            }
+            if (res.action == KeybindingLogic.Action.EXT_START_MENU) {
+                if (host.onToggleStartMenu() && res.consumeVirtualOneShot) {
+                    railLogic.onNonModifierKeyCompleted();
+                }
+                return true;
+            }
+            return true;
+        }
+        if (res.kind == KeybindingLogic.EvalResult.Kind.SWALLOW) {
+            return true;
+        }
+
+        if (wid <= 0) {
+            return false;
         }
         int t = (int) (ev.getEventTime() > 0 ? ev.getEventTime() : SystemClock.uptimeMillis());
-        WaylandServer.key(wid, t, evdev, action == KeyEvent.ACTION_DOWN ? 1 : 0, dep, lock);
-        if (action == KeyEvent.ACTION_UP && !isModifierEvdev(evdev)) {
+        WaylandServer.key(wid, t, res.evdev, isDown ? 1 : 0, res.depressedMods, res.lockedMods);
+        if (res.consumeVirtualOneShot) {
             railLogic.onNonModifierKeyCompleted();
         }
         return true;

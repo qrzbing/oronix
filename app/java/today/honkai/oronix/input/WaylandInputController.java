@@ -99,6 +99,12 @@ public final class WaylandInputController {
         @Override public void onStylusEraserToggle() {
             pointer.toggleStylusEraser();
         }
+        @Override public KeybindingLogic.Config getKeybindingConfig() {
+            return PrefsStore.getKeybindings(act);
+        }
+        @Override public int getKeyContextFlags() {
+            return pointer.isPointerLockedOrCaptured() ? KeybindingLogic.CTX_POINTER_LOCKED : 0;
+        }
     };
 
     public WaylandInputController(WaylandActivity act) {

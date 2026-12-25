@@ -721,6 +721,9 @@ public final class MainActivity extends OronixActivity {
                 .nav(I18n.t(S.main_set_input_controls), I18n.t(S.main_set_input_controls_sub),
                     PrefsStore.inputControlsSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_INPUT_CONTROLS))
+                .nav(I18n.t(S.main_set_keybindings), I18n.t(S.main_set_keybindings_sub),
+                    SettingsSectionActivity.keybindingsSummary(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_KEYBINDINGS))
                 .nav(I18n.t(S.main_set_gamepad), I18n.t(S.main_set_gamepad_sub),
                     PrefsStore.gamepadSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD))

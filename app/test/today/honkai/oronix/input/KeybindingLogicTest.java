@@ -673,6 +673,8 @@ public final class KeybindingLogicTest {
         /* shouldForcePreIme sees held remapped modifier & swallowed key without mutating state */
         Config capsCtrlUnlock = Config.DEFAULT.withRemap(KeybindingLogic.EVDEV_CAPS_LOCK, KeybindingLogic.EVDEV_CTRL_L);
         preRt.evaluate(capsCtrlUnlock, KeybindingLogic.EVDEV_CAPS_LOCK, true, 0, 0, 0, 0, KeybindingLogic.CTX_POINTER_LOCKED);
+        check(preRt.shouldForcePreIme(capsCtrlUnlock, 46 /* C */, 0, 0, 0),
+            "shouldForcePreIme true for CapsLock(->Ctrl) held + C even with rawSideMods == 0");
         check(preRt.shouldForcePreIme(capsCtrlUnlock, KeybindingLogic.EVDEV_G, KeybindingLogic.RAW_ALT_L, 0,
             KeybindingLogic.CTX_POINTER_LOCKED),
             "shouldForcePreIme true for remap-chained CapsLock(->Ctrl)+Alt+G");
@@ -681,11 +683,80 @@ public final class KeybindingLogicTest {
             KeybindingLogic.RAW_ALT_L, 0, 0, KeybindingLogic.CTX_POINTER_LOCKED);
         check(afterPre.kind == EvalResult.Kind.HOST_ACTION && afterPre.action == Action.UNLOCK_POINTER,
             "shouldForcePreIme is side-effect free");
+        check(preRt.hasSwallowed(KeybindingLogic.EVDEV_G), "hasSwallowed reports EVDEV_G");
+        preRt.evaluate(capsCtrlUnlock, KeybindingLogic.EVDEV_CAPS_LOCK, false, 0, 0, 0, 0, 0);
+        check(!preRt.shouldForcePreIme(capsCtrlUnlock, 46 /* C */, 0, 0, 0),
+            "shouldForcePreIme false for C once CapsLock(->Ctrl) released");
         check(preRt.shouldForcePreIme(capsCtrlUnlock, KeybindingLogic.EVDEV_G, 0, 0, 0),
             "shouldForcePreIme true for swallowed key's upcoming UP");
         preRt.evaluate(capsCtrlUnlock, KeybindingLogic.EVDEV_G, false, 0, 0, 0, 0, 0);
+        check(!preRt.hasSwallowed(KeybindingLogic.EVDEV_G), "hasSwallowed clears on UP");
         check(!preRt.shouldForcePreIme(capsCtrlUnlock, KeybindingLogic.EVDEV_G, 0, 0, 0),
             "shouldForcePreIme false once swallowed key UP completed");
+    }
+
+    private static void testModalStartMenuAndResetGuestPressed() {
+        RuntimeState rt = new RuntimeState();
+        Config cfg = Config.DEFAULT.withRemap(KeybindingLogic.EVDEV_CAPS_LOCK, KeybindingLogic.EVDEV_CTRL_L);
+
+        /* Hold CapsLock(->Ctrl) + Alt + Space to open Start Menu */
+        rt.evaluate(cfg, KeybindingLogic.EVDEV_CAPS_LOCK, true, 0, 0, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        EvalResult openRes = rt.evaluate(cfg, KeybindingLogic.EVDEV_SPACE, true, 0,
+            KeybindingLogic.RAW_ALT_L, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        check(openRes.kind == EvalResult.Kind.HOST_ACTION && openRes.action == Action.EXT_START_MENU,
+            "CapsLock(->Ctrl)+Alt+Space opens Start Menu");
+        check(rt.hasSwallowed(KeybindingLogic.EVDEV_SPACE), "Space recorded as swallowed on open");
+
+        /* Opening modal resets guest pressed keys while keeping swallowed Space UP intact */
+        rt.resetGuestPressed();
+        check(rt.hasSwallowed(KeybindingLogic.EVDEV_SPACE), "resetGuestPressed preserves swallowed entries");
+        check(!rt.shouldForcePreIme(cfg, 46 /* C */, 0, 0, 0),
+            "resetGuestPressed clears held CapsLock(->Ctrl) from guest pressed table");
+
+        /* Space repeat and Space UP while Start Menu is open are swallowed (never leaked into searchEt) */
+        EvalResult modalRep = rt.evaluateModalStartMenu(cfg, KeybindingLogic.EVDEV_SPACE, true, 1,
+            KeybindingLogic.RAW_ALT_L, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        check(modalRep != null && modalRep.kind == EvalResult.Kind.SWALLOW,
+            "modal swallows Space repeat from opening chord");
+        EvalResult modalUp = rt.evaluateModalStartMenu(cfg, KeybindingLogic.EVDEV_SPACE, false, 0,
+            0, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        check(modalUp != null && modalUp.kind == EvalResult.Kind.SWALLOW,
+            "modal swallows Space UP from opening chord");
+        check(!rt.hasSwallowed(KeybindingLogic.EVDEV_SPACE), "Space removed from swallowed after modal UP");
+
+        /* Normal keys while Start Menu is open return null so TouchpadStartMenu handles typing/Esc */
+        check(rt.evaluateModalStartMenu(cfg, 30 /* A */, true, 0, 0, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY) == null,
+            "modal returns null for normal letter A");
+        check(rt.evaluateModalStartMenu(cfg, KeybindingLogic.EVDEV_ESC, true, 0, 0, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY) == null,
+            "modal returns null for Esc");
+        check(rt.evaluateModalStartMenu(cfg, KeybindingLogic.EVDEV_TAB, true, 0,
+            KeybindingLogic.RAW_ALT_L, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY) == null,
+            "modal ignores EXT_CYCLE_WINDOW while Start Menu is open");
+
+        /* Pressing Ctrl+Alt+Space again inside modal matches EXT_START_MENU to close */
+        EvalResult closeRes = rt.evaluateModalStartMenu(cfg, KeybindingLogic.EVDEV_SPACE, true, 0,
+            KeybindingLogic.RAW_CTRL_L | KeybindingLogic.RAW_ALT_L, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        check(closeRes != null && closeRes.kind == EvalResult.Kind.HOST_ACTION
+            && closeRes.action == Action.EXT_START_MENU && closeRes.consumeVirtualOneShot,
+            "Ctrl+Alt+Space in modal closes Start Menu");
+        check(rt.hasSwallowed(KeybindingLogic.EVDEV_SPACE), "closing chord records Space as swallowed");
+
+        /* After Start Menu closes, trailing Space UP arrives at normal evaluate() and is swallowed */
+        rt.resetGuestPressed();
+        EvalResult postCloseUp = rt.evaluate(cfg, KeybindingLogic.EVDEV_SPACE, false, 0,
+            0, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        check(postCloseUp.kind == EvalResult.Kind.SWALLOW,
+            "trailing Space UP after closing Start Menu swallowed by evaluate()");
+        check(!rt.hasSwallowed(KeybindingLogic.EVDEV_SPACE), "Space swallow cleared after post-close UP");
+
+        /* Remapped CapsLock(->Ctrl) pressed inside modal can also close Start Menu */
+        check(rt.evaluateModalStartMenu(cfg, KeybindingLogic.EVDEV_CAPS_LOCK, true, 0,
+            0, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY) == null, "remapped modifier DOWN returns null in modal");
+        EvalResult remapClose = rt.evaluateModalStartMenu(cfg, KeybindingLogic.EVDEV_SPACE, true, 0,
+            KeybindingLogic.RAW_ALT_L, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        check(remapClose != null && remapClose.kind == EvalResult.Kind.HOST_ACTION
+            && remapClose.action == Action.EXT_START_MENU,
+            "CapsLock(->Ctrl)+Alt+Space inside modal closes Start Menu");
     }
 
     public static void main(String[] args) {
@@ -697,6 +768,7 @@ public final class KeybindingLogicTest {
         testCapsLockRemapsAndBidirectionalSwap();
         testPerSideModifierRemapAndChaining();
         testMidPressConfigReloadResetAndPreIme();
+        testModalStartMenuAndResetGuestPressed();
         System.out.println("KeybindingLogicTest: " + passed + " checks passed");
     }
 }

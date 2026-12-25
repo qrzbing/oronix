@@ -38,9 +38,12 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.input.KeybindingLogic;
+import today.honkai.oronix.input.WaylandKeyboardController;
 import today.honkai.oronix.ui.UiKit;
 
 /**
@@ -114,7 +117,7 @@ final class TouchpadStartMenu {
     private Instance firstShownInst = null;
     private AppCatalog.LinuxApp firstShownApp = null;
     private boolean pendingEnterKeyLaunch = false;
-    private boolean pendingEscDismiss = false;
+    private int pendingEscDismissKey = 0;
 
     TouchpadStartMenu(Host host) {
         this.host = host;
@@ -402,7 +405,7 @@ final class TouchpadStartMenu {
 
         refreshInstances(true);
         scrim.setVisibility(View.VISIBLE);
-        pendingEscDismiss = false;
+        pendingEscDismissKey = 0;
         if (ExternalDisplayLogic.shouldStartMenuPreFocusSearch(
                 searchBox.getVisibility() == View.VISIBLE, host.isHardwareKeyboardActive())) {
             searchEt.setShowSoftInputOnFocus(false);
@@ -423,7 +426,7 @@ final class TouchpadStartMenu {
         firstShownInst = null;
         firstShownApp = null;
         pendingEnterKeyLaunch = false;
-        pendingEscDismiss = false;
+        pendingEscDismissKey = 0;
         hideSearchIme();
         searchEt.clearFocus();
         searchEt.setShowSoftInputOnFocus(true);
@@ -435,31 +438,42 @@ final class TouchpadStartMenu {
         if (!showing || ev == null) return false;
         int kc = ev.getKeyCode();
         int action = ev.getAction();
-        if (kc == KeyEvent.KEYCODE_ESCAPE) {
+        boolean isVirtual = ev.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
+        int rawEvdev = isVirtual ? 0 : WaylandKeyboardController.resolveRawEvdev(ev);
+        boolean remappedToEsc = !isVirtual && rawEvdev > 0
+            && PrefsStore.getKeybindings(act).remapFor(rawEvdev) == KeybindingLogic.EVDEV_ESC;
+        if (kc == KeyEvent.KEYCODE_ESCAPE || remappedToEsc) {
+            int escKeyToken = rawEvdev > 0 ? rawEvdev : (0x10000 | kc);
+            int rawMods = WaylandKeyboardController.extractRawSideMods(ev);
+            if (remappedToEsc && rawEvdev == KeybindingLogic.EVDEV_ALT_R) {
+                rawMods &= ~KeybindingLogic.RAW_ALT_R;
+            }
+            boolean hasBlockingMods = (rawMods & (KeybindingLogic.RAW_CTRL_L | KeybindingLogic.RAW_CTRL_R
+                | KeybindingLogic.RAW_ALT_L | KeybindingLogic.RAW_ALT_R
+                | KeybindingLogic.RAW_SUPER_L | KeybindingLogic.RAW_SUPER_R)) != 0;
             if (action == KeyEvent.ACTION_DOWN) {
-                if (ev.isAltPressed() || ev.isCtrlPressed() || ev.isMetaPressed()) {
-                    pendingEscDismiss = false;
+                if (hasBlockingMods) {
+                    if (pendingEscDismissKey == escKeyToken) pendingEscDismissKey = 0;
                     return false;
                 }
                 if (ev.getRepeatCount() == 0) {
-                    pendingEscDismiss = true;
+                    pendingEscDismissKey = escKeyToken;
                 }
                 return true;
             }
             if (action == KeyEvent.ACTION_UP) {
-                if (!pendingEscDismiss
-                        && (ev.isAltPressed() || ev.isCtrlPressed() || ev.isMetaPressed())) {
-                    return false;
+                if (pendingEscDismissKey != escKeyToken) {
+                    if (hasBlockingMods) return false;
+                    return true;
                 }
-                boolean doDismiss = pendingEscDismiss && !ev.isCanceled();
-                pendingEscDismiss = false;
+                boolean doDismiss = !ev.isCanceled();
+                pendingEscDismissKey = 0;
                 if (doDismiss) dismiss();
                 return true;
             }
             return false;
         }
 
-        boolean isVirtual = ev.getDeviceId() == KeyCharacterMap.VIRTUAL_KEYBOARD;
         int meta = ev.getMetaState();
         boolean hasDisallowedMods = (meta & (KeyEvent.META_CTRL_MASK
             | KeyEvent.META_ALT_MASK
