@@ -17,13 +17,18 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.I18nAndroid;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.ComponentHubLogic;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.core.UpdateManifestLogic;
+import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.template.ConfigBundleLogic;
 import today.honkai.oronix.template.ConfigSyncStore;
 import today.honkai.oronix.template.ConfigTransferHelper;
@@ -43,9 +48,46 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
     private static final String URL_ALIPAY_QR = "https://qr.alipay.com/fkx18110zkzbgh6rypcmw45";
 
     private final SettingsSectionActivity.Host host;
+    private boolean hubListenerRegistered;
+    private final Runnable hubListener = this::onHubUpdated;
 
     SettingsAppSection(SettingsSectionActivity.Host host) {
         this.host = host;
+    }
+
+    private void onHubUpdated() {
+        if (host.isAlive()) host.render();
+    }
+
+    @Override
+    public void onResume(String section) {
+        if (SettingsSectionActivity.SECTION_UPDATES.equals(section)
+                || SettingsSectionActivity.SECTION_ABOUT.equals(section)) {
+            if (!hubListenerRegistered) {
+                hubListenerRegistered = true;
+                UpdateHubStore.addListener(hubListener);
+            }
+            if (UpdateHubStore.getCachedSnapshot() == null) {
+                UpdateHubStore.refreshSnapshotAsync(host.activity());
+            }
+            host.render();
+        }
+    }
+
+    @Override
+    public void onPause(String section) {
+        unregisterHubListener();
+    }
+
+    @Override
+    public void onDestroy(String section) {
+        unregisterHubListener();
+    }
+
+    private void unregisterHubListener() {
+        if (!hubListenerRegistered) return;
+        hubListenerRegistered = false;
+        UpdateHubStore.removeListener(hubListener);
     }
 
     @Override
@@ -56,6 +98,9 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
                 break;
             case SettingsSectionActivity.SECTION_BACKUP:
                 renderBackup(form);
+                break;
+            case SettingsSectionActivity.SECTION_UPDATES:
+                renderUpdates(form);
                 break;
             case SettingsSectionActivity.SECTION_ABOUT:
                 renderAbout(form);
@@ -247,6 +292,66 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
         host.render();
     }
 
+    /* ======================== UPDATE SETTINGS ======================== */
+
+    private void renderUpdates(FormBuilder form) {
+        Activity act = host.activity();
+        UiKit.Palette p = host.palette();
+        host.page().setTitle(I18n.t(S.setsec_upd_title));
+        host.page().setSubtitle(I18n.t(S.setsec_upd_sub));
+
+        boolean autoEnabled = PrefsStore.isAutoCheckUpdatesEnabled(act);
+        boolean wifiOnly = PrefsStore.isUpdatesWifiOnly(act);
+        long lastCheckMs = PrefsStore.getLastUpdateCheckMs(act);
+        UpdateHubStore.HubSnapshot snap = UpdateHubStore.getCachedSnapshot();
+        int updCnt = snap != null ? snap.summary.actionableUpdateCount : 0;
+
+        form.section(I18n.t(S.setsec_upd_sec_auto), 6, card -> {
+            card.toggle(I18n.t(S.setsec_upd_auto_title), I18n.t(S.setsec_upd_auto_sub), autoEnabled, on -> {
+                PrefsStore.setAutoCheckUpdatesEnabled(act, on);
+                host.render();
+            });
+            if (autoEnabled) {
+                card.toggle(I18n.t(S.setsec_upd_wifi_title), I18n.t(S.setsec_upd_wifi_sub), wifiOnly,
+                    on -> PrefsStore.setUpdatesWifiOnly(act, on));
+            }
+        });
+
+        String lastSub = lastCheckMs > 0L
+            ? SettingsSectionActivity.formatShortTimestamp(lastCheckMs)
+            : I18n.t(S.setsec_upd_last_never);
+        String statusVal = updCnt > 0
+            ? I18n.p(S.main_set_components_upd_short_one, S.main_set_components_upd_short_other, updCnt)
+            : I18n.t(S.main_set_components_up_to_date);
+
+        form.section(I18n.t(S.setsec_upd_sec_actions), card -> card
+            .info(I18n.t(S.setsec_upd_last_checked), lastSub,
+                UiKit.text(act, statusVal, 13.5f, updCnt > 0 ? p.accentText : p.textSecondary, UiKit.SANS_MED))
+            .action(I18n.t(S.setsec_upd_check_now_title), I18n.t(S.setsec_upd_check_now_sub), false,
+                () -> ComponentsActivity.runCheckAllUpdates(act, p, report -> {
+                    if (host.isAlive()) host.render();
+                }))
+            .nav(I18n.t(S.main_set_components), I18n.t(S.main_set_components_sub),
+                updCnt > 0
+                    ? I18n.p(S.main_set_components_upd_short_one, S.main_set_components_upd_short_other, updCnt)
+                    : null,
+                () -> act.startActivity(ComponentsActivity.intent(act))));
+
+        Map<String, String> skipped = PrefsStore.getSkippedUpdateVersions(act);
+        if (!skipped.isEmpty()) {
+            form.section(I18n.t(S.setsec_upd_sec_skipped), card -> card
+                .action(I18n.t(S.setsec_upd_clear_skip_title, skipped.size()),
+                    I18n.t(S.setsec_upd_clear_skip_sub), false, () -> {
+                        PrefsStore.setSkippedUpdateVersions(act, Collections.emptyMap());
+                        UpdateHubStore.refreshSnapshotAsync(act);
+                        Toast.makeText(act, I18n.t(S.setsec_upd_clear_skip_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                    }));
+        }
+
+        form.footer(I18n.t(S.setsec_upd_footer));
+    }
+
     /* ======================== ABOUT & SPONSOR ======================== */
 
     private void renderAbout(FormBuilder form) {
@@ -256,8 +361,23 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
         host.page().setSubtitle(I18n.t(S.setsec_about_sub, host.versionName(), act.getPackageName()));
 
         StructUtsname uts = Os.uname();
+        UpdateHubStore.HubSnapshot snap = UpdateHubStore.getCachedSnapshot();
+        ComponentHubLogic.ComponentStatus selfSt = snap != null
+            ? snap.byId(UpdateManifestLogic.ID_ORONIX) : null;
+        boolean selfUpdAvail = selfSt != null
+            && selfSt.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE
+            && !selfSt.availableVersion.isEmpty();
+        String updSub = selfUpdAvail
+            ? I18n.t(S.setsec_about_update_avail,
+                ComponentsActivity.formatVerTag(selfSt.availableVersion, UpdateManifestLogic.ID_ORONIX))
+            : I18n.t(S.setsec_about_update_ok);
+        String updRight = selfUpdAvail
+            ? I18n.t(S.setsec_comp_pill_update)
+            : ("v" + host.versionName());
 
         form.section(I18n.t(S.setsec_about_sec_links), card -> {
+            card.nav(I18n.t(S.setsec_about_update_title), updSub, updRight,
+                () -> act.startActivity(ComponentsActivity.intent(act)));
             addLinkRow(card, I18n.t(S.setsec_about_tg), URL_TELEGRAM);
             addLinkRow(card, I18n.t(S.setsec_about_gh), URL_GITHUB);
         }).section(I18n.t(S.setsec_about_sec_support), card -> card.nav(

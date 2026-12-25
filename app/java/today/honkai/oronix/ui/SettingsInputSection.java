@@ -18,13 +18,16 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.ComponentHubLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
+import today.honkai.oronix.core.UpdateManifestLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.input.KeyBridgeClient;
 import today.honkai.oronix.input.KeyBridgeLogic;
 import today.honkai.oronix.input.KeybindingLogic;
+import today.honkai.oronix.platform.UpdateHubStore;
 
 /**
  * Input-related settings sections: IME Mode, Back Button Mode, Input Controls, and Gamepad.
@@ -37,6 +40,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
 
     private boolean gamepadListenerRegistered;
     private boolean keyBridgeListenerRegistered;
+    private boolean hubListenerRegistered;
     private KeyBridgeClient.CompanionState lastKbState;
     private int lastKbRequestedScope = -1;
     private int lastKbEffectiveScope = -1;
@@ -47,9 +51,14 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
     };
     private final Runnable gamepadServerListener = this::refreshGamepadSection;
     private final Runnable keyBridgeStatusListener = this::refreshKeyBridgeSection;
+    private final Runnable hubListener = this::onHubUpdated;
 
     SettingsInputSection(SettingsSectionActivity.Host host) {
         this.host = host;
+    }
+
+    private void onHubUpdated() {
+        if (host.isAlive()) host.render();
     }
 
     @Override
@@ -59,6 +68,11 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             host.render();
         } else if (SettingsSectionActivity.SECTION_KEYBINDINGS.equals(section)) {
             registerKeyBridgeListener();
+            if (!hubListenerRegistered) {
+                hubListenerRegistered = true;
+                UpdateHubStore.addListener(hubListener);
+            }
+            UpdateHubStore.refreshSnapshotAsync(host.activity());
             KeyBridgeClient.getInstance().refreshStatus(host.activity());
             refreshKeyBridgeSection();
         }
@@ -68,12 +82,20 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
     public void onPause(String section) {
         unregisterGamepadListeners();
         unregisterKeyBridgeListener();
+        unregisterHubListener();
     }
 
     @Override
     public void onDestroy(String section) {
         unregisterGamepadListeners();
         unregisterKeyBridgeListener();
+        unregisterHubListener();
+    }
+
+    private void unregisterHubListener() {
+        if (!hubListenerRegistered) return;
+        hubListenerRegistered = false;
+        UpdateHubStore.removeListener(hubListener);
     }
 
     private void registerKeyBridgeListener() {
@@ -459,6 +481,28 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                 card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
             }
         });
+
+        UpdateHubStore.HubSnapshot hubSnap = UpdateHubStore.getCachedSnapshot();
+        ComponentHubLogic.ComponentStatus kbHubSt = hubSnap != null
+            ? hubSnap.byId(UpdateManifestLogic.ID_KEYBRIDGE) : null;
+        boolean kbUpdAvail = kbHubSt != null
+            && kbHubSt.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE;
+        String kbManageSub;
+        String kbManageVal;
+        if (kbUpdAvail) {
+            String ver = ComponentsActivity.formatVerTag(kbHubSt.availableVersion, UpdateManifestLogic.ID_KEYBRIDGE);
+            kbManageSub = I18n.t(S.setsec_kb_manage_sub_upd, !ver.isEmpty() ? ver : I18n.t(S.common_update));
+            kbManageVal = !ver.isEmpty() ? I18n.t(S.setsec_kb_manage_upd, ver) : I18n.t(S.common_update);
+        } else if (!snap.installed) {
+            kbManageSub = I18n.t(S.setsec_kb_manage_sub_install);
+            kbManageVal = I18n.t(S.setsec_kb_manage_install);
+        } else {
+            kbManageSub = I18n.t(S.setsec_kb_manage_sub_manage);
+            kbManageVal = I18n.t(S.setsec_kb_manage_manage);
+        }
+        form.card(10, card -> card
+            .nav(I18n.t(S.setsec_kb_manage_title), kbManageSub, kbManageVal,
+                () -> act.startActivity(ComponentsActivity.intent(act))));
 
         List<FormBuilder.RadioOption> scopeOpts = Arrays.asList(
             FormBuilder.RadioOption.of(KeyBridgeLogic.SCOPE_KEY_OFF,

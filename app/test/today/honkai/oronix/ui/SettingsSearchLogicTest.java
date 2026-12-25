@@ -87,7 +87,7 @@ public final class SettingsSearchLogicTest {
         check(multiNarrow.size() == 1 && "kw".equals(multiNarrow.get(0).targetId), "multi-token AND narrows to single entry");
         check(SettingsSearchLogic.search("zink nonexistent", synthetic).isEmpty(), "unmatched token rejects entry");
 
-        /* 8. Default catalog coverage (all 32 targets + api31Plus/api33Plus gating) */
+        /* 8. Default catalog coverage (all 33 active targets + legacy constants + api31Plus/api33Plus gating) */
         File i18nDir = new File("build/i18n-assets/i18n");
         check(i18nDir.isDirectory(), "compiled i18n assets exist");
         I18n.initFromDirectory(i18nDir, "zh-CN", Locale.SIMPLIFIED_CHINESE);
@@ -96,7 +96,12 @@ public final class SettingsSearchLogicTest {
         List<SettingsSearchLogic.Entry> zhCat30 = SettingsSearchLogic.buildDefaultCatalog(false, false);
         check(zhCat33.size() == zhCat30.size() + 1, "api33Plus adds Notifications sub-entry");
 
-        Set<String> all32Targets = new HashSet<>(Arrays.asList(
+        /* Legacy constants remain defined and non-empty for backwards compatibility */
+        check("guest_turnip".equals(SettingsSearchLogic.TARGET_GUEST_TURNIP)
+            && "host_turnip".equals(SettingsSearchLogic.TARGET_HOST_TURNIP),
+            "legacy host/guest turnip target constants preserved");
+
+        Set<String> all33Targets = new HashSet<>(Arrays.asList(
             SettingsSearchLogic.TARGET_THEME,
             SettingsSearchLogic.TARGET_APP_LANG,
             SettingsSearchLogic.TARGET_STATUS_BAR,
@@ -108,20 +113,21 @@ public final class SettingsSearchLogicTest {
             SettingsSearchLogic.TARGET_IME_MODE,
             SettingsSearchLogic.TARGET_BACK_MODE,
             SettingsSearchLogic.TARGET_GAMEPAD,
-            SettingsSearchLogic.TARGET_BINDS,
-            SettingsSearchLogic.TARGET_LANG,
-            SettingsSearchLogic.TARGET_NETWORK,
-            SettingsSearchLogic.TARGET_FILE_DIALOG,
-            SettingsSearchLogic.TARGET_TEMPLATES,
-            SettingsSearchLogic.TARGET_MIRRORS,
-            SettingsSearchLogic.TARGET_SOURCES,
-            SettingsSearchLogic.TARGET_STORAGE,
-            SettingsSearchLogic.TARGET_BACKUP,
-            SettingsSearchLogic.TARGET_GUEST_TURNIP,
-            SettingsSearchLogic.TARGET_HOST_TURNIP,
+            SettingsSearchLogic.TARGET_GPU_DRIVERS,
+            SettingsSearchLogic.TARGET_COMPONENTS,
             SettingsSearchLogic.TARGET_HUD,
             SettingsSearchLogic.TARGET_COMPAT,
             SettingsSearchLogic.TARGET_VK_ICD,
+            SettingsSearchLogic.TARGET_UPDATES,
+            SettingsSearchLogic.TARGET_NETWORK,
+            SettingsSearchLogic.TARGET_MIRRORS,
+            SettingsSearchLogic.TARGET_SOURCES,
+            SettingsSearchLogic.TARGET_TEMPLATES,
+            SettingsSearchLogic.TARGET_BINDS,
+            SettingsSearchLogic.TARGET_LANG,
+            SettingsSearchLogic.TARGET_FILE_DIALOG,
+            SettingsSearchLogic.TARGET_STORAGE,
+            SettingsSearchLogic.TARGET_BACKUP,
             SettingsSearchLogic.TARGET_TASKS,
             SettingsSearchLogic.TARGET_AUDIO,
             SettingsSearchLogic.TARGET_PERMISSIONS,
@@ -130,7 +136,7 @@ public final class SettingsSearchLogicTest {
             SettingsSearchLogic.TARGET_RESTART_WL,
             SettingsSearchLogic.TARGET_ABOUT
         ));
-        check(all32Targets.size() == 32, "32 distinct target constants");
+        check(all33Targets.size() == 33, "33 distinct active target constants");
 
         Set<String> presentTargets = new HashSet<>();
         for (SettingsSearchLogic.Entry e : zhCat33) {
@@ -138,7 +144,7 @@ public final class SettingsSearchLogicTest {
                 "catalog entry has non-empty target/title/group: " + e.targetId);
             presentTargets.add(e.targetId);
         }
-        check(presentTargets.equals(all32Targets), "catalog covers all 32 targets exactly");
+        check(presentTargets.equals(all33Targets), "catalog covers all 33 active targets exactly");
 
         /* 9. Bilingual search verification across BOTH zh-CN and en locales */
         String[][] expectedQueries = {
@@ -156,8 +162,20 @@ public final class SettingsSearchLogicTest {
             { "sandbox", SettingsSearchLogic.TARGET_COMPAT },
             { "剪贴板", SettingsSearchLogic.TARGET_COMPAT },
             { "clipboard", SettingsSearchLogic.TARGET_COMPAT },
-            { "turnip", SettingsSearchLogic.TARGET_GUEST_TURNIP },
-            { "panvk", SettingsSearchLogic.TARGET_GUEST_TURNIP },
+            { "turnip", SettingsSearchLogic.TARGET_GPU_DRIVERS },
+            { "panvk", SettingsSearchLogic.TARGET_GPU_DRIVERS },
+            { "宿主驱动", SettingsSearchLogic.TARGET_GPU_DRIVERS },
+            { "客体驱动", SettingsSearchLogic.TARGET_GPU_DRIVERS },
+            { "gpu drivers", SettingsSearchLogic.TARGET_GPU_DRIVERS },
+            { "oronix desktop", SettingsSearchLogic.TARGET_COMPONENTS },
+            { "桌面扩展", SettingsSearchLogic.TARGET_COMPONENTS },
+            { "兼容规则", SettingsSearchLogic.TARGET_COMPONENTS },
+            { "基础环境", SettingsSearchLogic.TARGET_COMPONENTS },
+            { "extensions", SettingsSearchLogic.TARGET_COMPONENTS },
+            { "扩展", SettingsSearchLogic.TARGET_COMPONENTS },
+            { "更新设置", SettingsSearchLogic.TARGET_UPDATES },
+            { "自动检查更新", SettingsSearchLogic.TARGET_UPDATES },
+            { "update settings", SettingsSearchLogic.TARGET_UPDATES },
             { "fps", SettingsSearchLogic.TARGET_HUD },
             { "hud", SettingsSearchLogic.TARGET_HUD },
             { "触控板", SettingsSearchLogic.TARGET_INPUT_CONTROLS },
@@ -176,9 +194,14 @@ public final class SettingsSearchLogicTest {
             { "token", SettingsSearchLogic.TARGET_NETWORK },
             { "proxy", SettingsSearchLogic.TARGET_NETWORK },
             { "代理", SettingsSearchLogic.TARGET_NETWORK },
+            { "网络与代理", SettingsSearchLogic.TARGET_NETWORK },
             { "mirror", SettingsSearchLogic.TARGET_MIRRORS },
             { "镜像", SettingsSearchLogic.TARGET_MIRRORS },
+            { "镜像源", SettingsSearchLogic.TARGET_MIRRORS },
+            { "cachix", SettingsSearchLogic.TARGET_MIRRORS },
             { "sources", SettingsSearchLogic.TARGET_SOURCES },
+            { "软件源", SettingsSearchLogic.TARGET_SOURCES },
+            { "模板源", SettingsSearchLogic.TARGET_SOURCES },
             { "binds", SettingsSearchLogic.TARGET_BINDS },
             { "文件对话框", SettingsSearchLogic.TARGET_FILE_DIALOG },
             { "storage", SettingsSearchLogic.TARGET_STORAGE },
@@ -210,6 +233,10 @@ public final class SettingsSearchLogicTest {
         for (String tag : new String[]{ "zh-CN", "en" }) {
             I18n.setLanguage(tag, "zh-CN".equals(tag) ? Locale.SIMPLIFIED_CHINESE : Locale.US);
             List<SettingsSearchLogic.Entry> cat = SettingsSearchLogic.buildDefaultCatalog(true, true);
+            for (SettingsSearchLogic.Entry e : cat) {
+                check(!e.targetId.isEmpty() && !e.title.isEmpty() && !e.groupTitle.isEmpty(),
+                    "[" + tag + "] catalog entry has non-empty fields: " + e.targetId);
+            }
             for (String[] pair : expectedQueries) {
                 assertTopTarget(tag, cat, pair[0], pair[1]);
             }
@@ -217,6 +244,8 @@ public final class SettingsSearchLogicTest {
             assertTopTarget(tag, cat, "外接 键盘", SettingsSearchLogic.TARGET_EXT_DISPLAY);
             assertTopTarget(tag, cat, "github token", SettingsSearchLogic.TARGET_NETWORK);
             assertTopTarget(tag, cat, "vulkan icd", SettingsSearchLogic.TARGET_VK_ICD);
+            assertTopTarget(tag, cat, "guest base", SettingsSearchLogic.TARGET_COMPONENTS);
+            assertTopTarget(tag, cat, "auto update", SettingsSearchLogic.TARGET_UPDATES);
             if ("zh-CN".equals(tag)) {
                 List<SettingsSearchLogic.Entry> extHits = SettingsSearchLogic.search("外接", cat);
                 check(!extHits.isEmpty() && "外接显示器".equals(extHits.get(0).title),

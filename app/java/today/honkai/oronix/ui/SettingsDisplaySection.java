@@ -20,18 +20,18 @@ import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.ComponentHubLogic;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.core.UpdateManifestLogic;
 import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.HudLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
-import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
 import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastProtocolLogic;
 import today.honkai.oronix.platform.CastServer;
-import today.honkai.oronix.platform.CastWebLogic;
-import today.honkai.oronix.platform.CastWebStore;
+import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.portal.PortalBridge;
 
 /**
@@ -42,12 +42,11 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
     private TextView cutoutDetectTv;
     private String cutoutDraft = "";
-    private CastWebLogic.InstalledWebMeta cachedCastWebMeta;
-    private boolean castWebMetaLoaded;
-    private boolean castWebMetaLoading;
+    private boolean hubListenerRegistered;
 
     private final ExternalDisplayController.ExternalDisplayListener extDisplayListener = this::onExternalDisplayChanged;
     private final Runnable castStatusListener = this::onExternalDisplayChanged;
+    private final Runnable hubListener = this::onExternalDisplayChanged;
 
     SettingsDisplaySection(SettingsSectionActivity.Host host) {
         this.host = host;
@@ -74,14 +73,24 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             Activity act = host.activity();
             ExternalDisplayController.getInstance().ensureMonitoring(act);
             ExternalDisplayController.getInstance().addListener(extDisplayListener);
+            registerHubListener(act);
             host.render();
         } else if (SettingsSectionActivity.SECTION_AQUICAST.equals(section)) {
+            Activity act = host.activity();
             CastServer.addStatusListener(castStatusListener);
+            registerHubListener(act);
             host.render();
-            refreshCastWebMetaAsync();
         } else if (SettingsSectionActivity.SECTION_CUTOUT.equals(section)) {
             host.page().root.post(this::refreshCutoutHint);
         }
+    }
+
+    private void registerHubListener(Activity act) {
+        if (!hubListenerRegistered) {
+            hubListenerRegistered = true;
+            UpdateHubStore.addListener(hubListener);
+        }
+        UpdateHubStore.refreshSnapshotAsync(act);
     }
 
     @Override
@@ -104,6 +113,10 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
     private void unregisterListeners() {
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         CastServer.removeStatusListener(castStatusListener);
+        if (hubListenerRegistered) {
+            hubListenerRegistered = false;
+            UpdateHubStore.removeListener(hubListener);
+        }
     }
 
     @Override
@@ -246,6 +259,45 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         host.page().setSubtitle(I18n.t(S.setsec_ext_sub));
 
         form.addView(GuideBanners.externalDisplayStatusCard(act, p), 6);
+
+        /* Oronix Desktop Extension Status Row */
+        UpdateHubStore.HubSnapshot hubSnap = UpdateHubStore.getCachedSnapshot();
+        ComponentHubLogic.ComponentStatus desktopSt = hubSnap != null
+            ? hubSnap.byId(UpdateManifestLogic.ID_DESKTOP) : null;
+        String desktopSub;
+        String desktopVal;
+        if (desktopSt == null || desktopSt.state == ComponentHubLogic.InstallState.NOT_INSTALLED) {
+            desktopSub = I18n.t(S.setsec_ext_desktop_nav_missing);
+            desktopVal = I18n.t(S.setsec_comp_pill_not_installed);
+        } else if (desktopSt.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE) {
+            String v = ComponentsActivity.formatVerTag(desktopSt.availableVersion, UpdateManifestLogic.ID_DESKTOP);
+            desktopSub = I18n.t(S.setsec_ext_desktop_nav_upd, !v.isEmpty() ? v : I18n.t(S.common_update));
+            desktopVal = I18n.t(S.setsec_comp_pill_update);
+        } else if (desktopSt.state == ComponentHubLogic.InstallState.INSTALLED_OK) {
+            String v = !desktopSt.installedVersion.isEmpty()
+                ? ComponentsActivity.formatVerTag(desktopSt.installedVersion, UpdateManifestLogic.ID_DESKTOP)
+                : I18n.t(S.common_ready);
+            desktopSub = I18n.t(S.setsec_ext_desktop_nav_ready, v);
+            desktopVal = I18n.t(S.common_ready);
+        } else {
+            String issue;
+            if (desktopSt.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE) {
+                issue = I18n.t(S.setsec_comp_pill_req_host);
+            } else if (desktopSt.state == ComponentHubLogic.InstallState.SIGNATURE_MISMATCH) {
+                issue = I18n.t(S.setsec_comp_pill_sig_mismatch);
+            } else if (desktopSt.state == ComponentHubLogic.InstallState.INCOMPATIBLE_SPI) {
+                issue = I18n.t(S.setsec_comp_pill_incompat_spi);
+            } else if (desktopSt.state == ComponentHubLogic.InstallState.DISABLED) {
+                issue = I18n.t(S.setsec_comp_pill_disabled);
+            } else {
+                issue = I18n.t(S.setsec_comp_pill_breaker);
+            }
+            desktopSub = I18n.t(S.setsec_ext_desktop_nav_warn, issue);
+            desktopVal = issue;
+        }
+        form.section(I18n.t(S.setsec_ext_sec_extension), card -> card
+            .nav(I18n.t(S.setsec_ext_desktop_title), desktopSub, desktopVal,
+                () -> act.startActivity(ComponentsActivity.intent(act))));
 
         /* External Display Mode (Auto / Presentation / Native Desktop) */
         List<FormBuilder.RadioOption> extModeOpts = Arrays.asList(
@@ -527,62 +579,33 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             });
         }
 
-        if (!castWebMetaLoaded && !castWebMetaLoading) {
-            refreshCastWebMetaAsync();
+        /* Slim 1-row Web Client status card routing to Components Hub */
+        UpdateHubStore.HubSnapshot hubSnap = UpdateHubStore.getCachedSnapshot();
+        ComponentHubLogic.ComponentStatus castSt = hubSnap != null
+            ? hubSnap.byId(UpdateManifestLogic.ID_AQUICAST) : null;
+        String webSub;
+        String webVal;
+        if (castSt == null || !castSt.installed) {
+            webSub = I18n.t(S.setsec_cast_web_manage_missing_sub);
+            webVal = I18n.t(S.setsec_cast_web_state_missing);
+        } else if (castSt.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE) {
+            String av = !castSt.availableVersion.isEmpty()
+                ? ComponentsActivity.formatVerTag(castSt.availableVersion, UpdateManifestLogic.ID_AQUICAST)
+                : I18n.t(S.common_update);
+            webSub = I18n.t(S.setsec_cast_web_manage_upd_sub, av);
+            webVal = I18n.t(S.setsec_cast_web_state_update);
+        } else {
+            String ver = "local".equalsIgnoreCase(castSt.installedVersion)
+                ? I18n.t(S.setsec_cast_web_state_local)
+                : (!castSt.installedVersion.isEmpty()
+                    ? ComponentsActivity.formatVerTag(castSt.installedVersion, UpdateManifestLogic.ID_AQUICAST)
+                    : I18n.t(S.main_installed));
+            webSub = I18n.t(S.setsec_cast_web_manage_ok_sub, ver);
+            webVal = ver;
         }
-        CastWebLogic.InstalledWebMeta webMeta = cachedCastWebMeta;
-        boolean webInstalled = webMeta != null;
-        form.header(I18n.t(S.setsec_cast_sec_web))
-            .surfaceCard(0, card -> {
-                LinearLayout head = new LinearLayout(act);
-                head.setOrientation(LinearLayout.HORIZONTAL);
-                head.setGravity(Gravity.CENTER_VERTICAL);
-                head.addView(UiKit.text(act, I18n.t(S.setsec_cast_web_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                String webPillLabel;
-                if (!webInstalled) {
-                    webPillLabel = I18n.t(S.setsec_cast_web_state_missing);
-                } else if ("local".equalsIgnoreCase(webMeta.version)) {
-                    webPillLabel = I18n.t(S.setsec_cast_web_state_local);
-                } else {
-                    webPillLabel = webMeta.version.startsWith("v") ? webMeta.version : ("v" + webMeta.version);
-                }
-                head.addView(UiKit.pill(act, webPillLabel,
-                    webInstalled ? p.greenPill : p.surfaceMuted,
-                    webInstalled ? p.greenPillText : p.textSecondary,
-                    0, 24, 11.5f, 999f));
-                card.addView(head);
-
-                String webSub;
-                if (!webInstalled) {
-                    webSub = I18n.t(S.setsec_cast_web_missing_sub);
-                } else if (!webMeta.sha256.isEmpty()) {
-                    String shaShort = webMeta.sha256.length() > 12
-                        ? (webMeta.sha256.substring(0, 12) + "\u2026") : webMeta.sha256;
-                    webSub = I18n.t(S.setsec_cast_web_installed_sub, InstanceStore.formatBytes(webMeta.size), shaShort);
-                } else {
-                    webSub = I18n.t(S.setsec_cast_web_local_sub, InstanceStore.formatBytes(webMeta.size));
-                }
-                TextView subTv = UiKit.text(act, webSub, 13f, p.textSecondary, UiKit.SANS);
-                subTv.setPadding(0, host.dpPx(6), 0, 0);
-                card.addView(subTv);
-
-                LinearLayout btns = UiKit.buttonRow(act);
-                LinearLayout dlBtn = UiKit.tonalButton(act,
-                    I18n.t(webInstalled ? S.setsec_cast_web_btn_update : S.setsec_cast_web_btn_download),
-                    webInstalled ? R.drawable.ic_refresh : R.drawable.ic_download,
-                    p.accentSoft, p.accentText, p.accentPressed);
-                dlBtn.setOnClickListener(v -> downloadCastWebClient());
-                btns.addView(dlBtn);
-
-                if (webInstalled) {
-                    LinearLayout rmBtn = UiKit.tonalButton(act, I18n.t(S.setsec_cast_web_btn_remove),
-                        R.drawable.ic_close, p.dangerSoft, p.danger, p.surfacePressed);
-                    rmBtn.setOnClickListener(v -> removeCastWebClient());
-                    btns.addView(rmBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
-                }
-                card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
-            });
+        form.section(I18n.t(S.setsec_cast_sec_web), card -> card
+            .nav(I18n.t(S.setsec_cast_web_title), webSub, webVal,
+                () -> act.startActivity(ComponentsActivity.intent(act))));
 
         List<FormBuilder.RadioOption> codecOpts = Arrays.asList(
             FormBuilder.RadioOption.of(CastProtocolLogic.CODEC_PREF_AUTO,
@@ -625,75 +648,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 PrefsStore.isCastAllowRemoteProxy(act), on -> PrefsStore.setCastAllowRemoteProxy(act, on)));
 
         form.footer(I18n.t(S.setsec_cast_footer));
-    }
-
-    private void refreshCastWebMetaAsync() {
-        if (castWebMetaLoading || !host.isAlive()) return;
-        Activity act = host.activity();
-        Context app = act.getApplicationContext();
-        castWebMetaLoading = true;
-        AsyncActionRunner.runAsync(act,
-            () -> CastWebStore.readInstalledMeta(app),
-            meta -> {
-                castWebMetaLoading = false;
-                cachedCastWebMeta = meta;
-                castWebMetaLoaded = true;
-                if (host.isAlive()) host.render();
-            },
-            err -> {
-                castWebMetaLoading = false;
-                castWebMetaLoaded = true;
-                if (host.isAlive()) host.render();
-            });
-    }
-
-    private void downloadCastWebClient() {
-        Activity act = host.activity();
-        UiKit.Palette p = host.palette();
-        Context app = act.getApplicationContext();
-        AsyncActionRunner.runWithProgress(act, p, I18n.t(S.setsec_cast_web_dl_title),
-            I18n.t(S.setsec_cast_web_stage_manifest), true, I18n.t(S.setsec_op_failed),
-            (cancel, progress) -> CastWebStore.downloadOrUpdateWithStatus(app, cancel, progress),
-            res -> {
-                CastWebLogic.InstalledWebMeta meta = res != null ? res.meta : null;
-                cachedCastWebMeta = meta;
-                castWebMetaLoaded = true;
-                String ver = meta != null && !meta.version.isEmpty()
-                    ? (meta.version.startsWith("v") ? meta.version : ("v" + meta.version)) : "v1";
-                int toastKey = (res == null || res.updated) ? S.setsec_cast_web_dl_ok : S.setsec_cast_web_up_to_date;
-                Toast.makeText(act, I18n.t(toastKey, ver), Toast.LENGTH_SHORT).show();
-                host.render();
-            },
-            null,
-            err -> {
-                String msg = (err != null && err.getMessage() != null && !err.getMessage().isEmpty())
-                    ? err.getMessage() : I18n.t(S.setsec_op_failed);
-                Toast.makeText(act, I18n.t(S.setsec_cast_web_dl_fail, msg), Toast.LENGTH_LONG).show();
-                castWebMetaLoaded = false;
-                refreshCastWebMetaAsync();
-                host.render();
-            });
-    }
-
-    private void removeCastWebClient() {
-        Activity act = host.activity();
-        Context app = act.getApplicationContext();
-        AsyncActionRunner.runAsync(act,
-            () -> {
-                CastWebStore.removeInstalled(app);
-                return Boolean.TRUE;
-            },
-            ok -> {
-                cachedCastWebMeta = null;
-                castWebMetaLoaded = true;
-                Toast.makeText(act, I18n.t(S.setsec_cast_web_removed), Toast.LENGTH_SHORT).show();
-                host.render();
-            },
-            err -> {
-                castWebMetaLoaded = false;
-                refreshCastWebMetaAsync();
-                host.render();
-            });
     }
 
     private static void copyText(Activity act, String label, String text, String toastMsg) {

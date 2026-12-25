@@ -32,6 +32,9 @@ public final class SettingsSearchLogic {
     public static final String TARGET_SOURCES = "sources";
     public static final String TARGET_STORAGE = "storage";
     public static final String TARGET_BACKUP = "backup";
+    public static final String TARGET_GPU_DRIVERS = "gpu_drivers";
+    public static final String TARGET_COMPONENTS = "components";
+    public static final String TARGET_UPDATES = "updates";
     public static final String TARGET_GUEST_TURNIP = "guest_turnip";
     public static final String TARGET_HOST_TURNIP = "host_turnip";
     public static final String TARGET_HUD = "hud";
@@ -189,22 +192,23 @@ public final class SettingsSearchLogic {
     }
 
     /**
-     * Builds the default Global Settings catalog covering all 32 targets plus deep sub-settings.
+     * Builds the default Global Settings catalog covering all 33 primary targets plus deep sub-settings
+     * across the 7 Global Settings sections, with bilingual new and legacy aliases.
      * Top-level settings are placed first so ties favor primary destinations, while deep sub-settings
      * rank above parent rows whenever a query directly matches the sub-setting title.
      */
     public static List<Entry> buildDefaultCatalog(boolean api31Plus, boolean api33Plus) {
-        List<Entry> entries = new ArrayList<>(64);
+        List<Entry> entries = new ArrayList<>(76);
 
         String secAppearance = I18n.t(S.main_sec_appearance_only);
         String secWindow = I18n.t(S.main_sec_window_display);
         String secInput = I18n.t(S.main_sec_input_keyboard);
-        String secDefaults = I18n.t(S.main_sec_defaults);
-        String secRepos = I18n.t(S.main_sec_repos);
-        String secGpuCompat = I18n.t(S.main_sec_gpu_compat);
+        String secComponents = I18n.t(S.main_sec_components_ext);
+        String secNetSources = I18n.t(S.main_sec_net_sources);
+        String secDefaultsData = I18n.t(S.main_sec_defaults_data);
         String secServiceAbout = I18n.t(S.main_sec_service_about);
 
-        /* ======================== TOP-LEVEL SETTINGS (ALL 32 TARGETS) ======================== */
+        /* ======================== TOP-LEVEL SETTINGS (ALL 33 TARGETS) ======================== */
 
         /* 1. Appearance */
         entries.add(new Entry(
@@ -256,67 +260,71 @@ public final class SettingsSearchLogic {
             I18n.t(S.main_set_gamepad_sub),
             "gamepad controller joystick evdev rumble vibration force feedback sdl bluetooth usb 手柄 控制器 摇杆 震动 力反馈"));
 
-        /* 4. Instance Defaults */
+        /* 4. Components, Drivers & Extensions */
         entries.add(new Entry(
-            TARGET_BINDS, secDefaults, I18n.t(S.main_set_binds),
-            I18n.t(S.setsec_binds_global_sub),
-            "binds bind mounts mount sdcard downloads fonts folder directory host guest 绑定挂载 绑定 挂载 目录 字体"));
+            TARGET_GPU_DRIVERS, secComponents, I18n.t(S.main_set_gpu_drivers),
+            "Turnip / PanVK / System Vulkan",
+            "gpu driver drivers turnip panvk mesa vulkan system vulkan dmabuf host guest adreno mali freedreno bionic flake 宿主驱动 客体驱动 宿主 客体 驱动 显卡 图形"));
         entries.add(new Entry(
-            TARGET_LANG, secDefaults, I18n.t(S.main_set_lang),
-            I18n.t(S.setsec_lang_sub),
-            "locale lang utf-8 zh_cn en_us posix glibc locales 语言环境 区域 编码"));
+            TARGET_COMPONENTS, secComponents, I18n.t(S.main_set_components),
+            I18n.t(S.main_set_components_sub),
+            "components extensions hub plugins companion oronix desktop keybridge aquicast web client guest base runtime bases app compat rules recipes apk self update 组件 扩展 扩展插件 桌面扩展 伴侣 基础环境 底座 兼容规则 应用兼容 主程序 更新"));
         entries.add(new Entry(
-            TARGET_NETWORK, secDefaults, I18n.t(S.main_set_network),
-            I18n.t(S.setsec_net_sub),
-            "network http proxy vpn github token pat rate limit api 网络 代理 加速 令牌 限额"));
-        entries.add(new Entry(
-            TARGET_FILE_DIALOG, secDefaults, I18n.t(S.main_set_file_dialog),
-            I18n.t(S.setsec_file_dialog_sub),
-            "file dialog picker chooser saf portal zenity kdialog open save 文件对话框 文件选择器 文件 对话框 选择器"));
-        entries.add(new Entry(
-            TARGET_TEMPLATES, secDefaults, I18n.t(S.main_set_templates),
-            I18n.t(S.inst_manage_apply_tpl_sub),
-            "template preset quick start bundle catalog custom source 模板 预设 精选 软件组合"));
-
-        /* 5. Mirrors, Sources & Backup */
-        entries.add(new Entry(
-            TARGET_MIRRORS, secRepos, I18n.t(S.main_set_mirrors),
-            I18n.t(S.mirror_subtitle),
-            "mirrors mirror tuna ustc bfsu nju cernet official binary cache substituter attic cachix user-agent 镜像源 镜像 二进制缓存 加速"));
-        entries.add(new Entry(
-            TARGET_SOURCES, secRepos, I18n.t(S.main_set_sources),
-            I18n.t(S.source_subtitle),
-            "package sources source channels channel nixpkgs flake nur store index 软件源 频道 商店 索引"));
-        entries.add(new Entry(
-            TARGET_STORAGE, secRepos, I18n.t(S.main_set_storage),
-            I18n.t(S.setsec_stor_sub),
-            "storage cache disk space usage bootstrap shared /nix store gc garbage collect clean rootfs 存储 缓存 空间 占用 引导 共享 清理 垃圾回收"));
-        entries.add(new Entry(
-            TARGET_BACKUP, secRepos, I18n.t(S.setsec_backup_title),
-            I18n.t(S.setsec_backup_main_sub),
-            "backup restore export import sync json saf syncthing nextcloud github url migrate 备份 恢复 导出 导入 同步 迁移"));
-
-        /* 6. Graphics & Compatibility */
-        entries.add(new Entry(
-            TARGET_GUEST_TURNIP, secGpuCompat, I18n.t(S.main_set_guest_turnip),
-            "Turnip / PanVK \u00b7 " + I18n.t(S.turnip_sub_guest_flake_global),
-            "guest gpu driver turnip panvk mesa vulkan adreno mali freedreno flake 客体 驱动 显卡 图形"));
-        entries.add(new Entry(
-            TARGET_HOST_TURNIP, secGpuCompat, I18n.t(S.main_set_host_turnip),
-            "Turnip / PanVK / System Vulkan \u00b7 " + I18n.t(S.turnip_sub_host),
-            "host gpu driver turnip panvk system vulkan dmabuf bionic adreno mali 宿主 驱动 显卡 图形"));
-        entries.add(new Entry(
-            TARGET_HUD, secGpuCompat, I18n.t(S.main_set_hud),
+            TARGET_HUD, secComponents, I18n.t(S.main_set_hud),
             I18n.t(S.main_set_hud_sub),
             "hud fps frame rate performance overlay gpu path dmabuf shm 性能 浮窗 帧率 监控"));
         entries.add(new Entry(
-            TARGET_COMPAT, secGpuCompat, I18n.t(S.main_set_compat_render),
+            TARGET_COMPAT, secComponents, I18n.t(S.main_set_compat_render),
             I18n.t(S.main_set_compat_render_sub),
             "render rendering compatibility zink opengl gles kopper vgbm drm gbm glycin bwrap browser electron sandbox clipboard data control 渲染 兼容 沙盒 剪贴板"));
         entries.add(new Entry(
-            TARGET_VK_ICD, secGpuCompat, I18n.t(S.main_set_vk_icd),
+            TARGET_VK_ICD, secComponents, I18n.t(S.main_set_vk_icd),
             I18n.t(S.setsec_vk_sub),
             "vulkan icd json vk_driver_files driver path 驱动 配置 路径"));
+        entries.add(new Entry(
+            TARGET_UPDATES, secComponents, I18n.t(S.main_set_updates),
+            I18n.t(S.main_set_updates_sub),
+            "update updates settings policy auto check wifi unmetered cooldown skipped version 更新设置 自动检查更新 自动更新 检查更新 仅wifi 跳过版本"));
+
+        /* 5. Network, Mirrors & Sources */
+        entries.add(new Entry(
+            TARGET_NETWORK, secNetSources, I18n.t(S.main_set_network),
+            I18n.t(S.setsec_net_sub),
+            "network proxy http https vpn github acceleration prefix token pat rate limit api 网络与代理 网络 代理 加速 令牌 限额"));
+        entries.add(new Entry(
+            TARGET_MIRRORS, secNetSources, I18n.t(S.main_set_mirrors_caches),
+            I18n.t(S.main_set_mirrors) + " \u00b7 " + I18n.t(S.mirror_subtitle),
+            "mirrors mirror primary binary cache caches tuna ustc bfsu nju cernet official substituter attic cachix user-agent 镜像源 主镜像源 镜像 二进制缓存 缓存 加速"));
+        entries.add(new Entry(
+            TARGET_SOURCES, secNetSources, I18n.t(S.main_set_pkg_tpl_sources),
+            I18n.t(S.source_subtitle),
+            "package template sources source channels channel nixpkgs flake nur store index custom template catalog 软件源 模板源 软件包源 频道 商店 索引 模板目录"));
+        entries.add(new Entry(
+            TARGET_TEMPLATES, secNetSources, I18n.t(S.main_set_presets_templates),
+            I18n.t(S.inst_manage_apply_tpl_sub),
+            "template templates preset presets official quick start bundle catalog 预设与模板 官方预设 模板 预设 精选 软件组合"));
+
+        /* 6. Instance Defaults & Data */
+        entries.add(new Entry(
+            TARGET_BINDS, secDefaultsData, I18n.t(S.main_set_binds),
+            I18n.t(S.setsec_binds_global_sub),
+            "binds bind mounts mount sdcard downloads fonts folder directory host guest 绑定挂载 绑定 挂载 目录 字体"));
+        entries.add(new Entry(
+            TARGET_LANG, secDefaultsData, I18n.t(S.main_set_lang),
+            I18n.t(S.setsec_lang_sub),
+            "locale lang utf-8 zh_cn en_us posix glibc locales 语言环境 区域 编码"));
+        entries.add(new Entry(
+            TARGET_FILE_DIALOG, secDefaultsData, I18n.t(S.main_set_file_dialog),
+            I18n.t(S.setsec_file_dialog_sub),
+            "file dialog picker chooser saf portal zenity kdialog open save 文件对话框 文件选择器 文件 对话框 选择器"));
+        entries.add(new Entry(
+            TARGET_STORAGE, secDefaultsData, I18n.t(S.main_set_storage),
+            I18n.t(S.setsec_stor_sub),
+            "storage cache disk space usage bootstrap shared /nix store gc garbage collect clean rootfs 存储 缓存 空间 占用 引导 共享 清理 垃圾回收"));
+        entries.add(new Entry(
+            TARGET_BACKUP, secDefaultsData, I18n.t(S.setsec_backup_title),
+            I18n.t(S.setsec_backup_main_sub),
+            "backup restore export import sync json saf syncthing nextcloud github url migrate 备份 恢复 导出 导入 同步 迁移"));
 
         /* 7. Service, Permissions & About */
         entries.add(new Entry(
@@ -396,12 +404,52 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_kb_scope_sec),
             "keybridge companion accessibility alt+tab super win intercept scope 伴侣 无障碍 拦截 系统快捷键"));
 
-        /* Network & Proxy sub-settings */
+        /* GPU Drivers & Components Hub sub-settings */
+        String grpGpu = I18n.t(S.main_set_gpu_drivers);
+        entries.add(new Entry(
+            TARGET_GPU_DRIVERS, grpGpu, I18n.t(S.main_set_host_turnip),
+            "Turnip / PanVK / System Vulkan",
+            "host gpu driver android bionic dmabuf turnip panvk system vulkan 宿主驱动 宿主 驱动"));
+        entries.add(new Entry(
+            TARGET_GPU_DRIVERS, grpGpu, I18n.t(S.main_set_guest_turnip),
+            "Turnip / PanVK · Nix Flake",
+            "guest gpu driver linux glibc mesa turnip panvk flake 客体驱动 客体 驱动"));
+
+        String grpComp = I18n.t(S.main_set_components);
+        entries.add(new Entry(
+            TARGET_COMPONENTS, grpComp, I18n.t(S.setsec_comp_desktop_title),
+            I18n.t(S.setsec_ext_desktop_title),
+            "oronix desktop extension shell spi external display apk 桌面扩展 桌面 扩展插件 外接"));
+        entries.add(new Entry(
+            TARGET_COMPONENTS, grpComp, I18n.t(S.setsec_comp_base_title),
+            I18n.t(S.inst_manage_update_base_sub),
+            "guest base runtime bases managed base rev update 客体基础环境 基础环境 底座 更新"));
+        entries.add(new Entry(
+            TARGET_COMPONENTS, grpComp, I18n.t(S.setsec_comp_compat_title),
+            "app-recipes.json",
+            "app compatibility rules recipes app-recipes.json refresh 应用兼容规则 兼容规则 兼容 配方"));
+        entries.add(new Entry(
+            TARGET_COMPONENTS, grpComp, I18n.t(S.setsec_cast_web_title),
+            I18n.t(S.setsec_comp_cast_missing_sub),
+            "aquicast web client bundle html download update Web客户端 客户端"));
+        entries.add(new Entry(
+            TARGET_COMPONENTS, grpComp, I18n.t(S.setsec_comp_oronix_title),
+            I18n.t(S.setsec_about_update_title),
+            "oronix app self update apk release version 主程序 更新 版本"));
+
+        /* Update Settings sub-settings */
+        String grpUpd = I18n.t(S.main_set_updates);
+        entries.add(new Entry(
+            TARGET_UPDATES, grpUpd, I18n.t(S.setsec_upd_auto_title),
+            I18n.t(S.setsec_upd_wifi_title),
+            "auto check updates wifi unmetered passive etag 12h skipped 自动检查更新 自动更新 检查更新 仅wifi 跳过版本"));
+
+        /* Proxy & GitHub Acceleration sub-settings */
         String grpNet = I18n.t(S.main_set_network);
         entries.add(new Entry(
             TARGET_NETWORK, grpNet, I18n.t(S.setsec_net_sec_proxy),
             I18n.t(S.setsec_net_proxy_custom_sub),
-            "http https proxy host port vpn clash system 代理 代理地址 端口"));
+            "http https proxy host port vpn clash system 网络与代理 代理 代理地址 端口"));
         entries.add(new Entry(
             TARGET_NETWORK, grpNet, I18n.t(S.setsec_net_sec_gh),
             I18n.t(S.setsec_net_gh_auto_sub),
@@ -411,9 +459,9 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_net_gh_token_custom_sub),
             "github token pat personal access token rate limit 403 api ghp 令牌 配额 限流"));
 
-        /* Mirrors & Extra Caches sub-settings */
+        /* Primary Mirror & Extra Caches sub-settings */
         entries.add(new Entry(
-            TARGET_MIRRORS, I18n.t(S.main_set_mirrors), I18n.t(S.mirror_sec_extra_caches),
+            TARGET_MIRRORS, I18n.t(S.main_set_mirrors_caches), I18n.t(S.mirror_sec_extra_caches),
             I18n.t(S.mirror_add_extra_cache_sub),
             "extra binary cache attic cachix substituter public key 额外缓存 二进制缓存 公钥"));
 

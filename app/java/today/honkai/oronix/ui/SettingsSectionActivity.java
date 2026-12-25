@@ -10,6 +10,9 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.widget.Toast;
+import java.text.SimpleDateFormat;
+import java.util.Date;
+import java.util.Locale;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.PrefsStore;
@@ -49,6 +52,7 @@ public final class SettingsSectionActivity extends OronixActivity {
     public static final String SECTION_PERMISSIONS = "permissions";
     public static final String SECTION_RELIABILITY = "reliability";
     public static final String SECTION_BACKUP = "backup";
+    public static final String SECTION_UPDATES = "updates";
     public static final String SECTION_ABOUT = "about";
     static final String SECTION_SPONSOR = "sponsor";
 
@@ -134,6 +138,29 @@ public final class SettingsSectionActivity extends OronixActivity {
             : I18n.t(S.setsec_perm_summary_pending, cnt);
     }
 
+    public static String updatePolicyShortLabel(Context ctx) {
+        if (!PrefsStore.isAutoCheckUpdatesEnabled(ctx)) {
+            return I18n.t(S.setsec_upd_policy_manual);
+        }
+        return I18n.t(PrefsStore.isUpdatesWifiOnly(ctx)
+            ? S.setsec_upd_policy_auto_wifi
+            : S.setsec_upd_policy_auto);
+    }
+
+    public static String formatShortTimestamp(long epochMs) {
+        if (epochMs <= 0L) return "";
+        return new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(epochMs));
+    }
+
+    public static String updateSettingsSummary(Context ctx) {
+        String policy = updatePolicyShortLabel(ctx);
+        long lastMs = PrefsStore.getLastUpdateCheckMs(ctx);
+        String timePart = lastMs > 0L
+            ? I18n.t(S.setsec_upd_last_time, formatShortTimestamp(lastMs))
+            : I18n.t(S.setsec_upd_last_never);
+        return I18n.t(S.setsec_upd_summary, policy, timePart);
+    }
+
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Host host = new Host() {
         @Override public SettingsSectionActivity activity() { return SettingsSectionActivity.this; }
@@ -202,6 +229,7 @@ public final class SettingsSectionActivity extends OronixActivity {
                 return new SettingsSystemSection(host);
             case SECTION_APP_LANG:
             case SECTION_BACKUP:
+            case SECTION_UPDATES:
             case SECTION_ABOUT:
             case SECTION_SPONSOR:
                 return new SettingsAppSection(host);

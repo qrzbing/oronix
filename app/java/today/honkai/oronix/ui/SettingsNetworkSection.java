@@ -2,6 +2,7 @@ package today.honkai.oronix.ui;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.text.InputType;
 import android.widget.Toast;
 import java.net.Proxy;
@@ -281,6 +282,11 @@ final class SettingsNetworkSection implements SettingsSectionActivity.SectionCon
                 })
                 .secondary(I18n.t(S.common_clear), this::clearGithubToken));
         }
+
+        form.section(I18n.t(S.setsec_net_sec_related), card -> card
+            .nav(I18n.t(S.main_set_mirrors_caches), I18n.t(S.setsec_net_mirrors_nav_sub),
+                PrefsStore.mirrorLabel(act),
+                () -> act.startActivity(new Intent(act, MirrorsActivity.class))));
 
         form.footer(I18n.t(S.setsec_net_footer));
     }

@@ -27,10 +27,12 @@ import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
+import today.honkai.oronix.core.ComponentHubLogic;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
+import today.honkai.oronix.core.UpdateManifestLogic;
 import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.WindowTaskMatcher;
 import today.honkai.oronix.distro.Instance;
@@ -44,6 +46,7 @@ import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.platform.ReliabilityMonitor;
 import today.honkai.oronix.platform.ReliabilityUi;
+import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.store.NixGcHelper;
 import today.honkai.oronix.store.SourcesActivity;
@@ -53,6 +56,7 @@ import today.honkai.oronix.template.TemplateLogic;
 import today.honkai.oronix.template.TemplateStore;
 import today.honkai.oronix.template.TemplatesActivity;
 import today.honkai.oronix.ui.AsyncActionRunner;
+import today.honkai.oronix.ui.ComponentsActivity;
 import today.honkai.oronix.ui.CreateInstanceActivity;
 import today.honkai.oronix.ui.FormBuilder;
 import today.honkai.oronix.ui.GuideBanners;
@@ -87,6 +91,7 @@ public final class MainActivity extends OronixActivity {
     private final LinearLayout[] navItems = new LinearLayout[2];
     private final ImageView[] navIcons = new ImageView[2];
     private final TextView[] navLabels = new TextView[2];
+    private View settingsNavBadge;
     private final Runnable stateListener = this::renderCurrentTab;
     private final Consumer<ReliabilityMonitor.Incident> incidentListener = inc -> {
         if (isAlive() && activeTab == 0) renderCurrentTab();
@@ -109,6 +114,12 @@ public final class MainActivity extends OronixActivity {
     };
     private final Runnable castStatusListener = () -> {
         if (resumed && isAlive()) {
+            renderCurrentTab();
+        }
+    };
+    private final Runnable updateHubListener = () -> {
+        if (resumed && isAlive()) {
+            refreshSettingsTabBadge();
             renderCurrentTab();
         }
     };
@@ -199,8 +210,20 @@ public final class MainActivity extends OronixActivity {
             item.setPadding(0, dp(7), 0, dp(6));
             item.setOnClickListener(v -> selectTab(idx));
 
+            FrameLayout iconHost = new FrameLayout(this);
             ImageView iv = new ImageView(this);
-            item.addView(iv, new LinearLayout.LayoutParams(dp(22), dp(22)));
+            iconHost.addView(iv, new FrameLayout.LayoutParams(dp(22), dp(22), Gravity.CENTER));
+            if (i == 1) {
+                View dot = new View(this);
+                dot.setBackground(UiKit.roundRect(this, p.accent, 999f));
+                dot.setVisibility(View.GONE);
+                FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
+                    dp(7), dp(7), Gravity.TOP | Gravity.END);
+                dlp.setMarginEnd(dp(1));
+                iconHost.addView(dot, dlp);
+                settingsNavBadge = dot;
+            }
+            item.addView(iconHost, new LinearLayout.LayoutParams(dp(30), dp(22)));
 
             TextView tv = UiKit.text(this, labels[i], 11f, p.textTertiary, UiKit.SANS_MED);
             tv.setGravity(Gravity.CENTER);
@@ -224,6 +247,7 @@ public final class MainActivity extends OronixActivity {
         applyMainWindowInsets(root, topBar, navWrap);
 
         selectTab(activeTab);
+        refreshSettingsTabBadge();
         syncRecommendedTurnip(true);
         ReliabilityMonitor.inspectPreviousAppExit(this);
     }
@@ -314,6 +338,10 @@ public final class MainActivity extends OronixActivity {
         ExternalDisplayController.getInstance().addListener(extDisplayListener);
         GamepadServer.addDeviceListener(gamepadListener);
         CastServer.addStatusListener(castStatusListener);
+        UpdateHubStore.addListener(updateHubListener);
+        UpdateHubStore.refreshSnapshotAsync(this);
+        UpdateHubStore.maybeRunPassiveRefreshAsync(this);
+        refreshSettingsTabBadge();
         if (pendingStorageCheck) {
             pendingStorageCheck = false;
             if (SystemSettingsIntents.hasAllFilesAccess(this)) {
@@ -354,6 +382,14 @@ public final class MainActivity extends OronixActivity {
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         GamepadServer.removeDeviceListener(gamepadListener);
         CastServer.removeStatusListener(castStatusListener);
+        UpdateHubStore.removeListener(updateHubListener);
+    }
+
+    private void refreshSettingsTabBadge() {
+        if (settingsNavBadge == null) return;
+        UpdateHubStore.HubSnapshot snap = UpdateHubStore.getCachedSnapshot();
+        boolean show = snap != null && snap.summary.actionableUpdateCount > 0;
+        settingsNavBadge.setVisibility(show ? View.VISIBLE : View.GONE);
     }
 
     private void selectTab(int idx) {
@@ -462,6 +498,7 @@ public final class MainActivity extends OronixActivity {
         GuideBanners.maybeAddUnsupportedAbiBanner(this, p, col);
         GuideBanners.maybeAddExternalDisplayBanner(this, p, col);
         GuideBanners.maybeAddAquicastBanner(this, p, col);
+        maybeAddHomeUpdateBanner(col);
         ReliabilityUi.maybeAddIncidentCard(this, p, col, this::renderCurrentTab);
         boolean hasStorageGuide = GuideBanners.maybeAddStorageGuide(
             this, p, col, null, this::openStoragePermissionSettings, this::renderCurrentTab);
@@ -480,6 +517,11 @@ public final class MainActivity extends OronixActivity {
         for (Instance inst : instances) cards.add(buildInstanceCard(inst));
         UiKit.addToGrid(this, col, cards, UiKit.gridColumns(this), 12);
         return col;
+    }
+
+    private void maybeAddHomeUpdateBanner(LinearLayout col) {
+        View banner = ComponentsActivity.buildHomeUpdateBanner(this, p, UpdateHubStore.getCachedSnapshot());
+        if (banner != null) col.addView(banner, UiKit.lpMatchWrap(this, 10, 0));
     }
 
     private void addFirstRunEmptyState(LinearLayout col) {
@@ -938,11 +980,16 @@ public final class MainActivity extends OronixActivity {
             case SettingsSearchLogic.TARGET_BACKUP:
                 openSettingsSection(SettingsSectionActivity.SECTION_BACKUP);
                 break;
+            case SettingsSearchLogic.TARGET_GPU_DRIVERS:
             case SettingsSearchLogic.TARGET_GUEST_TURNIP:
+            case SettingsSearchLogic.TARGET_HOST_TURNIP:
                 startActivity(TurnipActivity.intent(this, false, null));
                 break;
-            case SettingsSearchLogic.TARGET_HOST_TURNIP:
-                startActivity(TurnipActivity.intent(this, true, null));
+            case SettingsSearchLogic.TARGET_COMPONENTS:
+                startActivity(ComponentsActivity.intent(this));
+                break;
+            case SettingsSearchLogic.TARGET_UPDATES:
+                openSettingsSection(SettingsSectionActivity.SECTION_UPDATES);
                 break;
             case SettingsSearchLogic.TARGET_HUD:
                 openSettingsSection(SettingsSectionActivity.SECTION_HUD);
@@ -1020,34 +1067,26 @@ public final class MainActivity extends OronixActivity {
             + " · "
             + (nixBytes >= 0 ? I18n.t(S.main_storage_nix_size, InstanceStore.formatBytes(nixBytes)) : I18n.t(S.main_storage_nix_gc));
 
-        List<Instance> allInstances = InstanceStore.list(this);
-        int guestTurnipCount = TurnipStore.countInstancesWithGuestTurnip(this, allInstances);
-        String guestTurnipSub = guestTurnipCount > 0
-            ? I18n.t(S.main_set_guest_turnip_count, guestTurnipCount, allInstances.size())
-            : I18n.t(S.main_set_guest_turnip_empty);
-        String hostGpuMode = PrefsStore.getHostGpuMode(this);
-        String hostTurnipInfo = TurnipStore.hostTurnipSummaryWithMeta(this);
-        String hostTurnipErr = TurnipStore.hostTurnipBlockedError(this);
-        String hostSysVkErr = TurnipStore.hostSysVkBlockedError(this);
-        String hostTurnipSub;
-        if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(hostGpuMode)) {
-            hostTurnipSub = I18n.t(S.turnip_status_host_off);
-        } else if (GuestConfigLogic.HOST_GPU_MODE_SYSTEM.equals(hostGpuMode)) {
-            hostTurnipSub = !hostSysVkErr.isEmpty()
-                ? I18n.t(S.main_set_turnip_tripped, hostSysVkErr)
-                : I18n.t(S.turnip_status_sysvk_ready);
-        } else if (!hostTurnipErr.isEmpty()) {
-            hostTurnipSub = I18n.t(S.main_set_turnip_tripped, hostTurnipErr);
-        } else if (!hostTurnipInfo.isEmpty()) {
-            hostTurnipSub = I18n.t(S.main_set_turnip_installed, hostTurnipInfo);
-        } else if (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostGpuMode)
-                && TurnipStore.isAutoSysVkEligible(this)
-                && TurnipStore.hasSystemVulkanFeature(this)) {
-            hostTurnipSub = !hostSysVkErr.isEmpty()
-                ? I18n.t(S.main_set_turnip_tripped, hostSysVkErr)
-                : I18n.t(S.turnip_status_sysvk_ready);
+        UpdateHubStore.HubSnapshot hubSnap = UpdateHubStore.getCachedSnapshot();
+        int actionableUpd = hubSnap != null ? hubSnap.summary.actionableUpdateCount : 0;
+        ComponentHubLogic.ComponentStatus gpuHubSt = hubSnap != null
+            ? hubSnap.byId(UpdateManifestLogic.ID_GPU_DRIVER) : null;
+        boolean gpuHasUpdate = gpuHubSt != null && gpuHubSt.actionableUpdate && !gpuHubSt.skipped;
+
+        String gpuDriversSub = ComponentsActivity.gpuRowSummary(this);
+        String gpuDriversVal = gpuHasUpdate ? I18n.t(S.main_set_gpu_update_badge) : null;
+
+        String componentsSub;
+        String componentsVal;
+        if (actionableUpd > 0) {
+            componentsSub = I18n.p(S.main_set_components_upd_one, S.main_set_components_upd_other, actionableUpd);
+            componentsVal = I18n.p(S.main_set_components_upd_short_one, S.main_set_components_upd_short_other, actionableUpd);
         } else {
-            hostTurnipSub = I18n.t(S.main_set_host_turnip_empty);
+            componentsSub = I18n.t(S.main_set_components_sub);
+            int extInstalled = countInstalledExtensions(hubSnap);
+            componentsVal = extInstalled > 0
+                ? I18n.p(S.main_set_components_ext_one, S.main_set_components_ext_other, extInstalled)
+                : I18n.t(S.main_set_components_up_to_date);
         }
 
         int runCnt = LinuxService.runningCount();
@@ -1099,40 +1138,12 @@ public final class MainActivity extends OronixActivity {
                 .nav(I18n.t(S.main_set_gamepad), null,
                     PrefsStore.gamepadSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD)))
-            /* 4. Instance Defaults */
-            .section(I18n.t(S.main_sec_defaults), card -> card
-                .nav(I18n.t(S.main_set_binds), bindSub,
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BINDS))
-                .nav(I18n.t(S.main_set_lang), null,
-                    lang.isEmpty() ? GuestConfigLogic.DEFAULT_LANG : lang,
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_LANG))
-                .nav(I18n.t(S.main_set_network), netSub,
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_NETWORK))
-                .nav(I18n.t(S.main_set_file_dialog), null,
-                    PrefsStore.fileDialogModeLabel(PrefsStore.getFileDialogMode(this)),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_FILE_DIALOG))
-                .nav(I18n.t(S.main_set_templates),
-                    I18n.p(S.main_set_templates_sub_one, S.main_set_templates_sub_other, tplCount),
-                    () -> startActivity(new Intent(this, TemplatesActivity.class))))
-            /* 5. Mirrors, Sources & Backup */
-            .section(I18n.t(S.main_sec_repos), card -> card
-                .nav(I18n.t(S.main_set_mirrors), null,
-                    PrefsStore.mirrorLabel(this),
-                    () -> startActivity(new Intent(this, MirrorsActivity.class)))
-                .nav(I18n.t(S.main_set_sources), null,
-                    StorePrefs.sourcesSummary(this),
-                    () -> startActivity(new Intent(this, SourcesActivity.class)))
-                .nav(I18n.t(S.main_set_storage), storageSub,
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_STORAGE))
-                .nav(I18n.t(S.setsec_backup_title), null,
-                    ConfigSyncStore.summaryForSettingsRow(this),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BACKUP)))
-            /* 6. Graphics & Compatibility */
-            .section(I18n.t(S.main_sec_gpu_compat), card -> card
-                .nav(I18n.t(S.main_set_guest_turnip), guestTurnipSub,
+            /* 4. Components, Drivers & Extensions */
+            .section(I18n.t(S.main_sec_components_ext), card -> card
+                .nav(I18n.t(S.main_set_gpu_drivers), gpuDriversSub, gpuDriversVal,
                     () -> startActivity(TurnipActivity.intent(this, false, null)))
-                .nav(I18n.t(S.main_set_host_turnip), hostTurnipSub,
-                    () -> startActivity(TurnipActivity.intent(this, true, null)))
+                .nav(I18n.t(S.main_set_components), componentsSub, componentsVal,
+                    () -> startActivity(ComponentsActivity.intent(this)))
                 .nav(I18n.t(S.main_set_hud), null,
                     PrefsStore.isHudEnabled(this)
                         ? PrefsStore.hudPositionLabel(PrefsStore.getHudPosition(this))
@@ -1140,7 +1151,38 @@ public final class MainActivity extends OronixActivity {
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_HUD))
                 .nav(I18n.t(S.main_set_compat_render), I18n.t(S.main_set_compat_render_sub),
                     SettingsSectionActivity.compatSummary(this),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_COMPAT)))
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_COMPAT))
+                .nav(I18n.t(S.main_set_updates), null,
+                    SettingsSectionActivity.updatePolicyShortLabel(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_UPDATES)))
+            /* 5. Network, Mirrors & Sources */
+            .section(I18n.t(S.main_sec_net_sources), card -> card
+                .nav(I18n.t(S.main_set_network), netSub,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_NETWORK))
+                .nav(I18n.t(S.main_set_mirrors_caches), null,
+                    PrefsStore.mirrorLabel(this),
+                    () -> startActivity(new Intent(this, MirrorsActivity.class)))
+                .nav(I18n.t(S.main_set_pkg_tpl_sources), null,
+                    StorePrefs.sourcesSummary(this),
+                    () -> startActivity(new Intent(this, SourcesActivity.class)))
+                .nav(I18n.t(S.main_set_presets_templates),
+                    I18n.p(S.main_set_templates_sub_one, S.main_set_templates_sub_other, tplCount),
+                    () -> startActivity(new Intent(this, TemplatesActivity.class))))
+            /* 6. Instance Defaults & Data */
+            .section(I18n.t(S.main_sec_defaults_data), card -> card
+                .nav(I18n.t(S.main_set_binds), bindSub,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BINDS))
+                .nav(I18n.t(S.main_set_lang), null,
+                    lang.isEmpty() ? GuestConfigLogic.DEFAULT_LANG : lang,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_LANG))
+                .nav(I18n.t(S.main_set_file_dialog), null,
+                    PrefsStore.fileDialogModeLabel(PrefsStore.getFileDialogMode(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_FILE_DIALOG))
+                .nav(I18n.t(S.main_set_storage), storageSub,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_STORAGE))
+                .nav(I18n.t(S.setsec_backup_title), null,
+                    ConfigSyncStore.summaryForSettingsRow(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BACKUP)))
             /* 7. Service, Permissions & About */
             .section(I18n.t(S.main_sec_service_about), card -> {
                 if (canOpenTasks) {
@@ -1166,6 +1208,21 @@ public final class MainActivity extends OronixActivity {
                         "v" + appVersionName(),
                         () -> openSettingsSection(SettingsSectionActivity.SECTION_ABOUT));
             });
+    }
+
+    private static int countInstalledExtensions(UpdateHubStore.HubSnapshot snap) {
+        if (snap == null) return 0;
+        int cnt = 0;
+        String[] extIds = {
+            UpdateManifestLogic.ID_DESKTOP,
+            UpdateManifestLogic.ID_KEYBRIDGE,
+            UpdateManifestLogic.ID_AQUICAST
+        };
+        for (String id : extIds) {
+            ComponentHubLogic.ComponentStatus st = snap.byId(id);
+            if (st != null && st.installed) cnt++;
+        }
+        return cnt;
     }
 
     @Override
