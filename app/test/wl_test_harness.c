@@ -63,10 +63,13 @@ static int lock_op_if_valid(struct wlgpu_win *gw, uint32_t expected_gen, const c
 void wl_test_gpu_reset(void) {
     int live_gws = __atomic_load_n(&g_wl_gpu.live_gws, __ATOMIC_ACQUIRE);
     int live_gbufs = __atomic_load_n(&g_wl_gpu.live_gbufs, __ATOMIC_ACQUIRE);
+    int live_grefs = __atomic_load_n(&g_wl_gpu.live_grefs, __ATOMIC_ACQUIRE);
     memset(&g_wl_gpu, 0, sizeof(g_wl_gpu));
     g_wl_gpu.present_rect_done_fd = -1;
+    g_wl_gpu.sink_mode = -1;
     __atomic_store_n(&g_wl_gpu.live_gws, live_gws, __ATOMIC_RELEASE);
     __atomic_store_n(&g_wl_gpu.live_gbufs, live_gbufs, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_wl_gpu.live_grefs, live_grefs, __ATOMIC_RELEASE);
 }
 
 void wl_test_gpu_enable_mock(int check_glock_unlocked) {
@@ -446,14 +449,227 @@ void wlgpu_win_destroy(struct wlgpu_win **winp) {
 
 static pthread_mutex_t g_mock_sink_lock = PTHREAD_MUTEX_INITIALIZER;
 
-int wlgpu_stream_sink_open(ANativeWindow *enc_nw, int32_t width, int32_t height, int32_t fps) {
-    maybe_assert_glock_unlocked("wlgpu_stream_sink_open");
+/* Real multi-threaded mock Desktop wl-comp & wl-sink-reaper for bounded-close & wakeup tests. */
+struct mock_desk_ov {
+    int allocated;
+    int32_t w, h;
+    size_t bytes;
+};
+
+struct mock_sink_ctx {
+    int mode;
+    ANativeWindow *enc_nw;
+    int32_t w, h, fps;
+    void *host_ref;
+    void (*retire_host_ref)(void *);
+    wlgpu_desktop_expand_fn expand_fn;
+    void *expand_user;
+
+    pthread_mutex_t sched_lock;
+    pthread_cond_t comp_cv;
+    pthread_cond_t comp_done_cv;
+    pthread_t comp_thread;
+    int comp_started;
+    int comp_stop;
+    int comp_done;
+    int comp_paused;
+    int scene_dirty;
+    int scene_ncmds;
+    uint32_t scene_clear;
+    uint32_t scene_epoch;
+    int32_t scene_ints[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_INT_STRIDE];
+    float   scene_floats[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_FLOAT_STRIDE];
+
+    pthread_mutex_t ov_lock;
+    struct mock_desk_ov ovs[WLGPU_OVERLAY_MAX_SLOTS];
+    size_t ov_total_bytes;
+
+    struct mock_sink_ctx *reap_next;
+};
+
+static struct mock_sink_ctx *g_mock_ctx = NULL;
+static pthread_mutex_t g_mock_reap_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_mock_reap_cv = PTHREAD_COND_INITIALIZER;
+static struct mock_sink_ctx *g_mock_reap_head = NULL;
+static struct mock_sink_ctx *g_mock_reap_tail = NULL;
+static int g_mock_reap_started = 0;
+
+static void mock_ctx_destroy(struct mock_sink_ctx *c) {
+    if (!c) return;
+    pthread_mutex_destroy(&c->ov_lock);
+    pthread_cond_destroy(&c->comp_done_cv);
+    pthread_cond_destroy(&c->comp_cv);
+    pthread_mutex_destroy(&c->sched_lock);
+    free(c);
+}
+
+static void *mock_desk_comp_main(void *arg) {
+    struct mock_sink_ctx *c = (struct mock_sink_ctx *)arg;
+    int32_t lints[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_INT_STRIDE];
+    float   lfloats[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_FLOAT_STRIDE];
+    struct wlgpu_comp_layer layers[WLGPU_STREAM_MAX_LAYERS];
+
+    for (;;) {
+        int do_draw = 0;
+        int ncmds = 0;
+        uint32_t clear_argb = 0;
+        uint32_t epoch = 0;
+
+        pthread_mutex_lock(&c->sched_lock);
+        while (!c->comp_stop && (c->comp_paused || !c->scene_dirty)) {
+            pthread_cond_wait(&c->comp_cv, &c->sched_lock);
+        }
+        if (c->comp_stop) {
+            pthread_mutex_unlock(&c->sched_lock);
+            break;
+        }
+        __atomic_fetch_add(&g_wl_gpu.desk_comp_wake_count, 1, __ATOMIC_ACQ_REL);
+        if (!c->comp_paused && c->scene_dirty) {
+            do_draw = 1;
+            ncmds = c->scene_ncmds;
+            clear_argb = c->scene_clear;
+            epoch = c->scene_epoch;
+            if (ncmds > 0) {
+                memcpy(lints, c->scene_ints, (size_t)ncmds * WLGPU_SCENE_INT_STRIDE * sizeof(int32_t));
+                memcpy(lfloats, c->scene_floats, (size_t)ncmds * WLGPU_SCENE_FLOAT_STRIDE * sizeof(float));
+            }
+            c->scene_dirty = 0;
+        }
+        pthread_mutex_unlock(&c->sched_lock);
+
+        if (do_draw) {
+            int32_t cw = __atomic_load_n(&c->w, __ATOMIC_ACQUIRE);
+            int32_t ch = __atomic_load_n(&c->h, __ATOMIC_ACQUIRE);
+            int nl = 0;
+            if (c->expand_fn && ncmds > 0) {
+                nl = c->expand_fn(lints, lfloats, ncmds, layers, WLGPU_STREAM_MAX_LAYERS,
+                                  cw, ch, c->expand_user);
+            }
+            if (g_wl_gpu.ops.on_desk_comp_frame) {
+                g_wl_gpu.ops.on_desk_comp_frame((uint64_t)(__atomic_load_n(&g_wl_gpu.desk_comp_frame_count, __ATOMIC_ACQUIRE) + 1));
+            }
+            pthread_mutex_lock(&g_mock_sink_lock);
+            g_wl_gpu.desk_last_nlayers = nl;
+            g_wl_gpu.desk_last_clear_argb = clear_argb;
+            g_wl_gpu.desk_last_epoch = epoch;
+            if (nl > 0) memcpy(g_wl_gpu.desk_last_layers, layers, (size_t)nl * sizeof(layers[0]));
+            __atomic_fetch_add(&g_wl_gpu.sink_submitted, 1ULL, __ATOMIC_RELEASE);
+            pthread_mutex_unlock(&g_mock_sink_lock);
+
+            for (int i = 0; i < nl; i++) {
+                if (layers[i].gw) wlgpu_win_unref(layers[i].gw);
+            }
+            __atomic_fetch_add(&g_wl_gpu.desk_comp_frame_count, 1, __ATOMIC_ACQ_REL);
+        }
+    }
+
+    pthread_mutex_lock(&c->sched_lock);
+    c->comp_done = 1;
+    pthread_cond_broadcast(&c->comp_done_cv);
+    pthread_mutex_unlock(&c->sched_lock);
+    return NULL;
+}
+
+static void *mock_reaper_main(void *arg) {
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_mock_reap_mu);
+        while (!g_mock_reap_head) {
+            pthread_cond_wait(&g_mock_reap_cv, &g_mock_reap_mu);
+        }
+        struct mock_sink_ctx *c = g_mock_reap_head;
+        g_mock_reap_head = c->reap_next;
+        if (!g_mock_reap_head) g_mock_reap_tail = NULL;
+        c->reap_next = NULL;
+        pthread_mutex_unlock(&g_mock_reap_mu);
+
+        if (c->comp_started) {
+            pthread_join(c->comp_thread, NULL);
+            c->comp_started = 0;
+        }
+        void *href = c->host_ref;
+        void (*retire_fn)(void *) = c->retire_host_ref;
+        c->host_ref = NULL;
+        if (href && retire_fn) retire_fn(href);
+        mock_ctx_destroy(c);
+        __atomic_fetch_add(&g_wl_gpu.cnt_sink_reaper_done, 1, __ATOMIC_ACQ_REL);
+    }
+    return NULL;
+}
+
+static void mock_reaper_enqueue(struct mock_sink_ctx *c) {
+    pthread_mutex_lock(&g_mock_reap_mu);
+    if (!g_mock_reap_started) {
+        pthread_t tid;
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        if (pthread_create(&tid, &attr, mock_reaper_main, NULL) == 0) g_mock_reap_started = 1;
+        pthread_attr_destroy(&attr);
+    }
+    c->reap_next = NULL;
+    if (g_mock_reap_tail) { g_mock_reap_tail->reap_next = c; g_mock_reap_tail = c; }
+    else { g_mock_reap_head = g_mock_reap_tail = c; }
+    pthread_cond_signal(&g_mock_reap_cv);
+    pthread_mutex_unlock(&g_mock_reap_mu);
+}
+
+int wl_test_wait_desk_frames(int target_frames, int timeout_ms) {
+    for (int i = 0; i < timeout_ms * 2; i++) {
+        if (__atomic_load_n(&g_wl_gpu.desk_comp_frame_count, __ATOMIC_ACQUIRE) >= target_frames) return 1;
+        usleep(500);
+    }
+    return __atomic_load_n(&g_wl_gpu.desk_comp_frame_count, __ATOMIC_ACQUIRE) >= target_frames;
+}
+
+int wl_test_wait_reaper_done(int target_done, int timeout_ms) {
+    for (int i = 0; i < timeout_ms * 2; i++) {
+        if (__atomic_load_n(&g_wl_gpu.cnt_sink_reaper_done, __ATOMIC_ACQUIRE) >= target_done) return 1;
+        usleep(500);
+    }
+    return __atomic_load_n(&g_wl_gpu.cnt_sink_reaper_done, __ATOMIC_ACQUIRE) >= target_done;
+}
+
+int wlgpu_stream_sink_open_ex(ANativeWindow *enc_nw, int32_t width, int32_t height,
+                              int32_t fps, int mode,
+                              void *host_ref, void (*retire_host_ref)(void *),
+                              wlgpu_desktop_expand_fn expand_fn, void *expand_user) {
+    maybe_assert_glock_unlocked("wlgpu_stream_sink_open_ex");
     if (!enc_nw || width <= 0 || height <= 0 || fps <= 0 || g_wl_gpu.sink_open_fail) return 0;
+    if (mode != WLGPU_SINK_MODE_ATLAS && mode != WLGPU_SINK_MODE_DESKTOP) return 0;
+
+    (void)wlgpu_stream_sink_close_bounded(-1, NULL);
+
+    struct mock_sink_ctx *c = calloc(1, sizeof(*c));
+    assert(c != NULL);
+    c->mode = mode;
+    c->enc_nw = enc_nw;
+    c->w = width;
+    c->h = height;
+    c->fps = fps;
+    c->host_ref = host_ref;
+    c->retire_host_ref = retire_host_ref;
+    c->expand_fn = expand_fn;
+    c->expand_user = expand_user;
+    pthread_mutex_init(&c->sched_lock, NULL);
+    pthread_mutex_init(&c->ov_lock, NULL);
+    pthread_condattr_t ca;
+    pthread_condattr_init(&ca);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    pthread_cond_init(&c->comp_cv, &ca);
+    pthread_cond_init(&c->comp_done_cv, &ca);
+    pthread_condattr_destroy(&ca);
+
     pthread_mutex_lock(&g_mock_sink_lock);
+    g_mock_ctx = c;
     g_wl_gpu.sink_nw = enc_nw;
     g_wl_gpu.sink_w = width;
     g_wl_gpu.sink_h = height;
     g_wl_gpu.sink_fps = fps;
+    g_wl_gpu.sink_mode = mode;
+    g_wl_gpu.desk_paused = 0;
+    g_wl_gpu.desk_overlay_total_bytes = 0;
+    g_wl_gpu.desk_overlay_active_slots = 0;
     __atomic_store_n(&g_wl_gpu.sink_dirty, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_wl_gpu.sink_force_resubmit, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_wl_gpu.sink_layout_epoch, 0U, __ATOMIC_RELEASE);
@@ -465,13 +681,26 @@ int wlgpu_stream_sink_open(ANativeWindow *enc_nw, int32_t width, int32_t height,
     g_wl_gpu.last_composite_nlayers = 0;
     __atomic_store_n(&g_wl_gpu.sink_open, 1, __ATOMIC_RELEASE);
     __atomic_fetch_add(&g_wl_gpu.cnt_sink_open, 1, __ATOMIC_RELAXED);
+    if (mode == WLGPU_SINK_MODE_DESKTOP) {
+        assert(pthread_create(&c->comp_thread, NULL, mock_desk_comp_main, c) == 0);
+        c->comp_started = 1;
+    }
     pthread_mutex_unlock(&g_mock_sink_lock);
     return 1;
 }
 
-void wlgpu_stream_sink_close(void) {
-    maybe_assert_glock_unlocked("wlgpu_stream_sink_close");
+int wlgpu_stream_sink_open(ANativeWindow *enc_nw, int32_t width, int32_t height, int32_t fps) {
+    return wlgpu_stream_sink_open_ex(enc_nw, width, height, fps, WLGPU_SINK_MODE_ATLAS,
+                                     NULL, NULL, NULL, NULL);
+}
+
+int wlgpu_stream_sink_close_bounded(int max_wait_ms, void **out_host_ref) {
+    maybe_assert_glock_unlocked("wlgpu_stream_sink_close_bounded");
+    if (out_host_ref) *out_host_ref = NULL;
+
     pthread_mutex_lock(&g_mock_sink_lock);
+    struct mock_sink_ctx *c = g_mock_ctx;
+    g_mock_ctx = NULL;
     int was = __atomic_exchange_n(&g_wl_gpu.sink_open, 0, __ATOMIC_ACQ_REL);
     __atomic_store_n(&g_wl_gpu.sink_dirty, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_wl_gpu.sink_force_resubmit, 0, __ATOMIC_RELEASE);
@@ -479,10 +708,227 @@ void wlgpu_stream_sink_close(void) {
     __atomic_store_n(&g_wl_gpu.sink_submitted, 0ULL, __ATOMIC_RELEASE);
     g_wl_gpu.sink_nw = NULL;
     g_wl_gpu.sink_w = g_wl_gpu.sink_h = g_wl_gpu.sink_fps = 0;
+    g_wl_gpu.sink_mode = -1;
+    g_wl_gpu.desk_overlay_total_bytes = 0;
+    g_wl_gpu.desk_overlay_active_slots = 0;
     memset(g_wl_gpu.sink_meta, 0, sizeof(g_wl_gpu.sink_meta));
     g_wl_gpu.sink_meta_write_idx = 0;
     if (was) __atomic_fetch_add(&g_wl_gpu.cnt_sink_close, 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&g_mock_sink_lock);
+
+    if (!c) return 1;
+    if (c->mode == WLGPU_SINK_MODE_DESKTOP && c->comp_started) {
+        pthread_mutex_lock(&c->sched_lock);
+        c->comp_stop = 1;
+        pthread_cond_broadcast(&c->comp_cv);
+        int done = c->comp_done;
+        if (!done) {
+            if (max_wait_ms < 0) {
+                while (!c->comp_done) pthread_cond_wait(&c->comp_done_cv, &c->sched_lock);
+                done = 1;
+            } else if (max_wait_ms > 0) {
+                struct timespec ts;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                int64_t add_ns = (int64_t)max_wait_ms * 1000000LL;
+                ts.tv_sec += (time_t)(add_ns / 1000000000LL);
+                ts.tv_nsec += (long)(add_ns % 1000000000LL);
+                if (ts.tv_nsec >= 1000000000L) { ts.tv_sec += 1; ts.tv_nsec -= 1000000000L; }
+                while (!c->comp_done) {
+                    if (pthread_cond_timedwait(&c->comp_done_cv, &c->sched_lock, &ts) == ETIMEDOUT) break;
+                }
+                done = c->comp_done;
+            }
+        }
+        pthread_mutex_unlock(&c->sched_lock);
+
+        if (!done) {
+            __atomic_fetch_add(&g_wl_gpu.cnt_sink_reaper_handoff, 1, __ATOMIC_ACQ_REL);
+            mock_reaper_enqueue(c);
+            return 0;
+        }
+        pthread_join(c->comp_thread, NULL);
+        c->comp_started = 0;
+    }
+
+    void *href = c->host_ref;
+    void (*retire_fn)(void *) = c->retire_host_ref;
+    c->host_ref = NULL;
+    if (out_host_ref) *out_host_ref = href;
+    else if (href && retire_fn) retire_fn(href);
+    mock_ctx_destroy(c);
+    return 1;
+}
+
+void wlgpu_stream_sink_close(void) {
+    (void)wlgpu_stream_sink_close_bounded(-1, NULL);
+}
+
+int wlgpu_stream_sink_mode(void) {
+    return __atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) ? g_wl_gpu.sink_mode : -1;
+}
+
+int wlgpu_desktop_resize_sink(int32_t width, int32_t height) {
+    maybe_assert_glock_unlocked("wlgpu_desktop_resize_sink");
+    if (width <= 0 || height <= 0) return 0;
+    pthread_mutex_lock(&g_mock_sink_lock);
+    struct mock_sink_ctx *c = g_mock_ctx;
+    if (!c || c->mode != WLGPU_SINK_MODE_DESKTOP) {
+        pthread_mutex_unlock(&g_mock_sink_lock);
+        return 0;
+    }
+    __atomic_store_n(&c->w, width, __ATOMIC_RELEASE);
+    __atomic_store_n(&c->h, height, __ATOMIC_RELEASE);
+    g_wl_gpu.sink_w = width;
+    g_wl_gpu.sink_h = height;
+    g_wl_gpu.desk_last_resize_w = width;
+    g_wl_gpu.desk_last_resize_h = height;
+    g_wl_gpu.desk_resize_count++;
+    pthread_mutex_unlock(&g_mock_sink_lock);
+    return 1;
+}
+
+void wlgpu_desktop_set_paused(int paused) {
+    pthread_mutex_lock(&g_mock_sink_lock);
+    struct mock_sink_ctx *c = g_mock_ctx;
+    if (c && c->mode == WLGPU_SINK_MODE_DESKTOP) {
+        int p = paused ? 1 : 0;
+        g_wl_gpu.desk_paused = p;
+        pthread_mutex_lock(&c->sched_lock);
+        int prev = c->comp_paused;
+        c->comp_paused = p;
+        if (prev && !p && c->scene_dirty) pthread_cond_signal(&c->comp_cv);
+        pthread_mutex_unlock(&c->sched_lock);
+    }
+    pthread_mutex_unlock(&g_mock_sink_lock);
+}
+
+int wlgpu_desktop_submit_scene(const int32_t *ints, const float *floats, int ncmds,
+                               uint32_t clear_argb, uint32_t layout_epoch) {
+    maybe_assert_glock_unlocked("wlgpu_desktop_submit_scene");
+    if (ncmds < 0 || ncmds > WLGPU_SCENE_MAX_INPUT_LAYERS) return 0;
+    if (ncmds > 0 && (!ints || !floats)) return 0;
+    pthread_mutex_lock(&g_mock_sink_lock);
+    struct mock_sink_ctx *c = g_mock_ctx;
+    if (!c || c->mode != WLGPU_SINK_MODE_DESKTOP) {
+        pthread_mutex_unlock(&g_mock_sink_lock);
+        return 0;
+    }
+    pthread_mutex_lock(&c->sched_lock);
+    if (ncmds > 0) {
+        memcpy(c->scene_ints, ints, (size_t)ncmds * WLGPU_SCENE_INT_STRIDE * sizeof(int32_t));
+        memcpy(c->scene_floats, floats, (size_t)ncmds * WLGPU_SCENE_FLOAT_STRIDE * sizeof(float));
+    }
+    c->scene_ncmds = ncmds;
+    c->scene_clear = clear_argb;
+    c->scene_epoch = layout_epoch;
+    c->scene_dirty = 1;
+    if (!c->comp_paused) pthread_cond_signal(&c->comp_cv);
+    pthread_mutex_unlock(&c->sched_lock);
+    pthread_mutex_unlock(&g_mock_sink_lock);
+    return 1;
+}
+
+static int mock_validate_overlay(int32_t tex_id, int32_t w, int32_t h,
+                                 int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                                 size_t cap, size_t off, int32_t stride,
+                                 size_t cur_bytes, size_t total_bytes,
+                                 int32_t *odx, int32_t *ody, int32_t *odw, int32_t *odh,
+                                 size_t *onew_bytes) {
+    if (tex_id < 1 || tex_id > WLGPU_OVERLAY_MAX_SLOTS) return 0;
+    if (w < 1 || w > WLGPU_OVERLAY_MAX_DIM_PX || h < 1 || h > WLGPU_OVERLAY_MAX_DIM_PX) return 0;
+    uint64_t nb = (uint64_t)w * (uint64_t)h * 4ULL;
+    if (nb == 0 || nb > (uint64_t)WLGPU_OVERLAY_SINGLE_BYTES_CAP) return 0;
+    uint64_t base = (total_bytes >= cur_bytes) ? ((uint64_t)total_bytes - (uint64_t)cur_bytes) : 0ULL;
+    if (base > (uint64_t)WLGPU_OVERLAY_TOTAL_BYTES_CAP || nb > (uint64_t)WLGPU_OVERLAY_TOTAL_BYTES_CAP - base) return 0;
+    if (dx == 0 && dy == 0 && dw == 0 && dh == 0) { dw = w; dh = h; }
+    else if (dx < 0 || dy < 0 || dw <= 0 || dh <= 0 ||
+             (int64_t)dx + dw > w || (int64_t)dy + dh > h) return 0;
+    uint64_t rb = (uint64_t)dw * 4ULL;
+    if (stride < 0 || (uint64_t)stride < rb) return 0;
+    uint64_t tail = (uint64_t)(dh - 1) * (uint64_t)stride;
+    if (tail > UINT64_MAX - rb) return 0;
+    uint64_t need = tail + rb;
+    if ((uint64_t)off > (uint64_t)cap || need > (uint64_t)cap - (uint64_t)off) return 0;
+    *odx = dx; *ody = dy; *odw = dw; *odh = dh; *onew_bytes = (size_t)nb;
+    return 1;
+}
+
+int wlgpu_desktop_upload_overlay(int32_t tex_id, int32_t width, int32_t height,
+                                 int32_t dirty_x, int32_t dirty_y, int32_t dirty_w, int32_t dirty_h,
+                                 const uint8_t *rgba_base, size_t buf_cap,
+                                 size_t byte_offset, int32_t stride_bytes) {
+    maybe_assert_glock_unlocked("wlgpu_desktop_upload_overlay");
+    if (!rgba_base) return 0;
+    pthread_mutex_lock(&g_mock_sink_lock);
+    struct mock_sink_ctx *c = g_mock_ctx;
+    if (!c || c->mode != WLGPU_SINK_MODE_DESKTOP) {
+        pthread_mutex_unlock(&g_mock_sink_lock);
+        return 0;
+    }
+    int ok = 0;
+    pthread_mutex_lock(&c->ov_lock);
+    if (tex_id >= 1 && tex_id <= WLGPU_OVERLAY_MAX_SLOTS) {
+        struct mock_desk_ov *slot = &c->ovs[tex_id - 1];
+        int32_t dx = 0, dy = 0, dw = 0, dh = 0;
+        size_t nb = 0;
+        if (mock_validate_overlay(tex_id, width, height, dirty_x, dirty_y, dirty_w, dirty_h,
+                                  buf_cap, byte_offset, stride_bytes,
+                                  slot->bytes, c->ov_total_bytes, &dx, &dy, &dw, &dh, &nb)) {
+            int is_partial = (dx != 0 || dy != 0 || dw != width || dh != height);
+            if (!is_partial || (slot->allocated && slot->w == width && slot->h == height)) {
+                if (!slot->allocated) g_wl_gpu.desk_overlay_active_slots++;
+                c->ov_total_bytes = c->ov_total_bytes - slot->bytes + nb;
+                slot->allocated = 1;
+                slot->w = width;
+                slot->h = height;
+                slot->bytes = nb;
+                g_wl_gpu.desk_overlay_total_bytes = c->ov_total_bytes;
+                g_wl_gpu.desk_last_ov_dx = dx;
+                g_wl_gpu.desk_last_ov_dy = dy;
+                g_wl_gpu.desk_last_ov_dw = dw;
+                g_wl_gpu.desk_last_ov_dh = dh;
+                ok = 1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&c->ov_lock);
+    pthread_mutex_unlock(&g_mock_sink_lock);
+    return ok;
+}
+
+void wlgpu_desktop_free_overlay(int32_t tex_id) {
+    pthread_mutex_lock(&g_mock_sink_lock);
+    struct mock_sink_ctx *c = g_mock_ctx;
+    if (c && c->mode == WLGPU_SINK_MODE_DESKTOP) {
+        pthread_mutex_lock(&c->ov_lock);
+        if (tex_id == 0) {
+            memset(c->ovs, 0, sizeof(c->ovs));
+            c->ov_total_bytes = 0;
+            g_wl_gpu.desk_overlay_active_slots = 0;
+            g_wl_gpu.desk_overlay_total_bytes = 0;
+        } else if (tex_id >= 1 && tex_id <= WLGPU_OVERLAY_MAX_SLOTS) {
+            struct mock_desk_ov *slot = &c->ovs[tex_id - 1];
+            if (slot->allocated) {
+                if (c->ov_total_bytes >= slot->bytes) c->ov_total_bytes -= slot->bytes;
+                else c->ov_total_bytes = 0;
+                memset(slot, 0, sizeof(*slot));
+                if (g_wl_gpu.desk_overlay_active_slots > 0) g_wl_gpu.desk_overlay_active_slots--;
+                g_wl_gpu.desk_overlay_total_bytes = c->ov_total_bytes;
+            }
+        }
+        pthread_mutex_unlock(&c->ov_lock);
+    }
+    pthread_mutex_unlock(&g_mock_sink_lock);
+}
+
+void wlgpu_desktop_set_soft_cursor(float canvas_x, float canvas_y, int32_t hx, int32_t hy,
+                                   const uint32_t *rgba, uint32_t w_px, uint32_t h_px, int visible) {
+    (void)hx; (void)hy; (void)rgba; (void)w_px; (void)h_px;
+    /* Explicitly does NOT signal comp_cv! */
+    g_wl_gpu.desk_soft_cursor_x = canvas_x;
+    g_wl_gpu.desk_soft_cursor_y = canvas_y;
+    g_wl_gpu.desk_soft_cursor_vis = visible ? 1 : 0;
+    __atomic_fetch_add(&g_wl_gpu.desk_soft_cursor_updates, 1, __ATOMIC_ACQ_REL);
 }
 
 int wlgpu_stream_sink_info(ANativeWindow **out_nw, int32_t *out_w, int32_t *out_h, int32_t *out_fps) {
@@ -507,12 +953,14 @@ void wlgpu_stream_sink_set_layout_epoch(uint32_t epoch) {
 
 int wlgpu_stream_sink_request_resubmit(void) {
     if (!__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE)) return 0;
+    if (g_wl_gpu.sink_mode != WLGPU_SINK_MODE_ATLAS) return 0;
     __atomic_store_n(&g_wl_gpu.sink_force_resubmit, 1, __ATOMIC_RELEASE);
     return 1;
 }
 
 void wlgpu_stream_sink_mark_dirty(void) {
-    if (__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) &&
+        g_wl_gpu.sink_mode == WLGPU_SINK_MODE_ATLAS) {
         __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
     }
 }
@@ -560,7 +1008,8 @@ int wlgpu_stream_sink_lookup_meta(int64_t pts_us, uint32_t *out_epoch, int64_t *
 }
 
 int wlgpu_stream_sink_poll_timeout_ms(int64_t now_ns) {
-    if (!__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE)) return -1;
+    if (!__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) ||
+        g_wl_gpu.sink_mode != WLGPU_SINK_MODE_ATLAS) return -1;
     int d = __atomic_load_n(&g_wl_gpu.sink_dirty, __ATOMIC_ACQUIRE);
     int f = __atomic_load_n(&g_wl_gpu.sink_force_resubmit, __ATOMIC_ACQUIRE);
     if (!d && !f) return -1;
@@ -571,7 +1020,8 @@ int wlgpu_stream_sink_poll_timeout_ms(int64_t now_ns) {
 }
 
 int wlgpu_stream_sink_take_due(int64_t now_ns, uint32_t *out_epoch, int *out_was_forced) {
-    if (!__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE)) return 0;
+    if (!__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) ||
+        g_wl_gpu.sink_mode != WLGPU_SINK_MODE_ATLAS) return 0;
     int d = __atomic_load_n(&g_wl_gpu.sink_dirty, __ATOMIC_ACQUIRE);
     int f = __atomic_load_n(&g_wl_gpu.sink_force_resubmit, __ATOMIC_ACQUIRE);
     if (!d && !f) return 0;
@@ -660,7 +1110,15 @@ static const struct JNIInvokeInterface_ g_harness_vm_vtable = {
 JavaVM g_wl_jvm = &g_harness_vm_vtable;
 
 static jint harness_get_vm(JNIEnv *e, JavaVM **pvm) { (void)e; *pvm = &g_wl_jvm; return JNI_OK; }
-static jobject harness_new_gref(JNIEnv *e, jobject o) { (void)e; return o; }
+static jobject harness_new_gref(JNIEnv *e, jobject o) {
+    (void)e;
+    if (o) __atomic_fetch_add(&g_wl_gpu.live_grefs, 1, __ATOMIC_ACQ_REL);
+    return o;
+}
+static void harness_del_gref(JNIEnv *e, jobject o) {
+    (void)e;
+    if (o) __atomic_fetch_sub(&g_wl_gpu.live_grefs, 1, __ATOMIC_ACQ_REL);
+}
 static void harness_del_lref(JNIEnv *e, jobject o) { (void)e; (void)o; }
 static jstring harness_new_str(JNIEnv *e, const char *s) {
     (void)e;
@@ -712,11 +1170,30 @@ static void harness_set_larr(JNIEnv *e, jlongArray a, jsize start, jsize len, co
     memcpy(la->data + start, buf, (size_t)len * sizeof(jlong));
 }
 
+static void harness_get_farr(JNIEnv *e, jfloatArray a, jsize start, jsize len, jfloat *buf) {
+    (void)e;
+    struct wl_test_float_array *fa = (struct wl_test_float_array *)a;
+    assert(fa && start >= 0 && start + len <= fa->len);
+    memcpy(buf, fa->data + start, (size_t)len * sizeof(jfloat));
+}
+
 static void harness_set_farr(JNIEnv *e, jfloatArray a, jsize start, jsize len, const jfloat *buf) {
     (void)e;
     struct wl_test_float_array *fa = (struct wl_test_float_array *)a;
     assert(fa && start >= 0 && start + len <= fa->len);
     memcpy(fa->data + start, buf, (size_t)len * sizeof(jfloat));
+}
+
+static void *harness_get_dbuf_addr(JNIEnv *e, jobject buf) {
+    (void)e;
+    struct wl_test_direct_buf *db = (struct wl_test_direct_buf *)buf;
+    return db ? db->addr : NULL;
+}
+
+static jlong harness_get_dbuf_cap(JNIEnv *e, jobject buf) {
+    (void)e;
+    struct wl_test_direct_buf *db = (struct wl_test_direct_buf *)buf;
+    return db ? db->cap : 0;
 }
 
 static jbyte *harness_get_barr(JNIEnv *e, jbyteArray a, jboolean *isCopy) {
@@ -733,6 +1210,7 @@ static void harness_rel_barr(JNIEnv *e, jbyteArray a, jbyte *elems, jint mode) {
 static const struct JNINativeInterface_ g_harness_jni_vtable = {
     .GetJavaVM = harness_get_vm,
     .NewGlobalRef = harness_new_gref,
+    .DeleteGlobalRef = harness_del_gref,
     .DeleteLocalRef = harness_del_lref,
     .GetStaticMethodID = harness_get_static_mid,
     .CallStaticVoidMethod = harness_call_static_void,
@@ -741,10 +1219,13 @@ static const struct JNINativeInterface_ g_harness_jni_vtable = {
     .ReleaseStringUTFChars = harness_rel_str,
     .GetIntArrayRegion = harness_get_iarr,
     .SetLongArrayRegion = harness_set_larr,
+    .GetFloatArrayRegion = harness_get_farr,
     .SetFloatArrayRegion = harness_set_farr,
     .GetByteArrayElements = harness_get_barr,
     .ReleaseByteArrayElements = harness_rel_barr,
     .GetArrayLength = harness_arr_len,
+    .GetDirectBufferAddress = harness_get_dbuf_addr,
+    .GetDirectBufferCapacity = harness_get_dbuf_cap,
     .ExceptionCheck = harness_exc_check,
     .ExceptionDescribe = harness_exc_desc,
     .ExceptionClear = harness_exc_clear,

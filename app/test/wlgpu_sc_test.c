@@ -1180,6 +1180,74 @@ static void test_pipelined_max_busy_3_and_coalesce_wakeup(void) {
     close(rel2_w);
 }
 
+static void test_overlay_validate_and_shadow_hollow_verts(void) {
+    /* 1. Overlay validation: slot bounds, dim cap, 16 MiB single cap, 32 MiB total cap, stride & offset */
+    int32_t dx = 0, dy = 0, dw = 0, dh = 0;
+    size_t nb = 0;
+
+    /* Valid full upload (100x50 RGBA8888, tight stride) */
+    assert(wlgpu_overlay_validate_upload(1, 100, 50, 0, 0, 0, 0,
+                                         100 * 50 * 4, 0, 100 * 4,
+                                         0, 0, &dx, &dy, &dw, &dh, &nb) == 1);
+    assert(dx == 0 && dy == 0 && dw == 100 && dh == 50 && nb == 20000);
+
+    /* Reject out-of-range tex_id (0, 65) and dim (>4096 or 0) */
+    assert(wlgpu_overlay_validate_upload(0, 16, 16, 0, 0, 0, 0, 1024, 0, 64, 0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(65, 16, 16, 0, 0, 0, 0, 1024, 0, 64, 0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(1, 4097, 1, 0, 0, 0, 0, 4097 * 4, 0, 4097 * 4, 0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(1, 0, 16, 0, 0, 0, 0, 1024, 0, 64, 0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+
+    /* Reject single texture > 16 MiB (2048x2049x4 > 16 MiB) while allowing exact 2048x2048x4 (16 MiB) */
+    assert(wlgpu_overlay_validate_upload(1, 2048, 2048, 0, 0, 0, 0,
+                                         16U * 1024U * 1024U, 0, 2048 * 4,
+                                         0, 0, &dx, &dy, &dw, &dh, &nb) == 1);
+    assert(nb == 16U * 1024U * 1024U);
+    assert(wlgpu_overlay_validate_upload(1, 2048, 2049, 0, 0, 0, 0,
+                                         20U * 1024U * 1024U, 0, 2048 * 4,
+                                         0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+
+    /* Reject total > 32 MiB, allow in-place replacement of existing 16 MiB slot at 32 MiB cap */
+    assert(wlgpu_overlay_validate_upload(3, 16, 16, 0, 0, 0, 0,
+                                         1024, 0, 64, 0, 32U * 1024U * 1024U,
+                                         &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(1, 2048, 2048, 0, 0, 0, 0,
+                                         16U * 1024U * 1024U, 0, 2048 * 4,
+                                         16U * 1024U * 1024U, 32U * 1024U * 1024U,
+                                         &dx, &dy, &dw, &dh, &nb) == 1);
+
+    /* Partial dirty-rect update with full-texture stride & non-zero byteOffset */
+    size_t full_cap = 128U * 64U * 4U;
+    size_t off = (10U * 128U + 20U) * 4U;
+    assert(wlgpu_overlay_validate_upload(2, 128, 64, 20, 10, 30, 15,
+                                         full_cap, off, 128 * 4,
+                                         full_cap, full_cap, &dx, &dy, &dw, &dh, &nb) == 1);
+    assert(dx == 20 && dy == 10 && dw == 30 && dh == 15);
+    /* Dirty rect overflowing right/bottom or stride < dw*4 or short buffer rejected */
+    assert(wlgpu_overlay_validate_upload(2, 128, 64, 100, 10, 30, 15, full_cap, 0, 128 * 4, full_cap, full_cap, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(2, 128, 64, 20, 10, 30, 15, full_cap, 0, 30 * 4 - 4, full_cap, full_cap, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(2, 128, 64, 20, 10, 30, 15, off + 100, off, 128 * 4, full_cap, full_cap, &dx, &dy, &dw, &dh, &nb) == 0);
+
+    /* 2. Analytic shadow vertex builder: 10-vertex hollow strip vs 4-vertex solid quad */
+    float verts[40];
+    int nv_hollow = wlgpu_shadow_build_vertices(1920, 1080, 100.0f, 100.0f, 600.0f, 400.0f,
+                                                16.0f, 20.0f, 0.0f, 1, verts);
+    assert(nv_hollow == 10);
+    /* Closed ring wraps v8==v0 and v9==v1, with outer |local_x| == 300+50 = 350 and inner |local_x| == 300-16-1 = 283 */
+    assert(verts[0 * 4 + 2] == -350.0f && verts[0 * 4 + 3] == -250.0f);
+    assert(verts[1 * 4 + 2] == -283.0f && verts[1 * 4 + 3] == -183.0f);
+    assert(verts[8 * 4 + 0] == verts[0 * 4 + 0] && verts[8 * 4 + 1] == verts[0 * 4 + 1]);
+    assert(verts[9 * 4 + 0] == verts[1 * 4 + 0] && verts[9 * 4 + 1] == verts[1 * 4 + 1]);
+
+    /* Solid mode or tiny window (inner <= 2px) gracefully returns 4-vertex solid quad */
+    int nv_solid = wlgpu_shadow_build_vertices(1920, 1080, 100.0f, 100.0f, 600.0f, 400.0f,
+                                               16.0f, 20.0f, 0.0f, 0, verts);
+    assert(nv_solid == 4);
+    int nv_tiny = wlgpu_shadow_build_vertices(1920, 1080, 100.0f, 100.0f, 30.0f, 30.0f,
+                                              14.0f, 12.0f, 0.0f, 1, verts);
+    assert(nv_tiny == 4);
+    assert(wlgpu_shadow_build_vertices(0, 1080, 0, 0, 100, 100, 0, 10, 0, 1, verts) == 0);
+}
+
 int main(void) {
     printf("Running wlgpu_sc_test...\n");
     RUN_TEST(test_slot_allocation_exhaustion_and_wakeup);
@@ -1189,6 +1257,7 @@ int main(void) {
     RUN_TEST(test_detach_destroy_refcount_zero_leaks);
     RUN_TEST(test_stream_stage_meta_pacing_and_gl_rects);
     RUN_TEST(test_pipelined_max_busy_3_and_coalesce_wakeup);
+    RUN_TEST(test_overlay_validate_and_shadow_hollow_verts);
     printf("wlgpu_sc_test: %d/%d tests passed.\n", g_tests_passed, g_tests_passed);
     return 0;
 }

@@ -82,7 +82,9 @@ WL_TESTS := \
 	wl_external_display_test \
 	wl_tablet_cursor_test \
 	wl_stream_test \
-	wl_log_test
+	wl_log_test \
+	wl_desktop_proto_test \
+	wl_desktop_sink_test
 WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
 WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
 

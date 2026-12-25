@@ -1194,6 +1194,18 @@ void slot_free_ahb(struct gpu_slot *s) {
     s->ahb_uid = 0;
     s->w = s->h = 0;
     s->is_shm = 0;
+    s->is_linear = 0;
+}
+
+void wlgpu_force_linear_ahb(void) {
+    int prev = __atomic_exchange_n(&g_vk.ahb_need_cpu_read, 1, __ATOMIC_ACQ_REL);
+    if (!prev) {
+        LOGW("wlgpu_vk: forcing linear AHB (CPU_READ_RARELY) for SysVk/Mali EGL compatibility");
+    }
+}
+
+int wlgpu_ahb_is_linear_forced(void) {
+    return __atomic_load_n(&g_vk.ahb_need_cpu_read, __ATOMIC_ACQUIRE) ? 1 : 0;
 }
 
 void wlgpu_slot_destroy_vk(struct gpu_slot *s) {
@@ -1263,9 +1275,9 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
         }
         wlgpu_vk_unlock();
     }
-    if (s->ahb && !s->is_shm && s->w == w && s->h == h) return 1;
-    slot_free_ahb(s);
     int need_cpu_read = __atomic_load_n(&g_vk.ahb_need_cpu_read, __ATOMIC_ACQUIRE);
+    if (s->ahb && !s->is_shm && s->w == w && s->h == h && (!need_cpu_read || s->is_linear)) return 1;
+    slot_free_ahb(s);
     AHardwareBuffer_Desc desc = {
         .width = w, .height = h, .layers = 1,
         .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
@@ -1325,7 +1337,7 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
     wlgpu_vk_unlock();
     s->ahb_gen++;
     s->ahb_uid = __atomic_add_fetch(&g_next_ahb_uid, 1ULL, __ATOMIC_RELAXED);
-    s->w = w; s->h = h; s->is_shm = 0;
+    s->w = w; s->h = h; s->is_shm = 0; s->is_linear = need_cpu_read ? 1 : 0;
     return 1;
 }
 
@@ -1342,7 +1354,7 @@ int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h) {
     if (AHardwareBuffer_allocate(&desc, &s->ahb) != 0 || !s->ahb) return 0;
     s->ahb_gen++;
     s->ahb_uid = __atomic_add_fetch(&g_next_ahb_uid, 1ULL, __ATOMIC_RELAXED);
-    s->w = w; s->h = h; s->is_shm = 1;
+    s->w = w; s->h = h; s->is_shm = 1; s->is_linear = 1;
     return 1;
 }
 

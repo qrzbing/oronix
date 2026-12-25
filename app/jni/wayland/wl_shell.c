@@ -280,34 +280,63 @@ void send_frac_scale(struct wl_client *c, struct wl_surf *s) {
     }
 }
 
+uint8_t win_negotiate_deco_mode(const struct wl_win *w) {
+    if (!w || !w->in_use) return WL_DECO_MODE_SERVER;
+    if (!w->stream_is_desktop) return WL_DECO_MODE_SERVER;
+    return (w->deco_client_req == WL_DECO_MODE_CLIENT) ? WL_DECO_MODE_CLIENT : WL_DECO_MODE_SERVER;
+}
+
 void send_win_configure(struct wl_win *w) {
     if (!w || !w->in_use || !w->mapped || w->phys_w <= 0 || w->phys_h <= 0) return;
     struct wl_client *c = &g_clients[w->client_idx];
     if (!c->in_use || c->dead) return;
 
-    if (w->deco_id && !w->configured) {
-        struct msg_buf dm = {.n = 0};
-        mb_u32(&dm, 2); /* server_side */
-        wl_send_raw(c, w->deco_id, 0, dm.b, dm.n, -1);
+    if (w->deco_id) {
+        uint8_t mode = win_negotiate_deco_mode(w);
+        if (!w->configured || w->deco_mode_sent != mode) {
+            struct msg_buf dm = {.n = 0};
+            mb_u32(&dm, (uint32_t)mode);
+            wl_send_raw(c, w->deco_id, 0, dm.b, dm.n, -1); /* zxdg_toplevel_decoration_v1.configure */
+            uint8_t prev_mode = w->deco_mode_sent;
+            w->deco_mode_sent = mode;
+            if (prev_mode != mode) {
+                queue_cb_ints(CB_DECO_MODE, w->win_id, w->deco_bound ? 1 : 0,
+                              (int32_t)w->deco_client_req, (int32_t)mode, 0, 0);
+            }
+        }
     }
 
     int32_t lw = 0, lh = 0;
-    if (!w->unmaximized) {
+    if (w->stream_is_desktop || !w->unmaximized) {
         int32_t s120 = win_eff_scale120(c, w);
         lw = phys_to_log(w->phys_w, s120);
         lh = phys_to_log(w->phys_h, s120);
     }
 
-    uint32_t states[6];
+    uint32_t states[10];
     uint32_t ns = 0;
-    if (!w->unmaximized) {
-        states[ns++] = 1; /* XDG_TOPLEVEL_STATE_MAXIMIZED (drops GTK3/GTK4/Firefox CSD shadow margins) */
-    }
-    if (w->focused) states[ns++] = 4; /* XDG_TOPLEVEL_STATE_ACTIVATED */
     struct wl_obj *to = obj_get(c, w->toplevel_id);
-    if (to && to->ver >= 2) {
-        /* Tell clients (like Hyprland) to drop CSD shadows and fit Android's exact bounds */
-        states[ns++] = 5; states[ns++] = 6; states[ns++] = 7; states[ns++] = 8;
+    if (w->stream_is_desktop) {
+        uint32_t wm = w->wm_states;
+        if (wm & WL_DESK_STATE_MAXIMIZED)  states[ns++] = 1; /* XDG_TOPLEVEL_STATE_MAXIMIZED */
+        if (wm & WL_DESK_STATE_FULLSCREEN) states[ns++] = 2; /* XDG_TOPLEVEL_STATE_FULLSCREEN */
+        if (wm & WL_DESK_STATE_RESIZING)   states[ns++] = 3; /* XDG_TOPLEVEL_STATE_RESIZING */
+        if (wm & WL_DESK_STATE_ACTIVATED)  states[ns++] = 4; /* XDG_TOPLEVEL_STATE_ACTIVATED */
+        if (to && to->ver >= 2) {
+            if (wm & WL_DESK_STATE_TILED_LEFT)   states[ns++] = 5;
+            if (wm & WL_DESK_STATE_TILED_RIGHT)  states[ns++] = 6;
+            if (wm & WL_DESK_STATE_TILED_TOP)    states[ns++] = 7;
+            if (wm & WL_DESK_STATE_TILED_BOTTOM) states[ns++] = 8;
+        }
+    } else {
+        if (!w->unmaximized) {
+            states[ns++] = 1; /* XDG_TOPLEVEL_STATE_MAXIMIZED (drops GTK3/GTK4/Firefox CSD shadow margins) */
+        }
+        if (w->focused) states[ns++] = 4; /* XDG_TOPLEVEL_STATE_ACTIVATED */
+        if (to && to->ver >= 2) {
+            /* Tell clients (like Hyprland) to drop CSD shadows and fit Android's exact bounds */
+            states[ns++] = 5; states[ns++] = 6; states[ns++] = 7; states[ns++] = 8;
+        }
     }
 
     struct msg_buf tm = {.n = 0};

@@ -1029,7 +1029,306 @@ void drain_soft_cursor(void) {
     }
 }
 
+/* --- Desktop zero-wakeup hardware cursor (dual-sibling SurfaceControl or soft fallback) --- */
+
+struct wl_desk_cursor_state {
+    struct wlgpu_win *gpu;
+    ANativeWindow *attached_nw;
+    int uploaded_kind; /* 0=none, 1=procedural, 2=client_pix */
+    int uploaded_shape;
+    int uploaded_cidx;
+    uint32_t uploaded_surf_id;
+    uint32_t uploaded_ver;
+    int32_t uploaded_dw, uploaded_dh;
+    int32_t uploaded_hx, uploaded_hy;
+    int soft_active;
+    struct cursor_pix *shape_pix[7];
+    int32_t shape_sz[7];
+};
+
+static struct wl_desk_cursor_state g_desk_cursor = {
+    .uploaded_cidx = -1,
+};
+
+static void desk_set_px(uint32_t *rgba, int32_t sz, int32_t x, int32_t y, uint32_t col) {
+    if (x >= 0 && x < sz && y >= 0 && y < sz) rgba[(size_t)y * (size_t)sz + (size_t)x] = col;
+}
+
+static struct cursor_pix *cursor_rasterize_desktop_shape(int shape, int32_t sz) {
+    if (shape <= WL_DESK_CURSOR_ARROW || shape > WL_DESK_CURSOR_GRAB) {
+        return cursor_rasterize_default_arrow(sz);
+    }
+    if (sz < 16) sz = 16;
+    if (sz > MAX_CURSOR_DIM) sz = MAX_CURSOR_DIM;
+    struct cursor_pix *pix = cursor_pix_alloc((uint32_t)sz, (uint32_t)sz);
+    if (!pix) return NULL;
+    const uint32_t W = 0xFFFFFFFFU;
+    const uint32_t K = 0xFF111111U;
+    int32_t mid = sz / 2;
+    int32_t arm = sz / 3;
+    int32_t head = sz / 6;
+    if (head < 3) head = 3;
+
+    if (shape == WL_DESK_CURSOR_RESIZE_EW || shape == WL_DESK_CURSOR_RESIZE_NS) {
+        int horiz = (shape == WL_DESK_CURSOR_RESIZE_EW);
+        for (int32_t i = -arm; i <= arm; i++) {
+            for (int32_t t = -2; t <= 2; t++) {
+                uint32_t col = (t == -2 || t == 2) ? K : W;
+                int32_t x = horiz ? (mid + i) : (mid + t);
+                int32_t y = horiz ? (mid + t) : (mid + i);
+                desk_set_px(pix->rgba, sz, x, y, col);
+            }
+        }
+        for (int s = -1; s <= 1; s += 2) {
+            for (int32_t d = 0; d <= head; d++) {
+                int32_t span = head - d;
+                for (int32_t t = -span - 1; t <= span + 1; t++) {
+                    uint32_t col = (t == -span - 1 || t == span + 1 || d == head) ? K : W;
+                    int32_t p = mid + s * (arm - head + d);
+                    int32_t x = horiz ? p : (mid + t);
+                    int32_t y = horiz ? (mid + t) : p;
+                    desk_set_px(pix->rgba, sz, x, y, col);
+                }
+            }
+        }
+    } else if (shape == WL_DESK_CURSOR_RESIZE_NWSE || shape == WL_DESK_CURSOR_RESIZE_NESW) {
+        int flip = (shape == WL_DESK_CURSOR_RESIZE_NESW) ? -1 : 1;
+        for (int32_t i = -arm; i <= arm; i++) {
+            for (int32_t dx = -1; dx <= 1; dx++) {
+                for (int32_t dy = -1; dy <= 1; dy++) {
+                    int32_t x = mid + i + dx;
+                    int32_t y = mid + flip * i + dy;
+                    uint32_t col = (dx == 0 && dy == 0) ? W : K;
+                    if (pix->rgba[(size_t)(y >= 0 && y < sz ? y : 0) * (size_t)sz +
+                                  (size_t)(x >= 0 && x < sz ? x : 0)] != W) {
+                        desk_set_px(pix->rgba, sz, x, y, col);
+                    }
+                }
+            }
+        }
+        for (int s = -1; s <= 1; s += 2) {
+            int32_t tip_x = mid + s * arm;
+            int32_t tip_y = mid + flip * s * arm;
+            for (int32_t d = 0; d <= head; d++) {
+                desk_set_px(pix->rgba, sz, tip_x - s * d, tip_y, W);
+                desk_set_px(pix->rgba, sz, tip_x, tip_y - flip * s * d, W);
+                desk_set_px(pix->rgba, sz, tip_x - s * d, tip_y + flip * s, K);
+                desk_set_px(pix->rgba, sz, tip_x + s, tip_y - flip * s * d, K);
+            }
+        }
+    } else { /* WL_DESK_CURSOR_GRAB: compact open hand / grab disc */
+        int32_t r = sz / 4;
+        if (r < 4) r = 4;
+        for (int32_t dy = -r - 1; dy <= r + 1; dy++) {
+            for (int32_t dx = -r - 1; dx <= r + 1; dx++) {
+                int32_t d2 = dx * dx + dy * dy;
+                if (d2 <= r * r) desk_set_px(pix->rgba, sz, mid + dx, mid + dy, W);
+                else if (d2 <= (r + 1) * (r + 1)) desk_set_px(pix->rgba, sz, mid + dx, mid + dy, K);
+            }
+        }
+    }
+    return pix;
+}
+
+static void cursor_desktop_reset_locked(void) {
+    defer_destroy_gpu_win(&g_desk_cursor.gpu);
+    for (int i = 0; i < 7; i++) {
+        cursor_pix_unref(g_desk_cursor.shape_pix[i]);
+    }
+    memset(&g_desk_cursor, 0, sizeof(g_desk_cursor));
+    g_desk_cursor.uploaded_cidx = -1;
+}
+
+void cursor_desktop_detach(void) {
+    struct wlgpu_win *gw = NULL;
+    struct cursor_pix *old_pix[7];
+    int was_soft = 0;
+    pthread_mutex_lock(&g_lock);
+    gw = g_desk_cursor.gpu;
+    g_desk_cursor.gpu = NULL;
+    was_soft = g_desk_cursor.soft_active;
+    for (int i = 0; i < 7; i++) {
+        old_pix[i] = g_desk_cursor.shape_pix[i];
+        g_desk_cursor.shape_pix[i] = NULL;
+        g_desk_cursor.shape_sz[i] = 0;
+    }
+    g_desk_cursor.attached_nw = NULL;
+    g_desk_cursor.uploaded_kind = 0;
+    g_desk_cursor.uploaded_shape = 0;
+    g_desk_cursor.uploaded_cidx = -1;
+    g_desk_cursor.uploaded_surf_id = 0;
+    g_desk_cursor.uploaded_ver = 0;
+    g_desk_cursor.uploaded_dw = 0;
+    g_desk_cursor.uploaded_dh = 0;
+    g_desk_cursor.soft_active = 0;
+    pthread_mutex_unlock(&g_lock);
+
+    if (gw) wlgpu_win_destroy(&gw);
+    for (int i = 0; i < 7; i++) cursor_pix_unref(old_pix[i]);
+    if (was_soft) {
+        wlgpu_desktop_set_soft_cursor(0.0f, 0.0f, 0, 0, NULL, 0, 0, 0);
+    }
+}
+
+void cursor_desktop_update(ANativeWindow *cursor_parent_nw, int target_win_id,
+                           float canvas_x, float canvas_y, int cursor_shape, int visible,
+                           int32_t canvas_w, int32_t canvas_h) {
+    if (canvas_w > 0) canvas_x = clamp_f32(canvas_x, 0.0f, (float)(canvas_w > 1 ? canvas_w - 1 : 0));
+    if (canvas_h > 0) canvas_y = clamp_f32(canvas_y, 0.0f, (float)(canvas_h > 1 ? canvas_h - 1 : 0));
+
+    int eff_vis = visible ? 1 : 0;
+    int eff_shape = cursor_shape;
+    if (eff_shape < WL_DESK_CURSOR_CLIENT || eff_shape > WL_DESK_CURSOR_GRAB) {
+        eff_shape = WL_DESK_CURSOR_ARROW;
+    }
+
+    struct cursor_pix *pix = NULL;
+    int want_kind = 1; /* 1=procedural, 2=client_pix */
+    int cidx = -1;
+    uint32_t surf_id = 0, surf_ver = 0;
+    int32_t dw = 0, dh = 0, hx = 0, hy = 0;
+
+    pthread_mutex_lock(&g_lock);
+    int32_t s120 = g_disp_scale120 > 0 ? g_disp_scale120 : 120;
+    if (eff_vis && eff_shape == WL_DESK_CURSOR_CLIENT && target_win_id > 0) {
+        struct wl_win *win = find_win(target_win_id);
+        if (win && win->in_use) {
+            int wi = (int)(win - g_wins);
+            struct wl_client *c = &g_clients[win->client_idx];
+            if (c->in_use && !c->dead) {
+                s120 = win_eff_scale120(c, win);
+                if (win->ptr_locked || ptr_active_lock_for_win(c, wi) != NULL ||
+                    c->cursor_mode == WL_CURSOR_HIDDEN) {
+                    eff_vis = 0;
+                } else if (c->cursor_mode == WL_CURSOR_CUSTOM && c->cursor_surf_id) {
+                    struct wl_surf *cs = surf_get(c, c->cursor_surf_id);
+                    if (cs && !cs->cursor_has_buf) {
+                        eff_vis = 0;
+                    } else if (cs && cs->cursor_pix) {
+                        want_kind = 2;
+                        cidx = win->client_idx;
+                        surf_id = cs->id;
+                        surf_ver = cs->cursor_buf_ver;
+                        pix = cs->cursor_pix;
+                        cursor_pix_ref(pix);
+                        cursor_compute_custom_rect(win, cs, c->cursor_hx, c->cursor_hy,
+                                                   s120, &dw, &dh, &hx, &hy);
+                    }
+                }
+            }
+        }
+    }
+
+    if (eff_vis && want_kind == 1) {
+        int shape_idx = (eff_shape == WL_DESK_CURSOR_CLIENT) ? WL_DESK_CURSOR_ARROW : eff_shape;
+        int32_t sz = cursor_default_size_px(NULL, s120);
+        if (!g_desk_cursor.shape_pix[shape_idx] || g_desk_cursor.shape_sz[shape_idx] != sz) {
+            struct cursor_pix *np = cursor_rasterize_desktop_shape(shape_idx, sz);
+            if (np) {
+                cursor_pix_unref(g_desk_cursor.shape_pix[shape_idx]);
+                g_desk_cursor.shape_pix[shape_idx] = np;
+                g_desk_cursor.shape_sz[shape_idx] = sz;
+            }
+        }
+        pix = g_desk_cursor.shape_pix[shape_idx];
+        if (pix) cursor_pix_ref(pix);
+        dw = sz;
+        dh = sz;
+        if (shape_idx == WL_DESK_CURSOR_ARROW) {
+            hx = cursor_default_hotspot(sz);
+            hy = hx;
+        } else {
+            hx = sz / 2;
+            hy = sz / 2;
+        }
+        eff_shape = shape_idx;
+    }
+
+    if (cursor_parent_nw) {
+        int clear_soft = g_desk_cursor.soft_active;
+        g_desk_cursor.soft_active = 0;
+
+        if (!eff_vis) {
+            struct wlgpu_win *gw = g_desk_cursor.gpu;
+            uint32_t snap_gen = 0;
+            if (gw) {
+                wlgpu_win_ref(gw);
+                snap_gen = wlgpu_win_detach_gen(gw);
+            }
+            pthread_mutex_unlock(&g_lock);
+            if (gw) {
+                wlgpu_cursor_move(gw, snap_gen, NULL, 0, 0, 0, 0, CURSOR_Z, 0);
+                wlgpu_win_unref(gw);
+            }
+            if (clear_soft) wlgpu_desktop_set_soft_cursor(0.0f, 0.0f, 0, 0, NULL, 0, 0, 0);
+            cursor_pix_unref(pix);
+            return;
+        }
+
+        struct wlgpu_win *gw = wlgpu_win_ensure(&g_desk_cursor.gpu);
+        if (!gw || !pix) {
+            pthread_mutex_unlock(&g_lock);
+            cursor_pix_unref(pix);
+            return;
+        }
+        wlgpu_win_ref(gw);
+        uint32_t snap_gen = wlgpu_win_detach_gen(gw);
+        int32_t dx = round_f32(canvas_x) - hx;
+        int32_t dy = round_f32(canvas_y) - hy;
+        int same_uploaded = (g_desk_cursor.attached_nw == cursor_parent_nw &&
+                             g_desk_cursor.uploaded_kind == want_kind &&
+                             g_desk_cursor.uploaded_dw == dw &&
+                             g_desk_cursor.uploaded_dh == dh &&
+                             ((want_kind == 1 && g_desk_cursor.uploaded_shape == eff_shape) ||
+                              (want_kind == 2 && g_desk_cursor.uploaded_cidx == cidx &&
+                               g_desk_cursor.uploaded_surf_id == surf_id &&
+                               g_desk_cursor.uploaded_ver == surf_ver)));
+        pthread_mutex_unlock(&g_lock);
+
+        if (clear_soft) wlgpu_desktop_set_soft_cursor(0.0f, 0.0f, 0, 0, NULL, 0, 0, 0);
+
+        if (same_uploaded) {
+            wlgpu_cursor_move(gw, snap_gen, cursor_parent_nw, dx, dy, dw, dh, CURSOR_Z, 1);
+        } else {
+            int rc = wlgpu_present_rgba(gw, snap_gen, cursor_parent_nw, dx, dy, dw, dh, CURSOR_Z,
+                                        pix->rgba, pix->w, pix->h);
+            if (rc == 1) {
+                pthread_mutex_lock(&g_lock);
+                if (g_desk_cursor.gpu == gw && wlgpu_win_detach_gen(gw) == snap_gen) {
+                    g_desk_cursor.attached_nw = cursor_parent_nw;
+                    g_desk_cursor.uploaded_kind = want_kind;
+                    g_desk_cursor.uploaded_shape = eff_shape;
+                    g_desk_cursor.uploaded_cidx = cidx;
+                    g_desk_cursor.uploaded_surf_id = surf_id;
+                    g_desk_cursor.uploaded_ver = surf_ver;
+                    g_desk_cursor.uploaded_dw = dw;
+                    g_desk_cursor.uploaded_dh = dh;
+                    g_desk_cursor.uploaded_hx = hx;
+                    g_desk_cursor.uploaded_hy = hy;
+                }
+                pthread_mutex_unlock(&g_lock);
+            }
+        }
+        wlgpu_win_unref(gw);
+        cursor_pix_unref(pix);
+        return;
+    }
+
+    /* Fallback without cursorParentSurface: update soft-cursor state without waking wl-comp. */
+    g_desk_cursor.soft_active = eff_vis;
+    pthread_mutex_unlock(&g_lock);
+
+    if (eff_vis && pix) {
+        wlgpu_desktop_set_soft_cursor(canvas_x, canvas_y, hx, hy,
+                                      pix->rgba, pix->w, pix->h, 1);
+    } else {
+        wlgpu_desktop_set_soft_cursor(canvas_x, canvas_y, 0, 0, NULL, 0, 0, 0);
+    }
+    cursor_pix_unref(pix);
+}
+
 void cursor_reset_on_stop(void) {
+    cursor_desktop_reset_locked();
     defer_destroy_gpu_win(&g_cursor.gpu);
     cursor_pix_unref(g_cursor.def_pix);
     cursor_pix_unref(g_cursor.reticle_pix);

@@ -20,6 +20,7 @@ extern jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activ
 extern jmethodID g_mid_popup_open, g_mid_popup_close;
 extern jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
 extern jmethodID g_mid_modal, g_mid_clip_file;
+extern jmethodID g_mid_deco_mode, g_mid_toplevel_req, g_mid_toplevel_limits, g_mid_desktop_vsync;
 extern int g_running;
 extern int g_hud_enabled;
 extern int g_allow_data_control;
@@ -128,6 +129,10 @@ void cb_reset_on_stop(void);
 void queue_cb(enum cb_kind kind, int win_id, const char *a, const char *b);
 void queue_cb_ints(enum cb_kind kind, int win_id, int32_t i0, int32_t i1, int32_t i2, int32_t i3, int32_t i4);
 void queue_cb_bytes(enum cb_kind kind, int win_id, const uint8_t *data, size_t len, int32_t i0, int32_t i1, int32_t i2);
+void queue_cb_desktop_vsync_locked(void);
+void cb_desktop_vsync_ack_locked(void);
+void wl_retire_jobject(jobject gref);
+void wl_drain_retired_jobjects(JNIEnv *env);
 void drain_cbs(JNIEnv *env);
 
 /* wl_present.c */
@@ -163,6 +168,23 @@ int has_immediate_work_locked(void);
 void present_reset_on_stop(void);
 int wl_stream_maybe_composite_at(int64_t now_ns);
 int wl_stream_maybe_composite(void);
+int wl_desktop_expand_scene_cb(const int32_t *ints, const float *floats, int ncmds,
+                               struct wlgpu_comp_layer *out_layers, int cap,
+                               int32_t canvas_w, int32_t canvas_h, void *user);
+
+/* wl_shell.c / wl_subsurface.c desktop extensions */
+uint8_t win_negotiate_deco_mode(const struct wl_win *w);
+void collect_desktop_win_layers_locked(struct wl_client *c, struct wl_surf *root,
+                                       const struct wl_win *w, struct wlgpu_win *root_gw,
+                                       const struct wlgpu_comp_layer *tmpl,
+                                       int32_t canvas_w, int32_t canvas_h,
+                                       struct wlgpu_comp_layer *out, int *n, int cap);
+void collect_desktop_popups_locked(struct wl_client *c, const struct wl_win *w,
+                                   int popup_id_filter, float anchor_x, float anchor_y,
+                                   float scale_x, float scale_y,
+                                   const struct wlgpu_comp_layer *tmpl,
+                                   int32_t canvas_w, int32_t canvas_h,
+                                   struct wlgpu_comp_layer *out, int *n, int cap);
 
 /* wl_dispatch.c */
 void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, size_t plen);
@@ -213,6 +235,10 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
                            int32_t off_x, int32_t off_y, int dst_changed);
 void drain_soft_cursor(void);
 void cursor_reset_on_stop(void);
+void cursor_desktop_update(ANativeWindow *cursor_parent_nw, int target_win_id,
+                           float canvas_x, float canvas_y, int cursor_shape, int visible,
+                           int32_t canvas_w, int32_t canvas_h);
+void cursor_desktop_detach(void);
 
 /* wl_jni.c */
 int wl_create_keymap_fd_ex(const char *sock_path, int allow_proc_reopen);

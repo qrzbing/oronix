@@ -989,6 +989,23 @@ int main(void) {
     }
     assert(wstub->stream_fit_active == 0 && g_clients[cidx2].ptr_view_valid == 0);
 
+    /* A2-Bug1 regression: Atlas CSD window with shadow margins (buffer 1008x1128, set_window_geometry 960x1080)
+     * must compare effective content size c_gw/c_gh against tile (960x1080) and NOT trigger false stream_fit_active. */
+    {
+        jint w[1] = { wid_stub }, t[4] = { 0, 0, 960, 1080 }, l[2] = { 960, 1080 }, s[1] = { 120 };
+        assert(call_set_layout(34, 1, w, t, l, s) == JNI_TRUE);
+    }
+    wl_test_create_dmabuf(cidx2, 7, 290, 291, 1008, 1128, 0x34325241, 1, 1);
+    {
+        struct msg_buf gm = {.n = 0};
+        mb_i32(&gm, 24); mb_i32(&gm, 24); mb_i32(&gm, 960); mb_i32(&gm, 1080);
+        wl_test_send_req(cidx2, 11, 3, &gm); /* xdg_surface.set_window_geometry(24, 24, 960, 1080) */
+    }
+    wl_test_attach_commit(cidx2, 10, 291, 0, 0, 1);
+    t_now += 20 * MS;
+    assert(wl_stream_maybe_composite_at(t_now) == 1);
+    assert(wstub->stream_fit_active == 0);
+
     Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_wl_jni_env, g_cls);
     wl_test_teardown_client(cidx2, peer2);
 

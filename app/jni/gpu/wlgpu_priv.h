@@ -81,6 +81,7 @@ struct gpu_slot {
     uint64_t ahb_uid;
     uint32_t w, h;
     int is_shm;
+    int is_linear;
     int blit_done_fd;
     int stream_acq_fd;
     int sf_busy;
@@ -278,8 +279,10 @@ void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
                     const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                     int32_t z_order, float target_hz);
 
-/* Hook into Vulkan slot teardown (implemented in wlgpu_vk.c, mocked in wlgpu_sc_test.c) */
+/* Hook into Vulkan slot teardown & Mali SysVk AFBC->linear fallback (implemented in wlgpu_vk.c) */
 void wlgpu_slot_destroy_vk(struct gpu_slot *s);
+void wlgpu_force_linear_ahb(void);
+int wlgpu_ahb_is_linear_forced(void);
 
 /* Shared stream helpers in wlgpu_sc.c (unit-tested on host in wlgpu_sc_test.c) */
 void wlgpu_stream_set_sink_nw(ANativeWindow *nw);

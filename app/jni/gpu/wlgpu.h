@@ -133,9 +133,115 @@ void wlgpu_win_detach(struct wlgpu_win *w);
 /* Detach and release all GPU slots under op_lock, then drop owner ref. Must be called without holding g_lock. */
 void wlgpu_win_destroy(struct wlgpu_win **winp);
 
-#define WLGPU_STREAM_MAX_WINS   4
-#define WLGPU_STREAM_MAX_LAYERS 64
-#define WLGPU_STREAM_META_CAP   64
+#define WLGPU_STREAM_MAX_WINS          4
+#define WLGPU_DESKTOP_MAX_WINS         16
+#define WLGPU_STREAM_MAX_LAYERS        192
+#define WLGPU_STREAM_META_CAP          64
+
+#define WLGPU_OVERLAY_MAX_SLOTS        64
+#define WLGPU_OVERLAY_MAX_DIM_PX       4096
+#define WLGPU_OVERLAY_SINGLE_BYTES_CAP (16U * 1024U * 1024U)
+#define WLGPU_OVERLAY_TOTAL_BYTES_CAP  (32U * 1024U * 1024U)
+
+#define WLGPU_SCENE_MAX_INPUT_LAYERS   128
+#define WLGPU_SCENE_INT_STRIDE         8
+#define WLGPU_SCENE_FLOAT_STRIDE       16
+
+/* DesktopFrameOut intData[0..7] offsets (frozen SPI v1) */
+enum {
+    WLGPU_SCENE_I_TYPE        = 0,
+    WLGPU_SCENE_I_TARGET_ID   = 1,
+    WLGPU_SCENE_I_SUB_TARGET  = 2,
+    WLGPU_SCENE_I_Z_ORDER     = 3,
+    WLGPU_SCENE_I_FLAGS       = 4,
+    WLGPU_SCENE_I_COLOR0_ARGB = 5,
+    WLGPU_SCENE_I_COLOR1_ARGB = 6,
+    WLGPU_SCENE_I_BORDER_ARGB = 7,
+};
+
+/* DesktopFrameOut floatData[0..15] offsets (frozen SPI v1) */
+enum {
+    WLGPU_SCENE_F_DST_X         = 0,
+    WLGPU_SCENE_F_DST_Y         = 1,
+    WLGPU_SCENE_F_DST_W         = 2,
+    WLGPU_SCENE_F_DST_H         = 3,
+    WLGPU_SCENE_F_CLIP_X        = 4,
+    WLGPU_SCENE_F_CLIP_Y        = 5,
+    WLGPU_SCENE_F_CLIP_W        = 6,
+    WLGPU_SCENE_F_CLIP_H        = 7,
+    WLGPU_SCENE_F_UV_L          = 8,
+    WLGPU_SCENE_F_UV_T          = 9,
+    WLGPU_SCENE_F_UV_R          = 10,
+    WLGPU_SCENE_F_UV_B          = 11,
+    WLGPU_SCENE_F_CORNER_RADIUS = 12,
+    WLGPU_SCENE_F_ALPHA         = 13,
+    WLGPU_SCENE_F_BORDER_WIDTH  = 14,
+    WLGPU_SCENE_F_SHADOW_SPREAD = 14,
+    WLGPU_SCENE_F_SHADOW_BLUR   = 15,
+};
+
+/* DesktopLayerSpec TYPE_* */
+enum {
+    WLGPU_SCENE_TYPE_SOLID_RECT      = 1,
+    WLGPU_SCENE_TYPE_WAYLAND_WINDOW  = 2,
+    WLGPU_SCENE_TYPE_WAYLAND_POPUP   = 3,
+    WLGPU_SCENE_TYPE_OVERLAY_TEXTURE = 4,
+    WLGPU_SCENE_TYPE_SHADOW_RECT     = 5,
+};
+
+/* DesktopLayerSpec FLAG_* */
+#define WLGPU_SCENE_FLAG_OPAQUE         (1U << 0)
+#define WLGPU_SCENE_FLAG_CLIP_RECT      (1U << 1)
+#define WLGPU_SCENE_FLAG_CLIP_ROUNDED   (1U << 2)
+#define WLGPU_SCENE_FLAG_INCLUDE_POPUPS (1U << 3)
+#define WLGPU_SCENE_FLAG_FILTER_NEAREST (1U << 4)
+#define WLGPU_SCENE_FLAG_PREMULTIPLIED  (1U << 5)
+#define WLGPU_SCENE_FLAG_UV_CROP        (1U << 6)
+#define WLGPU_SCENE_FLAG_GRAD_HORIZ     (1U << 7)
+#define WLGPU_SCENE_FLAG_SHADOW_HOLLOW  (1U << 8)
+#define WLGPU_SCENE_FLAG_CSD_CROP       (1U << 9)
+
+enum wlgpu_sink_mode {
+    WLGPU_SINK_MODE_ATLAS   = 0,
+    WLGPU_SINK_MODE_DESKTOP = 1,
+};
+
+enum wlgpu_layer_kind {
+    WLGPU_LAYER_WAYLAND_AHB = 0,
+    WLGPU_LAYER_SOLID_RECT  = 1,
+    WLGPU_LAYER_SHADOW      = 2,
+    WLGPU_LAYER_OVERLAY_TEX = 3,
+    WLGPU_LAYER_CURSOR_TEX  = 4,
+};
+
+#define WLGPU_LAYER_FLAG_UV_CROP       (1U << 0)
+#define WLGPU_LAYER_FLAG_GRAD_HORIZ    (1U << 1)
+#define WLGPU_LAYER_FLAG_PREMULT_SRC   (1U << 2)
+#define WLGPU_LAYER_FLAG_NEAREST       (1U << 3)
+#define WLGPU_LAYER_FLAG_SHADOW_HOLLOW (1U << 4)
+#define WLGPU_LAYER_FLAG_CSD_CROP      (1U << 5)
+#define WLGPU_LAYER_FLAG_CLIP_RECT     (1U << 6)
+#define WLGPU_LAYER_FLAG_CLIP_ROUNDED  (1U << 7)
+#define WLGPU_LAYER_FLAG_FORCE_OPAQUE  (1U << 8)
+
+struct wlgpu_comp_layer {
+    uint8_t  kind;
+    uint8_t  opaque;
+    uint16_t flags;
+    struct wlgpu_win *gw;
+    uint32_t tex_id;
+    float    dst_x, dst_y, dst_w, dst_h;
+    int32_t  clip_x, clip_y, clip_w, clip_h;
+    float    uv_u0, uv_v0, uv_u1, uv_v1;
+    float    alpha;
+    float    corner_radius;
+    uint32_t color0;
+    uint32_t color1;
+    uint32_t border_color;
+    float    border_width;
+    float    shadow_blur;
+    float    shadow_spread;
+};
 
 struct wlgpu_stream_layer {
     struct wlgpu_win *gw;
@@ -144,11 +250,36 @@ struct wlgpu_stream_layer {
     int opaque;
 };
 
-/* Shared multi-window atlas hardware stream sink (lazy dlopen EGL/GLES2 -> generic ANativeWindow*).
+typedef int (*wlgpu_desktop_expand_fn)(const int32_t *ints, const float *floats, int ncmds,
+                                       struct wlgpu_comp_layer *out_layers, int cap,
+                                       int32_t canvas_w, int32_t canvas_h, void *user);
+
+/* Shared multi-window atlas & desktop hardware sink (lazy dlopen EGL/GLES2 -> generic ANativeWindow*).
  * open/close/composite MUST be called without holding g_lock. */
 int wlgpu_stream_sink_open(ANativeWindow *enc_nw, int32_t width, int32_t height, int32_t fps);
+int wlgpu_stream_sink_open_ex(ANativeWindow *enc_nw, int32_t width, int32_t height,
+                              int32_t fps, int mode,
+                              void *host_ref, void (*retire_host_ref)(void *),
+                              wlgpu_desktop_expand_fn expand_fn, void *expand_user);
 void wlgpu_stream_sink_close(void);
+/* Bounded close for anti-ANR teardown: returns 1 if joined synchronously (setting *out_host_ref),
+ * or 0 if timed out after max_wait_ms and handed off to background wl-sink-reaper. */
+int wlgpu_stream_sink_close_bounded(int max_wait_ms, void **out_host_ref);
 int wlgpu_stream_sink_info(ANativeWindow **out_nw, int32_t *out_w, int32_t *out_h, int32_t *out_fps);
+int wlgpu_stream_sink_mode(void);
+
+/* Desktop compositor control APIs (safe without holding g_lock; never acquire g_lock). */
+int wlgpu_desktop_resize_sink(int32_t width, int32_t height);
+void wlgpu_desktop_set_paused(int paused);
+int wlgpu_desktop_submit_scene(const int32_t *ints, const float *floats, int ncmds,
+                               uint32_t clear_argb, uint32_t layout_epoch);
+int wlgpu_desktop_upload_overlay(int32_t tex_id, int32_t width, int32_t height,
+                                 int32_t dirty_x, int32_t dirty_y, int32_t dirty_w, int32_t dirty_h,
+                                 const uint8_t *rgba_base, size_t buf_cap,
+                                 size_t byte_offset, int32_t stride_bytes);
+void wlgpu_desktop_free_overlay(int32_t tex_id);
+void wlgpu_desktop_set_soft_cursor(float canvas_x, float canvas_y, int32_t hx, int32_t hy,
+                                   const uint32_t *rgba, uint32_t w_px, uint32_t h_px, int visible);
 
 /* Lock-free atomic / leaf-lock sink state helpers safe under g_lock or any JNI thread. */
 void wlgpu_stream_sink_set_layout_epoch(uint32_t epoch);
@@ -161,14 +292,24 @@ int wlgpu_stream_sink_lookup_meta(int64_t pts_us, uint32_t *out_epoch, int64_t *
 int wlgpu_stream_sink_poll_timeout_ms(int64_t now_ns);
 int wlgpu_stream_sink_take_due(int64_t now_ns, uint32_t *out_epoch, int *out_was_forced);
 
-/* Phase 2 composite (MUST be called without holding g_lock). */
+/* Phase 2 composite for ATLAS mode (MUST be called without holding g_lock). */
 int wlgpu_stream_sink_composite(const struct wlgpu_stream_layer *layers, int nlayers,
                                 uint32_t layout_epoch, int force_resubmit, int64_t now_ns);
 
-/* Pure aspect-fit letterbox viewport math (unit-tested on host). */
+/* Pure math & validation helpers in wlgpu_sc.c (unit-tested on host). */
 void wlgpu_stream_calc_aspect_fit(int32_t src_w, int32_t src_h,
                                   int32_t dst_w, int32_t dst_h,
                                   int32_t *out_x, int32_t *out_y,
                                   int32_t *out_w, int32_t *out_h);
+int wlgpu_overlay_validate_upload(int32_t tex_id, int32_t width, int32_t height,
+                                  int32_t dirty_x, int32_t dirty_y, int32_t dirty_w, int32_t dirty_h,
+                                  size_t buf_cap, size_t byte_offset, int32_t stride_bytes,
+                                  size_t cur_slot_bytes, size_t total_bytes,
+                                  int32_t *out_dx, int32_t *out_dy, int32_t *out_dw, int32_t *out_dh,
+                                  size_t *out_new_slot_bytes);
+int wlgpu_shadow_build_vertices(int32_t canvas_w, int32_t canvas_h,
+                                float dst_x, float dst_y, float dst_w, float dst_h,
+                                float corner_radius, float shadow_blur, float shadow_spread,
+                                int hollow, float out_verts[40]);
 
 #endif

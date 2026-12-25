@@ -88,33 +88,39 @@ static int32_t gravity_pt(int32_t pt, int32_t sz, uint32_t gravity, int horiz) {
     return pt - sz / 2;
 }
 
-static int32_t axis_overflow(int32_t p, int32_t sz, int32_t lim) {
-    int32_t lo = p < 0 ? -p : 0;
-    int32_t hi = (p + sz > lim) ? (p + sz - lim) : 0;
+static int32_t phys_to_log_signed(int32_t v, int32_t s120) {
+    if (s120 <= 0) s120 = 120;
+    int64_t p = (int64_t)v * 120;
+    return (int32_t)(p >= 0 ? (p + s120 / 2) / s120 : (p - s120 / 2) / s120);
+}
+
+static int32_t axis_overflow(int32_t p, int32_t sz, int32_t min_lim, int32_t max_lim) {
+    int32_t lo = p < min_lim ? (min_lim - p) : 0;
+    int32_t hi = (p + sz > max_lim) ? (p + sz - max_lim) : 0;
     return lo + hi;
 }
 
 static void place_axis(int32_t a, int32_t aw, int32_t sz, int32_t off,
                        uint32_t anchor, uint32_t gravity, uint32_t ca,
-                       int32_t parent_off, int32_t lim, int horiz,
+                       int32_t parent_off, int32_t min_lim, int32_t max_lim, int horiz,
                        int32_t *out_abs, int32_t *out_sz) {
     if (sz < 1) sz = 1;
     int32_t pos = parent_off + gravity_pt(anchor_pt(a, aw, anchor, horiz), sz, gravity, horiz) + off;
     uint32_t slide_bit = horiz ? 1U : 2U;
     uint32_t flip_bit = horiz ? 4U : 8U;
     uint32_t resize_bit = horiz ? 16U : 32U;
-    if (axis_overflow(pos, sz, lim) > 0 && (ca & flip_bit)) {
+    if (axis_overflow(pos, sz, min_lim, max_lim) > 0 && (ca & flip_bit)) {
         uint32_t fa = flip_edge(anchor, horiz), fg = flip_edge(gravity, horiz);
         int32_t fpos = parent_off + gravity_pt(anchor_pt(a, aw, fa, horiz), sz, fg, horiz) - off;
-        if (axis_overflow(fpos, sz, lim) < axis_overflow(pos, sz, lim)) pos = fpos;
+        if (axis_overflow(fpos, sz, min_lim, max_lim) < axis_overflow(pos, sz, min_lim, max_lim)) pos = fpos;
     }
-    if (axis_overflow(pos, sz, lim) > 0 && (ca & slide_bit)) {
-        if (pos + sz > lim) pos = lim - sz;
-        if (pos < 0) pos = 0;
+    if (axis_overflow(pos, sz, min_lim, max_lim) > 0 && (ca & slide_bit)) {
+        if (pos + sz > max_lim) pos = max_lim - sz;
+        if (pos < min_lim) pos = min_lim;
     }
-    if (axis_overflow(pos, sz, lim) > 0 && (ca & resize_bit)) {
-        if (pos < 0) { sz += pos; pos = 0; }
-        if (pos + sz > lim) sz = lim - pos;
+    if (axis_overflow(pos, sz, min_lim, max_lim) > 0 && (ca & resize_bit)) {
+        if (pos < min_lim) { sz -= (min_lim - pos); pos = min_lim; }
+        if (pos + sz > max_lim) sz = max_lim - pos;
         if (sz < 1) sz = 1;
     }
     *out_abs = pos;
@@ -126,8 +132,17 @@ void place_popup(struct wl_popup *p, const struct xdg_pos *pos) {
     struct wl_client *c = (p->client_idx >= 0 && p->client_idx < MAX_CLIENTS && g_clients[p->client_idx].in_use)
                           ? &g_clients[p->client_idx] : NULL;
     int32_t s120 = win_eff_scale120(c, w->in_use ? w : NULL);
-    int32_t lim_w = phys_to_log(w->phys_w > 0 ? w->phys_w : g_disp_w, s120);
-    int32_t lim_h = phys_to_log(w->phys_h > 0 ? w->phys_h : g_disp_h, s120);
+    int32_t min_x = 0, min_y = 0;
+    int32_t max_x = phys_to_log(w->phys_w > 0 ? w->phys_w : g_disp_w, s120);
+    int32_t max_y = phys_to_log(w->phys_h > 0 ? w->phys_h : g_disp_h, s120);
+    if (w->in_use && w->stream_is_desktop && w->desk_w > 0 && w->desk_h > 0) {
+        min_x = -phys_to_log_signed(w->desk_x, s120);
+        max_x = phys_to_log_signed(w->desk_w - w->desk_x, s120);
+        min_y = -phys_to_log_signed(w->desk_y, s120);
+        max_y = phys_to_log_signed(w->desk_h - w->desk_y, s120);
+        if (max_x <= min_x) max_x = min_x + 1;
+        if (max_y <= min_y) max_y = min_y + 1;
+    }
     int32_t p_abs_x = 0, p_abs_y = 0;
     if (p->parent_popup_idx >= 0 && g_popups[p->parent_popup_idx].in_use) {
         p_abs_x = g_popups[p->parent_popup_idx].abs_x;
@@ -135,9 +150,9 @@ void place_popup(struct wl_popup *p, const struct xdg_pos *pos) {
     }
     int32_t abs_x = 0, abs_y = 0, lw = pos->w, lh = pos->h;
     place_axis(pos->ax, pos->aw, pos->w, pos->ox, pos->anchor, pos->gravity,
-               pos->constraint, p_abs_x, lim_w, 1, &abs_x, &lw);
+               pos->constraint, p_abs_x, min_x, max_x, 1, &abs_x, &lw);
     place_axis(pos->ay, pos->ah, pos->h, pos->oy, pos->anchor, pos->gravity,
-               pos->constraint, p_abs_y, lim_h, 0, &abs_y, &lh);
+               pos->constraint, p_abs_y, min_y, max_y, 0, &abs_y, &lh);
     p->abs_x = abs_x; p->abs_y = abs_y;
     p->rel_x = abs_x - p_abs_x;
     p->rel_y = abs_y - p_abs_y;
@@ -213,8 +228,12 @@ void dismiss_popup_tree_collect(int pidx, struct gw_list *det) {
         if (p->win_idx >= 0 && p->win_idx < MAX_WINS &&
             g_wins[p->win_idx].in_use && g_wins[p->win_idx].stream_active &&
             !g_wins[p->win_idx].stream_culled) {
-            wlgpu_stream_sink_mark_dirty();
-            wake_server();
+            if (g_wins[p->win_idx].stream_is_desktop) {
+                queue_cb_desktop_vsync_locked();
+            } else {
+                wlgpu_stream_sink_mark_dirty();
+                wake_server();
+            }
         }
         queue_cb(CB_POPUP_CLOSE, p->popup_id, NULL, NULL);
     }
@@ -341,8 +360,12 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
         sync_win_popup_z_orders(wi);
         if (wi >= 0 && wi < MAX_WINS && g_wins[wi].in_use &&
             g_wins[wi].stream_active && !g_wins[wi].stream_culled) {
-            wlgpu_stream_sink_mark_dirty();
-            wake_server();
+            if (g_wins[wi].stream_is_desktop) {
+                queue_cb_desktop_vsync_locked();
+            } else {
+                wlgpu_stream_sink_mark_dirty();
+                wake_server();
+            }
         }
         if (notify_java) queue_cb(CB_POPUP_CLOSE, pid, NULL, NULL);
     }

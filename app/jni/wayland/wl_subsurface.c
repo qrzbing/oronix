@@ -511,6 +511,9 @@ enum sub_pres_rc present_sub_buffer(struct wl_client *c, int cidx, struct wl_sur
                 if (s && s->sub && s->sub_mapped && same_attach &&
                     find_surf_host(c, s, &h2) && h2.mapped && h2.nw && h2.win == &g_wins[nw_win_idx]) {
                     res = SUB_PRES_OK;
+                    if (h2.win->stream_active && h2.win->stream_is_desktop && !h2.win->stream_culled) {
+                        queue_cb_desktop_vsync_locked();
+                    }
                 }
             }
         } else {
@@ -532,6 +535,9 @@ enum sub_pres_rc present_sub_buffer(struct wl_client *c, int cidx, struct wl_sur
                 if (s && s->sub && s->sub_mapped && same_attach &&
                     find_surf_host(c, s, &h2) && h2.mapped && h2.nw && h2.win == &g_wins[nw_win_idx]) {
                     res = SUB_PRES_OK;
+                    if (h2.win->stream_active && h2.win->stream_is_desktop && !h2.win->stream_culled) {
+                        queue_cb_desktop_vsync_locked();
+                    }
                 }
             }
         }
@@ -754,6 +760,11 @@ void drain_sub_mailboxes(void) {
                 if (host_win_idx >= 0 && g_wins[host_win_idx].in_use &&
                     g_wins[host_win_idx].win_id == host_win_id) {
                     wl_hud_record_frame(&g_wins[host_win_idx], 1, WL_HUD_MODE_DMABUF);
+                    if (g_wins[host_win_idx].stream_active &&
+                        g_wins[host_win_idx].stream_is_desktop &&
+                        !g_wins[host_win_idx].stream_culled) {
+                        queue_cb_desktop_vsync_locked();
+                    }
                 }
                 struct surf_host h2;
                 if (s && s->sub && s->sub_mapped && sub_in_committed_tree(c, s) &&
@@ -851,7 +862,7 @@ static void collect_stream_emit_surf(struct wl_surf *s, struct wl_surf *root,
         if (!root_gw) return;
         gw = root_gw;
         dx = root_dx; dy = root_dy; dw = root_dw; dh = root_dh;
-        opaque = (!is_popup && (*n == win_first_layer)) ? 1 : 0;
+        opaque = (!is_popup && !w->stream_is_desktop && (*n == win_first_layer)) ? 1 : 0;
     } else if (s->sub) {
         if (!s->sub_layer) return;
         int32_t lw = 0, lh = 0;
@@ -934,6 +945,217 @@ void collect_stream_surf_tree_locked(struct wl_client *c, struct wl_surf *root,
                             disp_ox, disp_oy, -root->c_gx, -root->c_gy, 1,
                             root_dx, root_dy, root_dw, root_dh,
                             is_popup, win_first_layer, out, n, cap, 0);
+}
+
+/* --- Desktop compositor layer tree collection (never hardcodes opaque=1; supports CSD crop) --- */
+
+static void collect_desktop_emit_surf(struct wl_surf *s, struct wl_surf *root,
+                                      const struct wl_win *w, int32_t s120,
+                                      struct wlgpu_win *root_gw,
+                                      int32_t disp_ox, int32_t disp_oy,
+                                      int32_t cur_ox, int32_t cur_oy,
+                                      float base_x, float base_y, float scale_x, float scale_y,
+                                      float root_dst_x, float root_dst_y, float root_dst_w, float root_dst_h,
+                                      int is_popup, const struct wlgpu_comp_layer *tmpl,
+                                      struct wlgpu_comp_layer *out, int *n, int cap) {
+    if (!s || *n >= cap) return;
+    struct wlgpu_comp_layer L = *tmpl;
+    L.kind = WLGPU_LAYER_WAYLAND_AHB;
+    L.opaque = 0; /* Never hardcode opaque=1 in Desktop mode; let real slot_opaque decide. */
+    L.tex_id = 0;
+
+    if (s == root) {
+        if (!root_gw) return;
+        L.gw = root_gw;
+        L.dst_x = root_dst_x;
+        L.dst_y = root_dst_y;
+        L.dst_w = root_dst_w;
+        L.dst_h = root_dst_h;
+        if (is_popup) {
+            L.border_width = 0.0f;
+            L.corner_radius = 0.0f;
+            L.flags &= (uint16_t)~(WLGPU_LAYER_FLAG_UV_CROP | WLGPU_LAYER_FLAG_CSD_CROP |
+                                   WLGPU_LAYER_FLAG_FORCE_OPAQUE);
+        } else {
+            L.flags &= (uint16_t)~WLGPU_LAYER_FLAG_FORCE_OPAQUE;
+            int do_csd_crop = ((tmpl->flags & WLGPU_LAYER_FLAG_CSD_CROP) != 0) ||
+                              ((w->wm_states & WL_DESK_STATE_CSD_CROP) != 0);
+            if (do_csd_crop && root->c_gw > 0 && root->c_gh > 0) {
+                int32_t lw = 0, lh = 0;
+                if (surf_log_size(root, &lw, &lh) && lw > 0 && lh > 0 &&
+                    (root->c_gx != 0 || root->c_gy != 0 || root->c_gw != lw || root->c_gh != lh)) {
+                    float cu0 = (float)root->c_gx / (float)lw;
+                    float cv0 = (float)root->c_gy / (float)lh;
+                    float cu1 = (float)(root->c_gx + root->c_gw) / (float)lw;
+                    float cv1 = (float)(root->c_gy + root->c_gh) / (float)lh;
+                    if (cu0 < 0.0f) cu0 = 0.0f;
+                    if (cv0 < 0.0f) cv0 = 0.0f;
+                    if (cu1 > 1.0f) cu1 = 1.0f;
+                    if (cv1 > 1.0f) cv1 = 1.0f;
+                    if (cu1 > cu0 + 1e-4f && cv1 > cv0 + 1e-4f) {
+                        if (L.flags & WLGPU_LAYER_FLAG_UV_CROP) {
+                            float su = cu1 - cu0;
+                            float sv = cv1 - cv0;
+                            L.uv_u0 = cu0 + L.uv_u0 * su;
+                            L.uv_v0 = cv0 + L.uv_v0 * sv;
+                            L.uv_u1 = cu0 + L.uv_u1 * su;
+                            L.uv_v1 = cv0 + L.uv_v1 * sv;
+                        } else {
+                            L.uv_u0 = cu0;
+                            L.uv_v0 = cv0;
+                            L.uv_u1 = cu1;
+                            L.uv_v1 = cv1;
+                            L.flags |= WLGPU_LAYER_FLAG_UV_CROP;
+                        }
+                    }
+                }
+            }
+        }
+    } else if (s->sub) {
+        if (!s->sub_layer) return;
+        int32_t lw = 0, lh = 0;
+        if (!surf_log_size(s, &lw, &lh)) return;
+        int32_t px = log_to_phys(cur_ox, s120);
+        int32_t py = log_to_phys(cur_oy, s120);
+        int32_t pw = log_to_phys(lw, s120); if (pw < 1) pw = 1;
+        int32_t ph = log_to_phys(lh, s120); if (ph < 1) ph = 1;
+        win_rect_v2d(w, &px, &py, &pw, &ph);
+        px += disp_ox;
+        py += disp_oy;
+        L.gw = s->sub_layer;
+        L.dst_x = base_x + (float)px * scale_x;
+        L.dst_y = base_y + (float)py * scale_y;
+        L.dst_w = (float)pw * scale_x;
+        L.dst_h = (float)ph * scale_y;
+        L.border_width = 0.0f;
+        L.corner_radius = 0.0f;
+        L.uv_u0 = 0.0f; L.uv_v0 = 0.0f; L.uv_u1 = 1.0f; L.uv_v1 = 1.0f;
+        L.flags &= (uint16_t)~(WLGPU_LAYER_FLAG_UV_CROP | WLGPU_LAYER_FLAG_CSD_CROP |
+                               WLGPU_LAYER_FLAG_CLIP_ROUNDED | WLGPU_LAYER_FLAG_FORCE_OPAQUE);
+    } else {
+        return;
+    }
+
+    if (!(L.dst_w > 0.0f && L.dst_h > 0.0f)) return;
+    wlgpu_win_ref(L.gw);
+    out[(*n)++] = L;
+}
+
+static void collect_desktop_tree_rec(struct wl_client *c, struct wl_surf *s, struct wl_surf *root,
+                                     const struct wl_win *w, int32_t s120,
+                                     struct wlgpu_win *root_gw,
+                                     int32_t disp_ox, int32_t disp_oy,
+                                     int32_t ox, int32_t oy, int parent_vis,
+                                     float base_x, float base_y, float scale_x, float scale_y,
+                                     float root_dst_x, float root_dst_y, float root_dst_w, float root_dst_h,
+                                     int is_popup, const struct wlgpu_comp_layer *tmpl,
+                                     struct wlgpu_comp_layer *out, int *n, int cap, int depth) {
+    if (!s || depth >= MAX_SUB_DEPTH || *n >= cap) return;
+    int32_t cur_ox = ox;
+    int32_t cur_oy = oy;
+    int vis = parent_vis;
+    if (s->sub) {
+        cur_ox += s->sub->c_x;
+        cur_oy += s->sub->c_y;
+        vis = parent_vis && s->sub_mapped;
+    }
+    if (!vis) return;
+    if (s->c_stack.n == 0) {
+        collect_desktop_emit_surf(s, root, w, s120, root_gw, disp_ox, disp_oy,
+                                  cur_ox, cur_oy, base_x, base_y, scale_x, scale_y,
+                                  root_dst_x, root_dst_y, root_dst_w, root_dst_h,
+                                  is_popup, tmpl, out, n, cap);
+        return;
+    }
+    for (int i = 0; i < s->c_stack.n && *n < cap; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) {
+            collect_desktop_emit_surf(s, root, w, s120, root_gw, disp_ox, disp_oy,
+                                      cur_ox, cur_oy, base_x, base_y, scale_x, scale_y,
+                                      root_dst_x, root_dst_y, root_dst_w, root_dst_h,
+                                      is_popup, tmpl, out, n, cap);
+        } else {
+            collect_desktop_tree_rec(c, surf_get(c, cid), root, w, s120, root_gw,
+                                     disp_ox, disp_oy, cur_ox, cur_oy, vis,
+                                     base_x, base_y, scale_x, scale_y,
+                                     root_dst_x, root_dst_y, root_dst_w, root_dst_h,
+                                     is_popup, tmpl, out, n, cap, depth + 1);
+        }
+    }
+}
+
+void collect_desktop_win_layers_locked(struct wl_client *c, struct wl_surf *root,
+                                       const struct wl_win *w, struct wlgpu_win *root_gw,
+                                       const struct wlgpu_comp_layer *tmpl,
+                                       int32_t canvas_w, int32_t canvas_h,
+                                       struct wlgpu_comp_layer *out, int *n, int cap) {
+    (void)canvas_w; (void)canvas_h;
+    if (!c || !root || !w || !tmpl || !out || !n || *n >= cap) return;
+    int32_t s120 = win_eff_scale120(c, w);
+    float ref_w = 0.0f, ref_h = 0.0f;
+    if (root->c_gw > 0 && root->c_gh > 0) {
+        ref_w = (float)win_v2d_x(w, log_to_phys(root->c_gw, s120));
+        ref_h = (float)win_v2d_y(w, log_to_phys(root->c_gh, s120));
+    } else if (w->phys_w > 0 && w->phys_h > 0) {
+        ref_w = (float)(w->disp_w > 0 ? w->disp_w : w->phys_w);
+        ref_h = (float)(w->disp_h > 0 ? w->disp_h : w->phys_h);
+    }
+    float sx = (ref_w > 0.5f) ? (tmpl->dst_w / ref_w) : 1.0f;
+    float sy = (ref_h > 0.5f) ? (tmpl->dst_h / ref_h) : 1.0f;
+    collect_desktop_tree_rec(c, root, root, w, s120, root_gw,
+                             0, 0, -root->c_gx, -root->c_gy, 1,
+                             tmpl->dst_x, tmpl->dst_y, sx, sy,
+                             tmpl->dst_x, tmpl->dst_y, tmpl->dst_w, tmpl->dst_h,
+                             0, tmpl, out, n, cap, 0);
+}
+
+void collect_desktop_popups_locked(struct wl_client *c, const struct wl_win *w,
+                                   int popup_id_filter, float anchor_x, float anchor_y,
+                                   float scale_x, float scale_y,
+                                   const struct wlgpu_comp_layer *tmpl,
+                                   int32_t canvas_w, int32_t canvas_h,
+                                   struct wlgpu_comp_layer *out, int *n, int cap) {
+    (void)canvas_w; (void)canvas_h;
+    if (!c || !w || !w->in_use || !tmpl || !out || !n || *n >= cap) return;
+    int wi = (int)(w - g_wins);
+    if (wi < 0 || wi >= MAX_WINS) return;
+    if (!(scale_x > 0.0f)) scale_x = 1.0f;
+    if (!(scale_y > 0.0f)) scale_y = 1.0f;
+
+    int plist[MAX_POPUPS];
+    int np = 0;
+    for (int pi = 0; pi < MAX_POPUPS; pi++) {
+        struct wl_popup *p = &g_popups[pi];
+        if (!p->in_use || p->win_idx != wi || !p->mapped || p->done_sent) continue;
+        if (popup_id_filter > 0 && p->popup_id != popup_id_filter) continue;
+        plist[np++] = pi;
+    }
+    for (int i = 0; i < np; i++) {
+        for (int j = i + 1; j < np; j++) {
+            if (g_popups[plist[j]].order < g_popups[plist[i]].order) {
+                int tmp = plist[i];
+                plist[i] = plist[j];
+                plist[j] = tmp;
+            }
+        }
+    }
+    int32_t s120 = win_eff_scale120(c, w);
+    for (int i = 0; i < np && *n < cap; i++) {
+        struct wl_popup *p = &g_popups[plist[i]];
+        struct wl_surf *ps = surf_get(c, p->surf_id);
+        if (!ps) continue;
+        int32_t pdx = 0, pdy = 0, pdw = 0, pdh = 0;
+        popup_root_disp_rect(w, p, ps, s120, &pdx, &pdy, &pdw, &pdh);
+        float rx = anchor_x + (float)pdx * scale_x;
+        float ry = anchor_y + (float)pdy * scale_y;
+        float rw = (float)pdw * scale_x;
+        float rh = (float)pdh * scale_y;
+        collect_desktop_tree_rec(c, ps, ps, w, s120, p->gpu,
+                                 p->phys_x, p->phys_y, -ps->c_gx, -ps->c_gy, 1,
+                                 anchor_x, anchor_y, scale_x, scale_y,
+                                 rx, ry, rw, rh,
+                                 1, tmpl, out, n, cap, 0);
+    }
 }
 
 void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int depth) {
