@@ -42,13 +42,12 @@ import today.honkai.oronix.platform.UpdateHubStore;
 
 /**
  * Unified Extensions & Core Components Hub backed by {@link UpdateHubStore}.
- * Presents available/skipped updates, official companion extensions (Desktop, KeyBridge, Aquicast),
+ * Presents available/skipped updates, official companion extensions (KeyBridge, Aquicast),
  * core components (GPU drivers, Guest Base runtime, App Compatibility rules, Oronix host app),
  * and a quick link to update policy settings.
  */
 public final class ComponentsActivity extends OronixActivity {
     private static final String FALLBACK_RELEASES_ORONIX = "https://github.com/qrzbing/oronix/releases";
-    private static final String FALLBACK_RELEASES_DESKTOP = "https://github.com/qrzbing/oronix-desktop/releases";
 
     public static Intent intent(Context ctx) {
         return new Intent(ctx, ComponentsActivity.class);
@@ -59,7 +58,6 @@ public final class ComponentsActivity extends OronixActivity {
         if (id == null) return "";
         switch (id) {
             case UpdateManifestLogic.ID_ORONIX:       return I18n.t(S.setsec_comp_oronix_title);
-            case UpdateManifestLogic.ID_DESKTOP:      return I18n.t(S.setsec_comp_desktop_title);
             case UpdateManifestLogic.ID_KEYBRIDGE:    return I18n.t(S.setsec_comp_kb_title);
             case UpdateManifestLogic.ID_AQUICAST:     return I18n.t(S.setsec_cast_web_title);
             case UpdateManifestLogic.ID_GPU_DRIVER:   return I18n.t(S.main_set_gpu_drivers);
@@ -374,25 +372,15 @@ public final class ComponentsActivity extends OronixActivity {
         }
 
         /* Section 1: Official Extensions */
-        ComponentHubLogic.ComponentStatus desktopSt = snap != null ? snap.byId(UpdateManifestLogic.ID_DESKTOP) : null;
         ComponentHubLogic.ComponentStatus kbSt = snap != null ? snap.byId(UpdateManifestLogic.ID_KEYBRIDGE) : null;
         ComponentHubLogic.ComponentStatus castSt = snap != null ? snap.byId(UpdateManifestLogic.ID_AQUICAST) : null;
 
         form.section(I18n.t(S.setsec_comp_sec_extensions), hasUpdatesSection ? 18 : 4, card -> {
             card.row(
-                I18n.t(S.setsec_comp_desktop_title),
-                desktopRowSubtitle(desktopSt),
-                pillWithChevron(desktopSt),
-                () -> showCompanionDialog(desktopSt, UpdateManifestLogic.ID_DESKTOP,
-                    UpdateManifestLogic.DESKTOP_PACKAGE, I18n.t(S.setsec_comp_desktop_title),
-                    FALLBACK_RELEASES_DESKTOP, false));
-            card.row(
                 I18n.t(S.setsec_comp_kb_title),
                 keyBridgeRowSubtitle(kbSt),
                 pillWithChevron(kbSt),
-                () -> showCompanionDialog(kbSt, UpdateManifestLogic.ID_KEYBRIDGE,
-                    UpdateManifestLogic.KEYBRIDGE_PACKAGE, I18n.t(S.setsec_comp_kb_title),
-                    FALLBACK_RELEASES_ORONIX, true));
+                () -> showKeyBridgeDialog(kbSt));
             card.row(
                 I18n.t(S.setsec_cast_web_title),
                 aquicastRowSubtitle(castSt),
@@ -545,24 +533,12 @@ public final class ComponentsActivity extends OronixActivity {
 
     private void triggerQuickUpdate(ComponentHubLogic.ComponentStatus c, UpdateHubStore.HubSnapshot snap) {
         switch (c.id) {
-            case UpdateManifestLogic.ID_DESKTOP:
-                if (c.hasDirectDownload()) {
-                    startVerifiedApkInstall(c, UpdateManifestLogic.DESKTOP_PACKAGE,
-                        I18n.t(S.setsec_comp_desktop_title));
-                } else {
-                    showCompanionDialog(c, UpdateManifestLogic.ID_DESKTOP,
-                        UpdateManifestLogic.DESKTOP_PACKAGE, I18n.t(S.setsec_comp_desktop_title),
-                        FALLBACK_RELEASES_DESKTOP, false);
-                }
-                break;
             case UpdateManifestLogic.ID_KEYBRIDGE:
                 if (c.hasDirectDownload()) {
                     startVerifiedApkInstall(c, UpdateManifestLogic.KEYBRIDGE_PACKAGE,
                         I18n.t(S.setsec_comp_kb_title));
                 } else {
-                    showCompanionDialog(c, UpdateManifestLogic.ID_KEYBRIDGE,
-                        UpdateManifestLogic.KEYBRIDGE_PACKAGE, I18n.t(S.setsec_comp_kb_title),
-                        FALLBACK_RELEASES_ORONIX, true);
+                    showKeyBridgeDialog(c);
                 }
                 break;
             case UpdateManifestLogic.ID_ORONIX:
@@ -588,19 +564,6 @@ public final class ComponentsActivity extends OronixActivity {
     }
 
     /* ======================== ROW SUBTITLES & PILLS ======================== */
-
-    private String desktopRowSubtitle(ComponentHubLogic.ComponentStatus st) {
-        if (st == null) return I18n.t(S.setsec_comp_desktop_sub, UpdateManifestLogic.HOST_DESKTOP_SPI_VERSION);
-        if (st.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE && !st.detailNote.isEmpty()) {
-            return st.detailNote;
-        }
-        if (st.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE
-                && !st.installedVersion.isEmpty() && !st.availableVersion.isEmpty()) {
-            return I18n.t(S.setsec_comp_upd_delta,
-                formatVerTag(st.installedVersion, st.id), formatVerTag(st.availableVersion, st.id));
-        }
-        return I18n.t(S.setsec_comp_desktop_sub, UpdateManifestLogic.HOST_DESKTOP_SPI_VERSION);
-    }
 
     private String keyBridgeRowSubtitle(ComponentHubLogic.ComponentStatus st) {
         if (st == null) return I18n.t(S.setsec_comp_kb_sub);
@@ -705,8 +668,8 @@ public final class ComponentsActivity extends OronixActivity {
                 return makePillChevron(I18n.t(S.setsec_comp_pill_sig_mismatch), p.dangerSoft, p.danger);
             case DISABLED:
                 return makePillChevron(I18n.t(S.setsec_comp_pill_disabled), p.surfaceMuted, p.textSecondary);
-            case INCOMPATIBLE_SPI:
-                return makePillChevron(I18n.t(S.setsec_comp_pill_incompat_spi), amberBg, amberFg);
+            case INCOMPATIBLE_PROTOCOL:
+                return makePillChevron(I18n.t(S.setsec_comp_pill_incompat_proto), amberBg, amberFg);
             case BREAKER_TRIPPED:
                 return makePillChevron(I18n.t(S.setsec_comp_pill_breaker), p.dangerSoft, p.danger);
             case NOT_INSTALLED:
@@ -799,8 +762,10 @@ public final class ComponentsActivity extends OronixActivity {
 
     /* ======================== DETAIL / ACTION DIALOGS ======================== */
 
-    private void showCompanionDialog(ComponentHubLogic.ComponentStatus st, String id, String pkgName,
-                                     String title, String fallbackReleasesUrl, boolean isKeyBridge) {
+    private void showKeyBridgeDialog(ComponentHubLogic.ComponentStatus st) {
+        String id = UpdateManifestLogic.ID_KEYBRIDGE;
+        String pkgName = UpdateManifestLogic.KEYBRIDGE_PACKAGE;
+        String title = I18n.t(S.setsec_comp_kb_title);
         LinearLayout body = new LinearLayout(this);
         body.setOrientation(LinearLayout.VERTICAL);
 
@@ -817,9 +782,8 @@ public final class ComponentsActivity extends OronixActivity {
                 + (!st.releaseDate.isEmpty() ? (" \u00b7 " + st.releaseDate) : "");
             info.append('\n').append(I18n.t(S.setsec_comp_dlg_avail, avail));
         }
-        info.append('\n').append(isKeyBridge
-            ? I18n.t(S.setsec_comp_dlg_compat_kb, UpdateManifestLogic.HOST_KEYBRIDGE_PROTOCOL_VERSION)
-            : I18n.t(S.setsec_comp_dlg_compat_desktop, UpdateManifestLogic.HOST_DESKTOP_SPI_VERSION));
+        info.append('\n').append(I18n.t(S.setsec_comp_dlg_compat_kb,
+            UpdateManifestLogic.HOST_KEYBRIDGE_PROTOCOL_VERSION));
         if (st != null && st.hasDirectDownload()) {
             String shaShort = st.sha256.length() > 12 ? (st.sha256.substring(0, 12) + "\u2026") : st.sha256;
             info.append('\n').append(I18n.t(S.setsec_comp_dlg_size_sha,
@@ -843,8 +807,8 @@ public final class ComponentsActivity extends OronixActivity {
         } else if (st != null && st.state == ComponentHubLogic.InstallState.DISABLED) {
             body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_disabled, title),
                 amberBg, amberFg), UiKit.lpMatchWrap(this, 0, 8));
-        } else if (st != null && st.state == ComponentHubLogic.InstallState.INCOMPATIBLE_SPI) {
-            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_incompat_spi, title),
+        } else if (st != null && st.state == ComponentHubLogic.InstallState.INCOMPATIBLE_PROTOCOL) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_incompat_proto, title),
                 amberBg, amberFg), UiKit.lpMatchWrap(this, 0, 8));
         } else if (st != null && st.state == ComponentHubLogic.InstallState.BREAKER_TRIPPED) {
             body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_breaker, title),
@@ -859,16 +823,16 @@ public final class ComponentsActivity extends OronixActivity {
                 p.surfaceMuted, p.textSecondary), UiKit.lpMatchWrap(this, 0, 8));
         }
 
-        String releaseUrl = (st != null && !st.releaseUrl.isEmpty()) ? st.releaseUrl : fallbackReleasesUrl;
+        String releaseUrl = (st != null && !st.releaseUrl.isEmpty()) ? st.releaseUrl : FALLBACK_RELEASES_ORONIX;
         String copyUrl = (st != null && st.hasDirectDownload()) ? st.downloadUrl : releaseUrl;
         boolean canInstallDirect = st != null && st.hasDirectDownload()
             && st.state != ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE
             && (!st.installed || st.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE
-                || st.state == ComponentHubLogic.InstallState.INCOMPATIBLE_SPI);
-        boolean kbInstalledVerified = isKeyBridge && st != null && st.installed
+                || st.state == ComponentHubLogic.InstallState.INCOMPATIBLE_PROTOCOL);
+        boolean kbInstalledVerified = st != null && st.installed
             && st.state != ComponentHubLogic.InstallState.SIGNATURE_MISMATCH
             && st.state != ComponentHubLogic.InstallState.DISABLED
-            && st.state != ComponentHubLogic.InstallState.INCOMPATIBLE_SPI;
+            && st.state != ComponentHubLogic.InstallState.INCOMPATIBLE_PROTOCOL;
 
         UiKit.StyledDialog[] dlgRef = new UiKit.StyledDialog[1];
         LinearLayout actionsCard = UiKit.groupedCard(this, p);

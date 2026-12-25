@@ -101,9 +101,18 @@ For the full list of implemented Wayland protocols, see [Architecture](./archite
 
 ---
 
+## External Linux Desktop Window Managers (`X-Oronix-Desktop-WM`)
+
+Alongside 1:1 rootless Android windows, any Linux instance can launch an external Linux desktop window manager (such as the reference scrolling WM [`wm/oronix-wm-niri/`](../wm/oronix-wm-niri/)) simply by installing a `.desktop` entry tagged with `X-Oronix-Desktop-WM=true`:
+
+- **App-like launch & zero global toggles**: Regular apps continue opening 1:1 rootless fullscreen by default. Opening a desktop WM app from the instance app list (or a pinned Android home-screen shortcut) launches `DesktopHostActivity` over the per-instance `oronix-wm-v1` binary IPC socket (`/run/user/0/oronix-wm.sock`), hosting all windows of that instance while active and cleanly falling back to rootless mode when closed.
+- **Full native host integration**: Shares Oronix's zero-copy GLES2/AHB compositor sink (`SurfaceSinkArbiter`), dual-sibling hardware cursor `SurfaceControl`, IME, KeyBridge shortcuts, clipboard, drag-and-drop, modifier rail, and gamepad passthrough.
+
+---
+
 ## External Display Projection & Graphics Tablet Mode
 
-Connect a USB-C / HDMI monitor or wireless presentation display and configure behavior under **Settings → External Display** (which also surfaces the status of the optional **Oronix Desktop** companion extension and routes straight to **Settings → Components & Extensions** for installation or updates):
+Connect a USB-C / HDMI monitor or wireless presentation display and configure behavior under **Settings → External Display**:
 
 - **Rootless external-display projection**: Renders Linux windows at the external monitor's native refresh rate with independent external display VSync, live resolution/scaling updates, automatic **`4K → 1080p Fit`** HWC scaling (plus **Native 1×**, **Native 2× (HiDPI)**, **1080p Fit**, and **720p Fit** presets), and seamless unplug handback to your phone screen.
 - **DeX & Android Desktop cooperation**: Auto-yields to Samsung DeX and Android 15–16 native desktop mode by default, controlled by a 3-state mode preference (**Auto (Recommended)**, **Force Oronix Projection**, or **Native Multi-Window Desktop**).

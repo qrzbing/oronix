@@ -39,7 +39,7 @@ public final class ComponentHubLogic {
         REQUIRES_HOST_UPDATE,
         SIGNATURE_MISMATCH,
         DISABLED,
-        INCOMPATIBLE_SPI,
+        INCOMPATIBLE_PROTOCOL,
         BREAKER_TRIPPED,
         NEEDS_SETUP
     }
@@ -220,13 +220,10 @@ public final class ComponentHubLogic {
                                                        LocalPackageStatus localStatus,
                                                        int installedCode,
                                                        String installedName,
-                                                       int installedProtoOrSpi,
-                                                       int installedMinHostSpi,
-                                                       int installedMaxHostSpi,
+                                                       int installedProtocolVersion,
                                                        boolean breakerTripped,
                                                        int hostVersionCode,
-                                                       int hostProtoOrSpi,
-                                                       int minSupportedHostSpi,
+                                                       int hostProtocolVersion,
                                                        UpdateManifestLogic.PackageRelease remote,
                                                        Map<String, String> skippedVersions,
                                                        boolean zh) {
@@ -236,14 +233,10 @@ public final class ComponentHubLogic {
         int instCode = installed ? Math.max(0, installedCode) : 0;
         String instVer = installed ? nn(installedName).trim() : "";
 
-        boolean isDesktop = UpdateManifestLogic.ID_DESKTOP.equals(cid);
-        boolean isKeybridge = UpdateManifestLogic.ID_KEYBRIDGE.equals(cid);
-
         boolean remoteIncompatible = isRemoteCompanionIncompatible(
-            isDesktop, isKeybridge, remote, hostVersionCode, hostProtoOrSpi, minSupportedHostSpi);
-        boolean localIncompatible = loc == LocalPackageStatus.OK && isLocalCompanionIncompatible(
-            isDesktop, isKeybridge, installedProtoOrSpi, installedMinHostSpi, installedMaxHostSpi,
-            hostProtoOrSpi, minSupportedHostSpi);
+            remote, hostVersionCode, hostProtocolVersion);
+        boolean localIncompatible = loc == LocalPackageStatus.OK
+            && isLocalCompanionIncompatible(installedProtocolVersion, hostProtocolVersion);
 
         String availVer = remote != null ? remote.versionName : "";
         int availCode = remote != null ? remote.versionCode : 0;
@@ -283,10 +276,10 @@ public final class ComponentHubLogic {
         if (localIncompatible) {
             return new ComponentStatus(
                 cid, ComponentKind.COMPANION_APK, UpdateTier.NOTIFY_BINARY,
-                InstallState.INCOMPATIBLE_SPI, true, instVer, instCode,
+                InstallState.INCOMPATIBLE_PROTOCOL, true, instVer, instCode,
                 availVer, availCode, "", false, false,
                 relDate, relSummary, dlUrl, relUrl, dlSha, dlSize,
-                "incompatible_spi");
+                "incompatible_protocol");
         }
 
         /* Step 2: Not installed -> zero nag, preserve compatible 1-tap install metadata. */
@@ -332,56 +325,21 @@ public final class ComponentHubLogic {
             "");
     }
 
-    private static boolean isRemoteCompanionIncompatible(boolean isDesktop,
-                                                         boolean isKeybridge,
-                                                         UpdateManifestLogic.PackageRelease remote,
+    private static boolean isRemoteCompanionIncompatible(UpdateManifestLogic.PackageRelease remote,
                                                          int hostVersionCode,
-                                                         int hostProtoOrSpi,
-                                                         int minSupportedHostSpi) {
+                                                         int hostProtocolVersion) {
         if (remote == null) return false;
         if (remote.minHostVersionCode > 0 && remote.minHostVersionCode > hostVersionCode) {
             return true;
         }
-        if (isDesktop) {
-            if (remote.spiVersion > 0 && (
-                    remote.spiVersion < minSupportedHostSpi
-                    || remote.spiVersion > hostProtoOrSpi
-                    || (remote.minHostSpiVersion > 0 && hostProtoOrSpi < remote.minHostSpiVersion)
-                    || (remote.maxHostSpiVersion > 0 && hostProtoOrSpi > remote.maxHostSpiVersion))) {
-                return true;
-            }
-            if ((remote.minHostSpiVersion > 0 && hostProtoOrSpi < remote.minHostSpiVersion)
-                    || (remote.maxHostSpiVersion > 0 && hostProtoOrSpi > remote.maxHostSpiVersion)) {
-                return true;
-            }
-            return false;
-        }
-        if (isKeybridge) {
-            return remote.protocolVersion > 0 && remote.protocolVersion != hostProtoOrSpi;
-        }
-        return remote.protocolVersion > 0 && hostProtoOrSpi > 0 && remote.protocolVersion != hostProtoOrSpi;
+        return remote.protocolVersion > 0 && hostProtocolVersion > 0
+            && remote.protocolVersion != hostProtocolVersion;
     }
 
-    private static boolean isLocalCompanionIncompatible(boolean isDesktop,
-                                                        boolean isKeybridge,
-                                                        int installedProtoOrSpi,
-                                                        int installedMinHostSpi,
-                                                        int installedMaxHostSpi,
-                                                        int hostProtoOrSpi,
-                                                        int minSupportedHostSpi) {
-        if (isDesktop) {
-            if (installedProtoOrSpi > 0
-                    && (installedProtoOrSpi < minSupportedHostSpi || installedProtoOrSpi > hostProtoOrSpi)) {
-                return true;
-            }
-            if (installedMinHostSpi > 0 && hostProtoOrSpi < installedMinHostSpi) return true;
-            if (installedMaxHostSpi > 0 && hostProtoOrSpi > installedMaxHostSpi) return true;
-            return false;
-        }
-        if (isKeybridge) {
-            return installedProtoOrSpi > 0 && hostProtoOrSpi > 0 && installedProtoOrSpi != hostProtoOrSpi;
-        }
-        return installedProtoOrSpi > 0 && hostProtoOrSpi > 0 && installedProtoOrSpi != hostProtoOrSpi;
+    private static boolean isLocalCompanionIncompatible(int installedProtocolVersion,
+                                                        int hostProtocolVersion) {
+        return installedProtocolVersion > 0 && hostProtocolVersion > 0
+            && installedProtocolVersion != hostProtocolVersion;
     }
 
     /* ======================== 3. AQUICAST WEB BUNDLE EVALUATION ======================== */

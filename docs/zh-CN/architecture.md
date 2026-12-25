@@ -92,7 +92,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 Oronix 将软件源与模板源（`SourcesActivity`）、主镜像与额外二进制缓存（`MirrorsActivity`）、统一宿主与客体 GPU 驱动页（`TurnipActivity` + `TurnipLogic.planOneTapGpu`）以及伴生扩展与核心组件更新（`ComponentsActivity` + `UpdateHubStore`）纳入统一的 **三级更新策略**（`ComponentHubLogic`）：
 
 - **第一级（`SILENT_DATA` 静默数据）**：`compat/app-recipes.json`、`drivers/drivers.json` 与 `presets-index.json` 在被动节流检查期间通过条件 HTTP `ETag` 静默更新（12 小时冷却、默认仅 Wi-Fi/不计费网络、零界面打扰）。
-- **第二级（`NOTIFY_BINARY` 仅检查与提醒）**：主程序（`oronix`）、同签名伴生 APK（`desktop`、`keybridge`）、按需下载的 `aquicast` Web 客户端、宿主/客体 GPU 驱动（`gpu_driver`）与 Nix 托管底座（`managed_base`，依据 `<rootfs>/etc/oronix/base-rev`）仅在后台拉取元数据，绝不自动下载二进制；**仅对已安装且未跳过版本的组件**在首页展示可关闭的弱提示横幅与设置标签小圆点。
+- **第二级（`NOTIFY_BINARY` 仅检查与提醒）**：主程序（`oronix`）、同签名伴生 APK（`keybridge`）、按需下载的 `aquicast` Web 客户端、宿主/客体 GPU 驱动（`gpu_driver`）与 Nix 托管底座（`managed_base`，依据 `<rootfs>/etc/oronix/base-rev`）仅在后台拉取元数据，绝不自动下载二进制；**仅对已安装且未跳过版本的组件**在首页展示可关闭的弱提示横幅与设置标签小圆点。
 - **第三级（`MANUAL_STORE` 纯手动商店）**：Nix 软件包商店保持完全由用户手动触发更新。
 - **应用内强校验 APK 安装器（`CompanionApkInstaller` + `CompanionPackageVerifier`）**：伴生插件与应用自更新严格白名单校验 `https://github.com/qrzbing/`（及 `https://raw.githubusercontent.com/qrzbing/`）地址，逐跳校验 HTTPS-only 与非回环重定向，流式常量时间比对 SHA-256 写入 `0700` 目录的 `O_NOFOLLOW` 临时文件（上限 64 MiB），在提交 `PackageInstaller.Session` 之前先通过 `getPackageArchiveInfo(GET_SIGNING_CERTIFICATES)` 拒绝多签名并校验精确 `packageName`、单调递增 `versionCode` 及与当前运行 Oronix 主程序完全一致的单一签名证书，随后以显式包名可变 `PendingIntent` 与 `RECEIVER_NOT_EXPORTED`（API 33+）唤起系统安装确认页。
 
@@ -142,24 +142,6 @@ Oronix 拉取 `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/
         "en": "Zero-permission accessibility shortcut companion",
         "zh-CN": "零权限无障碍快捷键伴生插件"
       }
-    },
-    "desktop": {
-      "packageName": "today.honkai.oronix.desktop",
-      "versionCode": 1,
-      "versionName": "0.1.0",
-      "sha256": "<64-char-lowercase-hex-sha256>",
-      "sizeBytes": 2000000,
-      "apkUrl": "https://github.com/qrzbing/oronix-desktop/releases/download/v0.1.0/oronix-desktop-v0.1.0.apk",
-      "releaseUrl": "https://github.com/qrzbing/oronix-desktop/releases/tag/v0.1.0",
-      "minHostVersionCode": 58,
-      "spiVersion": 1,
-      "minHostSpiVersion": 1,
-      "maxHostSpiVersion": 1,
-      "date": "2026-12-25",
-      "summary": {
-        "en": "Optional multi-window desktop shell extension",
-        "zh-CN": "可选多窗口桌面壳扩展"
-      }
     }
   }
 }
@@ -180,14 +162,15 @@ Oronix 拉取 `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/
 | :--- | :--- |
 | [`janux/`](../../janux/) | 零 Android 依赖的独立 freestanding `static-pie` Linux 运行时（[README](../../janux/README.md)）：Unity Build 入口 `janux.c`、头文件 `include/jx_*.h`（含 `jx_vinput_proto.h`）、模块化子系统 `src/jx_*.c`、共享 `janux.mk` 与独立 `Makefile` |
 | [`app/jni/`](../../app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[`wayland/`](../../app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[`gpu/`](../../app/jni/gpu/)（多后端宿主 Vulkan / `ASurfaceControl` 呈现器 `wlgpu_*.c`、`zinkkopper.c` 与 `vgbm.c` 客体垫片、`hwstub.c`）、[`audio/`](../../app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[`pty/`](../../app/jni/pty/)（`ptybridge.c`）与 [`gamepad/`](../../app/jni/gamepad/)（`gpbridge.c`，共享 `janux/include/jx_vinput_proto.h`） |
-| [`app/java/today/honkai/oronix/`](../../app/java/today/honkai/oronix/) | 模块化 Android 应用层（纯 Java 11，无 AndroidX / Compose）：根包 Manifest / JNI / i18n 锚点（`OronixApp`、`MainActivity`、`LinuxService`、`WaylandServer`、`PulseServer`、`PtyBridge`、`GamepadServer`、`I18n` 等）以及 11 个业务子包（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`ui/`） |
+| [`app/java/today/honkai/oronix/`](../../app/java/today/honkai/oronix/) | 模块化 Android 应用层（纯 Java 11，无 AndroidX / Compose）：根包 Manifest / JNI / i18n 锚点（`OronixApp`、`MainActivity`、`LinuxService`、`WaylandServer`、`PulseServer`、`PtyBridge`、`GamepadServer`、`I18n` 等）以及 12 个业务子包（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`desktop/`、`ui/`） |
+| [`wm/oronix-wm-niri/`](../../wm/oronix-wm-niri/) | 参考外部 Linux 桌面窗口管理器（`oronix-wm-niri`），经 `/run/user/0/oronix-wm.sock` 使用 `oronix-wm-v1` 协议，作为标记 `X-Oronix-Desktop-WM=true` 的普通桌面应用按需启动 |
 | [`keybridge/`](../../keybridge/) | 可选独立零网络权限无障碍伴生插件 APK（`today.honkai.oronix.keybridge`，Release 约 `46 KB`、零 `.so`、零 `<uses-permission>`、`canRetrieveWindowContent="false"`）：`KeyBridgeAccessibilityService`、`KeyBridgeIpcService`、`KeyBridgeHub`、`KeyBridgeSetupActivity`，零重复复用 `core/CompanionPackageVerifier` 与 `input/` 下的 `KeyBridgeLogic` / `KeyBridgeProtocol` / `KeyBridgeVerifier` |
 | [`app/i18n/`](../../app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，以及贡献指南 [`app/i18n/README.md`](../../app/i18n/README.md)） |
 | [`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验翻译表并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验全部 7 项约束：子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界、零 AndroidX / 旧版控件约束，以及 Manifest 与无障碍卫生门禁 |
 | [`app/assets/`](../../app/assets/) | 内置离线种子资源：[`compat/app-recipes.json`](../../app/assets/compat/app-recipes.json)（应用兼容性配方）、`presets-index.json`（9 套官方预设）与 `store-featured.json`（商店精选目录） |
 | [`app/assets/term/`](../../app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [`app/test/`](../../app/test/) | 19 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wl_log`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 41 套纯 JVM Java 单元测试 |
+| [`app/test/`](../../app/test/) | 22 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wl_log`、`wl_desktop_proto`、`wl_desktop_sink`、`wl_wm_ipc`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 43 套纯 JVM Java 单元测试 |
 | [`janux/test/`](../../janux/test/) | 面向 `janux` 的模块化 `x86_64` / `aarch64` C 回归测试与微基准套件（`janux/test/run.sh`） |
 | [`AGENTS.md`](../../AGENTS.md) | 贡献者与 AI 工程开发指南，详述 Java 包边界、`PURE_JVM_FILES`、锁顺序、Nix 不变量与原生 `.so` ELF 不变量 |
 | [`Makefile`](../../Makefile) | 免 Gradle 构建脚本，统一管理宿主机 `janux`、测试、`arm64-v8a` 原生 `.so` 库、主包（`build/oronix.apk`）及可选伴生插件（`build/oronix-keybridge.apk`）打包签名 |

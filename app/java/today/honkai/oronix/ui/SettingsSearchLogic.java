@@ -417,10 +417,6 @@ public final class SettingsSearchLogic {
 
         String grpComp = I18n.t(S.main_set_components);
         entries.add(new Entry(
-            TARGET_COMPONENTS, grpComp, I18n.t(S.setsec_comp_desktop_title),
-            I18n.t(S.setsec_ext_desktop_title),
-            "oronix desktop extension shell spi external display apk 桌面扩展 桌面 扩展插件 外接"));
-        entries.add(new Entry(
             TARGET_COMPONENTS, grpComp, I18n.t(S.setsec_comp_base_title),
             I18n.t(S.inst_manage_update_base_sub),
             "guest base runtime bases managed base rev update 客体基础环境 基础环境 底座 更新"));

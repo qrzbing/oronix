@@ -48,7 +48,6 @@ public final class UpdateManifestLogicTest {
 
         check("oronix".equals(UpdateManifestLogic.ID_ORONIX), "ID_ORONIX");
         check("keybridge".equals(UpdateManifestLogic.ID_KEYBRIDGE), "ID_KEYBRIDGE");
-        check("desktop".equals(UpdateManifestLogic.ID_DESKTOP), "ID_DESKTOP");
         check("aquicast".equals(UpdateManifestLogic.ID_AQUICAST), "ID_AQUICAST");
         check("gpu_driver".equals(UpdateManifestLogic.ID_GPU_DRIVER), "ID_GPU_DRIVER");
         check("managed_base".equals(UpdateManifestLogic.ID_MANAGED_BASE), "ID_MANAGED_BASE");
@@ -57,9 +56,6 @@ public final class UpdateManifestLogicTest {
         check("today.honkai.oronix".equals(UpdateManifestLogic.HOST_PACKAGE), "HOST_PACKAGE");
         check("today.honkai.oronix.keybridge".equals(UpdateManifestLogic.KEYBRIDGE_PACKAGE), "KEYBRIDGE_PACKAGE");
         check(UpdateManifestLogic.HOST_KEYBRIDGE_PROTOCOL_VERSION == 1, "HOST_KEYBRIDGE_PROTOCOL_VERSION == 1");
-        check("today.honkai.oronix.desktop".equals(UpdateManifestLogic.DESKTOP_PACKAGE), "DESKTOP_PACKAGE");
-        check(UpdateManifestLogic.HOST_DESKTOP_SPI_VERSION == 1, "HOST_DESKTOP_SPI_VERSION == 1");
-        check(UpdateManifestLogic.MIN_SUPPORTED_DESKTOP_SPI_VERSION == 1, "MIN_SUPPORTED_DESKTOP_SPI_VERSION == 1");
     }
 
     private static void testCommitRevAndSha256Validators() {
@@ -233,10 +229,10 @@ public final class UpdateManifestLogicTest {
         check(kb.minHostVersionCode == 550 && kb.protocolVersion == 1, "keybridge host/protocol versions");
         check("Input fix".equals(kb.summary(false)) && "输入修复".equals(kb.summary(true)), "keybridge nested zh summary");
 
-        UpdateManifestLogic.PackageRelease dt = m.packageRelease(UpdateManifestLogic.ID_DESKTOP);
-        check(dt != null && dt.spiVersion == 1 && dt.minHostSpiVersion == 1 && dt.maxHostSpiVersion == 2,
-            "desktop SPI compatibility fields parsed");
-        check("Desktop multi-window".equals(dt.summary(true)), "EN-only summary falls back cleanly in ZH");
+        /* Legacy unknown package entry with retired SPI fields is tolerated cleanly for forward/backward compat */
+        UpdateManifestLogic.PackageRelease legacy = m.packageRelease("desktop");
+        check(legacy != null && legacy.versionCode == 5 && "Desktop multi-window".equals(legacy.summary(true)),
+            "legacy desktop entry with retired SPI fields parsed without error and EN-only summary falls back in ZH");
 
         check(m.packageRelease("nonexistent") == null, "missing package returns null");
         check(m.packageRelease(null) == null, "null package id returns null");

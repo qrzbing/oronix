@@ -117,7 +117,7 @@ Oronix uses a single lightweight, human-readable JSON format (`schemaVersion: 1`
 
 ### Components, Extensions & Updates Hub
 
-Open **Settings → Components & Extensions** (under **Components, Drivers & Extensions**) to manage optional official extensions (**Oronix Desktop**, **Oronix KeyBridge**, **Aquicast Web Client**) alongside core components (**GPU Drivers**, multi-instance **Guest Base Runtime**, **App Compatibility Rules**, and **Oronix App** self-updates):
+Open **Settings → Components & Extensions** (under **Components, Drivers & Extensions**) to manage optional official extensions (**Oronix KeyBridge**, **Aquicast Web Client**) alongside core components (**GPU Drivers**, multi-instance **Guest Base Runtime**, **App Compatibility Rules**, and **Oronix App** self-updates):
 
 - **3-tier update policy** (**Settings → Update Settings**): Lightweight rule/catalog tables (`app-recipes.json`, `drivers.json`, `presets-index.json`) refresh silently via HTTP `ETag` on throttled 12-hour Wi-Fi checks; binary updates (host app, companions, Aquicast Web, GPU drivers, managed bases) only check metadata passively and surface a dismissible Home banner solely for **already-installed** components (with per-version **Skip**); Nix Store packages remain strictly manual.
 - **Verified in-app APK installer**: Installing or updating official companion APKs or Oronix itself verifies official `qrzbing` HTTPS URLs, streaming SHA-256 digests, exact package identity, monotonic `versionCode`, and sole-signer certificate match against the running Oronix app before launching Android's system installer.

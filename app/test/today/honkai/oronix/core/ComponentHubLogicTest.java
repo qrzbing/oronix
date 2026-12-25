@@ -23,8 +23,6 @@ public final class ComponentHubLogicTest {
     private static final String REL_ORONIX = "https://github.com/qrzbing/oronix/releases/tag/v0.6.0";
     private static final String APK_KB = "https://github.com/qrzbing/oronix/releases/download/kb-1.2/keybridge.apk";
     private static final String REL_KB = "https://github.com/qrzbing/oronix/releases/tag/kb-1.2";
-    private static final String APK_DT = "https://github.com/qrzbing/oronix-desktop/releases/download/v0.5/desktop.apk";
-    private static final String REL_DT = "https://github.com/qrzbing/oronix-desktop/releases/tag/v0.5";
 
     public static void main(String[] args) {
         testEvaluateSelfApp();
@@ -42,26 +40,26 @@ public final class ComponentHubLogicTest {
 
     private static UpdateManifestLogic.PackageRelease makePkg(String id, String pkg, int code, String name,
                                                               String sha, long size, String apk, String rel,
-                                                              int minHost, int proto, int spi, int minSpi, int maxSpi) {
+                                                              int minHost, int proto) {
         return new UpdateManifestLogic.PackageRelease(
             id, pkg, code, name, sha, size, apk, rel,
-            minHost, proto, spi, minSpi, maxSpi,
+            minHost, proto,
             "2026-12-25", "Summary EN", "中文说明");
     }
 
     private static void testEvaluateSelfApp() {
         UpdateManifestLogic.PackageRelease newerDirect = makePkg(
             UpdateManifestLogic.ID_ORONIX, UpdateManifestLogic.HOST_PACKAGE, 600, "0.6.0",
-            SHA_1, 12_000_000L, APK_ORONIX, REL_ORONIX, 0, 0, 0, 0, 0);
+            SHA_1, 12_000_000L, APK_ORONIX, REL_ORONIX, 0, 0);
         UpdateManifestLogic.PackageRelease newerReleaseOnly = makePkg(
             UpdateManifestLogic.ID_ORONIX, UpdateManifestLogic.HOST_PACKAGE, 600, "0.6.0",
-            "", 0L, "", REL_ORONIX, 0, 0, 0, 0, 0);
+            "", 0L, "", REL_ORONIX, 0, 0);
         UpdateManifestLogic.PackageRelease sameVer = makePkg(
             UpdateManifestLogic.ID_ORONIX, UpdateManifestLogic.HOST_PACKAGE, 550, "0.5.5",
-            SHA_1, 12_000_000L, APK_ORONIX, REL_ORONIX, 0, 0, 0, 0, 0);
+            SHA_1, 12_000_000L, APK_ORONIX, REL_ORONIX, 0, 0);
         UpdateManifestLogic.PackageRelease olderVer = makePkg(
             UpdateManifestLogic.ID_ORONIX, UpdateManifestLogic.HOST_PACKAGE, 500, "0.5.0",
-            SHA_1, 12_000_000L, APK_ORONIX, REL_ORONIX, 0, 0, 0, 0, 0);
+            SHA_1, 12_000_000L, APK_ORONIX, REL_ORONIX, 0, 0);
 
         Map<String, String> emptySkip = Collections.emptyMap();
         Map<String, String> skip600 = ComponentHubLogic.withSkipped(emptySkip, UpdateManifestLogic.ID_ORONIX, "600");
@@ -101,18 +99,18 @@ public final class ComponentHubLogicTest {
         /* ---------- KEYBRIDGE ---------- */
         UpdateManifestLogic.PackageRelease kbCompatNew = makePkg(
             UpdateManifestLogic.ID_KEYBRIDGE, UpdateManifestLogic.KEYBRIDGE_PACKAGE, 12, "1.2.0",
-            SHA_1, 500_000L, APK_KB, REL_KB, 550, 1, 0, 0, 0);
+            SHA_1, 500_000L, APK_KB, REL_KB, 550, 1);
         UpdateManifestLogic.PackageRelease kbBadProto = makePkg(
             UpdateManifestLogic.ID_KEYBRIDGE, UpdateManifestLogic.KEYBRIDGE_PACKAGE, 13, "2.0.0",
-            SHA_1, 500_000L, APK_KB, REL_KB, 550, 2, 0, 0, 0);
+            SHA_1, 500_000L, APK_KB, REL_KB, 550, 2);
         UpdateManifestLogic.PackageRelease kbNeedHost = makePkg(
             UpdateManifestLogic.ID_KEYBRIDGE, UpdateManifestLogic.KEYBRIDGE_PACKAGE, 14, "1.3.0",
-            SHA_1, 500_000L, APK_KB, REL_KB, 700, 1, 0, 0, 0);
+            SHA_1, 500_000L, APK_KB, REL_KB, 700, 1);
 
         /* 1. Not installed + compatible -> NOT_INSTALLED, zero nag, direct download preserved for 1-tap install */
         ComponentHubLogic.ComponentStatus kbNotInst = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, ComponentHubLogic.LocalPackageStatus.NOT_INSTALLED,
-            0, "", 0, 0, 0, true, 600, 1, 1, kbCompatNew, empty, false);
+            0, "", 0, true, 600, 1, kbCompatNew, empty, false);
         check(kbNotInst.state == ComponentHubLogic.InstallState.NOT_INSTALLED && !kbNotInst.installed
             && !kbNotInst.actionableUpdate && kbNotInst.hasDirectDownload()
             && APK_KB.equals(kbNotInst.downloadUrl) && kbNotInst.availableCode == 12
@@ -122,7 +120,7 @@ public final class ComponentHubLogicTest {
         /* 2. Not installed + incompatible protocol -> NOT_INSTALLED, downloadUrl cleared, detailNote explains host update */
         ComponentHubLogic.ComponentStatus kbNotInstIncompat = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, ComponentHubLogic.LocalPackageStatus.NOT_INSTALLED,
-            0, "", 0, 0, 0, false, 600, 1, 1, kbBadProto, empty, true);
+            0, "", 0, false, 600, 1, kbBadProto, empty, true);
         check(kbNotInstIncompat.state == ComponentHubLogic.InstallState.NOT_INSTALLED
             && !kbNotInstIncompat.actionableUpdate && kbNotInstIncompat.downloadUrl.isEmpty()
             && !kbNotInstIncompat.detailNote.isEmpty(),
@@ -131,7 +129,7 @@ public final class ComponentHubLogicTest {
         /* 3. Installed OK + compatible newer -> UPDATE_AVAILABLE, actionableUpdate=true */
         ComponentHubLogic.ComponentStatus kbUpd = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, ComponentHubLogic.LocalPackageStatus.OK,
-            10, "1.0.0", 1, 0, 0, false, 600, 1, 1, kbCompatNew, empty, false);
+            10, "1.0.0", 1, false, 600, 1, kbCompatNew, empty, false);
         check(kbUpd.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE && kbUpd.actionableUpdate
             && !kbUpd.skipped && "12".equals(kbUpd.skipVersionKey) && kbUpd.hasDirectDownload(),
             "keybridge installed OK + newer compatible -> UPDATE_AVAILABLE");
@@ -140,21 +138,21 @@ public final class ComponentHubLogicTest {
         Map<String, String> skipKb12 = ComponentHubLogic.withSkipped(empty, UpdateManifestLogic.ID_KEYBRIDGE, "12");
         ComponentHubLogic.ComponentStatus kbSkip = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, ComponentHubLogic.LocalPackageStatus.OK,
-            10, "1.0.0", 1, 0, 0, false, 600, 1, 1, kbCompatNew, skipKb12, false);
+            10, "1.0.0", 1, false, 600, 1, kbCompatNew, skipKb12, false);
         check(kbSkip.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE && kbSkip.skipped
             && !kbSkip.actionableUpdate, "keybridge skipped suppresses actionableUpdate");
 
         /* 5. Installed OK + incompatible newer (protocol mismatch OR minHostVersionCode) -> REQUIRES_HOST_UPDATE */
         ComponentHubLogic.ComponentStatus kbReqHostProto = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, ComponentHubLogic.LocalPackageStatus.OK,
-            10, "1.0.0", 1, 0, 0, false, 600, 1, 1, kbBadProto, empty, false);
+            10, "1.0.0", 1, false, 600, 1, kbBadProto, empty, false);
         check(kbReqHostProto.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE
             && !kbReqHostProto.actionableUpdate && kbReqHostProto.downloadUrl.isEmpty(),
             "keybridge remote protocol mismatch -> REQUIRES_HOST_UPDATE");
 
         ComponentHubLogic.ComponentStatus kbReqHostCode = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, ComponentHubLogic.LocalPackageStatus.OK,
-            10, "1.0.0", 1, 0, 0, false, 600, 1, 1, kbNeedHost, empty, false);
+            10, "1.0.0", 1, false, 600, 1, kbNeedHost, empty, false);
         check(kbReqHostCode.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE
             && !kbReqHostCode.actionableUpdate && kbReqHostCode.downloadUrl.isEmpty(),
             "keybridge remote minHostVersionCode > host -> REQUIRES_HOST_UPDATE");
@@ -162,7 +160,7 @@ public final class ComponentHubLogicTest {
         /* 6. Installed OK + same version -> INSTALLED_OK */
         ComponentHubLogic.ComponentStatus kbSame = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, ComponentHubLogic.LocalPackageStatus.OK,
-            12, "1.2.0", 1, 0, 0, false, 600, 1, 1, kbCompatNew, empty, false);
+            12, "1.2.0", 1, false, 600, 1, kbCompatNew, empty, false);
         check(kbSame.state == ComponentHubLogic.InstallState.INSTALLED_OK && !kbSame.actionableUpdate,
             "keybridge same version -> INSTALLED_OK");
 
@@ -172,67 +170,15 @@ public final class ComponentHubLogicTest {
             { ComponentHubLogic.LocalPackageStatus.UID_INVALID, 1, false, ComponentHubLogic.InstallState.SIGNATURE_MISMATCH, "uid invalid -> sig mismatch" },
             { ComponentHubLogic.LocalPackageStatus.DISABLED, 1, false, ComponentHubLogic.InstallState.DISABLED, "disabled" },
             { ComponentHubLogic.LocalPackageStatus.OK, 1, true, ComponentHubLogic.InstallState.BREAKER_TRIPPED, "breaker tripped" },
-            { ComponentHubLogic.LocalPackageStatus.OK, 2, false, ComponentHubLogic.InstallState.INCOMPATIBLE_SPI, "local protocol mismatch" }
+            { ComponentHubLogic.LocalPackageStatus.OK, 2, false, ComponentHubLogic.InstallState.INCOMPATIBLE_PROTOCOL, "local protocol mismatch" }
         };
         for (Object[] tc : kbAnomalyCases) {
             ComponentHubLogic.ComponentStatus st = ComponentHubLogic.evaluateCompanionApk(
                 UpdateManifestLogic.ID_KEYBRIDGE, (ComponentHubLogic.LocalPackageStatus) tc[0],
-                10, "1.0.0", (Integer) tc[1], 0, 0, (Boolean) tc[2],
-                600, 1, 1, kbCompatNew, empty, false);
+                10, "1.0.0", (Integer) tc[1], (Boolean) tc[2],
+                600, 1, kbCompatNew, empty, false);
             check(st.state == tc[3] && !st.actionableUpdate && st.installed,
                 "keybridge local anomaly priority: " + tc[4]);
-        }
-
-        /* ---------- DESKTOP (SPI RANGE GATES) ---------- */
-        UpdateManifestLogic.PackageRelease dtCompat = makePkg(
-            UpdateManifestLogic.ID_DESKTOP, UpdateManifestLogic.DESKTOP_PACKAGE, 5, "0.5.0",
-            SHA_2, 2_000_000L, APK_DT, REL_DT, 600, 0, 2, 1, 2);
-        UpdateManifestLogic.PackageRelease dtSpiTooHigh = makePkg(
-            UpdateManifestLogic.ID_DESKTOP, UpdateManifestLogic.DESKTOP_PACKAGE, 6, "0.6.0",
-            SHA_2, 2_000_000L, APK_DT, REL_DT, 600, 0, 3, 2, 3);
-        UpdateManifestLogic.PackageRelease dtSpiTooLow = makePkg(
-            UpdateManifestLogic.ID_DESKTOP, UpdateManifestLogic.DESKTOP_PACKAGE, 6, "0.6.0",
-            SHA_2, 2_000_000L, APK_DT, REL_DT, 600, 0, 1, 1, 2);
-        UpdateManifestLogic.PackageRelease dtMinHostSpiHigh = makePkg(
-            UpdateManifestLogic.ID_DESKTOP, UpdateManifestLogic.DESKTOP_PACKAGE, 6, "0.6.0",
-            SHA_2, 2_000_000L, APK_DT, REL_DT, 600, 0, 2, 3, 3);
-        UpdateManifestLogic.PackageRelease dtMaxHostSpiLow = makePkg(
-            UpdateManifestLogic.ID_DESKTOP, UpdateManifestLogic.DESKTOP_PACKAGE, 6, "0.6.0",
-            SHA_2, 2_000_000L, APK_DT, REL_DT, 600, 0, 2, 1, 1);
-
-        /* Host supports SPI [2..2] (minSupported=2, hostSpi=2) */
-        ComponentHubLogic.ComponentStatus dtUpd = ComponentHubLogic.evaluateCompanionApk(
-            UpdateManifestLogic.ID_DESKTOP, ComponentHubLogic.LocalPackageStatus.OK,
-            4, "0.4.0", 2, 1, 2, false, 600, 2, 2, dtCompat, empty, false);
-        check(dtUpd.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE && dtUpd.actionableUpdate
-            && dtUpd.hasDirectDownload(), "desktop compatible SPI update");
-
-        UpdateManifestLogic.PackageRelease[] incompatRemotes = {
-            dtSpiTooHigh, dtSpiTooLow, dtMinHostSpiHigh, dtMaxHostSpiLow
-        };
-        for (int i = 0; i < incompatRemotes.length; i++) {
-            ComponentHubLogic.ComponentStatus st = ComponentHubLogic.evaluateCompanionApk(
-                UpdateManifestLogic.ID_DESKTOP, ComponentHubLogic.LocalPackageStatus.OK,
-                4, "0.4.0", 2, 1, 2, false, 600, 2, 2, incompatRemotes[i], empty, false);
-            check(st.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE
-                && !st.actionableUpdate && st.downloadUrl.isEmpty(),
-                "desktop incompatible remote SPI case #" + i + " -> REQUIRES_HOST_UPDATE");
-        }
-
-        /* Local installed desktop SPI incompatibilities */
-        int[][] localIncompatSpi = {
-            { 1, 1, 2 }, /* installedSpi 1 < minSupportedHostSpi 2 */
-            { 3, 1, 3 }, /* installedSpi 3 > hostSpi 2 */
-            { 2, 3, 3 }, /* installedMinHostSpi 3 > hostSpi 2 */
-            { 2, 1, 1 }  /* installedMaxHostSpi 1 < hostSpi 2 */
-        };
-        for (int i = 0; i < localIncompatSpi.length; i++) {
-            ComponentHubLogic.ComponentStatus st = ComponentHubLogic.evaluateCompanionApk(
-                UpdateManifestLogic.ID_DESKTOP, ComponentHubLogic.LocalPackageStatus.OK,
-                4, "0.4.0", localIncompatSpi[i][0], localIncompatSpi[i][1], localIncompatSpi[i][2],
-                false, 600, 2, 2, dtCompat, empty, false);
-            check(st.state == ComponentHubLogic.InstallState.INCOMPATIBLE_SPI && !st.actionableUpdate,
-                "desktop local SPI incompatible case #" + i);
         }
     }
 
@@ -419,21 +365,21 @@ public final class ComponentHubLogicTest {
         Map<String, String> empty = Collections.emptyMap();
         UpdateManifestLogic.PackageRelease hostPkg = makePkg(
             UpdateManifestLogic.ID_ORONIX, UpdateManifestLogic.HOST_PACKAGE, 600, "0.6.0",
-            SHA_1, 10_000_000L, APK_ORONIX, REL_ORONIX, 0, 0, 0, 0, 0);
+            SHA_1, 10_000_000L, APK_ORONIX, REL_ORONIX, 0, 0);
         UpdateManifestLogic.PackageRelease kbPkg = makePkg(
             UpdateManifestLogic.ID_KEYBRIDGE, UpdateManifestLogic.KEYBRIDGE_PACKAGE, 12, "1.2.0",
-            SHA_1, 400_000L, APK_KB, REL_KB, 500, 1, 0, 0, 0);
-        UpdateManifestLogic.PackageRelease dtBadPkg = makePkg(
-            UpdateManifestLogic.ID_DESKTOP, UpdateManifestLogic.DESKTOP_PACKAGE, 9, "0.9.0",
-            SHA_2, 2_000_000L, APK_DT, REL_DT, 999, 0, 1, 1, 1);
+            SHA_1, 400_000L, APK_KB, REL_KB, 500, 1);
+        UpdateManifestLogic.PackageRelease kbReqHostPkg = makePkg(
+            "helper", "today.honkai.oronix.helper", 9, "0.9.0",
+            SHA_2, 2_000_000L, APK_KB, REL_KB, 999, 1);
 
         ComponentHubLogic.ComponentStatus hostUpd = ComponentHubLogic.evaluateSelfApp(550, "0.5.5", hostPkg, empty, false);
         ComponentHubLogic.ComponentStatus kbUpd = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, ComponentHubLogic.LocalPackageStatus.OK,
-            10, "1.0.0", 1, 0, 0, false, 550, 1, 1, kbPkg, empty, false);
-        ComponentHubLogic.ComponentStatus dtReqHost = ComponentHubLogic.evaluateCompanionApk(
-            UpdateManifestLogic.ID_DESKTOP, ComponentHubLogic.LocalPackageStatus.OK,
-            5, "0.5.0", 1, 1, 1, false, 550, 1, 1, dtBadPkg, empty, false);
+            10, "1.0.0", 1, false, 550, 1, kbPkg, empty, false);
+        ComponentHubLogic.ComponentStatus compReqHost = ComponentHubLogic.evaluateCompanionApk(
+            "helper", ComponentHubLogic.LocalPackageStatus.OK,
+            5, "0.5.0", 1, false, 550, 1, kbReqHostPkg, empty, false);
         ComponentHubLogic.ComponentStatus aqNotInst = ComponentHubLogic.evaluateAquicastBundle(
             false, "", "", "2026.12", SHA_2, "", "", empty);
         ComponentHubLogic.ComponentStatus gpuGap = ComponentHubLogic.evaluateGpuDriverSummary(
@@ -445,9 +391,9 @@ public final class ComponentHubLogicTest {
             ComponentHubLogic.withSkipped(empty, UpdateManifestLogic.ID_MANAGED_BASE, REV_NEW), false);
 
         List<ComponentHubLogic.ComponentStatus> orderA = Arrays.asList(
-            hostUpd, kbUpd, dtReqHost, aqNotInst, gpuGap, compatSilent, baseSkipped);
+            hostUpd, kbUpd, compReqHost, aqNotInst, gpuGap, compatSilent, baseSkipped);
         List<ComponentHubLogic.ComponentStatus> orderB = Arrays.asList(
-            baseSkipped, compatSilent, gpuGap, aqNotInst, dtReqHost, kbUpd, hostUpd);
+            baseSkipped, compatSilent, gpuGap, aqNotInst, compReqHost, kbUpd, hostUpd);
 
         ComponentHubLogic.HubSummary sumA = ComponentHubLogic.summarize(orderA, "");
         ComponentHubLogic.HubSummary sumB = ComponentHubLogic.summarize(orderB, "");
@@ -474,7 +420,7 @@ public final class ComponentHubLogicTest {
 
         /* Zero actionable -> never shown */
         ComponentHubLogic.HubSummary none = ComponentHubLogic.summarize(
-            Arrays.asList(dtReqHost, aqNotInst, gpuGap, compatSilent, baseSkipped), "");
+            Arrays.asList(compReqHost, aqNotInst, gpuGap, compatSilent, baseSkipped), "");
         check(none.actionableUpdateCount == 0 && !none.shouldShowHomeBanner
             && none.bannerFingerprint.isEmpty() && none.actionableIds.isEmpty(),
             "zero actionable updates -> empty fingerprint and banner hidden");

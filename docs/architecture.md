@@ -92,7 +92,7 @@ Oronix ships a zero-dependency pure-C Wayland compositor (`libwlbridge.so`) shar
 Oronix consolidates package/template sources (`SourcesActivity`), primary mirrors & extra binary caches (`MirrorsActivity`), unified Host+Guest GPU driver management (`TurnipActivity` + `TurnipLogic.planOneTapGpu`), and extension/core component updates (`ComponentsActivity` + `UpdateHubStore`) under a strict **3-tier update policy** (`ComponentHubLogic`):
 
 - **Tier 1 (`SILENT_DATA`)**: `compat/app-recipes.json`, `drivers/drivers.json`, and `presets-index.json` refresh silently via conditional HTTP `ETag` during throttled background checks (12h cooldown, Wi-Fi/unmetered by default, zero UI nags).
-- **Tier 2 (`NOTIFY_BINARY`)**: Host app (`oronix`), same-signature companion APKs (`desktop`, `keybridge`), on-demand `aquicast` Web bundle, Host/Guest GPU drivers (`gpu_driver`), and Nix `managed_base` (`<rootfs>/etc/oronix/base-rev`) check metadata passively without ever auto-downloading binaries. Weak, dismissible update notices appear **only** for already-installed, unskipped components.
+- **Tier 2 (`NOTIFY_BINARY`)**: Host app (`oronix`), same-signature companion APK (`keybridge`), on-demand `aquicast` Web bundle, Host/Guest GPU drivers (`gpu_driver`), and Nix `managed_base` (`<rootfs>/etc/oronix/base-rev`) check metadata passively without ever auto-downloading binaries. Weak, dismissible update notices appear **only** for already-installed, unskipped components.
 - **Tier 3 (`MANUAL_STORE`)**: Nix Package Store updates remain strictly user-initiated.
 - **Verified in-app APK installation (`CompanionApkInstaller` + `CompanionPackageVerifier`)**: Companion and self-update installs validate URLs against `https://github.com/qrzbing/` (or `https://raw.githubusercontent.com/qrzbing/`), enforce HTTPS-only non-loopback redirect hops, stream-verify constant-time SHA-256 into an `O_NOFOLLOW` `0700` staging file (64 MiB cap), pre-verify `packageName`, monotonic `versionCode`, and sole-signer SHA-256 certificate equality against the running Oronix APK via `getPackageArchiveInfo(GET_SIGNING_CERTIFICATES)`, and commit through Android `PackageInstaller.Session` with explicit-package mutable `PendingIntent` and `RECEIVER_NOT_EXPORTED` on API 33+.
 
@@ -142,24 +142,6 @@ Oronix fetches `https://raw.githubusercontent.com/qrzbing/oronix-packages/master
         "en": "Zero-permission accessibility shortcut companion",
         "zh-CN": "零权限无障碍快捷键伴生插件"
       }
-    },
-    "desktop": {
-      "packageName": "today.honkai.oronix.desktop",
-      "versionCode": 1,
-      "versionName": "0.1.0",
-      "sha256": "<64-char-lowercase-hex-sha256>",
-      "sizeBytes": 2000000,
-      "apkUrl": "https://github.com/qrzbing/oronix-desktop/releases/download/v0.1.0/oronix-desktop-v0.1.0.apk",
-      "releaseUrl": "https://github.com/qrzbing/oronix-desktop/releases/tag/v0.1.0",
-      "minHostVersionCode": 58,
-      "spiVersion": 1,
-      "minHostSpiVersion": 1,
-      "maxHostSpiVersion": 1,
-      "date": "2026-12-25",
-      "summary": {
-        "en": "Optional multi-window desktop shell extension",
-        "zh-CN": "可选多窗口桌面壳扩展"
-      }
     }
   }
 }
@@ -180,14 +162,15 @@ Translations live as modular per-domain JSON files under [`app/i18n/`](../app/i1
 | :--- | :--- |
 | [`janux/`](../janux/) | Self-contained, zero-Android freestanding `static-pie` Linux runtime ([README](../janux/README.md)): Unity Build driver `janux.c`, headers `include/jx_*.h` (including `jx_vinput_proto.h`), modular subsystems `src/jx_*.c`, shared `janux.mk`, and standalone `Makefile` |
 | [`app/jni/`](../app/jni/) | Android native bridges organized into 5 subsystems: [`wayland/`](../app/jni/wayland/) (modular Wayland compositor `wlbridge.c`, `wl_*.c`), [`gpu/`](../app/jni/gpu/) (multi-backend Host Vulkan/`ASurfaceControl` presenter `wlgpu_*.c`, `zinkkopper.c` & `vgbm.c` guest shims, `hwstub.c`), [`audio/`](../app/jni/audio/) (PulseAudio → AAudio bridge `pabridge.c`, `pa_*.c`), [`pty/`](../app/jni/pty/) (`ptybridge.c`), and [`gamepad/`](../app/jni/gamepad/) (`gpbridge.c`, sharing `janux/include/jx_vinput_proto.h`) |
-| [`app/java/today/honkai/oronix/`](../app/java/today/honkai/oronix/) | Modular Android app layer (pure Java 11, no AndroidX/Compose): root Manifest/JNI/i18n anchors (`OronixApp`, `MainActivity`, `LinuxService`, `WaylandServer`, `PulseServer`, `PtyBridge`, `GamepadServer`, `I18n`, …) plus 11 domain subpackages (`core/`, `distro/`, `store/`, `template/`, `gpu/`, `platform/`, `portal/`, `x11/`, `input/`, `display/`, `ui/`) |
+| [`app/java/today/honkai/oronix/`](../app/java/today/honkai/oronix/) | Modular Android app layer (pure Java 11, no AndroidX/Compose): root Manifest/JNI/i18n anchors (`OronixApp`, `MainActivity`, `LinuxService`, `WaylandServer`, `PulseServer`, `PtyBridge`, `GamepadServer`, `I18n`, …) plus 12 domain subpackages (`core/`, `distro/`, `store/`, `template/`, `gpu/`, `platform/`, `portal/`, `x11/`, `input/`, `display/`, `desktop/`, `ui/`) |
+| [`wm/oronix-wm-niri/`](../wm/oronix-wm-niri/) | Reference external Linux desktop WM (`oronix-wm-niri`) speaking `oronix-wm-v1` over `/run/user/0/oronix-wm.sock`, launched as an `X-Oronix-Desktop-WM=true` desktop app inside any instance |
 | [`keybridge/`](../keybridge/) | Optional standalone zero-network Accessibility companion APK (`today.honkai.oronix.keybridge`, `~46 KB` release, zero `.so`, zero `<uses-permission>`, `canRetrieveWindowContent="false"`): `KeyBridgeAccessibilityService`, `KeyBridgeIpcService`, `KeyBridgeHub`, `KeyBridgeSetupActivity`, sharing `CompanionPackageVerifier` (`core/`) and `KeyBridgeLogic` / `KeyBridgeProtocol` / `KeyBridgeVerifier` (`input/`) |
 | [`app/i18n/`](../app/i18n/) | Modular per-language JSON translations (`en/`, `zh-CN/`, each split into `_meta.json` + 9 domain files, and contributor guide [`app/i18n/README.md`](../app/i18n/README.md)) |
 | [`tools/I18nCompiler.java`](../tools/I18nCompiler.java) | Zero-dependency JDK 11 compiler validating translations and emitting `S.java` + compressed `assets/i18n/` tables |
 | [`tools/check-arch.sh`](../tools/check-arch.sh) | Zero-dependency static architecture boundary gate enforcing all 7 checks: subpackage consistency, root anchors, `core/` and `store/` isolation, pure-JVM zero-Android boundaries, zero AndroidX/legacy widgets, and manifest/accessibility hygiene |
 | [`app/assets/`](../app/assets/) | Bundled offline seeds: [`compat/app-recipes.json`](../app/assets/compat/app-recipes.json) (app compatibility rules), `presets-index.json` (9 official presets), and `store-featured.json` (curated Store catalog) |
 | [`app/assets/term/`](../app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
-| [`app/test/`](../app/test/) | 19 host-side C test suites (`wl_pointer_constraints`, `wl_glock_decouple`, `wl_input_gestures`, `wl_xdg_dialog`, `wl_hud`, `wl_clipboard`, `wl_primary_selection`, `wl_cursor`, `wl_external_display`, `wl_tablet_cursor`, `wl_stream`, `wl_log`, `wlgpu_sc`, `wlgpu_vk_mode`, `zinkkopper`, `vgbm`, `pabridge_latency`, `ptybridge`, `gpbridge`) and 41 pure-JVM Java unit tests under [`app/test/today/honkai/oronix/`](../app/test/today/honkai/oronix/) mirroring the app subpackages |
+| [`app/test/`](../app/test/) | 22 host-side C test suites (`wl_pointer_constraints`, `wl_glock_decouple`, `wl_input_gestures`, `wl_xdg_dialog`, `wl_hud`, `wl_clipboard`, `wl_primary_selection`, `wl_cursor`, `wl_external_display`, `wl_tablet_cursor`, `wl_stream`, `wl_log`, `wl_desktop_proto`, `wl_desktop_sink`, `wl_wm_ipc`, `wlgpu_sc`, `wlgpu_vk_mode`, `zinkkopper`, `vgbm`, `pabridge_latency`, `ptybridge`, `gpbridge`) and 43 pure-JVM Java unit tests under [`app/test/today/honkai/oronix/`](../app/test/today/honkai/oronix/) mirroring the app subpackages |
 | [`janux/test/`](../janux/test/) | Modular `x86_64` / `aarch64` C regression test suite and microbenchmark (`janux/test/run.sh`) for `janux` |
 | [`AGENTS.md`](../AGENTS.md) | Contributor & AI engineering guide detailing Java package boundaries, `PURE_JVM_FILES`, lock ordering, Nix invariants, and native `.so` ELF invariants |
 | [`Makefile`](../Makefile) | Gradle-free build for host `janux`, tests, `arm64-v8a` native `.so` libraries, main APK (`build/oronix.apk`), and optional companion APK (`build/oronix-keybridge.apk`) packaging/signing |

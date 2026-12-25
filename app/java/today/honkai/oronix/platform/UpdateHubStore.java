@@ -6,7 +6,6 @@ import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
-import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import java.io.File;
@@ -55,10 +54,6 @@ import today.honkai.oronix.template.TemplateStore;
 public final class UpdateHubStore {
     private static final String MANIFEST_FILE = "updates-v1.json";
     private static final String ETAG_FILE = "updates-v1.etag";
-
-    private static final String META_DESKTOP_SPI_VERSION = "today.honkai.oronix.desktop.SPI_VERSION";
-    private static final String META_DESKTOP_MIN_HOST_SPI_VERSION = "today.honkai.oronix.desktop.MIN_HOST_SPI_VERSION";
-    private static final String META_DESKTOP_MAX_HOST_SPI_VERSION = "today.honkai.oronix.desktop.MAX_HOST_SPI_VERSION";
 
     public static final String STAGE_MANIFEST = "manifest";
     public static final String STAGE_APP_COMPAT = "app_compat";
@@ -451,32 +446,7 @@ public final class UpdateHubStore {
             manifest != null ? manifest.packageRelease(UpdateManifestLogic.ID_ORONIX) : null,
             skipped, zh);
 
-        /* 2. Oronix Desktop Companion */
-        CompanionPackageVerifier.VerifiedPackage desktopVp =
-            CompanionPackageVerifier.verifySameSignaturePackage(
-                app, UpdateManifestLogic.DESKTOP_PACKAGE, PackageManager.GET_META_DATA, false);
-        ComponentHubLogic.LocalPackageStatus desktopLoc = mapCompanionStatus(pm, desktopVp);
-        int desktopCode = safeVersionCode(desktopVp.packageInfo);
-        String desktopName = (desktopVp.packageInfo != null && desktopVp.packageInfo.versionName != null)
-            ? desktopVp.packageInfo.versionName : "";
-        Bundle desktopMeta = desktopVp.applicationInfo != null ? desktopVp.applicationInfo.metaData : null;
-        int desktopSpi = desktopMeta != null ? Math.max(0, desktopMeta.getInt(META_DESKTOP_SPI_VERSION, 0)) : 0;
-        int desktopMinHostSpi = desktopMeta != null
-            ? Math.max(0, desktopMeta.getInt(META_DESKTOP_MIN_HOST_SPI_VERSION, 0)) : 0;
-        int desktopMaxHostSpi = desktopMeta != null
-            ? Math.max(0, desktopMeta.getInt(META_DESKTOP_MAX_HOST_SPI_VERSION, 0)) : 0;
-        ComponentHubLogic.ComponentStatus desktopStatus = ComponentHubLogic.evaluateCompanionApk(
-            UpdateManifestLogic.ID_DESKTOP, desktopLoc,
-            desktopCode, desktopName,
-            desktopSpi, desktopMinHostSpi, desktopMaxHostSpi,
-            false,
-            hostVersionCode,
-            UpdateManifestLogic.HOST_DESKTOP_SPI_VERSION,
-            UpdateManifestLogic.MIN_SUPPORTED_DESKTOP_SPI_VERSION,
-            manifest != null ? manifest.packageRelease(UpdateManifestLogic.ID_DESKTOP) : null,
-            skipped, zh);
-
-        /* 3. Oronix KeyBridge Companion */
+        /* 2. Oronix KeyBridge Companion */
         CompanionPackageVerifier.VerifiedPackage kbVp =
             CompanionPackageVerifier.verifySameSignaturePackage(
                 app, UpdateManifestLogic.KEYBRIDGE_PACKAGE, 0, false);
@@ -487,15 +457,14 @@ public final class UpdateHubStore {
         ComponentHubLogic.ComponentStatus kbStatus = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, kbLoc,
             kbCode, kbName,
-            0, 0, 0,
+            0,
             false,
             hostVersionCode,
-            UpdateManifestLogic.HOST_KEYBRIDGE_PROTOCOL_VERSION,
             UpdateManifestLogic.HOST_KEYBRIDGE_PROTOCOL_VERSION,
             manifest != null ? manifest.packageRelease(UpdateManifestLogic.ID_KEYBRIDGE) : null,
             skipped, zh);
 
-        /* 4. Aquicast Web Client */
+        /* 3. Aquicast Web Client */
         CastWebLogic.InstalledWebMeta castInstalled = CastWebStore.readInstalledMeta(app);
         CastWebStore.RemoteManifestMeta castRemote = CastWebStore.readCachedRemoteManifestMeta(app);
         ComponentHubLogic.ComponentStatus aquicastStatus = ComponentHubLogic.evaluateAquicastBundle(
@@ -647,7 +616,7 @@ public final class UpdateHubStore {
             AppCompatStore.lastUpdatedAtMs(app), AppCompatStore.isUsingCachedCopy(app));
 
         List<ComponentHubLogic.ComponentStatus> components = Arrays.asList(
-            selfStatus, desktopStatus, kbStatus, aquicastStatus, gpuStatus, baseStatus, compatStatus);
+            selfStatus, kbStatus, aquicastStatus, gpuStatus, baseStatus, compatStatus);
         ComponentHubLogic.HubSummary summary = ComponentHubLogic.summarize(components, dismissedFp);
 
         HubSnapshot snap = new HubSnapshot(

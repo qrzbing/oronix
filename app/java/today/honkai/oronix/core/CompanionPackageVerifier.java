@@ -14,7 +14,7 @@ import java.security.MessageDigest;
 /**
  * Shared same-signature, exclusive-UID, multi-user appId, and single-signer SHA-256
  * companion package verifier used by KeyBridge (including the standalone keybridge APK)
- * and the in-process Oronix Desktop plugin loader.
+ * and the verified in-app APK installer.
  */
 public final class CompanionPackageVerifier {
     /** Android per-user UID stride ({@code UserHandle.PER_USER_RANGE}). */

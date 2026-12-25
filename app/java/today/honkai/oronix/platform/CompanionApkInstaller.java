@@ -48,7 +48,7 @@ import today.honkai.oronix.core.UpdateManifestLogic;
 
 /**
  * SHA-256 and same-single-signer verified APK downloader and Android {@link PackageInstaller}
- * session committer for Oronix self-updates and official companion APKs (KeyBridge / Desktop).
+ * session committer for Oronix self-updates and official companion APKs (KeyBridge).
  *
  * <p>Strictly verifies:
  * <ol>

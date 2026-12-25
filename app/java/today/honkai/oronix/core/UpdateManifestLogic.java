@@ -27,19 +27,15 @@ public final class UpdateManifestLogic {
     /* Canonical Hub component IDs. */
     public static final String ID_ORONIX = "oronix";
     public static final String ID_KEYBRIDGE = "keybridge";
-    public static final String ID_DESKTOP = "desktop";
     public static final String ID_AQUICAST = "aquicast";
     public static final String ID_GPU_DRIVER = "gpu_driver";
     public static final String ID_MANAGED_BASE = "managed_base";
     public static final String ID_APP_COMPAT = "app_compat";
 
-    /* Companion package & protocol / SPI compatibility constants. */
+    /* Companion package & protocol compatibility constants. */
     public static final String HOST_PACKAGE = "today.honkai.oronix";
     public static final String KEYBRIDGE_PACKAGE = "today.honkai.oronix.keybridge";
     public static final int HOST_KEYBRIDGE_PROTOCOL_VERSION = 1;
-    public static final String DESKTOP_PACKAGE = "today.honkai.oronix.desktop";
-    public static final int HOST_DESKTOP_SPI_VERSION = 1;
-    public static final int MIN_SUPPORTED_DESKTOP_SPI_VERSION = 1;
 
     private static final String PREFIX_GITHUB_OFFICIAL = "https://github.com/qrzbing/";
     private static final String PREFIX_RAW_OFFICIAL = "https://raw.githubusercontent.com/qrzbing/";
@@ -218,17 +214,13 @@ public final class UpdateManifestLogic {
         public final String releaseUrl;
         public final int minHostVersionCode;
         public final int protocolVersion;
-        public final int spiVersion;
-        public final int minHostSpiVersion;
-        public final int maxHostSpiVersion;
         public final String date;
         public final String summaryEn;
         public final String summaryZh;
 
         public PackageRelease(String id, String packageName, int versionCode, String versionName,
                               String sha256, long sizeBytes, String apkUrl, String releaseUrl,
-                              int minHostVersionCode, int protocolVersion, int spiVersion,
-                              int minHostSpiVersion, int maxHostSpiVersion,
+                              int minHostVersionCode, int protocolVersion,
                               String date, String summaryEn, String summaryZh) {
             this.id = sanitizeSingleLine(id, 64);
             this.packageName = sanitizeSingleLine(packageName, 128);
@@ -242,9 +234,6 @@ public final class UpdateManifestLogic {
             this.releaseUrl = isAllowedReleaseUrl(cleanRel) ? cleanRel : "";
             this.minHostVersionCode = Math.max(0, minHostVersionCode);
             this.protocolVersion = Math.max(0, protocolVersion);
-            this.spiVersion = Math.max(0, spiVersion);
-            this.minHostSpiVersion = Math.max(0, minHostSpiVersion);
-            this.maxHostSpiVersion = Math.max(0, maxHostSpiVersion);
             this.date = sanitizeSingleLine(date, 64);
             this.summaryEn = sanitizeShortText(summaryEn, 512);
             this.summaryZh = sanitizeShortText(summaryZh, 512);
@@ -439,9 +428,6 @@ public final class UpdateManifestLogic {
         String releaseUrl = "";
         int minHostVersionCode = 0;
         int protocolVersion = 0;
-        int spiVersion = 0;
-        int minHostSpiVersion = 0;
-        int maxHostSpiVersion = 0;
         String date = "";
         String summaryEn = "";
         String summaryZh = "";
@@ -473,12 +459,6 @@ public final class UpdateManifestLogic {
                 minHostVersionCode = readNonNegativeInt(js);
             } else if ("protocolVersion".equals(k)) {
                 protocolVersion = readNonNegativeInt(js);
-            } else if ("spiVersion".equals(k)) {
-                spiVersion = readNonNegativeInt(js);
-            } else if ("minHostSpiVersion".equals(k)) {
-                minHostSpiVersion = readNonNegativeInt(js);
-            } else if ("maxHostSpiVersion".equals(k)) {
-                maxHostSpiVersion = readNonNegativeInt(js);
             } else if ("date".equals(k)) {
                 date = readStringOrSkip(js);
             } else if ("summary".equals(k)) {
@@ -503,8 +483,7 @@ public final class UpdateManifestLogic {
         return new PackageRelease(
             id, packageName, versionCode, versionName,
             sha256, effSize, apkUrl, releaseUrl,
-            minHostVersionCode, protocolVersion, spiVersion,
-            minHostSpiVersion, maxHostSpiVersion,
+            minHostVersionCode, protocolVersion,
             date, summaryEn, summaryZh);
     }
 

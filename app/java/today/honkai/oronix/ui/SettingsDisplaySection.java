@@ -73,7 +73,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             Activity act = host.activity();
             ExternalDisplayController.getInstance().ensureMonitoring(act);
             ExternalDisplayController.getInstance().addListener(extDisplayListener);
-            registerHubListener(act);
             host.render();
         } else if (SettingsSectionActivity.SECTION_AQUICAST.equals(section)) {
             Activity act = host.activity();
@@ -259,45 +258,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         host.page().setSubtitle(I18n.t(S.setsec_ext_sub));
 
         form.addView(GuideBanners.externalDisplayStatusCard(act, p), 6);
-
-        /* Oronix Desktop Extension Status Row */
-        UpdateHubStore.HubSnapshot hubSnap = UpdateHubStore.getCachedSnapshot();
-        ComponentHubLogic.ComponentStatus desktopSt = hubSnap != null
-            ? hubSnap.byId(UpdateManifestLogic.ID_DESKTOP) : null;
-        String desktopSub;
-        String desktopVal;
-        if (desktopSt == null || desktopSt.state == ComponentHubLogic.InstallState.NOT_INSTALLED) {
-            desktopSub = I18n.t(S.setsec_ext_desktop_nav_missing);
-            desktopVal = I18n.t(S.setsec_comp_pill_not_installed);
-        } else if (desktopSt.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE) {
-            String v = ComponentsActivity.formatVerTag(desktopSt.availableVersion, UpdateManifestLogic.ID_DESKTOP);
-            desktopSub = I18n.t(S.setsec_ext_desktop_nav_upd, !v.isEmpty() ? v : I18n.t(S.common_update));
-            desktopVal = I18n.t(S.setsec_comp_pill_update);
-        } else if (desktopSt.state == ComponentHubLogic.InstallState.INSTALLED_OK) {
-            String v = !desktopSt.installedVersion.isEmpty()
-                ? ComponentsActivity.formatVerTag(desktopSt.installedVersion, UpdateManifestLogic.ID_DESKTOP)
-                : I18n.t(S.common_ready);
-            desktopSub = I18n.t(S.setsec_ext_desktop_nav_ready, v);
-            desktopVal = I18n.t(S.common_ready);
-        } else {
-            String issue;
-            if (desktopSt.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE) {
-                issue = I18n.t(S.setsec_comp_pill_req_host);
-            } else if (desktopSt.state == ComponentHubLogic.InstallState.SIGNATURE_MISMATCH) {
-                issue = I18n.t(S.setsec_comp_pill_sig_mismatch);
-            } else if (desktopSt.state == ComponentHubLogic.InstallState.INCOMPATIBLE_SPI) {
-                issue = I18n.t(S.setsec_comp_pill_incompat_spi);
-            } else if (desktopSt.state == ComponentHubLogic.InstallState.DISABLED) {
-                issue = I18n.t(S.setsec_comp_pill_disabled);
-            } else {
-                issue = I18n.t(S.setsec_comp_pill_breaker);
-            }
-            desktopSub = I18n.t(S.setsec_ext_desktop_nav_warn, issue);
-            desktopVal = issue;
-        }
-        form.section(I18n.t(S.setsec_ext_sec_extension), card -> card
-            .nav(I18n.t(S.setsec_ext_desktop_title), desktopSub, desktopVal,
-                () -> act.startActivity(ComponentsActivity.intent(act))));
 
         /* External Display Mode (Auto / Presentation / Native Desktop) */
         List<FormBuilder.RadioOption> extModeOpts = Arrays.asList(

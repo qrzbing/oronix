@@ -1214,7 +1214,6 @@ public final class MainActivity extends OronixActivity {
         if (snap == null) return 0;
         int cnt = 0;
         String[] extIds = {
-            UpdateManifestLogic.ID_DESKTOP,
             UpdateManifestLogic.ID_KEYBRIDGE,
             UpdateManifestLogic.ID_AQUICAST
         };
