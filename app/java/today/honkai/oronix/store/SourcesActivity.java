@@ -2,11 +2,14 @@ package today.honkai.oronix.store;
 
 import android.content.Context;
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.Typeface;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.CheckBox;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -14,8 +17,11 @@ import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.text.SimpleDateFormat;
+import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import today.honkai.oronix.I18n;
@@ -23,16 +29,30 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.distro.AppCompatStore;
+import today.honkai.oronix.platform.UpdateHubStore;
+import today.honkai.oronix.template.TemplateSourceLogic;
+import today.honkai.oronix.template.TemplateStore;
+import today.honkai.oronix.template.TemplatesActivity;
 import today.honkai.oronix.ui.AsyncActionRunner;
 import today.honkai.oronix.ui.FormBuilder;
 import today.honkai.oronix.ui.MirrorsActivity;
 import today.honkai.oronix.ui.OronixActivity;
 import today.honkai.oronix.ui.SelectionDialog;
+import today.honkai.oronix.ui.SettingsSectionActivity;
 import today.honkai.oronix.ui.UiKit;
 
-/** Dedicated page for managing Nix store package sources and linking global extra binary caches. */
+/**
+ * Unified Package & Template Sources page:
+ * 1. Built-in Nix Package Sources
+ * 2. Custom Nix Flake Sources (with linked global binary caches)
+ * 3. Template & Preset Sources (Official + up to 16 custom third-party catalogs)
+ * 4. Download Acceleration cross-links (Primary Mirror & Binary Caches, Proxy & GitHub Acceleration)
+ */
 public final class SourcesActivity extends OronixActivity {
     private static final String CACHE_NEW_KEY = "__new__";
+    private static final String ADD_FLAKE_KEY = "flake";
+    private static final String ADD_TEMPLATE_KEY = "template";
 
     private static final class LoadResult {
         final Map<String, NixStoreLogic.SourceState> states;
@@ -46,10 +66,16 @@ public final class SourcesActivity extends OronixActivity {
     private final AtomicInteger loadGen = new AtomicInteger();
     private Map<String, NixStoreLogic.SourceState> states = new HashMap<>();
     private Map<String, Integer> counts = new HashMap<>();
+    private int pendingScrollY = -1;
 
     @Override
     protected boolean tracksWaylandForeground() {
         return false;
+    }
+
+    @Override
+    protected boolean canAutoRecreate() {
+        return !hasActiveProgress();
     }
 
     @Override
@@ -58,7 +84,7 @@ public final class SourcesActivity extends OronixActivity {
         initSubPage(I18n.t(S.source_title), I18n.t(S.source_subtitle), false);
 
         ImageView add = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, I18n.t(S.source_add_custom_cd));
-        add.setOnClickListener(v -> showSourceDialog(null));
+        add.setOnClickListener(v -> showAddSourceChooser());
         page.rightActions.addView(add);
 
         render();
@@ -68,6 +94,21 @@ public final class SourcesActivity extends OronixActivity {
     protected void onOronixResume() {
         render();
         reloadStatusesAsync();
+    }
+
+    private ScrollView pageScrollView() {
+        if (page == null || page.col == null) return null;
+        ViewParent p1 = page.col.getParent();
+        ViewParent p2 = p1 != null ? p1.getParent() : null;
+        return p2 instanceof ScrollView ? (ScrollView) p2 : null;
+    }
+
+    private int amberBg() {
+        return p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+    }
+
+    private int amberFg() {
+        return p.dark ? 0xFFFBBF24 : 0xFFB45309;
     }
 
     private void reloadStatusesAsync() {
@@ -91,11 +132,33 @@ public final class SourcesActivity extends OronixActivity {
         }, null);
     }
 
+    private void showAddSourceChooser() {
+        int customTplCount = TemplateStore.listCustomSources(this).size();
+        SelectionDialog.builder(this, p, I18n.t(S.source_add_menu_title))
+            .addOption(ADD_FLAKE_KEY, I18n.t(S.source_add_flake), I18n.t(S.source_add_flake_sub))
+            .addOption(ADD_TEMPLATE_KEY, I18n.t(S.tpl_src_add_title),
+                I18n.t(S.tpl_src_sec_custom_n, customTplCount, TemplateSourceLogic.MAX_CUSTOM_SOURCES))
+            .onSelect(opt -> {
+                if (ADD_FLAKE_KEY.equals(opt.key)) {
+                    showSourceDialog(null);
+                } else if (ADD_TEMPLATE_KEY.equals(opt.key)) {
+                    showAddTemplateSourceDialog();
+                }
+            })
+            .show();
+    }
+
     private void render() {
+        if (!isAlive() || page == null) return;
+        ScrollView sv = pageScrollView();
+        final int savedScrollY = pendingScrollY >= 0 ? pendingScrollY : (sv != null ? sv.getScrollY() : 0);
+        pendingScrollY = savedScrollY;
         page.col.removeAllViews();
+
         List<NixStoreLogic.SourceSpec> custom = StorePrefs.getCustomSources(this);
         List<MirrorLogic.ExtraCacheSpec> extras = PrefsStore.getExtraCaches(this);
         List<NixStoreLogic.SourceSpec> builtins = NixStoreLogic.builtinSources();
+        List<TemplateSourceLogic.TemplateSourceSpec> customTemplateSources = TemplateStore.listCustomSources(this);
 
         int enabledCaches = 0;
         for (MirrorLogic.ExtraCacheSpec c : extras) if (c.enabled && !c.url.isEmpty()) enabledCaches++;
@@ -103,6 +166,11 @@ public final class SourcesActivity extends OronixActivity {
         String cacheSub = extras.isEmpty()
             ? I18n.t(S.source_cache_summary_none, activeMirrorName)
             : I18n.t(S.source_cache_summary_some, activeMirrorName, enabledCaches, extras.size());
+
+        String proxy = PrefsStore.getProxy(this);
+        String netSub = I18n.t(S.main_set_network_sub,
+            proxy.isEmpty() ? I18n.t(S.common_follow_system) : proxy,
+            PrefsStore.githubMirrorSummaryLabel(this, proxy));
 
         FormBuilder.into(this, p, page.col)
             .section(I18n.t(S.source_sec_builtin), card -> {
@@ -120,11 +188,58 @@ public final class SourcesActivity extends OronixActivity {
                     card.nav(I18n.t(S.source_add_flake), null, () -> showSourceDialog(null));
                 }
             })
-            .section(I18n.t(S.source_sec_mirrors_caches), card -> card
-                .nav(I18n.t(S.source_manage_mirrors_caches), cacheSub,
-                    () -> startActivity(new Intent(this, MirrorsActivity.class))))
+            .section(I18n.t(S.source_sec_template_sources), card -> {
+                TemplateSourceLogic.TemplateSourceSpec official = TemplateSourceLogic.officialSource();
+                long offUpdated = TemplatesActivity.templateSourceLastUpdatedAtMs(this, official.id);
+                int offCount = TemplatesActivity.templateSourcePresetCount(this, official);
+                String offMeta = I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, offCount, offCount)
+                    + " · " + (offUpdated > 0L ? I18n.t(S.tpl_src_updated_at, formatTime(offUpdated))
+                        : I18n.t(S.tpl_subtitle_seed_short));
+                card.custom(buildTemplateSourceRow(official, offMeta, true,
+                    () -> refreshSingleTemplateSource(official), null));
+
+                for (TemplateSourceLogic.TemplateSourceSpec src : customTemplateSources) {
+                    int cnt = TemplatesActivity.templateSourcePresetCount(this, src);
+                    long upd = TemplatesActivity.templateSourceLastUpdatedAtMs(this, src.id);
+                    String meta = (upd > 0L)
+                        ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, cnt, cnt)
+                            + " · " + I18n.t(S.tpl_src_updated_at, formatTime(upd)))
+                        : I18n.t(S.tpl_src_not_cached);
+                    card.custom(buildTemplateSourceRow(src, meta, false,
+                        () -> refreshSingleTemplateSource(src),
+                        () -> confirmDeleteTemplateSource(src)));
+                }
+
+                if (customTemplateSources.size() < TemplateSourceLogic.MAX_CUSTOM_SOURCES) {
+                    String addTplSub = customTemplateSources.isEmpty()
+                        ? I18n.t(S.tpl_src_add_security_note)
+                        : I18n.t(S.tpl_src_sec_custom_n, customTemplateSources.size(), TemplateSourceLogic.MAX_CUSTOM_SOURCES);
+                    card.nav(I18n.t(S.tpl_src_add_title), addTplSub, this::showAddTemplateSourceDialog);
+                } else {
+                    card.info(
+                        I18n.t(S.tpl_src_sec_custom_n, customTemplateSources.size(), TemplateSourceLogic.MAX_CUSTOM_SOURCES),
+                        I18n.t(S.tpl_src_err_max_sources, TemplateSourceLogic.MAX_CUSTOM_SOURCES));
+                }
+            })
+            .section(I18n.t(S.source_sec_download_accel), card -> card
+                .nav(I18n.t(S.mirror_title), cacheSub,
+                    () -> startActivity(new Intent(this, MirrorsActivity.class)))
+                .nav(I18n.t(S.source_proxy_github_title), netSub,
+                    () -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK))))
             .footer(I18n.t(S.source_footer_note));
+
+        if (sv != null && savedScrollY > 0) {
+            sv.post(() -> {
+                int targetY = pendingScrollY;
+                pendingScrollY = -1;
+                if (targetY > 0 && isAlive()) sv.scrollTo(0, targetY);
+            });
+        } else {
+            pendingScrollY = -1;
+        }
     }
+
+    /* ======================== NIX PACKAGE SOURCES ======================== */
 
     private String builtinSubtitle(NixStoreLogic.SourceSpec b, List<MirrorLogic.ExtraCacheSpec> extras) {
         if (b.isChannel()) {
@@ -462,6 +577,193 @@ public final class SourcesActivity extends OronixActivity {
             render();
         });
         sd.show();
+    }
+
+    /* ======================== TEMPLATE / PRESET SOURCES ======================== */
+
+    private View buildTemplateSourceRow(TemplateSourceLogic.TemplateSourceSpec src, String metaLine,
+                                        boolean official, Runnable onRefresh, Runnable onDelete) {
+        LinearLayout row = new LinearLayout(this);
+        row.setOrientation(LinearLayout.HORIZONTAL);
+        row.setGravity(Gravity.CENTER_VERTICAL);
+        row.setPadding(dp(18), dp(12), dp(12), dp(12));
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout head = new LinearLayout(this);
+        head.setOrientation(LinearLayout.HORIZONTAL);
+        head.setGravity(Gravity.CENTER_VERTICAL);
+        TextView nameTv = UiKit.text(this, src.name, 15f, p.textPrimary, UiKit.SANS_MED);
+        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        nlp.setMarginEnd(dp(6));
+        head.addView(nameTv, nlp);
+        head.addView(UiKit.pill(this, I18n.t(official ? S.tpl_badge_official : S.tpl_badge_third_party),
+            official ? p.accentSoft : amberBg(), official ? p.accentText : amberFg(), 0, 19, 10f, 999f));
+        texts.addView(head, UiKit.lpMatchWrap(this, 0, 0));
+
+        TextView urlTv = UiKit.text(this, src.url, 11.5f, p.textSecondary, Typeface.MONOSPACE);
+        urlTv.setPadding(0, dp(3), 0, 0);
+        texts.addView(urlTv);
+
+        TextView metaTv = UiKit.text(this, metaLine, 12f, p.textTertiary, UiKit.SANS);
+        metaTv.setPadding(0, dp(2), 0, 0);
+        texts.addView(metaTv);
+
+        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        tlp.setMarginEnd(dp(8));
+        row.addView(texts, tlp);
+
+        if (official) {
+            ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textSecondary, I18n.t(S.tpl_src_act_refresh));
+            refBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+            refBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
+            refBtn.setOnClickListener(v -> { if (onRefresh != null) onRefresh.run(); });
+            row.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 0));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnClickListener(v -> { if (onRefresh != null) onRefresh.run(); });
+            row.addView(refBtn);
+        } else {
+            ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
+            dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+            dots.setPadding(dp(7), dp(7), dp(7), dp(7));
+            View.OnClickListener openMenu = anchor -> {
+                PopupMenu pm = new PopupMenu(this, anchor);
+                pm.getMenu().add(0, 1, 0, I18n.t(S.tpl_src_act_refresh));
+                pm.getMenu().add(0, 2, 1, I18n.t(S.common_delete));
+                pm.setOnMenuItemClickListener(item -> {
+                    if (item.getItemId() == 1 && onRefresh != null) onRefresh.run();
+                    else if (item.getItemId() == 2 && onDelete != null) onDelete.run();
+                    return true;
+                });
+                pm.show();
+            };
+            dots.setOnClickListener(openMenu);
+            row.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 0));
+            row.setClickable(true);
+            row.setFocusable(true);
+            row.setOnClickListener(v -> openMenu.onClick(dots));
+            row.addView(dots);
+        }
+        return row;
+    }
+
+    private void showAddTemplateSourceDialog() {
+        List<TemplateSourceLogic.TemplateSourceSpec> curExisting = TemplateStore.listCustomSources(this);
+        if (curExisting.size() >= TemplateSourceLogic.MAX_CUSTOM_SOURCES) {
+            Toast.makeText(this, I18n.t(S.tpl_src_err_max_sources, TemplateSourceLogic.MAX_CUSTOM_SOURCES),
+                Toast.LENGTH_LONG).show();
+            return;
+        }
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.tpl_src_field_name),
+            I18n.t(S.tpl_src_field_name_hint), "", false);
+        box.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 0));
+
+        UiKit.InputField urlField = UiKit.inputField(this, p, I18n.t(S.tpl_src_field_url),
+            I18n.t(S.tpl_src_field_url_hint), "", false);
+        urlField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
+        urlField.setMonospace();
+        box.addView(urlField.root, UiKit.lpMatchWrap(this, 10, 0));
+
+        TextView note = UiKit.text(this, I18n.t(S.tpl_src_add_security_note), 12f, p.textTertiary, UiKit.SANS);
+        note.setLineSpacing(dp(2), 1f);
+        note.setPadding(dp(2), dp(10), dp(2), 0);
+        box.addView(note);
+
+        ScrollView sv = UiKit.cappedScrollView(this, 0.58f);
+        sv.addView(box);
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.tpl_src_add_title), sv);
+        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.tpl_src_add_fetch_btn), () -> {
+            String rawUrl = urlField.getText();
+            String normUrl = TemplateSourceLogic.normalizeCatalogUrl(rawUrl);
+            if (normUrl.isEmpty()) {
+                urlField.setError(I18n.t(S.tpl_src_err_url_invalid));
+                return;
+            }
+            List<TemplateSourceLogic.TemplateSourceSpec> existing = TemplateStore.listCustomSources(this);
+            if (existing.size() >= TemplateSourceLogic.MAX_CUSTOM_SOURCES) {
+                urlField.setError(I18n.t(S.tpl_src_err_max_sources, TemplateSourceLogic.MAX_CUSTOM_SOURCES));
+                return;
+            }
+            boolean dup = TemplatesActivity.officialCatalogUrl().equals(normUrl);
+            for (TemplateSourceLogic.TemplateSourceSpec s : existing) {
+                if (normUrl.equals(s.url)) { dup = true; break; }
+            }
+            if (dup) {
+                urlField.setError(I18n.t(S.tpl_src_err_duplicate_url));
+                return;
+            }
+            String rawName = nameField.getTrimmed();
+            sd.dismiss();
+
+            Context app = getApplicationContext();
+            AsyncActionRunner.runWithProgress(this, p, I18n.t(S.tpl_src_adding_title),
+                I18n.t(S.tpl_src_adding_msg, normUrl), true, I18n.t(S.tpl_src_add_failed),
+                (cancel, progress) -> {
+                    TemplatesActivity.AddedTemplateSourceResult added =
+                        TemplatesActivity.fetchAndAddTemplateSource(app, rawName, rawUrl, cancel);
+                    UpdateHubStore.refreshSnapshotAsync(app);
+                    return added;
+                },
+                added -> {
+                    render();
+                    Toast.makeText(this, I18n.p(S.tpl_src_added_toast_one, S.tpl_src_added_toast_other,
+                        added.refresh.count, added.source.name, added.refresh.count), Toast.LENGTH_LONG).show();
+                },
+                () -> {},
+                e -> {
+                    String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+                    UiKit.styledConfirmDialog(this, p, I18n.t(S.tpl_src_add_failed), msg,
+                        I18n.t(S.common_ok), false, null);
+                });
+        });
+        sd.show();
+    }
+
+    private void refreshSingleTemplateSource(TemplateSourceLogic.TemplateSourceSpec src) {
+        Context app = getApplicationContext();
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.tpl_refreshing_title),
+            I18n.t(S.tpl_refreshing_source, src.name), true, I18n.t(S.tpl_refresh_failed),
+            (cancel, progress) -> {
+                TemplateStore.RefreshResult res = TemplatesActivity.refreshTemplateSource(app, src, cancel);
+                if (src.isOfficial()) AppCompatStore.refreshBestEffort(app, cancel);
+                UpdateHubStore.refreshSnapshotAsync(app);
+                return res;
+            },
+            res -> {
+                render();
+                Toast.makeText(this, res.notModified
+                    ? I18n.t(S.tpl_src_refresh_up_to_date, src.name)
+                    : I18n.p(S.tpl_src_refresh_updated_one, S.tpl_src_refresh_updated_other,
+                        res.count, src.name, res.count), Toast.LENGTH_SHORT).show();
+            },
+            () -> {},
+            e -> {
+                String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+                UiKit.styledConfirmDialog(this, p, I18n.t(S.tpl_refresh_failed), msg,
+                    I18n.t(S.common_ok), false, null);
+            });
+    }
+
+    private void confirmDeleteTemplateSource(TemplateSourceLogic.TemplateSourceSpec src) {
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.tpl_src_del_title, src.name),
+            I18n.t(S.tpl_src_del_msg, src.url), I18n.t(S.common_delete), true, () -> {
+                TemplatesActivity.removeTemplateSource(this, src.id);
+                UpdateHubStore.refreshSnapshotAsync(getApplicationContext());
+                render();
+                Toast.makeText(this, I18n.t(S.tpl_src_deleted_toast, src.name), Toast.LENGTH_SHORT).show();
+            });
+    }
+
+    private static String formatTime(long ms) {
+        return new SimpleDateFormat("MM-dd HH:mm", Locale.US).format(new Date(ms));
     }
 
     private static String uniqueSourceId(List<NixStoreLogic.SourceSpec> list, String name) {

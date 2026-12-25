@@ -174,7 +174,7 @@
   "tpl.src_field_name_hint": "Auto-derived from URL if blank",
   "tpl.src_field_url": "Catalog URL",
   "tpl.src_field_url_hint": "https://.../templates/index.json or github:owner/repo",
-  "tpl.src_manage_cd": "Manage template sources",
+  "tpl.src_manage_cd": "Package & Template Sources",
   "tpl.src_manage_title": "Template Sources",
   "tpl.src_none_hint": "No custom template sources added yet. Tap \"Add Source\" to subscribe to a community preset catalog.",
   "tpl.src_not_cached": "Not fetched yet",

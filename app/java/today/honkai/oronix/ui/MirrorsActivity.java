@@ -2,6 +2,7 @@ package today.honkai.oronix.ui;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import android.text.InputType;
 import android.view.Gravity;
@@ -23,10 +24,15 @@ import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.store.NixStoreRepo;
+import today.honkai.oronix.store.SourcesActivity;
 import today.honkai.oronix.store.StorePrefs;
+import today.honkai.oronix.template.TemplateStore;
 
-/** Dedicated page for choosing built-in mirrors, defining custom mirrors, and configuring HTTP headers. */
+/** Dedicated page for choosing primary mirrors, managing extra binary caches, and configuring HTTP headers. */
 public final class MirrorsActivity extends OronixActivity {
+    private int pendingScrollY = -1;
+
     @Override
     protected boolean tracksWaylandForeground() {
         return false;
@@ -44,7 +50,15 @@ public final class MirrorsActivity extends OronixActivity {
         render();
     }
 
+    @Override
+    protected void onOronixResume() {
+        render();
+    }
+
     private void render() {
+        if (!isAlive() || page == null) return;
+        final int savedScrollY = pendingScrollY >= 0 ? pendingScrollY : page.scroll.getScrollY();
+        pendingScrollY = savedScrollY;
         page.col.removeAllViews();
         MirrorLogic.MirrorSpec active = PrefsStore.activeMirror(this);
         List<MirrorLogic.MirrorSpec> custom = PrefsStore.getCustomMirrors(this);
@@ -54,6 +68,14 @@ public final class MirrorsActivity extends OronixActivity {
         String uaSub = customUa.isEmpty()
             ? I18n.t(S.mirror_ua_default, PrefsStore.defaultUserAgent())
             : I18n.t(S.mirror_ua_custom, customUa);
+
+        String proxy = PrefsStore.getProxy(this);
+        String netSub = I18n.t(S.main_set_network_sub,
+            proxy.isEmpty() ? I18n.t(S.common_follow_system) : proxy,
+            PrefsStore.githubMirrorSummaryLabel(this, proxy));
+        String sourcesSub = I18n.t(S.mirror_related_sources_sub,
+            NixStoreRepo.allSources(this).size(),
+            TemplateStore.listSources(this).size());
 
         FormBuilder.into(this, p, page.col)
             .section(I18n.t(S.mirror_sec_builtin), card -> {
@@ -89,7 +111,24 @@ public final class MirrorsActivity extends OronixActivity {
                         if (on) syncAllAsync();
                     })
                 .nav("User-Agent", uaSub, this::showUserAgentDialog))
+            .section(I18n.t(S.mirror_sec_related), card -> card
+                .nav(I18n.t(S.source_proxy_github_title), netSub,
+                    () -> startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK)))
+                .nav(I18n.t(S.source_title), sourcesSub,
+                    () -> startActivity(new Intent(this, SourcesActivity.class))))
             .footer(I18n.t(S.mirror_footer_note, PrefsStore.defaultUserAgent()));
+
+        if (savedScrollY > 0) {
+            page.scroll.post(() -> {
+                int targetY = pendingScrollY;
+                pendingScrollY = -1;
+                if (targetY > 0 && isAlive() && page != null) {
+                    page.scroll.scrollTo(0, targetY);
+                }
+            });
+        } else {
+            pendingScrollY = -1;
+        }
     }
 
     private void addMirrorRow(FormBuilder.CardBuilder card, MirrorLogic.MirrorSpec m, String activeId) {

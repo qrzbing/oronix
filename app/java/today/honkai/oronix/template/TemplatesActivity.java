@@ -1,20 +1,21 @@
 package today.honkai.oronix.template;
 
 import android.content.Context;
+import android.content.Intent;
 import android.graphics.Color;
 import android.graphics.Typeface;
 import android.os.Bundle;
-import android.text.InputType;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.ViewParent;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
-import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
+import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
@@ -23,10 +24,13 @@ import java.util.Locale;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.distro.AppCompatStore;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.store.NixStoreRepo;
+import today.honkai.oronix.store.SourcesActivity;
 import today.honkai.oronix.ui.AsyncActionRunner;
 import today.honkai.oronix.ui.CreateInstanceActivity;
 import today.honkai.oronix.ui.FormBuilder;
@@ -35,10 +39,56 @@ import today.honkai.oronix.ui.SelectionDialog;
 import today.honkai.oronix.ui.UiKit;
 
 /**
- * Official & custom third-party Flake Presets catalog browser with source management
- * and strict official vs third-party trust isolation.
+ * Official & custom third-party Flake Presets catalog browser with strict official vs third-party
+ * trust isolation. Template source management lives in unified {@link SourcesActivity}.
  */
 public final class TemplatesActivity extends OronixActivity {
+    public static final class AddedTemplateSourceResult {
+        public final TemplateSourceLogic.TemplateSourceSpec source;
+        public final TemplateStore.RefreshResult refresh;
+
+        AddedTemplateSourceResult(TemplateSourceLogic.TemplateSourceSpec source,
+                                  TemplateStore.RefreshResult refresh) {
+            this.source = source;
+            this.refresh = refresh;
+        }
+    }
+
+    /** Public package-bridge helpers for unified {@link SourcesActivity}. */
+    public static String officialCatalogUrl() {
+        return TemplateLogic.CATALOG_URL;
+    }
+
+    public static long templateSourceLastUpdatedAtMs(Context ctx, String sourceId) {
+        return TemplateStore.sourceLastUpdatedAtMs(ctx, sourceId);
+    }
+
+    public static int templateSourcePresetCount(Context ctx, TemplateSourceLogic.TemplateSourceSpec src) {
+        if (ctx == null || src == null) return 0;
+        return src.isOfficial()
+            ? TemplateStore.listOfficialPresets(ctx).size()
+            : TemplateStore.listCustomSourcePresets(ctx, src).size();
+    }
+
+    public static TemplateStore.RefreshResult refreshTemplateSource(
+            Context ctx, TemplateSourceLogic.TemplateSourceSpec src,
+            HttpClient.CancelToken cancel) throws IOException {
+        return TemplateStore.refreshSource(ctx, src, cancel);
+    }
+
+    public static AddedTemplateSourceResult fetchAndAddTemplateSource(
+            Context ctx, String name, String rawUrl,
+            HttpClient.CancelToken cancel) throws IOException {
+        TemplateStore.AddedSourceResult added = TemplateStore.fetchAndAddCustomSource(ctx, name, rawUrl, cancel);
+        return new AddedTemplateSourceResult(added.source, added.refresh);
+    }
+
+    public static boolean removeTemplateSource(Context ctx, String sourceId) {
+        return TemplateStore.removeCustomSource(ctx, sourceId);
+    }
+
+    private int pendingScrollY = -1;
+
     @Override
     protected boolean canAutoRecreate() {
         return !hasActiveProgress();
@@ -50,7 +100,7 @@ public final class TemplatesActivity extends OronixActivity {
         initSubPage(I18n.t(S.tpl_title), catalogSubtitle(), false);
 
         ImageView sourcesBtn = UiKit.iconButton(this, p, R.drawable.ic_tune, p.textPrimary, I18n.t(S.tpl_src_manage_cd));
-        sourcesBtn.setOnClickListener(v -> showSourcesDialog());
+        sourcesBtn.setOnClickListener(v -> startActivity(new Intent(this, SourcesActivity.class)));
         page.rightActions.addView(sourcesBtn);
 
         ImageView refreshBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, I18n.t(S.tpl_refresh_cd));
@@ -63,6 +113,13 @@ public final class TemplatesActivity extends OronixActivity {
     @Override
     protected void onOronixResume() {
         render();
+    }
+
+    private ScrollView pageScrollView() {
+        if (page == null || page.col == null) return null;
+        ViewParent p1 = page.col.getParent();
+        ViewParent p2 = p1 != null ? p1.getParent() : null;
+        return p2 instanceof ScrollView ? (ScrollView) p2 : null;
     }
 
     private int amberBg() {
@@ -88,6 +145,11 @@ public final class TemplatesActivity extends OronixActivity {
     }
 
     private void render() {
+        if (!isAlive() || page == null) return;
+        ScrollView sv = pageScrollView();
+        final int savedScrollY = pendingScrollY >= 0 ? pendingScrollY : (sv != null ? sv.getScrollY() : 0);
+        pendingScrollY = savedScrollY;
+
         page.setSubtitle(catalogSubtitle());
         page.col.removeAllViews();
 
@@ -118,6 +180,16 @@ public final class TemplatesActivity extends OronixActivity {
         }
 
         fb.footer(I18n.t(S.tpl_footer_note));
+
+        if (sv != null && savedScrollY > 0) {
+            sv.post(() -> {
+                int targetY = pendingScrollY;
+                pendingScrollY = -1;
+                if (targetY > 0 && isAlive()) sv.scrollTo(0, targetY);
+            });
+        } else {
+            pendingScrollY = -1;
+        }
     }
 
     private View buildPresetRow(TemplateLogic.TemplateSpec spec, String currentSys) {
@@ -349,231 +421,6 @@ public final class TemplatesActivity extends OronixActivity {
             .show();
     }
 
-    /* ======================== TEMPLATE SOURCES MANAGER ======================== */
-
-    private void showSourcesDialog() {
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.VERTICAL);
-
-        final UiKit.StyledDialog[] dlgRef = { null };
-
-        /* Built-in official source */
-        TextView offHdr = UiKit.text(this, I18n.t(S.tpl_src_sec_official), 12.5f, p.textSecondary, UiKit.SANS_MED);
-        offHdr.setPadding(dp(2), 0, dp(2), dp(6));
-        body.addView(offHdr);
-
-        TemplateSourceLogic.TemplateSourceSpec official = TemplateSourceLogic.officialSource();
-        long offUpdated = TemplateStore.sourceLastUpdatedAtMs(this, official.id);
-        int offCount = TemplateStore.listOfficialPresets(this).size();
-        String offMeta = I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, offCount, offCount)
-            + " · " + (offUpdated > 0L ? I18n.t(S.tpl_src_updated_at, formatTime(offUpdated))
-                : I18n.t(S.tpl_subtitle_seed_short));
-
-        LinearLayout offCard = UiKit.groupedCard(this, p);
-        offCard.setBackground(UiKit.roundRect(this, p.bg, 14f));
-        offCard.addView(buildSourceRow(official, offMeta, true, () -> {
-            if (dlgRef[0] != null) dlgRef[0].dismiss();
-            refreshSingleSource(official, this::showSourcesDialog);
-        }, null));
-        body.addView(offCard, UiKit.lpMatchWrap(this, 0, 0));
-
-        /* Custom third-party sources */
-        List<TemplateSourceLogic.TemplateSourceSpec> customSources = TemplateStore.listCustomSources(this);
-        TextView custHdr = UiKit.text(this,
-            I18n.t(S.tpl_src_sec_custom_n, customSources.size(), TemplateSourceLogic.MAX_CUSTOM_SOURCES),
-            12.5f, p.textSecondary, UiKit.SANS_MED);
-        custHdr.setPadding(dp(2), dp(14), dp(2), dp(6));
-        body.addView(custHdr);
-
-        LinearLayout custCard = UiKit.groupedCard(this, p);
-        custCard.setBackground(UiKit.roundRect(this, p.bg, 14f));
-        if (customSources.isEmpty()) {
-            TextView emptyTv = UiKit.text(this, I18n.t(S.tpl_src_none_hint), 13f, p.textTertiary, UiKit.SANS);
-            emptyTv.setLineSpacing(dp(2), 1f);
-            emptyTv.setPadding(dp(14), dp(12), dp(14), dp(12));
-            custCard.addView(emptyTv);
-        } else {
-            for (int i = 0; i < customSources.size(); i++) {
-                if (i > 0) custCard.addView(UiKit.hairline(this, p, 14));
-                TemplateSourceLogic.TemplateSourceSpec src = customSources.get(i);
-                int cnt = TemplateStore.listCustomSourcePresets(this, src).size();
-                long upd = TemplateStore.sourceLastUpdatedAtMs(this, src.id);
-                String meta = (upd > 0L)
-                    ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, cnt, cnt)
-                        + " · " + I18n.t(S.tpl_src_updated_at, formatTime(upd)))
-                    : I18n.t(S.tpl_src_not_cached);
-                custCard.addView(buildSourceRow(src, meta, false,
-                    () -> {
-                        if (dlgRef[0] != null) dlgRef[0].dismiss();
-                        refreshSingleSource(src, this::showSourcesDialog);
-                    },
-                    () -> {
-                        if (dlgRef[0] != null) dlgRef[0].dismiss();
-                        confirmDeleteSource(src);
-                    }));
-            }
-        }
-        body.addView(custCard, UiKit.lpMatchWrap(this, 0, 0));
-
-        TextView secNote = UiKit.text(this, I18n.t(S.tpl_src_add_security_note), 11.5f, p.textTertiary, UiKit.SANS);
-        secNote.setLineSpacing(dp(2), 1f);
-        secNote.setPadding(dp(2), dp(10), dp(2), 0);
-        body.addView(secNote);
-
-        ScrollView sv = UiKit.cappedScrollView(this, 0.58f);
-        sv.addView(body);
-
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.tpl_src_manage_title), sv);
-        dlgRef[0] = sd;
-        sd.addSecondaryAction(p, I18n.t(S.common_close), sd::dismiss);
-        if (customSources.size() < TemplateSourceLogic.MAX_CUSTOM_SOURCES) {
-            sd.addPrimaryAction(p, I18n.t(S.tpl_src_add_btn), () -> {
-                sd.dismiss();
-                showAddSourceDialog();
-            });
-        }
-        sd.show();
-    }
-
-    private View buildSourceRow(TemplateSourceLogic.TemplateSourceSpec src, String metaLine,
-                                boolean official, Runnable onRefresh, Runnable onDelete) {
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setGravity(Gravity.CENTER_VERTICAL);
-        row.setPadding(dp(14), dp(10), dp(10), dp(10));
-
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-
-        LinearLayout head = new LinearLayout(this);
-        head.setOrientation(LinearLayout.HORIZONTAL);
-        head.setGravity(Gravity.CENTER_VERTICAL);
-        TextView nameTv = UiKit.text(this, src.name, 14f, p.textPrimary, UiKit.SANS_MED);
-        LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        nlp.setMarginEnd(dp(6));
-        head.addView(nameTv, nlp);
-        head.addView(UiKit.pill(this, I18n.t(official ? S.tpl_badge_official : S.tpl_badge_third_party),
-            official ? p.accentSoft : amberBg(), official ? p.accentText : amberFg(), 0, 18, 10f, 999f));
-        texts.addView(head, UiKit.lpMatchWrap(this, 0, 0));
-
-        TextView urlTv = UiKit.text(this, src.url, 11.5f, p.textSecondary, Typeface.MONOSPACE);
-        urlTv.setPadding(0, dp(3), 0, 0);
-        texts.addView(urlTv);
-
-        TextView metaTv = UiKit.text(this, metaLine, 11.5f, p.textTertiary, UiKit.SANS);
-        metaTv.setPadding(0, dp(2), 0, 0);
-        texts.addView(metaTv);
-
-        LinearLayout.LayoutParams tlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        tlp.setMarginEnd(dp(6));
-        row.addView(texts, tlp);
-
-        if (official) {
-            ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textSecondary, I18n.t(S.tpl_src_act_refresh));
-            refBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-            refBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
-            refBtn.setOnClickListener(v -> { if (onRefresh != null) onRefresh.run(); });
-            row.addView(refBtn);
-        } else {
-            ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
-            dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-            dots.setPadding(dp(7), dp(7), dp(7), dp(7));
-            View.OnClickListener openMenu = anchor -> {
-                PopupMenu pm = new PopupMenu(this, anchor);
-                pm.getMenu().add(0, 1, 0, I18n.t(S.tpl_src_act_refresh));
-                pm.getMenu().add(0, 2, 1, I18n.t(S.common_delete));
-                pm.setOnMenuItemClickListener(item -> {
-                    if (item.getItemId() == 1 && onRefresh != null) onRefresh.run();
-                    else if (item.getItemId() == 2 && onDelete != null) onDelete.run();
-                    return true;
-                });
-                pm.show();
-            };
-            dots.setOnClickListener(openMenu);
-            row.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 0));
-            row.setClickable(true);
-            row.setFocusable(true);
-            row.setOnClickListener(v -> openMenu.onClick(dots));
-            row.addView(dots);
-        }
-        return row;
-    }
-
-    private void showAddSourceDialog() {
-        LinearLayout box = new LinearLayout(this);
-        box.setOrientation(LinearLayout.VERTICAL);
-
-        UiKit.InputField nameField = UiKit.inputField(this, p, I18n.t(S.tpl_src_field_name),
-            I18n.t(S.tpl_src_field_name_hint), "", false);
-        box.addView(nameField.root, UiKit.lpMatchWrap(this, 0, 0));
-
-        UiKit.InputField urlField = UiKit.inputField(this, p, I18n.t(S.tpl_src_field_url),
-            I18n.t(S.tpl_src_field_url_hint), "", false);
-        urlField.edit.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_URI);
-        urlField.setMonospace();
-        box.addView(urlField.root, UiKit.lpMatchWrap(this, 10, 0));
-
-        TextView note = UiKit.text(this, I18n.t(S.tpl_src_add_security_note), 12f, p.textTertiary, UiKit.SANS);
-        note.setLineSpacing(dp(2), 1f);
-        note.setPadding(dp(2), dp(10), dp(2), 0);
-        box.addView(note);
-
-        ScrollView sv = UiKit.cappedScrollView(this, 0.58f);
-        sv.addView(box);
-
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.tpl_src_add_title), sv);
-        sd.addSecondaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
-        sd.addPrimaryAction(p, I18n.t(S.tpl_src_add_fetch_btn), () -> {
-            String rawUrl = urlField.getText();
-            String normUrl = TemplateSourceLogic.normalizeCatalogUrl(rawUrl);
-            if (normUrl.isEmpty()) {
-                urlField.setError(I18n.t(S.tpl_src_err_url_invalid));
-                return;
-            }
-            List<TemplateSourceLogic.TemplateSourceSpec> existing = TemplateStore.listCustomSources(this);
-            if (existing.size() >= TemplateSourceLogic.MAX_CUSTOM_SOURCES) {
-                urlField.setError(I18n.t(S.tpl_src_err_max_sources, TemplateSourceLogic.MAX_CUSTOM_SOURCES));
-                return;
-            }
-            boolean dup = TemplateLogic.CATALOG_URL.equals(normUrl);
-            for (TemplateSourceLogic.TemplateSourceSpec s : existing) {
-                if (normUrl.equals(s.url)) { dup = true; break; }
-            }
-            if (dup) {
-                urlField.setError(I18n.t(S.tpl_src_err_duplicate_url));
-                return;
-            }
-            String rawName = nameField.getTrimmed();
-            sd.dismiss();
-
-            Context app = getApplicationContext();
-            AsyncActionRunner.runWithProgress(this, p, I18n.t(S.tpl_src_adding_title),
-                I18n.t(S.tpl_src_adding_msg, normUrl), true, I18n.t(S.tpl_src_add_failed),
-                (cancel, progress) -> TemplateStore.fetchAndAddCustomSource(app, rawName, rawUrl, cancel),
-                added -> {
-                    render();
-                    Toast.makeText(this, I18n.p(S.tpl_src_added_toast_one, S.tpl_src_added_toast_other,
-                        added.refresh.count, added.source.name, added.refresh.count), Toast.LENGTH_LONG).show();
-                },
-                () -> {},
-                e -> {
-                    String msg = e.getMessage() != null ? e.getMessage() : e.toString();
-                    UiKit.styledConfirmDialog(this, p, I18n.t(S.tpl_src_add_failed), msg,
-                        I18n.t(S.common_ok), false, null);
-                });
-        });
-        sd.show();
-    }
-
-    private void confirmDeleteSource(TemplateSourceLogic.TemplateSourceSpec src) {
-        UiKit.styledConfirmDialog(this, p, I18n.t(S.tpl_src_del_title, src.name),
-            I18n.t(S.tpl_src_del_msg, src.url), I18n.t(S.common_delete), true, () -> {
-                TemplateStore.removeCustomSource(this, src.id);
-                render();
-                Toast.makeText(this, I18n.t(S.tpl_src_deleted_toast, src.name), Toast.LENGTH_SHORT).show();
-            });
-    }
-
     /* ======================== CATALOG REFRESH ======================== */
 
     private void refreshSingleSource(TemplateSourceLogic.TemplateSourceSpec src, Runnable onDone) {
@@ -583,6 +430,7 @@ public final class TemplatesActivity extends OronixActivity {
             (cancel, progress) -> {
                 TemplateStore.RefreshResult res = TemplateStore.refreshSource(app, src, cancel);
                 if (src.isOfficial()) AppCompatStore.refreshBestEffort(app, cancel);
+                UpdateHubStore.refreshSnapshotAsync(app);
                 return res;
             },
             res -> {
@@ -610,6 +458,7 @@ public final class TemplatesActivity extends OronixActivity {
                 (cancel, progress) -> {
                     TemplateStore.RefreshResult res = TemplateStore.refreshCatalog(app, cancel);
                     AppCompatStore.refreshBestEffort(app, cancel);
+                    UpdateHubStore.refreshSnapshotAsync(app);
                     return res;
                 },
                 res -> {
@@ -633,6 +482,7 @@ public final class TemplatesActivity extends OronixActivity {
                 TemplateStore.AllRefreshResult res = TemplateStore.refreshAllSources(app, cancel,
                     srcName -> progress.onStage(I18n.t(S.tpl_refreshing_source, srcName), 0));
                 AppCompatStore.refreshBestEffort(app, cancel);
+                UpdateHubStore.refreshSnapshotAsync(app);
                 return res;
             },
             res -> {

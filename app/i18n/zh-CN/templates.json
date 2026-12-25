@@ -174,7 +174,7 @@
   "tpl.src_field_name_hint": "留空则自动从 URL 提取",
   "tpl.src_field_url": "目录 URL",
   "tpl.src_field_url_hint": "https://.../templates/index.json 或 github:owner/repo",
-  "tpl.src_manage_cd": "管理模板源",
+  "tpl.src_manage_cd": "管理软件源与模板源",
   "tpl.src_manage_title": "模板源管理",
   "tpl.src_none_hint": "尚未添加自定义模板源。点击「添加模板源」即可订阅社区预设目录。",
   "tpl.src_not_cached": "尚未拉取",
