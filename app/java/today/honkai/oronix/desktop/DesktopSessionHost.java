@@ -329,7 +329,7 @@ public final class DesktopSessionHost implements
         if (wmWants) {
             WaylandServer.wmIpcSendVsync(nowNs);
             WaylandServer.desktopVsync(tok, nowNs);
-        } else if (clientNeeds) {
+        } else if (clientNeeds || wmKickFrames > 0) {
             WaylandServer.desktopVsync(tok, nowNs);
         }
 

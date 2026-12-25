@@ -162,13 +162,16 @@ static void recompute_layout(struct wm_state *s) {
     if (!s->has_output || !s->out.canvas_w || !s->out.canvas_h) return;
 
     float dpi = s->out.density_dpi ? (float)s->out.density_dpi : 320.0f;
-    float d = clampf(dpi / 160.0f, 0.75f, 4.5f);
-    int s120 = (((int)lroundf(dpi * 120.0f / 160.0f) + 15) / 30) * 30;
-    s->density = d;
+    uint32_t short_edge = s->out.canvas_w < s->out.canvas_h ? s->out.canvas_w : s->out.canvas_h;
+    /* Tablets have mobile-inflated dpi; derive clean 0.5x (60-unit) desktop scale steps. */
+    float target_scale = (short_edge >= 1400U) ? (dpi / 210.0f) : (dpi / 160.0f);
+    int s120 = ((int)lroundf(target_scale * 2.0f)) * 60;
     s->scale120 = s120 < 120 ? 120 : (s120 > 360 ? 360 : s120);
+    float d = clampf((float)s->scale120 / 120.0f, 0.75f, 3.5f);
+    s->density = d;
 
     s->gap = fmaxf(8.0f, roundf(14.0f * d));
-    s->bar_h = clampf(roundf(40.0f * d), 36.0f, 56.0f);
+    s->bar_h = clampf(roundf(40.0f * d), 44.0f, 112.0f);
     s->bar_y = (float)s->out.safe_t;
     s->strip_x = (float)s->out.safe_l;
     s->strip_w = fmaxf(120.0f, (float)s->out.canvas_w - (float)s->out.safe_l - (float)s->out.safe_r);

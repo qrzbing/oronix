@@ -1245,7 +1245,7 @@ static jboolean stream_set_layout_impl(
             if (!win->configured || geom_changed || scale_changed || unmax_changed) {
                 send_win_configure(win);
             }
-            if (entering || was_culled) {
+            if (entering || was_culled || geom_changed || scale_changed) {
                 if (root && surf_tree_has_frame_cb(c, root, 0)) win_request_vsync_locked(win);
                 int wi = (int)(win - g_wins);
                 for (int pi = 0; pi < MAX_POPUPS; pi++) {
@@ -1722,7 +1722,7 @@ int wl_desktop_set_windows_c(int64_t owner_token,
             if (!win->configured || geom_changed || scale_changed || wm_changed || deco_changed) {
                 send_win_configure(win);
             }
-            if (entering || was_culled) {
+            if (entering || was_culled || geom_changed || scale_changed) {
                 if (root && surf_tree_has_frame_cb(c, root, 0)) win_request_vsync_locked(win);
                 for (int pi = 0; pi < MAX_POPUPS; pi++) {
                     struct wl_popup *p = &g_popups[pi];
