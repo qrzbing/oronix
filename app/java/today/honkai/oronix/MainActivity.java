@@ -344,12 +344,10 @@ public final class MainActivity extends OronixActivity {
 
         /* Status Banner */
         FrameLayout banner = UiKit.watermarkCard(
-            this, p.greenBgStart, p.greenBgEnd, 20f, R.drawable.ic_check_badge, 0, 108, 10, 14);
-        LinearLayout bannerInner = new LinearLayout(this);
-        bannerInner.setOrientation(LinearLayout.HORIZONTAL);
-        bannerInner.setGravity(Gravity.CENTER_VERTICAL);
-        bannerInner.setPadding(dp(16), dp(14), dp(64), dp(14));
-        bannerInner.setMinimumHeight(dp(64));
+            this, p.greenBgStart, p.greenBgEnd, 20f, R.drawable.ic_check_badge, 0, 96, 14, 18, 0.16f);
+        banner.setMinimumHeight(dp(64));
+        UiKit.FlowLayout bannerInner = UiKit.flowRow(this, 8, 8);
+        bannerInner.setPadding(dp(16), dp(14), dp(16), dp(14));
 
         TurnipLogic.GpuState globalGpu = TurnipStore.classifyGlobalGpu(this, instances);
         String globalFam = TurnipStore.detectGlobalDriverFamily(this, instances);
@@ -363,8 +361,7 @@ public final class MainActivity extends OronixActivity {
         if (!bannerLabel.isEmpty()) {
             bannerInner.addView(
                 UiKit.clickablePill(this, bannerLabel, p.greenPill, p.greenPillText, p.greenBtnBg,
-                    0, 26, 11.5f, 8f, v -> RunningTasksDialog.show(this, null)),
-                UiKit.lpWrap(this, 8, 0, 0, 0));
+                    0, 26, 11.5f, 8f, v -> RunningTasksDialog.show(this, null)));
         }
         banner.addView(bannerInner, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER_VERTICAL));
@@ -530,30 +527,28 @@ public final class MainActivity extends OronixActivity {
         bottom.setOrientation(LinearLayout.HORIZONTAL);
         bottom.setGravity(Gravity.CENTER_VERTICAL);
 
-        LinearLayout chips = new LinearLayout(this);
-        chips.setOrientation(LinearLayout.HORIZONTAL);
-        chips.setGravity(Gravity.CENTER_VERTICAL);
+        UiKit.FlowLayout chips = UiKit.flowRow(this, 6, 6);
         TurnipLogic.GpuState gpuState = TurnipStore.classifyInstanceGpu(this, inst);
         String instFam = TurnipStore.detectInstanceDriverFamily(this, inst);
-        chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState, instFam), R.drawable.ic_gpu, false));
+        chips.addView(UiKit.clickableGpuChip(
+            this, p, TurnipLogic.gpuBadgeLabel(gpuState, instFam), false,
+            TurnipLogic.isGpuStateActionNeeded(gpuState),
+            gpuState == TurnipLogic.GpuState.HOST_FAILED,
+            v -> openInstanceGpuDriver(inst, gpuState)));
         if (running) {
             int active = RunningTasksDialog.activeItemCount(inst.id);
             if (active > 0) {
                 chips.addView(UiKit.clickableMetaChip(this, p,
                     WindowTaskMatcher.formatInstanceChipLabel(active, false), R.drawable.ic_apps, false,
-                    v -> RunningTasksDialog.show(this, inst.id)),
-                    UiKit.lpWrap(this, 6, 0, 0, 0));
+                    v -> RunningTasksDialog.show(this, inst.id)));
             } else {
-                chips.addView(UiKit.metaChip(this, p, I18n.t(S.common_ready), R.drawable.ic_apps, false),
-                    UiKit.lpWrap(this, 6, 0, 0, 0));
+                chips.addView(UiKit.metaChip(this, p, I18n.t(S.common_ready), R.drawable.ic_apps, false));
             }
         } else if (inst.cachedAppCount > 0) {
             chips.addView(UiKit.metaChip(this, p,
-                I18n.p(S.main_app_count_one, S.main_app_count_other, inst.cachedAppCount), R.drawable.ic_apps, false),
-                UiKit.lpWrap(this, 6, 0, 0, 0));
+                I18n.p(S.main_app_count_one, S.main_app_count_other, inst.cachedAppCount), R.drawable.ic_apps, false));
         } else {
-            chips.addView(UiKit.metaChip(this, p, InstanceProvisioner.deviceAbi(), R.drawable.ic_chip, false),
-                UiKit.lpWrap(this, 6, 0, 0, 0));
+            chips.addView(UiKit.metaChip(this, p, InstanceProvisioner.deviceAbi(), R.drawable.ic_chip, false));
         }
         bottom.addView(chips, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
@@ -599,6 +594,14 @@ public final class MainActivity extends OronixActivity {
         Intent i = new Intent(this, InstanceDetailActivity.class);
         i.putExtra(InstanceDetailActivity.EXTRA_INSTANCE_ID, instId);
         startActivity(i);
+    }
+
+    private void openInstanceGpuDriver(Instance inst, TurnipLogic.GpuState gpuState) {
+        if (TurnipLogic.gpuBadgeClickTarget(gpuState) == TurnipLogic.GpuBadgeTarget.HOST_DRIVER) {
+            startActivity(TurnipActivity.intent(this, true, null));
+        } else {
+            startActivity(TurnipActivity.intent(this, false, inst.id));
+        }
     }
 
     private void openCreateInstance() {

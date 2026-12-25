@@ -280,9 +280,47 @@ public final class UiKit {
         return tv;
     }
 
+    /**
+     * Horizontal single-line container for pills and tonal buttons that reserves fixed sibling
+     * icon/chevron widths when measuring its TextView child under bounded width specs, so long
+     * labels ellipsize cleanly instead of pushing trailing chevrons outside the bounds.
+     */
+    private static final class ChipLinearLayout extends LinearLayout {
+        ChipLinearLayout(Context ctx) {
+            super(ctx);
+            setOrientation(HORIZONTAL);
+        }
+
+        @Override
+        protected void measureChildWithMargins(View child, int parentWidthMeasureSpec, int widthUsed,
+                                               int parentHeightMeasureSpec, int heightUsed) {
+            if (child instanceof TextView
+                    && MeasureSpec.getMode(parentWidthMeasureSpec) != MeasureSpec.UNSPECIFIED) {
+                int otherW = 0;
+                for (int i = 0; i < getChildCount(); i++) {
+                    View c = getChildAt(i);
+                    if (c == child || c.getVisibility() == GONE) continue;
+                    ViewGroup.LayoutParams lp = c.getLayoutParams();
+                    int cw = (lp != null && lp.width >= 0) ? lp.width : c.getMeasuredWidth();
+                    if (lp instanceof MarginLayoutParams) {
+                        MarginLayoutParams mlp = (MarginLayoutParams) lp;
+                        if (mlp.isMarginRelative()) {
+                            cw += mlp.getMarginStart() + mlp.getMarginEnd();
+                        } else {
+                            cw += mlp.leftMargin + mlp.rightMargin;
+                        }
+                    }
+                    otherW += cw;
+                }
+                widthUsed = Math.max(widthUsed, otherW);
+            }
+            super.measureChildWithMargins(child, parentWidthMeasureSpec, widthUsed,
+                parentHeightMeasureSpec, heightUsed);
+        }
+    }
+
     public static LinearLayout pill(Context ctx, String label, int bg, int fg, int iconRes, int heightDp, float textSp, float radiusDp) {
-        LinearLayout row = new LinearLayout(ctx);
-        row.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout row = new ChipLinearLayout(ctx);
         row.setGravity(Gravity.CENTER_VERTICAL);
         row.setBackground(roundRect(ctx, bg, radiusDp));
         row.setMinimumHeight(dp(ctx, heightDp));
@@ -346,9 +384,30 @@ public final class UiKit {
             iconRes, 26, 11.5f, 8f, onClick);
     }
 
+    public static LinearLayout clickableGpuChip(Context ctx, Palette p, String label, boolean onGreen,
+                                                boolean actionNeeded, boolean isDanger,
+                                                View.OnClickListener onClick) {
+        final int bg;
+        final int fg;
+        final int ripple;
+        if (isDanger) {
+            bg = p.dangerSoft;
+            fg = p.danger;
+            ripple = p.surfacePressed;
+        } else if (onGreen) {
+            bg = actionNeeded ? p.greenPill : p.greenBtnBg;
+            fg = actionNeeded ? p.greenPillText : p.greenBtnText;
+            ripple = actionNeeded ? p.greenBtnBg : p.greenPill;
+        } else {
+            bg = actionNeeded ? p.accentSoft : p.bg;
+            fg = actionNeeded ? p.accentText : p.textSecondary;
+            ripple = actionNeeded ? p.accentPressed : p.surfacePressed;
+        }
+        return clickablePill(ctx, label, bg, fg, ripple, R.drawable.ic_gpu, 26, 11.5f, 8f, onClick);
+    }
+
     public static LinearLayout tonalButton(Context ctx, String label, int iconRes, int bg, int fg, int ripple) {
-        LinearLayout btn = new LinearLayout(ctx);
-        btn.setOrientation(LinearLayout.HORIZONTAL);
+        LinearLayout btn = new ChipLinearLayout(ctx);
         btn.setGravity(Gravity.CENTER);
         btn.setBackground(rippleRound(ctx, bg, ripple, 999f));
         btn.setClickable(true);
@@ -409,6 +468,14 @@ public final class UiKit {
     public static FrameLayout watermarkCard(Context ctx, int bgStart, int bgEnd, float radiusDp,
                                      int watermarkRes, int watermarkTintOr0, int wmSizeDp,
                                      int wmOffsetXDp, int wmOffsetYDp) {
+        return watermarkCard(ctx, bgStart, bgEnd, radiusDp, watermarkRes, watermarkTintOr0,
+            wmSizeDp, wmOffsetXDp, wmOffsetYDp, watermarkTintOr0 == 0 ? 0.16f : 0.72f);
+    }
+
+    /** Rounded card with oversized bottom-right clipped watermark and configurable alpha. */
+    public static FrameLayout watermarkCard(Context ctx, int bgStart, int bgEnd, float radiusDp,
+                                     int watermarkRes, int watermarkTintOr0, int wmSizeDp,
+                                     int wmOffsetXDp, int wmOffsetYDp, float wmAlpha) {
         FrameLayout card = new FrameLayout(ctx);
         GradientDrawable gd = new GradientDrawable(
             GradientDrawable.Orientation.LEFT_RIGHT, new int[]{ bgStart, bgEnd });
@@ -420,11 +487,14 @@ public final class UiKit {
         ImageView wm = new ImageView(ctx);
         wm.setImageResource(watermarkRes);
         if (watermarkTintOr0 != 0) wm.setImageTintList(ColorStateList.valueOf(watermarkTintOr0));
+        wm.setAlpha(Math.max(0f, Math.min(1f, wmAlpha)));
         wm.setScaleType(ImageView.ScaleType.FIT_CENTER);
         FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(dp(ctx, wmSizeDp), dp(ctx, wmSizeDp));
         wlp.gravity = Gravity.END | Gravity.BOTTOM;
         wm.setTranslationX(dp(ctx, wmOffsetXDp));
         wm.setTranslationY(dp(ctx, wmOffsetYDp));
+        wm.setClickable(false);
+        wm.setFocusable(false);
         wm.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         card.addView(wm, wlp);
         return card;
@@ -659,6 +729,228 @@ public final class UiKit {
         row.setOrientation(LinearLayout.HORIZONTAL);
         row.setGravity(Gravity.CENTER_VERTICAL);
         return row;
+    }
+
+    /** Lightweight wrapping horizontal flow container with RTL and per-row vertical centering. */
+    public static final class FlowLayout extends ViewGroup {
+        private final int hGap;
+        private final int vGap;
+
+        public FlowLayout(Context ctx, int hGapPx, int vGapPx) {
+            super(ctx);
+            this.hGap = Math.max(0, hGapPx);
+            this.vGap = Math.max(0, vGapPx);
+        }
+
+        private static int marginStart(MarginLayoutParams mlp, boolean rtl) {
+            if (mlp.isMarginRelative()) return mlp.getMarginStart();
+            return rtl ? mlp.rightMargin : mlp.leftMargin;
+        }
+
+        private static int marginEnd(MarginLayoutParams mlp, boolean rtl) {
+            if (mlp.isMarginRelative()) return mlp.getMarginEnd();
+            return rtl ? mlp.leftMargin : mlp.rightMargin;
+        }
+
+        @Override
+        protected LayoutParams generateDefaultLayoutParams() {
+            return new MarginLayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
+        }
+
+        @Override
+        protected LayoutParams generateLayoutParams(LayoutParams p) {
+            return p instanceof MarginLayoutParams
+                ? new MarginLayoutParams((MarginLayoutParams) p)
+                : new MarginLayoutParams(p);
+        }
+
+        @Override
+        protected boolean checkLayoutParams(LayoutParams p) {
+            return p instanceof MarginLayoutParams;
+        }
+
+        @Override
+        protected void onMeasure(int widthMeasureSpec, int heightMeasureSpec) {
+            final boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            final int padStart = getPaddingStart();
+            final int padEnd = getPaddingEnd();
+            final int padTop = getPaddingTop();
+            final int padBottom = getPaddingBottom();
+            final int padH = padStart + padEnd;
+            final int padV = padTop + padBottom;
+
+            final int wMode = MeasureSpec.getMode(widthMeasureSpec);
+            final int wSize = MeasureSpec.getSize(widthMeasureSpec);
+            final boolean boundedWidth = wMode != MeasureSpec.UNSPECIFIED;
+            final int availWidth = boundedWidth ? Math.max(0, wSize - padH) : Integer.MAX_VALUE;
+
+            int lineWidth = 0;
+            int lineHeight = 0;
+            int maxLineWidth = 0;
+            int totalHeight = 0;
+            int lineCount = 0;
+            int itemsOnLine = 0;
+
+            final int count = getChildCount();
+            for (int i = 0; i < count; i++) {
+                View child = getChildAt(i);
+                if (child.getVisibility() == GONE) continue;
+
+                LayoutParams lp = child.getLayoutParams();
+                int mStart = 0, mEnd = 0, mTop = 0, mBottom = 0;
+                if (lp instanceof MarginLayoutParams) {
+                    MarginLayoutParams mlp = (MarginLayoutParams) lp;
+                    mStart = marginStart(mlp, rtl);
+                    mEnd = marginEnd(mlp, rtl);
+                    mTop = mlp.topMargin;
+                    mBottom = mlp.bottomMargin;
+                }
+
+                int childWSpec;
+                if (!boundedWidth) {
+                    if (lp != null && lp.width >= 0) {
+                        childWSpec = MeasureSpec.makeMeasureSpec(lp.width, MeasureSpec.EXACTLY);
+                    } else {
+                        childWSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+                    }
+                } else {
+                    int childMaxW = Math.max(0, availWidth - mStart - mEnd);
+                    if (lp != null && lp.width >= 0) {
+                        childWSpec = MeasureSpec.makeMeasureSpec(Math.min(lp.width, childMaxW), MeasureSpec.EXACTLY);
+                    } else if (lp != null && lp.width == LayoutParams.MATCH_PARENT) {
+                        childWSpec = MeasureSpec.makeMeasureSpec(childMaxW, MeasureSpec.EXACTLY);
+                    } else {
+                        childWSpec = MeasureSpec.makeMeasureSpec(childMaxW, MeasureSpec.AT_MOST);
+                    }
+                }
+
+                int childHSpec = (lp != null && lp.height >= 0)
+                    ? MeasureSpec.makeMeasureSpec(lp.height, MeasureSpec.EXACTLY)
+                    : MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED);
+
+                child.measure(childWSpec, childHSpec);
+
+                int childW = child.getMeasuredWidth() + mStart + mEnd;
+                int childH = child.getMeasuredHeight() + mTop + mBottom;
+
+                int needed = (itemsOnLine > 0 ? hGap : 0) + childW;
+                if (itemsOnLine > 0 && boundedWidth && lineWidth + needed > availWidth) {
+                    if (lineCount > 0) totalHeight += vGap;
+                    totalHeight += lineHeight;
+                    if (lineWidth > maxLineWidth) maxLineWidth = lineWidth;
+                    lineCount++;
+                    lineWidth = childW;
+                    lineHeight = childH;
+                    itemsOnLine = 1;
+                } else {
+                    lineWidth += needed;
+                    if (childH > lineHeight) lineHeight = childH;
+                    itemsOnLine++;
+                }
+            }
+            if (itemsOnLine > 0) {
+                if (lineCount > 0) totalHeight += vGap;
+                totalHeight += lineHeight;
+                if (lineWidth > maxLineWidth) maxLineWidth = lineWidth;
+            }
+
+            int desiredW = Math.max(maxLineWidth + padH, getSuggestedMinimumWidth());
+            int desiredH = Math.max(totalHeight + padV, getSuggestedMinimumHeight());
+            setMeasuredDimension(
+                resolveSize(desiredW, widthMeasureSpec),
+                resolveSize(desiredH, heightMeasureSpec));
+        }
+
+        @Override
+        protected void onLayout(boolean changed, int l, int t, int r, int b) {
+            final boolean rtl = getLayoutDirection() == LAYOUT_DIRECTION_RTL;
+            final int padStart = getPaddingStart();
+            final int padEnd = getPaddingEnd();
+            final int padTop = getPaddingTop();
+            final int width = r - l;
+            final int availWidth = Math.max(0, width - padStart - padEnd);
+            final int count = getChildCount();
+
+            int y = padTop;
+            int i = 0;
+            boolean firstLine = true;
+            while (i < count) {
+                while (i < count && getChildAt(i).getVisibility() == GONE) i++;
+                if (i >= count) break;
+
+                int lineStart = i;
+                int lineWidth = 0;
+                int lineHeight = 0;
+                int itemsOnLine = 0;
+                while (i < count) {
+                    View child = getChildAt(i);
+                    if (child.getVisibility() == GONE) {
+                        i++;
+                        continue;
+                    }
+                    int mStart = 0, mEnd = 0, mTop = 0, mBottom = 0;
+                    LayoutParams lp = child.getLayoutParams();
+                    if (lp instanceof MarginLayoutParams) {
+                        MarginLayoutParams mlp = (MarginLayoutParams) lp;
+                        mStart = marginStart(mlp, rtl);
+                        mEnd = marginEnd(mlp, rtl);
+                        mTop = mlp.topMargin;
+                        mBottom = mlp.bottomMargin;
+                    }
+                    int childW = child.getMeasuredWidth() + mStart + mEnd;
+                    int childH = child.getMeasuredHeight() + mTop + mBottom;
+                    int needed = (itemsOnLine > 0 ? hGap : 0) + childW;
+                    if (itemsOnLine > 0 && lineWidth + needed > availWidth) {
+                        break;
+                    }
+                    lineWidth += needed;
+                    if (childH > lineHeight) lineHeight = childH;
+                    itemsOnLine++;
+                    i++;
+                }
+                int lineEnd = i;
+
+                if (!firstLine) y += vGap;
+                firstLine = false;
+
+                int cursor = 0;
+                boolean firstOnLine = true;
+                for (int j = lineStart; j < lineEnd; j++) {
+                    View child = getChildAt(j);
+                    if (child.getVisibility() == GONE) continue;
+                    int mStart = 0, mEnd = 0, mTop = 0, mBottom = 0;
+                    LayoutParams lp = child.getLayoutParams();
+                    if (lp instanceof MarginLayoutParams) {
+                        MarginLayoutParams mlp = (MarginLayoutParams) lp;
+                        mStart = marginStart(mlp, rtl);
+                        mEnd = marginEnd(mlp, rtl);
+                        mTop = mlp.topMargin;
+                        mBottom = mlp.bottomMargin;
+                    }
+                    int cw = child.getMeasuredWidth();
+                    int ch = child.getMeasuredHeight();
+                    int totalChildH = ch + mTop + mBottom;
+                    if (!firstOnLine) cursor += hGap;
+                    firstOnLine = false;
+
+                    int childTop = y + (lineHeight - totalChildH) / 2 + mTop;
+                    int childLeft;
+                    if (rtl) {
+                        int childRight = width - padStart - cursor - mStart;
+                        childLeft = childRight - cw;
+                    } else {
+                        childLeft = padStart + cursor + mStart;
+                    }
+                    child.layout(childLeft, childTop, childLeft + cw, childTop + ch);
+                    cursor += mStart + cw + mEnd;
+                }
+                y += lineHeight;
+            }
+        }
+    }
+
+    public static FlowLayout flowRow(Context ctx, int hGapDp, int vGapDp) {
+        return new FlowLayout(ctx, dp(ctx, hGapDp), dp(ctx, vGapDp));
     }
 
     static LinearLayout compactTonalButton(Context ctx, String label, int iconRes, int bg, int fg, int ripple) {

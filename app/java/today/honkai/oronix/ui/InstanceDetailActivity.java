@@ -7,7 +7,6 @@ import android.content.res.Configuration;
 import android.graphics.Bitmap;
 import android.net.Uri;
 import android.os.Bundle;
-import android.provider.DocumentsContract;
 import android.provider.Settings;
 import android.view.Gravity;
 import android.view.View;
@@ -26,13 +25,10 @@ import java.util.List;
 import java.util.Map;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
-import today.honkai.oronix.OronixDocumentsProvider;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.ShortcutLaunchActivity;
 import today.honkai.oronix.WaylandServer;
-import today.honkai.oronix.core.GuestConfigLogic;
-import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.display.WindowTaskMatcher;
@@ -41,20 +37,12 @@ import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
-import today.honkai.oronix.distro.SharedNixStore;
 import today.honkai.oronix.gpu.GpuDeviceProbe;
 import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
-import today.honkai.oronix.platform.ReliabilityMonitor;
 import today.honkai.oronix.platform.TerminalActivity;
 import today.honkai.oronix.store.StoreActivity;
-import today.honkai.oronix.template.ConfigBundleLogic;
-import today.honkai.oronix.template.ConfigTransferHelper;
-import today.honkai.oronix.template.TemplateApplyHelper;
-import today.honkai.oronix.template.TemplateLogic;
-import today.honkai.oronix.template.TemplateStore;
-import today.honkai.oronix.template.TemplatesActivity;
 
 public final class InstanceDetailActivity extends OronixActivity {
     public static final String EXTRA_INSTANCE_ID = "instance_id";
@@ -64,8 +52,7 @@ public final class InstanceDetailActivity extends OronixActivity {
     private static final int FILTER_TERM = 2;
     private static final int REQ_IMPORT_TURNIP = 304;
     private static final int REQ_STORAGE = 305;
-    private static final int REQ_EXPORT_INSTANCE = 320;
-    private static final int REQ_IMPORT_CONFIG = 321;
+    private static final int REQ_INSTANCE_SETTINGS = 306;
 
     private String instanceId;
     private int lastCols = 1;
@@ -116,15 +103,12 @@ public final class InstanceDetailActivity extends OronixActivity {
 
         initSubPage(inst.name, formatSubtitle(inst), true);
         if (page.collapsedTitle.getLayoutParams() instanceof FrameLayout.LayoutParams) {
-            ((FrameLayout.LayoutParams) page.collapsedTitle.getLayoutParams()).setMarginEnd(dp(100));
+            ((FrameLayout.LayoutParams) page.collapsedTitle.getLayoutParams()).setMarginEnd(dp(56));
         }
 
-        ImageView gear = UiKit.iconButton(this, p, R.drawable.ic_settings, p.textPrimary, I18n.t(S.inst_cd_settings));
-        gear.setOnClickListener(v -> showInstanceSettings());
-        ImageView more = UiKit.iconButton(this, p, R.drawable.ic_more, p.textPrimary, I18n.t(S.inst_cd_more));
-        more.setOnClickListener(this::showOverflowMenu);
+        ImageView gear = UiKit.iconButton(this, p, R.drawable.ic_settings, p.textPrimary, I18n.t(S.inst_manage_title));
+        gear.setOnClickListener(v -> openInstanceSettings());
         page.rightActions.addView(gear);
-        page.rightActions.addView(more, UiKit.lpWrap(this, 2, 0, 0, 0));
 
         heroHost = new LinearLayout(this);
         heroHost.setOrientation(LinearLayout.VERTICAL);
@@ -207,6 +191,10 @@ public final class InstanceDetailActivity extends OronixActivity {
 
     @Override
     protected void onOronixResume() {
+        if (InstanceStore.find(this, instanceId) == null) {
+            finish();
+            return;
+        }
         LinuxService.addStateListener(stateListener);
         WaylandServer.addWindowListener(winListener);
         if (pendingStorageCheck) {
@@ -220,7 +208,10 @@ public final class InstanceDetailActivity extends OronixActivity {
         }
         refreshHero();
         refreshGpuMismatchAsync();
-        if (!AppCatalog.isCached(instanceId)) scanApps(false);
+        if (!AppCatalog.isCached(instanceId)) {
+            iconMap.clear();
+            scanApps(false);
+        }
     }
 
     @Override
@@ -258,7 +249,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         heroHost.removeAllViews();
 
         FrameLayout card = running
-            ? UiKit.watermarkCard(this, p.greenBgStart, p.greenBgEnd, 22f, R.drawable.ic_check_badge, 0, 128, 18, 28)
+            ? UiKit.watermarkCard(this, p.greenBgStart, p.greenBgEnd, 22f, R.drawable.ic_check_badge, 0, 112, 18, 24, 0.16f)
             : UiKit.watermarkCard(this, p.surface, p.surface, 22f, R.drawable.ic_power, p.watermarkMuted, 132, 20, 32);
 
         LinearLayout inner = new LinearLayout(this);
@@ -269,24 +260,26 @@ public final class InstanceDetailActivity extends OronixActivity {
             running ? p.greenBtnText : p.textPrimary, UiKit.SANS_BOLD);
         inner.addView(st);
 
-        LinearLayout chips = UiKit.buttonRow(this);
+        UiKit.FlowLayout chips = UiKit.flowRow(this, 6, 6);
         TurnipLogic.GpuState gpuState = TurnipStore.classifyInstanceGpu(this, inst);
         String instFam = TurnipStore.detectInstanceDriverFamily(this, inst);
-        chips.addView(UiKit.metaChip(this, p, TurnipLogic.gpuBadgeLabel(gpuState, instFam), R.drawable.ic_gpu, running));
+        chips.addView(UiKit.clickableGpuChip(
+            this, p, TurnipLogic.gpuBadgeLabel(gpuState, instFam), running,
+            TurnipLogic.isGpuStateActionNeeded(gpuState),
+            gpuState == TurnipLogic.GpuState.HOST_FAILED,
+            v -> openInstanceGpuDriver(inst, gpuState)));
         String effUser = inst.effectiveUsername();
         chips.addView(UiKit.metaChip(this, p,
-            inst.fakeRoot ? "fake-root" : (effUser.isEmpty() ? I18n.t(S.inst_user_normal_chip) : effUser), R.drawable.ic_shield, running),
-            UiKit.lpWrap(this, 6, 0, 0, 0));
+            inst.fakeRoot ? "fake-root" : (effUser.isEmpty() ? I18n.t(S.inst_user_normal_chip) : effUser), R.drawable.ic_shield, running));
         if (running) {
             int ac = RunningTasksDialog.activeItemCount(inst.id);
             chips.addView(UiKit.clickableMetaChip(this, p,
                 WindowTaskMatcher.formatInstanceChipLabel(ac, true), R.drawable.ic_apps, true,
-                v -> RunningTasksDialog.show(this, inst.id)),
-                UiKit.lpWrap(this, 6, 0, 0, 0));
+                v -> RunningTasksDialog.show(this, inst.id)));
         }
-        inner.addView(chips, UiKit.lpWrap(this, 0, 10, 0, 0));
+        inner.addView(chips, UiKit.lpMatchWrap(this, 10, 0));
 
-        LinearLayout btns = UiKit.buttonRow(this);
+        UiKit.FlowLayout btns = UiKit.flowRow(this, 8, 8);
         if (running) {
             LinearLayout stopBtn = UiKit.tonalButton(this, I18n.t(S.inst_btn_shutdown), R.drawable.ic_power, p.greenBtnBg, p.greenBtnText, p.greenPill);
             stopBtn.setOnClickListener(v -> LinuxService.stopInstance(this, inst.id));
@@ -295,17 +288,17 @@ public final class InstanceDetailActivity extends OronixActivity {
             LinearLayout termBtn = UiKit.tonalButton(this, I18n.t(S.tasks_term_title), R.drawable.ic_terminal, p.greenBtnBg, p.greenBtnText, p.greenPill);
             termBtn.setOnClickListener(v -> openTerminal(inst.id));
             btns.addView(stopBtn);
-            btns.addView(restartBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
-            btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+            btns.addView(restartBtn);
+            btns.addView(termBtn);
         } else {
             LinearLayout startBtn = UiKit.tonalButton(this, I18n.t(S.common_start), R.drawable.ic_play, p.accentSoft, p.accentText, p.accentPressed);
             startBtn.setOnClickListener(v -> LinuxService.startInstance(this, inst.id));
             LinearLayout termBtn = UiKit.tonalButton(this, I18n.t(S.tasks_term_title), R.drawable.ic_terminal, p.surfaceMuted, p.textPrimary, p.surfacePressed);
             termBtn.setOnClickListener(v -> openTerminal(inst.id));
             btns.addView(startBtn);
-            btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
+            btns.addView(termBtn);
         }
-        inner.addView(btns, UiKit.lpWrap(this, 0, 16, 0, 0));
+        inner.addView(btns, UiKit.lpMatchWrap(this, 16, 0));
 
         card.addView(inner, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -536,67 +529,6 @@ public final class InstanceDetailActivity extends OronixActivity {
 
     /* ======================== MENUS & DIALOGS ======================== */
 
-    private void openInstanceFiles(Instance inst) {
-        Uri rootUri = DocumentsContract.buildRootUri(OronixDocumentsProvider.AUTHORITY, inst.id);
-        try {
-            Intent view = new Intent(Intent.ACTION_VIEW);
-            view.setDataAndType(rootUri, DocumentsContract.Root.MIME_TYPE_ITEM);
-            startActivity(view);
-            return;
-        } catch (Throwable ignored) {}
-        try {
-            Intent browse = new Intent("android.provider.action.BROWSE");
-            browse.setDataAndType(rootUri, DocumentsContract.Root.MIME_TYPE_ITEM);
-            startActivity(browse);
-            return;
-        } catch (Throwable ignored) {}
-        Toast.makeText(this, I18n.t(S.inst_err_open_files), Toast.LENGTH_SHORT).show();
-    }
-
-    private void showOverflowMenu(View anchor) {
-        Instance inst = InstanceStore.find(this, instanceId);
-        if (inst == null) return;
-        PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_open_terminal));
-        pm.getMenu().add(0, 13, 1, I18n.t(S.inst_menu_open_files));
-        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
-            pm.getMenu().add(0, 6, 2, I18n.t(S.inst_cd_store));
-            pm.getMenu().add(0, 10, 3, I18n.t(S.inst_menu_apply_tpl));
-        }
-        pm.getMenu().add(0, 9, 5, I18n.t(S.inst_menu_update_runtime));
-        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
-            pm.getMenu().add(0, 14, 6, I18n.t(S.inst_menu_update_managed_base));
-        }
-        pm.getMenu().add(0, 8, 7, I18n.t(S.inst_menu_edit_config));
-        pm.getMenu().add(0, 15, 8, I18n.t(S.setsec_backup_inst_export_menu));
-        pm.getMenu().add(0, 16, 9, I18n.t(S.setsec_backup_inst_import_menu));
-        pm.getMenu().add(0, 2, 10, I18n.t(S.tasks_menu_logs));
-        pm.getMenu().add(0, 3, 11, I18n.t(S.inst_menu_shortcut_perm));
-        pm.getMenu().add(0, 4, 12, I18n.t(S.inst_menu_reset));
-        pm.getMenu().add(0, 5, 13, I18n.t(S.inst_menu_delete));
-        pm.setOnMenuItemClickListener(item -> {
-            int id = item.getItemId();
-            if (id == 1) openTerminal(inst.id);
-            else if (id == 13) openInstanceFiles(inst);
-            else if (id == 6) StoreActivity.open(this, inst.id);
-            else if (id == 10) showApplyTemplateDialog(inst);
-            else if (id == 9) installRuntimeBase(inst);
-            else if (id == 14) updateManagedBase(inst);
-            else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
-            else if (id == 15) startExportInstanceConfig(inst);
-            else if (id == 16) showImportConfigDialog(inst);
-            else if (id == 2) {
-                Intent i = new Intent(this, LogActivity.class);
-                i.putExtra(LogActivity.EXTRA_INSTANCE_ID, inst.id);
-                startActivity(i);
-            } else if (id == 3) openAppDetailsSettings();
-            else if (id == 4) confirmReset(inst);
-            else if (id == 5) confirmDelete(inst);
-            return true;
-        });
-        pm.show();
-    }
-
     private void showFilterMenu(View anchor) {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, (filterMode == FILTER_ALL ? "✓ " : "") + I18n.t(S.inst_filter_all));
@@ -655,31 +587,9 @@ public final class InstanceDetailActivity extends OronixActivity {
         pm.show();
     }
 
-    private void showInstanceSettings() {
-        Instance inst = InstanceStore.find(this, instanceId);
-        if (inst == null) return;
-        InstanceSettingsDialog.show(this, p, inst, new InstanceSettingsDialog.Callbacks() {
-            @Override public void openInstanceTurnip(Instance i) { InstanceDetailActivity.this.openInstanceTurnip(i); }
-            @Override public void showApplyTemplateDialog(Instance i) { InstanceDetailActivity.this.showApplyTemplateDialog(i); }
-            @Override public void openStoragePermissionSettings() { InstanceDetailActivity.this.openStoragePermissionSettings(); }
-            @Override public void onSaved(boolean userChanged, boolean baseProfileChanged) {
-                if (userChanged) scanApps(true);
-                refreshHero();
-                refreshGpuMismatchAsync();
-                if (baseProfileChanged && isAlive()) {
-                    Instance updated = InstanceStore.find(InstanceDetailActivity.this, instanceId);
-                    if (updated != null) {
-                        String bpName = GuestConfigLogic.BASE_PROFILE_CLI.equals(updated.effectiveBaseProfile())
-                            ? I18n.t(S.inst_base_cli_short) : I18n.t(S.inst_base_desktop_short);
-                        UiKit.styledConfirmDialog(InstanceDetailActivity.this, p,
-                            I18n.t(S.inst_base_rebuild_title),
-                            I18n.t(S.inst_base_rebuild_msg, bpName),
-                            I18n.t(S.inst_base_rebuild_btn), false,
-                            () -> installRuntimeBase(updated));
-                    }
-                }
-            }
-        });
+    @SuppressWarnings("deprecation")
+    private void openInstanceSettings() {
+        startActivityForResult(InstanceSettingsActivity.intent(this, instanceId), REQ_INSTANCE_SETTINGS);
     }
 
     private void installRuntimeBase(Instance inst) {
@@ -693,123 +603,18 @@ public final class InstanceDetailActivity extends OronixActivity {
         });
     }
 
-    private void updateManagedBase(Instance inst) {
-        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.inst_base_updating), I18n.t(S.common_preparing), true,
-            I18n.t(S.inst_op_failed_short),
-            (cancel, l) -> InstanceProvisioner.updateManagedBase(getApplicationContext(), inst, cancel, l),
-            () -> {
-                AppCatalog.invalidate(inst.id);
-                iconMap.clear();
-                refreshHero();
-                scanApps(true);
-                Toast.makeText(this, I18n.t(S.inst_base_updated), Toast.LENGTH_SHORT).show();
-            }, null, null);
-    }
-
-    private void confirmReset(Instance inst) {
-        UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_reset_title, inst.name),
-            I18n.t(S.inst_reset_msg), I18n.t(S.common_reset), true, () -> {
-                LinuxService.stopInstance(this, inst.id);
-                runProgress(I18n.t(S.inst_resetting), (cancel, l) -> {
-                    waitStopped(inst.id);
-                    InstanceProvisioner.reinstallInstance(getApplicationContext(), inst, l);
-                }, () -> {
-                    AppCatalog.invalidate(inst.id);
-                    iconMap.clear();
-                    refreshHero();
-                    scanApps(true);
-                });
-            });
-    }
-
-    private void confirmDelete(Instance inst) {
-        UiKit.styledConfirmDialog(this, p, I18n.t(S.inst_delete_title, inst.name),
-            I18n.t(S.inst_delete_msg), I18n.t(S.common_delete), true, () -> {
-                LinuxService.stopInstance(this, inst.id);
-                runProgress(I18n.t(S.inst_deleting), (cancel, l) -> {
-                    l.onStage(I18n.t(S.inst_deleting_stage), 30);
-                    waitStopped(inst.id);
-                    SharedNixStore.removeInstanceNixRoots(getApplicationContext(), inst.id);
-                    PosixFs.deleteRecursive(inst.rootfsDir());
-                    InstanceStore.remove(getApplicationContext(), inst.id);
-                    AppCatalog.invalidate(inst.id);
-                    l.onStage(I18n.t(S.inst_deleted_stage), 100);
-                }, () -> {
-                    ReliabilityMonitor.markPendingPostDeleteGc(inst.name);
-                    finish();
-                });
-            });
-    }
-
-    private static void waitStopped(String instId) {
-        for (int i = 0; i < 30 && LinuxService.isRunning(instId); i++) {
-            try { Thread.sleep(100); } catch (InterruptedException ignored) { break; }
-        }
-    }
-
     private void runProgress(String title, AsyncActionRunner.VoidProgressTask body, Runnable onDone) {
         AsyncActionRunner.runWithProgress(this, p, title, I18n.t(S.common_preparing), false,
             I18n.t(S.inst_op_failed_short), body, onDone, null, null);
     }
 
-    private void showApplyTemplateDialog(Instance inst) {
-        List<TemplateLogic.TemplateSpec> all = TemplateStore.listAll(this);
-        SelectionDialog.Builder sb = SelectionDialog.builder(this, p, I18n.t(S.inst_menu_apply_tpl))
-            .secondaryAction(I18n.t(S.inst_manage_templates), () -> startActivity(new Intent(this, TemplatesActivity.class)));
-        for (TemplateLogic.TemplateSpec spec : all) {
-            String sub = TemplateLogic.formatPackageSummary(spec)
-                + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
-            sb.addOption(spec.id, spec.name, sub);
-        }
-        sb.onSelectIndex(idx -> TemplateApplyHelper.applyWithResult(this, p, inst, all.get(idx), false, applied -> {
-            if (!applied) return;
-            AppCatalog.invalidate(inst.id);
-            iconMap.clear();
-            refreshHero();
-            scanApps(true);
-        })).show();
-    }
-
     @SuppressWarnings("deprecation")
-    private void startExportInstanceConfig(Instance inst) {
-        try {
-            startActivityForResult(
-                ConfigTransferHelper.createExportDocumentIntent(ConfigBundleLogic.suggestInstanceFilename(inst.id)),
-                REQ_EXPORT_INSTANCE);
-        } catch (Throwable e) {
-            Toast.makeText(this, I18n.t(S.setsec_backup_no_picker), Toast.LENGTH_LONG).show();
+    private void openInstanceGpuDriver(Instance inst, TurnipLogic.GpuState gpuState) {
+        if (TurnipLogic.gpuBadgeClickTarget(gpuState) == TurnipLogic.GpuBadgeTarget.HOST_DRIVER) {
+            startActivityForResult(TurnipActivity.intent(this, true, null), REQ_IMPORT_TURNIP);
+        } else {
+            openInstanceTurnip(inst);
         }
-    }
-
-    @SuppressWarnings("deprecation")
-    private void showImportConfigDialog(Instance inst) {
-        SelectionDialog.builder(this, p, I18n.t(S.setsec_backup_inst_import_menu))
-            .addOption("file", I18n.t(S.setsec_backup_inst_import_from_file),
-                I18n.t(S.setsec_backup_inst_import_from_file_sub))
-            .addOption("url", I18n.t(S.setsec_backup_inst_import_from_url),
-                I18n.t(S.setsec_backup_inst_import_from_url_sub))
-            .onSelect(opt -> {
-                if ("file".equals(opt.key)) {
-                    try {
-                        startActivityForResult(
-                            ConfigTransferHelper.createOpenDocumentIntent(false), REQ_IMPORT_CONFIG);
-                    } catch (Throwable e) {
-                        Toast.makeText(this, I18n.t(S.setsec_backup_no_picker), Toast.LENGTH_LONG).show();
-                    }
-                } else {
-                    ConfigTransferHelper.showUrlInputDialog(this, p, false, "", inst, this::refreshAfterConfigImport);
-                }
-            })
-            .show();
-    }
-
-    private void refreshAfterConfigImport() {
-        Instance cur = InstanceStore.find(this, instanceId);
-        if (cur == null || !isAlive()) return;
-        AppCatalog.invalidate(cur.id);
-        iconMap.clear();
-        refreshHero();
-        scanApps(true);
     }
 
     @SuppressWarnings("deprecation")
@@ -821,16 +626,14 @@ public final class InstanceDetailActivity extends OronixActivity {
     @Override
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
+        if (req == REQ_INSTANCE_SETTINGS && res == InstanceSettingsActivity.RESULT_DELETED) {
+            finish();
+            return;
+        }
         if (req == REQ_IMPORT_TURNIP && res == RESULT_OK) {
             gpuVariantMismatch = TurnipLogic.VariantMismatch.NONE;
             refreshHero();
             refreshGpuMismatchAsync();
-        } else if (req == REQ_EXPORT_INSTANCE && res == RESULT_OK && data != null && data.getData() != null) {
-            Instance cur = InstanceStore.find(this, instanceId);
-            if (cur != null) ConfigTransferHelper.exportInstanceShare(this, p, cur, data.getData());
-        } else if (req == REQ_IMPORT_CONFIG && res == RESULT_OK && data != null && data.getData() != null) {
-            Instance cur = InstanceStore.find(this, instanceId);
-            ConfigTransferHelper.importFromUri(this, p, data.getData(), cur, this::refreshAfterConfigImport);
         }
     }
 

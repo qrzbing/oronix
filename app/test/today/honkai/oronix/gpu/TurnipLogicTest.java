@@ -168,6 +168,7 @@ public final class TurnipLogicTest {
         testOronixTurnipIcdDetection();
         testGpuBadgeClassifierMatrix();
         testGlobalGpuClassifierAndLabels();
+        testGpuBadgeRoutingAndActionNeeded();
         testHostFileNameZipAndElfValidation();
         testParseDriversCatalog();
         testJsonDrivenDeviceRulesAndFallback();
@@ -320,6 +321,41 @@ public final class TurnipLogicTest {
         check("wl_shm · 缺 Guest".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.MISSING_GUEST)), "zh missing guest");
         check("wl_shm · 驱动异常".equals(TurnipLogic.gpuBadgeLabel(TurnipLogic.GpuState.HOST_FAILED)), "zh host failed");
         I18n.setLanguage("en", Locale.US);
+    }
+
+    private static void testGpuBadgeRoutingAndActionNeeded() {
+        check(TurnipLogic.GpuState.values().length == 6, "GpuState enum has 6 states");
+
+        /* gpuBadgeClickTarget: all 6 states + null */
+        check(TurnipLogic.gpuBadgeClickTarget(null) == TurnipLogic.GpuBadgeTarget.HOST_DRIVER,
+            "null -> HOST_DRIVER");
+        check(TurnipLogic.gpuBadgeClickTarget(TurnipLogic.GpuState.MISSING_HOST) == TurnipLogic.GpuBadgeTarget.HOST_DRIVER,
+            "MISSING_HOST -> HOST_DRIVER");
+        check(TurnipLogic.gpuBadgeClickTarget(TurnipLogic.GpuState.HOST_FAILED) == TurnipLogic.GpuBadgeTarget.HOST_DRIVER,
+            "HOST_FAILED -> HOST_DRIVER");
+        check(TurnipLogic.gpuBadgeClickTarget(TurnipLogic.GpuState.SW_SHM) == TurnipLogic.GpuBadgeTarget.HOST_DRIVER,
+            "SW_SHM -> HOST_DRIVER");
+        check(TurnipLogic.gpuBadgeClickTarget(TurnipLogic.GpuState.MISSING_GUEST) == TurnipLogic.GpuBadgeTarget.GUEST_DRIVER,
+            "MISSING_GUEST -> GUEST_DRIVER");
+        check(TurnipLogic.gpuBadgeClickTarget(TurnipLogic.GpuState.TURNIP_ZINK) == TurnipLogic.GpuBadgeTarget.GUEST_DRIVER,
+            "TURNIP_ZINK -> GUEST_DRIVER");
+        check(TurnipLogic.gpuBadgeClickTarget(TurnipLogic.GpuState.TURNIP_VULKAN) == TurnipLogic.GpuBadgeTarget.GUEST_DRIVER,
+            "TURNIP_VULKAN -> GUEST_DRIVER");
+
+        /* isGpuStateActionNeeded: all 6 states + null */
+        check(!TurnipLogic.isGpuStateActionNeeded(null), "null -> action not needed");
+        check(TurnipLogic.isGpuStateActionNeeded(TurnipLogic.GpuState.MISSING_GUEST),
+            "MISSING_GUEST -> action needed");
+        check(TurnipLogic.isGpuStateActionNeeded(TurnipLogic.GpuState.MISSING_HOST),
+            "MISSING_HOST -> action needed");
+        check(TurnipLogic.isGpuStateActionNeeded(TurnipLogic.GpuState.HOST_FAILED),
+            "HOST_FAILED -> action needed");
+        check(TurnipLogic.isGpuStateActionNeeded(TurnipLogic.GpuState.SW_SHM),
+            "SW_SHM -> action needed");
+        check(!TurnipLogic.isGpuStateActionNeeded(TurnipLogic.GpuState.TURNIP_ZINK),
+            "TURNIP_ZINK -> action not needed");
+        check(!TurnipLogic.isGpuStateActionNeeded(TurnipLogic.GpuState.TURNIP_VULKAN),
+            "TURNIP_VULKAN -> action not needed");
     }
 
     private static void testHostFileNameZipAndElfValidation() {

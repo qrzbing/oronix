@@ -49,6 +49,7 @@ public final class TurnipLogic {
     public enum HostGpuState { MISSING, BLOCKED, READY_IDLE, ACTIVE_DMABUF, RUNTIME_FAILED }
     enum GuestTurnipSource { NONE, FLAKE_TURNIP, CUSTOM_ICD }
     public enum GpuState { TURNIP_ZINK, TURNIP_VULKAN, MISSING_HOST, MISSING_GUEST, HOST_FAILED, SW_SHM }
+    public enum GpuBadgeTarget { HOST_DRIVER, GUEST_DRIVER }
 
     public static final String ORONIX_TURNIP_MARKER_NAME = ".oronix-turnip";
     public static final String ORONIX_GPU_MARKER_NAME = ".oronix-gpu-driver";
@@ -273,6 +274,36 @@ public final class TurnipLogic {
             return activeHostShortLabel;
         }
         return gpuBadgeLabel(state, family);
+    }
+
+    public static GpuBadgeTarget gpuBadgeClickTarget(GpuState state) {
+        if (state == null) return GpuBadgeTarget.HOST_DRIVER;
+        switch (state) {
+            case MISSING_GUEST:
+            case TURNIP_ZINK:
+            case TURNIP_VULKAN:
+                return GpuBadgeTarget.GUEST_DRIVER;
+            case MISSING_HOST:
+            case HOST_FAILED:
+            case SW_SHM:
+            default:
+                return GpuBadgeTarget.HOST_DRIVER;
+        }
+    }
+
+    public static boolean isGpuStateActionNeeded(GpuState state) {
+        if (state == null) return false;
+        switch (state) {
+            case MISSING_GUEST:
+            case MISSING_HOST:
+            case HOST_FAILED:
+            case SW_SHM:
+                return true;
+            case TURNIP_ZINK:
+            case TURNIP_VULKAN:
+            default:
+                return false;
+        }
     }
 
     /* ======================== 2. HOST DRIVER FILENAME, ZIP & ELF VALIDATION ======================== */
