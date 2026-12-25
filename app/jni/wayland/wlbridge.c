@@ -236,6 +236,7 @@ void client_destroy(int cidx) {
                      t == OBJ_LOCKED_PTR || t == OBJ_CONFINED_PTR) free(p);
             else if (t == OBJ_SUBSURFACE && p) {
                 struct wl_sub *sub = (struct wl_sub *)p;
+                sub_mailbox_discard(c, sub, 0);
                 buf_unref(sub->cached_buf);
                 free(sub);
             } else if (t == OBJ_TEXT_INPUT && p) {

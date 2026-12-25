@@ -258,7 +258,7 @@ void wlgpu_sc_ext_init(void);
 void wlgpu_win_lock_op(struct wlgpu_win *gw);
 void wlgpu_win_unlock_op(struct wlgpu_win *gw);
 int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int *out_sf_rel_fd);
-int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int *out_sf_rel_fd);
+int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int wait_ms, int *out_sf_rel_fd);
 void release_picked_slot(struct wlgpu_win *gw, struct gpu_slot *s);
 void detach_sc_op(struct wlgpu_win *gw);
 int ensure_sc_op(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw, const char *name);

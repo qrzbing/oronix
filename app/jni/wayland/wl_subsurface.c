@@ -445,7 +445,8 @@ void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s,
             deferred = req.out_released;
             if (rc == WLGPU_PRESENT_BUSY) {
                 s = (c->in_use && !c->dead) ? surf_get(c, snap_sid) : NULL;
-                if (s && s->sub && s->sub_mapped) {
+                struct surf_host h2;
+                if (s && s->sub && s->sub_mapped && find_surf_host(c, s, &h2) && h2.mapped && h2.nw) {
                     sub_mailbox_set(c, s->sub, buf, buf_id, sx, sy, sw, sh, now_ms());
                     deferred = 1;
                 }
@@ -563,7 +564,9 @@ void drain_sub_mailboxes(void) {
             c = &g_clients[cidx];
             s = (c->in_use && !c->dead) ? surf_get(c, snap_sid) : NULL;
             if (rc == WLGPU_PRESENT_BUSY) {
-                if (s && s->sub && s->sub_mapped && !s->sub->mb_buf) {
+                struct surf_host h2;
+                if (s && s->sub && s->sub_mapped && !s->sub->mb_buf &&
+                    find_surf_host(c, s, &h2) && h2.mapped && h2.nw) {
                     s->sub->mb_buf = mb;
                     s->sub->mb_buf_id = mb_id;
                     s->sub->mb_sx = sx; s->sub->mb_sy = sy;

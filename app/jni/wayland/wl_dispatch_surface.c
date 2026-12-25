@@ -15,6 +15,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 slist_remove(&ps->c_stack, s->id);
                 restack_parent_id = ps->id;
             }
+            sub_mailbox_discard(c, sub, !c->dead);
             sub->surf_id = 0;
             sub->parent_id = 0;
             s->sub = NULL;
@@ -23,12 +24,22 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         for (int i = 0; i < s->p_stack.n; i++) {
             if (s->p_stack.ids[i] == s->id) continue;
             struct wl_surf *cs = surf_get(c, s->p_stack.ids[i]);
-            if (cs && cs->sub) { cs->sub->parent_id = 0; detach_sub_tree(c, cs, 0); defer_detach_gpu_win(cs->sub_layer); }
+            if (cs && cs->sub) {
+                cs->sub->parent_id = 0;
+                sub_mailbox_discard(c, cs->sub, !c->dead);
+                detach_sub_tree(c, cs, 0);
+                defer_detach_gpu_win(cs->sub_layer);
+            }
         }
         for (int i = 0; i < s->c_stack.n; i++) {
             if (s->c_stack.ids[i] == s->id) continue;
             struct wl_surf *cs = surf_get(c, s->c_stack.ids[i]);
-            if (cs && cs->sub) { cs->sub->parent_id = 0; detach_sub_tree(c, cs, 0); defer_detach_gpu_win(cs->sub_layer); }
+            if (cs && cs->sub) {
+                cs->sub->parent_id = 0;
+                sub_mailbox_discard(c, cs->sub, !c->dead);
+                detach_sub_tree(c, cs, 0);
+                defer_detach_gpu_win(cs->sub_layer);
+            }
         }
         if (c->focused_ptr_surf == s->id) {
             c->focused_ptr_surf = 0;
