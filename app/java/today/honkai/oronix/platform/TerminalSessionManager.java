@@ -492,6 +492,9 @@ public final class TerminalSessionManager {
     }
 
     private static void startDedicatedScript(Context appCtx, DedicatedSession sess, Instance inst, String script) {
+        final String srcLabel = (sess.title != null && !sess.title.isEmpty())
+            ? sess.title
+            : ((sess.appKey != null && !sess.appKey.isEmpty()) ? sess.appKey : I18n.t(S.rel_src_terminal));
         LinuxService.ensureInstanceRunning(appCtx, inst.id, ok -> {
             if (sess.cleaned.get()) return;
             if (!ok && !SessionManager.isRunning(inst.id)) {
@@ -502,6 +505,8 @@ public final class TerminalSessionManager {
                     sess.startError = status;
                     sess.startErrorToast = toast;
                 }
+                AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                    "Dedicated terminal failed to open instance: " + srcLabel);
                 SessionManager.notifyStateChanged();
                 DedicatedTerminalUi ui = sess.currentAliveUi();
                 if (ui != null) ui.onStartFailed(status, toast);
@@ -526,6 +531,8 @@ public final class TerminalSessionManager {
                         sess.exited = true;
                         sess.startError = status;
                     }
+                    AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                        "Dedicated terminal spawn failed: " + srcLabel);
                     SessionManager.notifyStateChanged();
                     DedicatedTerminalUi ui = sess.currentAliveUi();
                     if (ui != null) ui.onStartFailed(status, null);
@@ -550,7 +557,8 @@ public final class TerminalSessionManager {
                     sess.userStopped = false;
                 }
 
-                final String srcLabel = !sess.title.isEmpty() ? sess.title : I18n.t(S.rel_src_terminal);
+                AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                    "Opened dedicated terminal: " + srcLabel + " (pid=" + pid + ")");
                 ts.setOnExit(() -> {
                     int fdToClose = -1;
                     TermServer srvToClose = null;
@@ -569,6 +577,16 @@ public final class TerminalSessionManager {
                     if (fdToClose >= 0) PtyBridge.closeFd(fdToClose);
                     int rc = PtyBridge.exitCodeOf(detailed);
                     boolean userStop = sess.userStopped || ReliabilityMonitor.wasRecentlyUserKilled(pid);
+                    AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                        "Dedicated terminal exited: " + srcLabel + " (code=" + rc
+                        + (userStop ? ", userStopped" : "") + ")");
+                    if (rc != 0 && !userStop) {
+                        List<String> tailLines = DiagnosticsLogic.extractBoundedTailLines(
+                            ts.recentTextTail(1024), 15, 240);
+                        for (String line : tailLines) {
+                            AppLogStore.append(inst.id, AppLogStore.CAT_APP, srcLabel, line);
+                        }
+                    }
                     ReliabilityMonitor.Incident inc = null;
                     if (rc == 137 && !userStop) {
                         inc = ReliabilityMonitor.recordSigkill(
@@ -586,6 +604,11 @@ public final class TerminalSessionManager {
                 DedicatedTerminalUi ui = sess.currentAliveUi();
                 if (ui != null && !sess.exited) ui.onReady(inst.id, sess.pageUrl);
             } catch (Throwable t) {
+                Log.e(TAG, "startDedicatedScript failed for " + srcLabel, t);
+                String errMsg = (t.getMessage() != null && !t.getMessage().isEmpty())
+                    ? t.getMessage() : t.getClass().getSimpleName();
+                AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                    "Dedicated terminal start failed (" + srcLabel + "): " + errMsg);
                 String status = I18n.t(S.term_start_failed_detail, t.getMessage());
                 synchronized (sess.lock) {
                     sess.exited = true;

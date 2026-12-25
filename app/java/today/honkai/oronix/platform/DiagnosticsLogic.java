@@ -69,6 +69,11 @@ public final class DiagnosticsLogic {
     private static final Pattern DATA_MEDIA_PATH = Pattern.compile(
         "(/data/media/\\d+/)([^\\s\"'<>:,;)\\]]+)");
 
+    private static final Pattern ANSI_OSC = Pattern.compile(
+        "\u001b\\][^\u0007\u001b]*(?:\u0007|\u001b\\\\)");
+
+    private static final Pattern ANSI_ESC2 = Pattern.compile("\u001b[@-_]");
+
     /* ======================== 1. TERMSERVER WEBSOCKET ORIGIN VALIDATION ======================== */
 
     /**
@@ -208,12 +213,14 @@ public final class DiagnosticsLogic {
         public final int openWindowCount;
         public final int runningAppCount;
         public final int runningTerminalCount;
+        public final int runningDedicatedTerminalCount;
         public final long sharedNixSizeBytes;
         public final List<InstanceSummary> instances;
 
         public final List<String> eventLogs;
         public final List<String> appLogs;
         public final List<String> nativeLogcat;
+        public final List<String> waylandNativeLogs;
 
         private Snapshot(Builder b) {
             this.generatedAtUtc = nn(b.generatedAtUtc, "");
@@ -271,11 +278,13 @@ public final class DiagnosticsLogic {
             this.openWindowCount = Math.max(0, b.openWindowCount);
             this.runningAppCount = Math.max(0, b.runningAppCount);
             this.runningTerminalCount = Math.max(0, b.runningTerminalCount);
+            this.runningDedicatedTerminalCount = Math.max(0, b.runningDedicatedTerminalCount);
             this.sharedNixSizeBytes = b.sharedNixSizeBytes;
             this.instances = immList(b.instances);
             this.eventLogs = immList(b.eventLogs);
             this.appLogs = immList(b.appLogs);
             this.nativeLogcat = immList(b.nativeLogcat);
+            this.waylandNativeLogs = immList(b.waylandNativeLogs);
         }
 
         public static Builder builder() {
@@ -338,11 +347,13 @@ public final class DiagnosticsLogic {
             private int openWindowCount;
             private int runningAppCount;
             private int runningTerminalCount;
+            private int runningDedicatedTerminalCount;
             private long sharedNixSizeBytes = -1L;
             private List<InstanceSummary> instances;
             private List<String> eventLogs;
             private List<String> appLogs;
             private List<String> nativeLogcat;
+            private List<String> waylandNativeLogs;
 
             public Builder generatedAtUtc(String v) { this.generatedAtUtc = v; return this; }
             public Builder appVersion(String v) { this.appVersion = v; return this; }
@@ -399,11 +410,13 @@ public final class DiagnosticsLogic {
             public Builder openWindowCount(int v) { this.openWindowCount = v; return this; }
             public Builder runningAppCount(int v) { this.runningAppCount = v; return this; }
             public Builder runningTerminalCount(int v) { this.runningTerminalCount = v; return this; }
+            public Builder runningDedicatedTerminalCount(int v) { this.runningDedicatedTerminalCount = v; return this; }
             public Builder sharedNixSizeBytes(long v) { this.sharedNixSizeBytes = v; return this; }
             public Builder instances(List<InstanceSummary> v) { this.instances = v; return this; }
             public Builder eventLogs(List<String> v) { this.eventLogs = v; return this; }
             public Builder appLogs(List<String> v) { this.appLogs = v; return this; }
             public Builder nativeLogcat(List<String> v) { this.nativeLogcat = v; return this; }
+            public Builder waylandNativeLogs(List<String> v) { this.waylandNativeLogs = v; return this; }
 
             public Snapshot build() {
                 return new Snapshot(this);
@@ -435,6 +448,69 @@ public final class DiagnosticsLogic {
         out = SDCARD_PATH.matcher(out).replaceAll("$1" + REDACTED);
         out = DATA_MEDIA_PATH.matcher(out).replaceAll("$1" + REDACTED);
         return out;
+    }
+
+    /**
+     * Strips ANSI/OSC/control sequences from a raw PTY tail and returns up to {@code maxLines}
+     * non-empty tail lines, each capped to {@code maxLineChars}.
+     */
+    public static List<String> extractBoundedTailLines(String rawTail, int maxLines, int maxLineChars) {
+        if (rawTail == null || rawTail.isEmpty() || maxLines <= 0 || maxLineChars <= 0) {
+            return Collections.emptyList();
+        }
+        String clean = ANSI_OSC.matcher(rawTail).replaceAll("");
+        clean = ReliabilityLogic.stripAnsi(clean);
+        clean = ANSI_ESC2.matcher(clean).replaceAll("");
+        clean = clean.replace("\r\n", "\n");
+        String[] rawLines = clean.split("\n", -1);
+        List<String> filtered = new ArrayList<>();
+        for (String rawLine : rawLines) {
+            if (rawLine == null || rawLine.isEmpty()) continue;
+            String chosen;
+            if (rawLine.indexOf('\r') >= 0) {
+                String[] segs = rawLine.split("\r", -1);
+                chosen = "";
+                for (int i = segs.length - 1; i >= 0; i--) {
+                    String cand = stripLineControlChars(segs[i]).trim();
+                    if (!cand.isEmpty()) {
+                        chosen = cand;
+                        break;
+                    }
+                }
+            } else {
+                chosen = stripLineControlChars(rawLine).trim();
+            }
+            int start = 0;
+            while (start < chosen.length() && chosen.charAt(start) == '\uFFFD') start++;
+            if (start > 0) chosen = chosen.substring(start).trim();
+            if (chosen.isEmpty()) continue;
+            if (chosen.length() > maxLineChars) {
+                chosen = maxLineChars > 3
+                    ? (chosen.substring(0, maxLineChars - 3) + "...")
+                    : chosen.substring(0, maxLineChars);
+            }
+            filtered.add(chosen);
+        }
+        if (filtered.isEmpty()) return Collections.emptyList();
+        if (filtered.size() > maxLines) {
+            return Collections.unmodifiableList(
+                new ArrayList<>(filtered.subList(filtered.size() - maxLines, filtered.size())));
+        }
+        return Collections.unmodifiableList(filtered);
+    }
+
+    private static String stripLineControlChars(String s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\t') {
+                sb.append(' ');
+            } else if (c >= 0x20 && c != 0x7f) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     public static String sanitizeMirrorId(String raw) {
@@ -620,10 +696,16 @@ public final class DiagnosticsLogic {
             .append(" · Gamepad=").append(snap.gamepadRunning ? "running" : "stopped")
             .append(" (").append(snap.connectedGamepadCount).append(" connected)")
             .append(" · Portal=").append(snap.activePortalCount).append(" active").append('\n');
+        int totalTerms = snap.runningTerminalCount + snap.runningDedicatedTerminalCount;
         sb.append("Instances: ").append(snap.instances.size()).append(" total, ")
             .append(snap.runningInstanceCount).append(" running · Windows: ").append(snap.openWindowCount)
             .append(" · Apps: ").append(snap.runningAppCount)
-            .append(" · Terminals: ").append(snap.runningTerminalCount).append('\n');
+            .append(" · Terminals: ").append(totalTerms);
+        if (snap.runningDedicatedTerminalCount > 0) {
+            sb.append(" (").append(snap.runningTerminalCount).append(" shared, ")
+                .append(snap.runningDedicatedTerminalCount).append(" dedicated)");
+        }
+        sb.append('\n');
         sb.append("Shared /nix Cached Size: ").append(formatBytes(snap.sharedNixSizeBytes)).append('\n');
         for (int i = 0; i < snap.instances.size(); i++) {
             InstanceSummary inst = snap.instances.get(i);
@@ -646,7 +728,18 @@ public final class DiagnosticsLogic {
 
         appendLogSection(sb, "Recent Event Logs", snap.eventLogs);
         appendLogSection(sb, "Recent App Logs", snap.appLogs);
-        appendLogSection(sb, "Recent Native/System Logcat", snap.nativeLogcat);
+        boolean logcatEmpty = snap.nativeLogcat.isEmpty();
+        boolean hasWlRing = !snap.waylandNativeLogs.isEmpty();
+        if (logcatEmpty && hasWlRing) {
+            sb.append("\n[Recent Native/System Logcat]\n");
+            sb.append("(empty; logcat unavailable or suppressed by OEM)\n");
+            appendLogSection(sb, "Recent Wayland/GPU Native Ring", snap.waylandNativeLogs);
+        } else {
+            appendLogSection(sb, "Recent Native/System Logcat", snap.nativeLogcat);
+            if (hasWlRing && !hasOronixWlLogLine(snap.nativeLogcat)) {
+                appendLogSection(sb, "Recent Wayland/GPU Native Ring", snap.waylandNativeLogs);
+            }
+        }
 
         return redact(sb.toString());
     }
@@ -751,6 +844,7 @@ public final class DiagnosticsLogic {
         int logIdx = clean.indexOf("\n[Recent Event Logs");
         if (logIdx < 0) logIdx = clean.indexOf("\n[Recent App Logs");
         if (logIdx < 0) logIdx = clean.indexOf("\n[Recent Native");
+        if (logIdx < 0) logIdx = clean.indexOf("\n[Recent Wayland");
 
         String probeMarker = "\n\n... [truncated 9999999 bytes to fit upload limit; tail logs preserved below] ...\n\n";
         int markerReserve = probeMarker.getBytes(StandardCharsets.UTF_8).length;
@@ -880,6 +974,13 @@ public final class DiagnosticsLogic {
         if (httpCode == 400 || httpCode == 415) return new UploadResult(false, "", "invalid_report", httpCode);
         if (httpCode >= 200 && httpCode < 300) return new UploadResult(false, "", "invalid_response", httpCode);
         return new UploadResult(false, "", "http_" + httpCode, httpCode);
+    }
+
+    private static boolean hasOronixWlLogLine(List<String> lines) {
+        for (String line : lines) {
+            if (line != null && line.contains("OronixWL")) return true;
+        }
+        return false;
     }
 
     private static void appendLogSection(StringBuilder sb, String title, List<String> lines) {

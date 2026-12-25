@@ -354,6 +354,8 @@ public final class DiagnosticsCollector {
                 mirrorMode));
         }
 
+        int sharedTerms = LinuxService.listSharedTerminals(null).size();
+        int dedicatedTerms = TerminalActivity.listDedicatedTerminals(null).size();
         b.waylandRunning(WaylandServer.isRunning())
             .pulseRunning(PulseServer.isRunning())
             .gamepadRunning(GamepadServer.isRunning())
@@ -362,14 +364,16 @@ public final class DiagnosticsCollector {
             .runningInstanceCount(LinuxService.runningCount())
             .openWindowCount(WaylandServer.windowCount())
             .runningAppCount(LinuxService.listRunningApps(null).size())
-            .runningTerminalCount(LinuxService.listSharedTerminals(null).size())
+            .runningTerminalCount(sharedTerms)
+            .runningDedicatedTerminalCount(dedicatedTerms)
             .sharedNixSizeBytes(SharedNixStore.getCachedSharedNixSize())
             .instances(instSummaries);
 
         /* Recent bounded logs */
         b.eventLogs(AppLogStore.recentLines("", AppLogStore.CAT_EVENT, MAX_EVENT_LOG_LINES))
             .appLogs(AppLogStore.recentLines("", AppLogStore.CAT_APP, MAX_APP_LOG_LINES))
-            .nativeLogcat(AppLogStore.recentLogcatLines(MAX_LOGCAT_LINES));
+            .nativeLogcat(AppLogStore.recentLogcatLines(MAX_LOGCAT_LINES))
+            .waylandNativeLogs(WaylandServer.recentNativeLogs(MAX_LOGCAT_LINES));
 
         return b.build();
     }

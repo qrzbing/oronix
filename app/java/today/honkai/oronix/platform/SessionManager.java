@@ -266,6 +266,8 @@ public final class SessionManager {
                 PosixFs.writeTextIfChanged(marker, "1\n");
             } catch (Throwable e) {
                 Log.w(TAG, "Failed to write wl-dmabuf marker in " + rtDir, e);
+                AppLogStore.append("", AppLogStore.CAT_EVENT, "instance",
+                    "Failed to write wl-dmabuf marker: " + e.getMessage());
             }
         } else if (marker.exists()) {
             marker.delete();
@@ -555,6 +557,8 @@ public final class SessionManager {
                     sess.xwayland.respawnAfterWaylandRestart(1500);
                 } catch (Throwable e) {
                     Log.w(TAG, "Failed to respawn Xwayland after Wayland restart for " + sess.id, e);
+                    AppLogStore.append(sess.id, AppLogStore.CAT_EVENT, "xwayland",
+                        "Failed to respawn Xwayland after Wayland restart: " + e.getMessage());
                 }
             }
             notifyStateChanged();

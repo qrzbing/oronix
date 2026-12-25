@@ -167,7 +167,7 @@ public final class AppLogStore {
                 new InputStreamReader(p.getInputStream(), StandardCharsets.UTF_8))) {
                 String line;
                 while ((line = br.readLine()) != null) {
-                    if (!line.startsWith("--------- beginning of")) lines.add(line);
+                    if (!line.startsWith("--------- beginning of") && !line.trim().isEmpty()) lines.add(line);
                 }
             }
             if (lines.size() > maxLines) {

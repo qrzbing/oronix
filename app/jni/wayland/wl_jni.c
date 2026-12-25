@@ -70,6 +70,21 @@ Java_today_honkai_oronix_WaylandServer_nativeGpuError(JNIEnv *env, jclass cls) {
     return (*env)->NewStringUTF(env, buf);
 }
 
+JNIEXPORT jstring JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeRecentLogs(JNIEnv *env, jclass cls, jint maxLines) {
+    (void)cls;
+    if (maxLines <= 0) return (*env)->NewStringUTF(env, "");
+    int n = (int)maxLines;
+    if (n > WL_LOG_RING_CAP) n = WL_LOG_RING_CAP;
+    size_t cap = (size_t)n * WL_LOG_LINE_MAX + 1U;
+    char *buf = (char *)malloc(cap);
+    if (!buf) return (*env)->NewStringUTF(env, "");
+    (void)wl_log_format_recent(buf, cap, n);
+    jstring ret = (*env)->NewStringUTF(env, buf);
+    free(buf);
+    return ret;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeInitGpu(JNIEnv *env, jclass cls,
                                                      jstring jDriverPath, jint targetMode) {

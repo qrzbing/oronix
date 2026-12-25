@@ -593,4 +593,108 @@ public final class DocumentsLogic {
         while (end > 1 && p.charAt(end - 1) == '/') end--;
         return end == p.length() ? p : p.substring(0, end);
     }
+
+    /* ======================== OPENURI LOG LABEL ======================== */
+
+    /**
+     * Formats an {@code OpenURI} target for diagnostic logs:
+     * loopback hosts ({@code 127.0.0.1}, {@code localhost}, {@code ::1}, {@code [::1]})
+     * keep valid ports ({@code 1..65535}) as {@code scheme://host:port} (IPv6 as
+     * {@code [::1]:port}), while non-loopback hosts strip port, userinfo, path, query,
+     * and fragment ({@code scheme://host}) and authority-less URIs log only {@code scheme}.
+     */
+    public static String formatOpenUriLogLabel(String rawUri) {
+        if (rawUri == null) return "";
+        String uri = rawUri.trim();
+        if (uri.isEmpty()) return "";
+        int colon = uri.indexOf(':');
+        if (colon <= 0) return "";
+        String scheme = uri.substring(0, colon).toLowerCase(Locale.US);
+        if (hasControlChars(scheme)) return "";
+        if (!uri.regionMatches(colon, "://", 0, 3)) {
+            return scheme;
+        }
+        int authStart = colon + 3;
+        int authEnd = uri.length();
+        for (int i = authStart; i < uri.length(); i++) {
+            char c = uri.charAt(i);
+            if (c == '/' || c == '?' || c == '#') {
+                authEnd = i;
+                break;
+            }
+        }
+        String authority = uri.substring(authStart, authEnd);
+        int at = authority.lastIndexOf('@');
+        String hostPort = at >= 0 ? authority.substring(at + 1) : authority;
+        if (hostPort.isEmpty()) return scheme;
+
+        String host;
+        int port = -1;
+        if (hostPort.startsWith("[")) {
+            int rb = hostPort.indexOf(']');
+            if (rb <= 1) return scheme;
+            host = hostPort.substring(0, rb + 1);
+            if (rb + 1 < hostPort.length()) {
+                if (hostPort.charAt(rb + 1) != ':') return scheme;
+                port = parseValidPort(hostPort.substring(rb + 2));
+            }
+        } else {
+            int firstColon = hostPort.indexOf(':');
+            int lastColon = hostPort.lastIndexOf(':');
+            if (firstColon < 0) {
+                host = hostPort;
+            } else if (firstColon == lastColon) {
+                host = hostPort.substring(0, firstColon);
+                port = parseValidPort(hostPort.substring(firstColon + 1));
+            } else {
+                host = hostPort;
+            }
+        }
+        return formatOpenUriLogLabel(scheme, host, port);
+    }
+
+    public static String formatOpenUriLogLabel(String scheme, String host, int port) {
+        if (scheme == null) return "";
+        String s = scheme.trim().toLowerCase(Locale.US);
+        if (s.isEmpty() || hasControlChars(s)) return "";
+        if (host == null) return s;
+        String h = host.trim();
+        if (h.isEmpty() || hasControlChars(h)) return s;
+        for (int i = 0; i < h.length(); i++) {
+            char c = h.charAt(i);
+            if (c <= 0x20 || c == '/' || c == '?' || c == '#' || c == '@') return s;
+        }
+        String bare = (h.startsWith("[") && h.endsWith("]") && h.length() > 2)
+            ? h.substring(1, h.length() - 1)
+            : h;
+        if (bare.isEmpty()) return s;
+        boolean isLoopback = "127.0.0.1".equals(bare)
+            || "localhost".equalsIgnoreCase(bare)
+            || "::1".equals(bare);
+        String formattedHost;
+        if ("::1".equals(bare)) {
+            formattedHost = "[::1]";
+        } else if ("localhost".equalsIgnoreCase(bare)) {
+            formattedHost = "localhost";
+        } else if (bare.indexOf(':') >= 0) {
+            formattedHost = "[" + bare + "]";
+        } else {
+            formattedHost = bare;
+        }
+        if (isLoopback && port >= 1 && port <= 65535) {
+            return s + "://" + formattedHost + ":" + port;
+        }
+        return s + "://" + formattedHost;
+    }
+
+    private static int parseValidPort(String raw) {
+        if (raw == null || raw.isEmpty() || raw.length() > 5 || raw.charAt(0) == '0') return -1;
+        int val = 0;
+        for (int i = 0; i < raw.length(); i++) {
+            char c = raw.charAt(i);
+            if (c < '0' || c > '9') return -1;
+            val = val * 10 + (c - '0');
+        }
+        return (val >= 1 && val <= 65535) ? val : -1;
+    }
 }
