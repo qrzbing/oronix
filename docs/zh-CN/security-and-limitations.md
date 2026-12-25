@@ -103,6 +103,8 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 - **X11 输入法与模态窗口**：
   - X11 中文 / Unicode 输入需通过手动弹出软键盘或使用外接实体键盘配合 Android 输入法提交时生效（无自动弹出与行内 preedit；采用 15 ms 键位表同步 + 16 ms 逐字节流投递，以兼容 WPS Office 等多进程 XEmbed 应用）。
   - `xwayland-satellite` 当前不转发 `_NET_WM_STATE_MODAL`。
+- **Android SELinux 下的 Wayland XKB 键盘映射**：
+  - 由于 Android SELinux 拒绝以 `O_RDONLY` 重开 `/proc/self/fd/<memfd>`，且 Linux `< 6.7` 内核会拒绝在带 `F_SEAL_WRITE` 的 `O_RDWR` `memfd` 上执行 `mmap(PROT_READ, MAP_SHARED)`（影响 Electron 43、Chromium 等 `wl_seat < 7` 客户端），`libwlbridge.so` 优先通过 Wayland socket 同级已解链的 `0400` `O_RDONLY` 普通文件分发只读 XKB 键盘映射（必要时回退至 `F_SEAL_FUTURE_WRITE | F_SEAL_SEAL` 封存的 `memfd`）。
 - **`dmabuf` 格式**：
   - 仅支持单平面 `create_immed` 缓冲（`XRGB8888`、`ARGB8888`、`XBGR8888`、`ABGR8888`），拒绝 v1 异步 `create`。
 - **Aquicast（实验性）**：

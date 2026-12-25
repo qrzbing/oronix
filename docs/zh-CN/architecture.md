@@ -73,7 +73,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 | :--- | :--- |
 | **表面与窗口外壳** | `wl_compositor` v6（`preferred_buffer_scale` / `preferred_buffer_transform`）、`xdg_wm_base` v3（API 29+ 统一子图层 `ASurfaceControl` 渲染 `xdg_popup`）、`xdg_wm_dialog_v1`（三态模态与非模态浮动工具面板 Z-Order 管理）、`xdg_activation_v1`、`wl_subcompositor`、`wp_fractional_scale_v1`、`wp_viewporter`、`wl_output`（按客户端同步缩放比例并支持动态热更新） |
 | **GPU** | `zwp_linux_dmabuf_v1`（单平面 `create_immed`，支持 UBWC + 异步 `sync_fd`、1 槽 Mailbox 帧合并，以及经 Turnip → `AHardwareBuffer` → `ASurfaceControl` 的物理尺寸 `VK_FILTER_LINEAR` 降采样 Blit） |
-| **输入** | `wl_touch`、`wl_pointer`（基于 `wl_pointer.set_cursor` 的 `ASurfaceControl` 硬件光标、可选相对触控板模式、触控模拟指针回退、鼠标前进/后退侧键）、`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`（Android `requestPointerCapture()` 与 Aquicast 宿主机协同 Pointer Lock）、`zwp_pointer_gestures_v1` v3（捏合 / 滑动）、`zwp_tablet_manager_v2`（手写笔压感 / 倾斜角 / 悬停、`set_cursor`、防误触、笔身侧键 / 橡皮擦）、`zwp_text_input_manager_v3`（输入法 IME） |
+| **输入** | `wl_keyboard`（基于 `O_RDONLY` 已解链文件的 XKB 键位表，兼容 Linux `< 6.7` 的 `MAP_SHARED` 只读映射）、`wl_touch`、`wl_pointer`（基于 `wl_pointer.set_cursor` 的 `ASurfaceControl` 硬件光标、可选相对触控板模式、触控模拟指针回退、鼠标前进/后退侧键）、`zwp_relative_pointer_manager_v1`、`zwp_pointer_constraints_v1`（Android `requestPointerCapture()` 与 Aquicast 宿主机协同 Pointer Lock）、`zwp_pointer_gestures_v1` v3（捏合 / 滑动）、`zwp_tablet_manager_v2`（手写笔压感 / 倾斜角 / 悬停、`set_cursor`、防误触、笔身侧键 / 橡皮擦）、`zwp_text_input_manager_v3`（输入法 IME） |
 | **剪贴板与选择** | `wl_data_device_manager` v3（聚焦态文本/图片剪贴板与 Android → Linux 拖放）、`zwp_primary_selection_v1`（划词中键选择，严隔 Android 系统剪贴板并对 Box64 自动隐藏）、可选 `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`（默认关闭） |
 
 #### 配套原生与宿主桥接组件
@@ -104,7 +104,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 | [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界，以及零 AndroidX / 旧版控件约束 |
 | [`app/assets/nix/`](../../app/assets/nix/) | 按实例使用的 Nix 图形底座模板（`flake.nix` 与锁定 `flake.lock`，支持 `aarch64-linux` / `x86_64-linux`），同级包含离线目录种子 `presets-index.json` 与 `store-featured.json` |
 | [`app/assets/term/`](../../app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [`app/test/`](../../app/test/) | 15 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wlgpu_sc`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 33 套纯 JVM Java 单元测试 |
+| [`app/test/`](../../app/test/) | 18 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wl_log`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 33 套纯 JVM Java 单元测试 |
 | [`janux/test/`](../../janux/test/) | 面向 `janux` 的模块化 `x86_64` / `aarch64` C 回归测试与微基准套件（`janux/test/run.sh`） |
 | [`AGENTS.md`](../../AGENTS.md) | 贡献者与 AI 工程开发指南，详述 Java 包边界、`PURE_JVM_FILES`、锁顺序、Nix 不变量与原生 `.so` ELF 不变量 |
 | [`Makefile`](../../Makefile) | 免 Gradle 构建脚本，统一管理宿主机 `janux`、测试、`arm64-v8a` 原生 `.so` 库及 APK 打包签名 |

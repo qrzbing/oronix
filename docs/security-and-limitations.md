@@ -103,6 +103,8 @@ Aquicast (experimental multi-window & VR browser streaming; see [Desktop, Extern
 - **X11 IME & modality**:
   - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit; uses 15 ms keymap sync plus 16 ms per-character paced delivery for multi-process XEmbed apps such as WPS Office).
   - `xwayland-satellite` does not currently forward `_NET_WM_STATE_MODAL`.
+- **Wayland XKB keymap under Android SELinux**:
+  - Because Android SELinux denies reopening `/proc/self/fd/<memfd>` `O_RDONLY` and Linux `< 6.7` rejects `mmap(PROT_READ, MAP_SHARED)` on `F_SEAL_WRITE` + `O_RDWR` memfds (affecting `wl_seat < 7` clients such as Electron 43 and Chromium), `libwlbridge.so` delivers the shared XKB keymap via an unlinked `0400` `O_RDONLY` regular file next to the Wayland socket (falling back to a `F_SEAL_FUTURE_WRITE | F_SEAL_SEAL` memfd when needed).
 - **`dmabuf` formats**:
   - Supports single-plane `create_immed` buffers (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`), rejecting v1 async `create`.
 - **Aquicast (Experimental)**:

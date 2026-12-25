@@ -106,7 +106,7 @@ Connect a USB-C / HDMI monitor or wireless presentation display and configure be
   - **Hybrid** (finger trackpad + absolute stylus with palm rejection) or **Pen Only** lock (blocks single-finger and palm touches while keeping 2-finger zoom and pan).
   - **Aspect-ratio-locked active-area framing** so circles never stretch, **`100%` / `75%` / `50%`** active area scaling, **left-handed 180° flip**, and app-following tablet cursor or always-reticle hardware cursor modes.
 - **External desktop controls**:
-  - **4-edge macOS-style floating glass Dock** with an **All Apps** Start Menu launcher, dark long-press menu, and **`Alt+Tab`** window cycling.
+  - **4-edge macOS-style floating glass Dock** with an **All Apps** Start Menu launcher (supports instant search with highlighted first match & `Enter` / soft-keyboard Search to launch), dark long-press menu, and **`Alt+Tab`** window cycling.
   - **Direct Passthrough (Desktop / XR)** for physical keyboards (available on single-screen/XR and external displays) so hardware typing never triggers a phone keyboard bar, plus on-demand phone CJK IME that never resizes the external window.
   - Native Linux file dialogs appear directly on the external monitor.
 
