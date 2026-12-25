@@ -6,11 +6,19 @@
 
 在未 Root 的 Android 上运行未修改的 Linux 命令行与图形应用（Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
-[English](README.md) | 简体中文 | [Releases](https://github.com/qrzbing/oronix/releases) | [文档](#文档导航) | [爱发电赞助](https://afdian.com/a/qrzbing)
+[English](README.md) | 简体中文 | [Releases](https://github.com/qrzbing/oronix/releases) | [文档](#文档导航) | [演示视频 (B站)](https://www.bilibili.com/video/BV1chSxzQER3)
 
 `Android 10+ (arm64-v8a)` · `约 1.4 MB 免 Gradle APK` · `无内置 GPU 驱动` · `GPL-3.0 / 商业授权`
 
 </div>
+
+<p align="center">
+  <a href="https://www.bilibili.com/video/BV1chSxzQER3">
+    <img src="https://oronix-cdn.honkai.today/oronix/oronix_wps_dnd_840px_10fps.gif" width="760" alt="从 Oronix 启动桌面版 WPS Office 并从 Android 相册直接拖入图片">
+  </a>
+  <br>
+  <sub>从 Oronix 启动桌面版 WPS Office，作为独立 Android 窗口分屏，并直接从系统相册拖拽图片到文档中 · <a href="https://www.bilibili.com/video/BV1chSxzQER3"><b>▶ 观看 4 分钟完整演示视频（B站）→</b></a></sub>
+</p>
 
 ---
 
@@ -22,6 +30,31 @@
 - **多实例 Nix、托管底座、便携备份与零编译商店**：共享 `/nix`、独立 glibc 实例（`Desktop` 与轻量 `CLI` 双档托管底座）、热更新应用兼容规则、一键便携 JSON 备份/分享与 SAF/URL 同步、`--max-jobs 0`、国内镜像，以及官方与自定义第三方一键预设（入门、CLI、开发、创作、AI、Box64+Wine）。
 - **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、软键盘虚拟修饰键与自定义快捷键/改键、可选零网络权限 KeyBridge 伴生插件、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
 - **约 1.4 MB 免 Gradle APK**：纯 Java 11 与 C 构建，零 AndroidX，无内置第三方 GPU 驱动。
+
+### 界面与实机展示
+
+<table>
+  <tr>
+    <td width="50%" align="center">
+      <img src="https://oronix-cdn.honkai.today/oronix/01_store_zh.png" width="100%" alt="Oronix Nix 软件包商店"><br>
+      <sub><b>Nix 软件包商店</b> · 13.5 万+ 软件包、精选目录与国内二进制缓存免编译直装</sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="https://oronix-cdn.honkai.today/oronix/02_tablet_mode_4k.jpg" width="100%" alt="外接 4K 显示器与数位板压感模式"><br>
+      <sub><b>外接 4K 屏与数位板模式</b> · USB-C 投屏 + 平板纯黑数位板压感手写（Rnote）</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%" align="center">
+      <img src="https://oronix-cdn.honkai.today/oronix/03_gpu_180fps_osu.jpg" width="100%" alt="Turnip dmabuf 硬件加速 180 FPS 运行 osu!"><br>
+      <sub><b>GPU 硬件加速</b> · Turnip + 零拷贝 <code>dmabuf</code> 180 FPS 流畅运行 <code>osu!</code></sub>
+    </td>
+    <td width="50%" align="center">
+      <img src="https://oronix-cdn.honkai.today/oronix/04_vkmark_fastfetch.png" width="100%" alt="Adreno 830 上运行 fastfetch 与 vkmark 19412 分"><br>
+      <sub><b>原生 Wayland 与 Vulkan</b> · Adreno 830 实机 <code>fastfetch</code> 与 <code>vkmark</code>（19,412 分）</sub>
+    </td>
+  </tr>
+</table>
 
 ---
 
@@ -129,10 +162,9 @@ make keybridge-apk # 可选：打包并签名零网络权限伴生插件 build/o
 
 ---
 
-## 翻译与赞助
+## 翻译
 
-- **翻译**：复制 `app/i18n/en/` 为 `app/i18n/<bcp47-tag>/`，`make i18n` 校验，见 [指南](app/i18n/README.md)。
-- **赞助**：欢迎通过 **爱发电 (Afdian)** 支持持续开发 — https://afdian.com/a/qrzbing
+复制 `app/i18n/en/` 为 `app/i18n/<bcp47-tag>/`，运行 `make i18n` 校验，见 [多语言指南](app/i18n/README.md)。
 
 ---
 
