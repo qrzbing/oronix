@@ -73,11 +73,12 @@ For the full list of implemented Wayland protocols, see [Architecture](./archite
 ### Audio (PulseAudio → AAudio)
 
 - Built-in PulseAudio TCP bridge feeding low-latency Android **AAudio** playback (down to **18–25 ms** on hardware MMAP streams, with safe latency floors for FastMixer and Bluetooth A2DP), automatic native sample-rate resampling, automatic stream reopen across output route switches, and ALSA-to-PulseAudio routing for ALSA-only apps.
-- **3-state Audio Focus policies** (**Settings → Audio Focus**):
+- **3-state Audio Focus policies** (**Settings → Audio & Microphone**):
   - **Standard (Default)**: Soft-mutes on focus loss or calls, ducks on short notifications, and restores automatically.
   - **Duck Only (Never Mute)**: Lowers volume when other apps play or calls arrive; never mutes on focus loss.
   - **Ignore Audio Focus**: Mixes Linux audio freely with Android music or podcasts.
 - **Headphone-unplug protection**: Disconnecting wired or Bluetooth headphones automatically soft-ramps Linux audio to mute without pausing guest playback clocks, and displays a one-tap **Restore Audio** notification.
+- **Opt-in Microphone Capture (`oronix-source`)**: Disabled by default under **Settings → Audio & Microphone** (requires runtime `RECORD_AUDIO` permission). Fans out a single shared Android **AAudio** input stream across concurrent Linux recorders with anti-aliased resampling, incremental `peak_detect` metering, live PulseAudio hot-plug events, 3 selectable Android HAL presets (**Voice Communication**, **Standard Recording**, **Unprocessed/Raw**), live recording status in the service notification, and a one-tap **Disable Mic** kill-switch.
 
 ### Virtual Gamepad Bridge
 
@@ -105,7 +106,7 @@ Connect a USB-C / HDMI monitor or wireless presentation display and configure be
   - **Hybrid** (finger trackpad + absolute stylus with palm rejection) or **Pen Only** lock (blocks single-finger and palm touches while keeping 2-finger zoom and pan).
   - **Aspect-ratio-locked active-area framing** so circles never stretch, **`100%` / `75%` / `50%`** active area scaling, **left-handed 180° flip**, and app-following tablet cursor or always-reticle hardware cursor modes.
 - **External desktop controls**:
-  - **4-edge macOS-style floating glass Dock** with an **All Apps** Start Menu launcher, dark long-press menu, and **`Alt+Tab`** window cycling.
+  - **4-edge macOS-style floating glass Dock** with an **All Apps** Start Menu launcher (supports instant search with highlighted first match & `Enter` / soft-keyboard Search to launch), dark long-press menu, and **`Alt+Tab`** window cycling.
   - **Direct Passthrough (Desktop / XR)** for physical keyboards (available on single-screen/XR and external displays) so hardware typing never triggers a phone keyboard bar, plus on-demand phone CJK IME that never resizes the external window.
   - Native Linux file dialogs appear directly on the external monitor.
 

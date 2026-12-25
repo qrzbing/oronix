@@ -94,6 +94,19 @@ static int hook_dmabuf_detach_race(struct wlgpu_win *gw, uint32_t expected_gen, 
     return WLGPU_PRESENT_ABORTED;
 }
 
+static int hook_sub_busy_detach_race(struct wlgpu_win *gw, uint32_t expected_gen, int *out_done_fd) {
+    (void)out_done_fd;
+    assert_glock_unlocked("hook_sub_busy_detach_race");
+    assert(pthread_create(&g_detach_race.th, NULL, ui_detach_thread, &g_detach_race.win_id) == 0);
+    g_detach_race.spawned = 1;
+    for (int i = 0; i < 5000; i++) {
+        if (__atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen) break;
+        usleep(100);
+    }
+    assert(__atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen);
+    return WLGPU_PRESENT_BUSY;
+}
+
 static int hook_shm_detach_race(struct wlgpu_win *gw, uint32_t expected_gen,
                                 const uint8_t *src_base, uint32_t src_stride,
                                 uint32_t bw, uint32_t bh, int opaque) {
@@ -499,14 +512,14 @@ int main(void) {
         drain_client_out(cidx, peer);
         assert(g_last_present_hz == 90.0f);
 
-        /* Subsurface dmabuf */
+        /* Subsurface dmabuf (non-blocking mailbox present_try path) */
         Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 165.0f);
         g_last_present_hz = 0.0f;
-        int pr_before = g_cnt_present_rect;
+        int pt_before = g_cnt_present_try;
         attach_and_commit(cidx, 40, 200); /* cached on synced subsurface 40 */
         send_req(cidx, 10, 6, NULL);      /* parent commit flushes subsurface dmabuf */
         drain_client_out(cidx, peer);
-        assert(g_cnt_present_rect == pr_before + 1);
+        assert(g_cnt_present_try == pt_before + 1);
         assert(g_last_present_hz == 165.0f);
 
         /* Out-of-range / NaN / Inf values reset win->refresh_hz to 0 and fall back to g_disp_refresh_mhz */
@@ -538,6 +551,241 @@ int main(void) {
     assert(g_cnt_free_dmabuf == free_before + 4); /* 4 imported dmabufs */
     assert(g_live_gws == 0);
     assert(g_live_gbufs == 0);
+    assert(g_nsub_mbs == 0);
+
+    /* 8b. Subsurface mailbox teardown paths (P0) & concurrent detach during WLGPU_PRESENT_BUSY (P2) */
+    {
+        int peer2 = -1;
+        int c2 = setup_client(0, &peer2);
+        send_u32_1(c2, 1, 1, 2);
+        send_bind(c2, 2, G_COMPOSITOR, "wl_compositor", 6, 3);
+        send_bind(c2, 2, G_XDG_BASE,   "xdg_wm_base", 3, 5);
+        send_bind(c2, 2, G_SUBCOMP,    "wl_subcompositor", 1, 6);
+        send_bind(c2, 2, G_DMABUF,     "zwp_linux_dmabuf_v1", 3, 7);
+
+        send_u32_1(c2, 3, 0, 10);
+        send_u32_2(c2, 5, 2, 11, 10);
+        send_u32_1(c2, 11, 1, 12);
+        send_req(c2, 10, 6, NULL);
+
+        struct wl_surf *root2 = surf_get(&g_clients[c2], 10);
+        assert(root2 && root2->win_idx >= 0);
+        struct wl_win *win2 = &g_wins[root2->win_idx];
+        int wid2 = win2->win_id;
+        assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+            &g_mock_env, g_cls, wid2, (jobject)&fake_nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
+        run_server_pending_ops();
+
+        /* 8b-1: Subsurface coalescing releases overwritten DMA1 immediately & DMA2 on drain (zero extra present_try) */
+        create_dmabuf(c2, 7, 100, 200, 64, 64);
+        create_dmabuf(c2, 7, 101, 201, 64, 64);
+        send_u32_1(c2, 3, 0, 30);          /* SUB_S = 30 */
+        send_u32_3(c2, 6, 1, 31, 30, 10);  /* SUB_O = 31 */
+        send_req(c2, 31, 5, NULL);         /* set_desync */
+        send_req(c2, 10, 6, NULL);         /* commit parent */
+
+        drain_client_out(c2, peer2);
+        clear_evs();
+        g_stub_present_try_rc = WLGPU_PRESENT_BUSY;
+        int pt0 = g_cnt_present_try;
+        attach_and_commit(c2, 30, 200);
+        drain_client_out(c2, peer2);
+        assert(g_cnt_present_try == pt0 + 1);
+        assert(g_nsub_mbs == 1);
+        assert(find_ev(200, 0) < 0);
+
+        clear_evs();
+        attach_and_commit(c2, 30, 201);    /* coalesces inside g_lock */
+        drain_client_out(c2, peer2);
+        assert(g_cnt_present_try == pt0 + 1);
+        assert(g_nsub_mbs == 1);
+        assert(find_ev(200, 0) >= 0);      /* overwritten DMA1 released */
+        assert(find_ev(201, 0) < 0);
+
+        clear_evs();
+        g_stub_present_try_rc = 1;
+        run_server_pending_ops();
+        drain_client_out(c2, peer2);
+        assert(g_nsub_mbs == 0);
+        assert(find_ev(201, 0) >= 0);      /* drained DMA2 released */
+
+        /* 8b-2 (path a): Destroy subsurface wl_surface BEFORE wl_subsurface while holding active mb_buf */
+        clear_evs();
+        g_stub_present_try_rc = WLGPU_PRESENT_BUSY;
+        attach_and_commit(c2, 30, 200);
+        drain_client_out(c2, peer2);
+        assert(g_nsub_mbs == 1);
+        assert(find_ev(200, 0) < 0);
+
+        clear_evs();
+        send_req(c2, 30, 0, NULL);         /* wl_surface.destroy(30) BEFORE wl_subsurface.destroy(31) */
+        drain_client_out(c2, peer2);
+        assert(g_nsub_mbs == 0);
+        assert(find_ev(200, 0) >= 0);      /* wl_buffer.release emitted immediately */
+        {
+            struct wl_obj *so = obj_get(&g_clients[c2], 31);
+            assert(so && so->type == OBJ_SUBSURFACE && so->ptr);
+            assert(((struct wl_sub *)so->ptr)->mb_buf == NULL);
+        }
+        send_req(c2, 31, 0, NULL);         /* wl_subsurface.destroy(31): idempotent */
+        send_req(c2, 200, 0, NULL);        /* wl_buffer.destroy(200) */
+        send_req(c2, 201, 0, NULL);        /* wl_buffer.destroy(201) */
+        drain_deferred_gpu_work();
+        assert(g_nsub_mbs == 0);
+        assert(g_live_gbufs == 0);
+
+        /* 8b-3 (path b): Destroy intermediate parent subsurface wl_surface whose children (c_stack & p_stack) hold mb_buf */
+        create_dmabuf(c2, 7, 102, 202, 64, 64);
+        create_dmabuf(c2, 7, 103, 203, 64, 64);
+        send_u32_1(c2, 3, 0, 40);          /* MID_S = 40 */
+        send_u32_3(c2, 6, 1, 41, 40, 10);  /* MID_O = 41 -> parent toplevel 10 */
+        send_req(c2, 41, 5, NULL);         /* set_desync */
+        send_u32_1(c2, 3, 0, 42);          /* CHILD_S = 42 (committed into MID_S->c_stack & p_stack) */
+        send_u32_3(c2, 6, 1, 43, 42, 40);  /* CHILD_O = 43 -> parent MID_S */
+        send_req(c2, 43, 5, NULL);         /* set_desync */
+        send_req(c2, 10, 6, NULL);         /* commit toplevel */
+        send_req(c2, 40, 6, NULL);         /* commit MID_S so CHILD_S is in c_stack */
+
+        /* PCHILD_S = 44 stays ONLY in MID_S->p_stack (MID_S not committed again) */
+        send_u32_1(c2, 3, 0, 44);
+        send_u32_3(c2, 6, 1, 45, 44, 40);
+        send_req(c2, 45, 5, NULL);         /* set_desync */
+
+        drain_client_out(c2, peer2);
+        clear_evs();
+        g_stub_present_try_rc = WLGPU_PRESENT_BUSY;
+        attach_and_commit(c2, 42, 202);    /* CHILD_S holds DMA 202 in mb_buf */
+        attach_and_commit(c2, 44, 203);    /* PCHILD_S holds DMA 203 in mb_buf */
+        drain_client_out(c2, peer2);
+        assert(g_nsub_mbs == 2);
+        assert(find_ev(202, 0) < 0 && find_ev(203, 0) < 0);
+
+        clear_evs();
+        send_req(c2, 40, 0, NULL);         /* destroy intermediate parent wl_surface(40) */
+        drain_client_out(c2, peer2);
+        assert(g_nsub_mbs == 0);
+        assert(find_ev(202, 0) >= 0);      /* CHILD_S mb_buf released immediately */
+        assert(find_ev(203, 0) >= 0);      /* PCHILD_S mb_buf released immediately */
+        assert(surf_get(&g_clients[c2], 42)->sub->mb_buf == NULL);
+        assert(surf_get(&g_clients[c2], 44)->sub->mb_buf == NULL);
+
+        send_req(c2, 45, 0, NULL); send_req(c2, 44, 0, NULL);
+        send_req(c2, 43, 0, NULL); send_req(c2, 42, 0, NULL);
+        send_req(c2, 41, 0, NULL);
+        send_req(c2, 202, 0, NULL); send_req(c2, 203, 0, NULL);
+        drain_deferred_gpu_work();
+        assert(g_nsub_mbs == 0);
+        assert(g_live_gbufs == 0);
+
+        /* 8b-4 (P2): Concurrent nativeDetachSurface during WLGPU_PRESENT_BUSY in present_sub_buffer() & drain_sub_mailboxes() */
+        create_dmabuf(c2, 7, 104, 204, 64, 64);
+        send_u32_1(c2, 3, 0, 50);          /* SUB_D = 50 */
+        send_u32_3(c2, 6, 1, 51, 50, 10);  /* SUB_DO = 51 */
+        send_req(c2, 51, 5, NULL);         /* set_desync */
+        send_req(c2, 10, 6, NULL);         /* commit parent */
+
+        /* 8b-4a: present_sub_buffer() gets WLGPU_PRESENT_BUSY while UI thread detaches win2->nw */
+        drain_client_out(c2, peer2);
+        clear_evs();
+        memset(&g_detach_race, 0, sizeof(g_detach_race));
+        g_detach_race.win_id = wid2;
+        g_present_try_hook = hook_sub_busy_detach_race;
+        attach_and_commit(c2, 50, 204);
+        g_present_try_hook = NULL;
+        assert(g_detach_race.spawned == 1);
+        pthread_join(g_detach_race.th, NULL);
+        drain_client_out(c2, peer2);
+        assert(win2->nw == NULL);
+        assert(surf_get(&g_clients[c2], 50)->sub->mb_buf == NULL);
+        assert(g_nsub_mbs == 0);
+        assert(find_ev(204, 0) >= 0);      /* wl_buffer.release emitted instead of stalling in mailbox */
+
+        /* 8b-4b: drain_sub_mailboxes() gets WLGPU_PRESENT_BUSY while UI thread detaches win2->nw */
+        assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+            &g_mock_env, g_cls, wid2, (jobject)&fake_nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
+        run_server_pending_ops();
+        drain_client_out(c2, peer2);
+        clear_evs();
+        g_stub_present_try_rc = WLGPU_PRESENT_BUSY;
+        attach_and_commit(c2, 50, 204);
+        drain_client_out(c2, peer2);
+        assert(g_nsub_mbs == 1);
+        assert(surf_get(&g_clients[c2], 50)->sub->mb_buf != NULL);
+        assert(find_ev(204, 0) < 0);
+
+        clear_evs();
+        memset(&g_detach_race, 0, sizeof(g_detach_race));
+        g_detach_race.win_id = wid2;
+        g_present_try_hook = hook_sub_busy_detach_race;
+        run_server_pending_ops();
+        g_present_try_hook = NULL;
+        assert(g_detach_race.spawned == 1);
+        pthread_join(g_detach_race.th, NULL);
+        drain_client_out(c2, peer2);
+        assert(win2->nw == NULL);
+        assert(surf_get(&g_clients[c2], 50)->sub->mb_buf == NULL);
+        assert(g_nsub_mbs == 0);
+        assert(find_ev(204, 0) >= 0);      /* wl_buffer.release emitted & flushed */
+
+        /* 8b-5 (path c1): Disconnect client (client_destroy) while subsurface holds active mb_buf */
+        assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+            &g_mock_env, g_cls, wid2, (jobject)&fake_nw1, 800, 600, 800, 600, 120, 0) == JNI_TRUE);
+        run_server_pending_ops();
+        g_stub_present_try_rc = WLGPU_PRESENT_BUSY;
+        attach_and_commit(c2, 50, 204);
+        assert(g_nsub_mbs == 1);
+        assert(g_live_gbufs == 1);
+
+        pthread_mutex_lock(&g_lock);
+        client_destroy(c2);
+        pthread_mutex_unlock(&g_lock);
+        drain_deferred_gpu_work();
+        drain_cbs(&g_mock_env);
+        close(peer2);
+        assert(g_nsub_mbs == 0);
+        assert(g_live_gws == 0);
+        assert(g_live_gbufs == 0);
+
+        /* 8b-6 (path c2): Direct client_destroy() OBJ_SUBSURFACE cleanup (both oid orders, no wl_win) */
+        int peer3 = -1;
+        int c3 = setup_client(0, &peer3);
+        send_u32_1(c3, 1, 1, 2);
+        send_bind(c3, 2, G_COMPOSITOR, "wl_compositor", 6, 3);
+        send_bind(c3, 2, G_SUBCOMP,    "wl_subcompositor", 1, 6);
+        send_bind(c3, 2, G_DMABUF,     "zwp_linux_dmabuf_v1", 3, 7);
+
+        /* Order 1: OBJ_BUFFER (15) < OBJ_SUBSURFACE (25) */
+        create_dmabuf(c3, 7, 14, 15, 64, 64);
+        send_u32_1(c3, 3, 0, 20);
+        send_u32_1(c3, 3, 0, 21);
+        send_u32_3(c3, 6, 1, 25, 21, 20);
+
+        /* Order 2: OBJ_SUBSURFACE (35) < OBJ_BUFFER (45) */
+        send_u32_1(c3, 3, 0, 30);
+        send_u32_1(c3, 3, 0, 31);
+        send_u32_3(c3, 6, 1, 35, 31, 30);
+        create_dmabuf(c3, 7, 44, 45, 64, 64);
+
+        pthread_mutex_lock(&g_lock);
+        struct wl_sub *sub_a = (struct wl_sub *)obj_get(&g_clients[c3], 25)->ptr;
+        struct shm_buf *buf_a = (struct shm_buf *)obj_get(&g_clients[c3], 15)->ptr;
+        sub_a->mb_buf = buf_a; buf_a->refs++; sub_a->mb_buf_id = 15; g_nsub_mbs++;
+
+        struct wl_sub *sub_b = (struct wl_sub *)obj_get(&g_clients[c3], 35)->ptr;
+        struct shm_buf *buf_b = (struct shm_buf *)obj_get(&g_clients[c3], 45)->ptr;
+        sub_b->mb_buf = buf_b; buf_b->refs++; sub_b->mb_buf_id = 45; g_nsub_mbs++;
+        assert(g_nsub_mbs == 2);
+
+        client_destroy(c3);
+        pthread_mutex_unlock(&g_lock);
+        drain_deferred_gpu_work();
+        drain_cbs(&g_mock_env);
+        close(peer3);
+        assert(g_nsub_mbs == 0);
+        assert(g_live_gws == 0);
+        assert(g_live_gbufs == 0);
+        g_stub_present_try_rc = 1;
+    }
 
     /* 9. drain_cbs() >16 burst path preserves exact FIFO order outside g_lock + MAX_CBS overflow safety */
     {

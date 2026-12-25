@@ -55,12 +55,17 @@
 #define F_SEAL_GROW 0x0004
 #define F_SEAL_WRITE 0x0008
 #endif
+#ifndef F_SEAL_FUTURE_WRITE
+#define F_SEAL_FUTURE_WRITE 0x0010
+#endif
 #ifndef MSG_CMSG_CLOEXEC
 #define MSG_CMSG_CLOEXEC 0x40000000
 #endif
 
-#define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixWL", __VA_ARGS__)
-#define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "OronixWL", __VA_ARGS__)
+#include "wl_log.h"
+#define LOGI(...) wl_log_write(ANDROID_LOG_INFO, "OronixWL", __VA_ARGS__)
+#define LOGW(...) wl_log_write(ANDROID_LOG_WARN, "OronixWL", __VA_ARGS__)
+#define LOGE(...) wl_log_write(ANDROID_LOG_ERROR, "OronixWL", __VA_ARGS__)
 
 #define MAX_CLIENTS      32
 #define MAX_WINS         64
@@ -320,6 +325,10 @@ struct wl_sub {
     int has_cached_input;
     int ch_input_empty;
     int32_t z_order;
+    struct shm_buf *mb_buf;
+    uint32_t mb_buf_id;
+    int32_t mb_sx, mb_sy, mb_sw, mb_sh;
+    uint32_t mb_ts_ms;
 };
 
 struct wl_surf {

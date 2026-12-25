@@ -31,6 +31,7 @@ Oronix 在约 1.3 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 
 2. **安装或切换客体 GPU 驱动（Linux glibc）**
    - 打开 **设置 → 客体 GPU 驱动（共享）**（或单个实例中的 **客体 GPU 驱动（此实例）**），直接从 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 安装对应变体（默认 `--max-jobs 0`，手机端零 C/C++ 编译）。
+   - 客体目录会自动将本机推荐变体置顶（例如 Adreno 720 置顶 `710-720-Test`）并标出与宿主驱动一致的项；若安装与推荐或宿主不一致的变体会在确认框中预警，已安装变体错配时亦会在实例详情页、GPU 驱动页与诊断报告中给出醒目警告与一键跳转修复。
    - 每个实例的驱动会原子固定到 `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`，切换变体或升级驱动不会重建完整图形底座；随时可点击**恢复默认 Mesa** 一键还原。
 
 3. **使用性能浮窗验证（可选）**
@@ -47,7 +48,7 @@ Oronix 在约 1.3 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 - **一致的 Vulkan ICD 环境**：Oronix 会在登录 Shell、图形应用启动、`/etc/vulkan/icd.d/` 与 SSH 会话间保持 `VK_DRIVER_FILES` 与 `VK_ICD_FILENAMES` 同步，确保命令行工具、桌面应用与远程会话看到的是同一份驱动。如需指向自定义的本地 ICD JSON，可在 **设置 → Vulkan ICD JSON** 中配置。
 - **硬件加速未生效时的快速排查**：
   - **性能浮窗显示 `wl_shm`**：检查宿主后端（Turnip / PanVK / 系统 Vulkan）与客体驱动是否均已生效，并确认熔断器未触发。在 Mali 设备上需确保应用沙盒可打开 `/dev/mali0` 与 `/dev/dma_heap/system`。
-  - **应用在 Zink 下渲染异常**：尝试在该实例内临时关闭 Zink，或从在线目录换用其他驱动变体。
+  - **应用在 Vulkan / Zink 下渲染异常或闪退**：检查宿主与客体是否使用同一款本机推荐变体（例如 Adreno 710/720 需在宿主与客体**双侧**均安装 `710-720-Test` 而非 `Standard`），或在该实例内临时关闭 Zink 排查。
   - **暂不支持的 GPU**：玄戒 O3（Mali-G2 v15）、PowerVR、Maleoon 与 Xclipse 默认保持 `wl_shm` 软渲染属于预期行为。
 
 ---

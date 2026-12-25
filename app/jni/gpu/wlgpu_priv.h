@@ -42,8 +42,16 @@
 #include <vulkan/vulkan_android.h>
 #endif
 
+#if !defined(WLGPU_SC_HOST_TEST) && !defined(WLGPU_VK_HOST_TEST)
+#include "wl_log.h"
+#define LOGI(...) wl_log_write(ANDROID_LOG_INFO, "OronixWL", __VA_ARGS__)
+#define LOGW(...) wl_log_write(ANDROID_LOG_WARN, "OronixWL", __VA_ARGS__)
+#define LOGE(...) wl_log_write(ANDROID_LOG_ERROR, "OronixWL", __VA_ARGS__)
+#else
 #define LOGI(...) __android_log_print(ANDROID_LOG_INFO, "OronixWL", __VA_ARGS__)
 #define LOGW(...) __android_log_print(ANDROID_LOG_WARN, "OronixWL", __VA_ARGS__)
+#define LOGE(...) __android_log_print(ANDROID_LOG_ERROR, "OronixWL", __VA_ARGS__)
+#endif
 
 #define DRM_FORMAT_XRGB8888 0x34325258U
 #define DRM_FORMAT_ARGB8888 0x34325241U
@@ -258,7 +266,7 @@ void wlgpu_sc_ext_init(void);
 void wlgpu_win_lock_op(struct wlgpu_win *gw);
 void wlgpu_win_unlock_op(struct wlgpu_win *gw);
 int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int *out_sf_rel_fd);
-int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int *out_sf_rel_fd);
+int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int wait_ms, int *out_sf_rel_fd);
 void release_picked_slot(struct wlgpu_win *gw, struct gpu_slot *s);
 void detach_sc_op(struct wlgpu_win *gw);
 int ensure_sc_op(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw, const char *name);

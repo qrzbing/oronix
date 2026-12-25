@@ -22,6 +22,7 @@ public final class DocumentsLogicTest {
         testThumbnails();
         testSanitizeAndCollisionNames();
         testFileUriAndGuestHomeMapping();
+        testOpenUriLogLabel();
         System.out.println("DocumentsLogicTest: " + passed + " checks passed");
     }
 
@@ -376,5 +377,73 @@ public final class DocumentsLogicTest {
             "root / never stripped");
         check(DocumentsLogic.hostPathToGuestPath(rawRoot + "/root/a\0b.pdf", rawRoot, canonRoot) == null,
             "control char in host path rejected");
+    }
+
+    private static void testOpenUriLogLabel() {
+        /* Loopback hosts preserve valid ports while stripping userinfo/path/query/fragment */
+        check("http://127.0.0.1:8080".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://127.0.0.1:8080/chat?token=secret#frag")),
+            "127.0.0.1 preserves port and strips path/query/fragment");
+        check("http://127.0.0.1:8080".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://alice:pw@127.0.0.1:8080/api")),
+            "127.0.0.1 strips userinfo");
+        check("http://localhost:3000".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://localhost:3000/login")),
+            "localhost preserves port");
+        check("https://localhost:11434".equals(
+            DocumentsLogic.formatOpenUriLogLabel("HTTPS://LOCALHOST:11434/v1/models")),
+            "case-insensitive scheme and localhost normalized");
+        check("http://[::1]:8080".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://[::1]:8080/ui?k=v")),
+            "IPv6 loopback bracketed with port");
+        check("http://[::1]:8080".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http", "::1", 8080)),
+            "bare ::1 formatted as [::1]:port");
+        check("http://[::1]:8080".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http", "[::1]", 8080)),
+            "bracketed [::1] formatted as [::1]:port");
+
+        /* Loopback without port or with invalid port omits port */
+        check("http://127.0.0.1".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://127.0.0.1/ui")),
+            "127.0.0.1 without port");
+        check("http://127.0.0.1".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://127.0.0.1:0/ui")),
+            "port 0 omitted");
+        check("http://127.0.0.1".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://127.0.0.1:65536/ui")),
+            "port >65535 omitted");
+        check("http://127.0.0.1".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://127.0.0.1:08080/ui")),
+            "leading-zero port omitted");
+        check("http://[::1]".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://[::1]/ui")),
+            "IPv6 loopback without port");
+
+        /* Non-loopback hosts strip port, userinfo, path, query, fragment */
+        check("https://example.com".equals(
+            DocumentsLogic.formatOpenUriLogLabel("https://example.com:8443/secret/path?a=1#frag")),
+            "non-loopback strips port and path");
+        check("https://corp.internal".equals(
+            DocumentsLogic.formatOpenUriLogLabel("https://alice:pw@corp.internal:9000/foo")),
+            "non-loopback strips userinfo and port");
+        check("http://127.0.0.1.evil.com".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://127.0.0.1.evil.com:8080/x")),
+            "loopback prefix spoof treated as non-loopback");
+        check("http://localhost.evil.com".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://localhost.evil.com:8080/x")),
+            "localhost prefix spoof treated as non-loopback");
+        check("http://[2001:db8::1]".equals(
+            DocumentsLogic.formatOpenUriLogLabel("http://[2001:db8::1]:8443/foo")),
+            "non-loopback IPv6 strips port");
+
+        /* Authority-less & invalid URIs */
+        check("mailto".equals(DocumentsLogic.formatOpenUriLogLabel("mailto:alice@example.com")),
+            "mailto logs scheme only");
+        check("tel".equals(DocumentsLogic.formatOpenUriLogLabel("tel:+15551234567")),
+            "tel logs scheme only");
+        check("".equals(DocumentsLogic.formatOpenUriLogLabel(null)), "null -> empty");
+        check("".equals(DocumentsLogic.formatOpenUriLogLabel("")), "empty -> empty");
+        check("".equals(DocumentsLogic.formatOpenUriLogLabel("no-scheme-here")), "missing colon -> empty");
     }
 }

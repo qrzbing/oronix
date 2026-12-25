@@ -69,6 +69,11 @@ public final class DiagnosticsLogic {
     private static final Pattern DATA_MEDIA_PATH = Pattern.compile(
         "(/data/media/\\d+/)([^\\s\"'<>:,;)\\]]+)");
 
+    private static final Pattern ANSI_OSC = Pattern.compile(
+        "\u001b\\][^\u0007\u001b]*(?:\u0007|\u001b\\\\)");
+
+    private static final Pattern ANSI_ESC2 = Pattern.compile("\u001b[@-_]");
+
     /* ======================== 1. TERMSERVER WEBSOCKET ORIGIN VALIDATION ======================== */
 
     /**
@@ -110,11 +115,21 @@ public final class DiagnosticsLogic {
         public final boolean sharedSsh;
         public final boolean customProxy;
         public final String mirrorMode;
+        public final String gpuVariantWarning;
 
         public InstanceSummary(String distroLabel, String backend, boolean fakeRoot, boolean zinkEnabled,
                                boolean running, String gpuState, String guestTurnip,
                                int appCount, long cachedSizeBytes, int bindCount,
                                boolean sharedSsh, boolean customProxy, String mirrorMode) {
+            this(distroLabel, backend, fakeRoot, zinkEnabled, running, gpuState, guestTurnip,
+                appCount, cachedSizeBytes, bindCount, sharedSsh, customProxy, mirrorMode, "");
+        }
+
+        public InstanceSummary(String distroLabel, String backend, boolean fakeRoot, boolean zinkEnabled,
+                               boolean running, String gpuState, String guestTurnip,
+                               int appCount, long cachedSizeBytes, int bindCount,
+                               boolean sharedSsh, boolean customProxy, String mirrorMode,
+                               String gpuVariantWarning) {
             this.distroLabel = nn(distroLabel, "Nix");
             this.backend = nn(backend, "janux");
             this.fakeRoot = fakeRoot;
@@ -128,6 +143,7 @@ public final class DiagnosticsLogic {
             this.sharedSsh = sharedSsh;
             this.customProxy = customProxy;
             this.mirrorMode = nn(mirrorMode, "global");
+            this.gpuVariantWarning = nn(gpuVariantWarning, "");
         }
     }
 
@@ -136,12 +152,18 @@ public final class DiagnosticsLogic {
         public final int reason;
         public final int status;
         public final String description;
+        public final String processTag;
 
         public ExitSummary(String timestampUtc, int reason, int status, String description) {
+            this(timestampUtc, reason, status, description, "");
+        }
+
+        public ExitSummary(String timestampUtc, int reason, int status, String description, String processTag) {
             this.timestampUtc = nn(timestampUtc, "");
             this.reason = reason;
             this.status = status;
             this.description = nn(description, "");
+            this.processTag = nn(processTag, "");
         }
     }
 
@@ -171,6 +193,7 @@ public final class DiagnosticsLogic {
         public final String globalGpuStateLabel;
         public final String waylandGpuStatusDetail;
         public final String hostTurnipVersion;
+        public final String gpuVariantWarning;
         public final String hostTurnipBreakerError;
         public final String hostGpuMode;
         public final String hostSysVkBreakerError;
@@ -201,6 +224,11 @@ public final class DiagnosticsLogic {
 
         public final boolean waylandRunning;
         public final boolean pulseRunning;
+        public final boolean micPrefEnabled;
+        public final boolean recordAudioGranted;
+        public final String micPreset;
+        public final boolean micFgsDeferred;
+        public final boolean activeRecordStreams;
         public final boolean gamepadRunning;
         public final int connectedGamepadCount;
         public final int activePortalCount;
@@ -208,12 +236,14 @@ public final class DiagnosticsLogic {
         public final int openWindowCount;
         public final int runningAppCount;
         public final int runningTerminalCount;
+        public final int runningDedicatedTerminalCount;
         public final long sharedNixSizeBytes;
         public final List<InstanceSummary> instances;
 
         public final List<String> eventLogs;
         public final List<String> appLogs;
         public final List<String> nativeLogcat;
+        public final List<String> waylandNativeLogs;
 
         private Snapshot(Builder b) {
             this.generatedAtUtc = nn(b.generatedAtUtc, "");
@@ -238,6 +268,7 @@ public final class DiagnosticsLogic {
             this.globalGpuStateLabel = nn(b.globalGpuStateLabel, "unknown");
             this.waylandGpuStatusDetail = nn(b.waylandGpuStatusDetail, "unknown");
             this.hostTurnipVersion = nn(b.hostTurnipVersion, "");
+            this.gpuVariantWarning = nn(b.gpuVariantWarning, "");
             this.hostTurnipBreakerError = nn(b.hostTurnipBreakerError, "");
             this.hostGpuMode = nn(b.hostGpuMode, "");
             this.hostSysVkBreakerError = nn(b.hostSysVkBreakerError, "");
@@ -264,6 +295,11 @@ public final class DiagnosticsLogic {
             this.extraCachesEnabled = b.extraCachesEnabled;
             this.waylandRunning = b.waylandRunning;
             this.pulseRunning = b.pulseRunning;
+            this.micPrefEnabled = b.micPrefEnabled;
+            this.recordAudioGranted = b.recordAudioGranted;
+            this.micPreset = AudioFocusLogic.normalizeMicPreset(b.micPreset);
+            this.micFgsDeferred = b.micFgsDeferred;
+            this.activeRecordStreams = b.activeRecordStreams;
             this.gamepadRunning = b.gamepadRunning;
             this.connectedGamepadCount = Math.max(0, b.connectedGamepadCount);
             this.activePortalCount = Math.max(0, b.activePortalCount);
@@ -271,11 +307,13 @@ public final class DiagnosticsLogic {
             this.openWindowCount = Math.max(0, b.openWindowCount);
             this.runningAppCount = Math.max(0, b.runningAppCount);
             this.runningTerminalCount = Math.max(0, b.runningTerminalCount);
+            this.runningDedicatedTerminalCount = Math.max(0, b.runningDedicatedTerminalCount);
             this.sharedNixSizeBytes = b.sharedNixSizeBytes;
             this.instances = immList(b.instances);
             this.eventLogs = immList(b.eventLogs);
             this.appLogs = immList(b.appLogs);
             this.nativeLogcat = immList(b.nativeLogcat);
+            this.waylandNativeLogs = immList(b.waylandNativeLogs);
         }
 
         public static Builder builder() {
@@ -305,6 +343,7 @@ public final class DiagnosticsLogic {
             private String globalGpuStateLabel = "";
             private String waylandGpuStatusDetail = "";
             private String hostTurnipVersion = "";
+            private String gpuVariantWarning = "";
             private String hostTurnipBreakerError = "";
             private String hostGpuMode = "";
             private String hostSysVkBreakerError = "";
@@ -331,6 +370,11 @@ public final class DiagnosticsLogic {
             private boolean extraCachesEnabled;
             private boolean waylandRunning;
             private boolean pulseRunning;
+            private boolean micPrefEnabled;
+            private boolean recordAudioGranted;
+            private String micPreset = AudioFocusLogic.MIC_PRESET_VOICE_COMM;
+            private boolean micFgsDeferred;
+            private boolean activeRecordStreams;
             private boolean gamepadRunning;
             private int connectedGamepadCount;
             private int activePortalCount;
@@ -338,11 +382,13 @@ public final class DiagnosticsLogic {
             private int openWindowCount;
             private int runningAppCount;
             private int runningTerminalCount;
+            private int runningDedicatedTerminalCount;
             private long sharedNixSizeBytes = -1L;
             private List<InstanceSummary> instances;
             private List<String> eventLogs;
             private List<String> appLogs;
             private List<String> nativeLogcat;
+            private List<String> waylandNativeLogs;
 
             public Builder generatedAtUtc(String v) { this.generatedAtUtc = v; return this; }
             public Builder appVersion(String v) { this.appVersion = v; return this; }
@@ -366,6 +412,7 @@ public final class DiagnosticsLogic {
             public Builder globalGpuStateLabel(String v) { this.globalGpuStateLabel = v; return this; }
             public Builder waylandGpuStatusDetail(String v) { this.waylandGpuStatusDetail = v; return this; }
             public Builder hostTurnipVersion(String v) { this.hostTurnipVersion = v; return this; }
+            public Builder gpuVariantWarning(String v) { this.gpuVariantWarning = v; return this; }
             public Builder hostTurnipBreakerError(String v) { this.hostTurnipBreakerError = v; return this; }
             public Builder hostGpuMode(String v) { this.hostGpuMode = v; return this; }
             public Builder hostSysVkBreakerError(String v) { this.hostSysVkBreakerError = v; return this; }
@@ -392,6 +439,11 @@ public final class DiagnosticsLogic {
             public Builder extraCachesEnabled(boolean v) { this.extraCachesEnabled = v; return this; }
             public Builder waylandRunning(boolean v) { this.waylandRunning = v; return this; }
             public Builder pulseRunning(boolean v) { this.pulseRunning = v; return this; }
+            public Builder micPrefEnabled(boolean v) { this.micPrefEnabled = v; return this; }
+            public Builder recordAudioGranted(boolean v) { this.recordAudioGranted = v; return this; }
+            public Builder micPreset(String v) { this.micPreset = v; return this; }
+            public Builder micFgsDeferred(boolean v) { this.micFgsDeferred = v; return this; }
+            public Builder activeRecordStreams(boolean v) { this.activeRecordStreams = v; return this; }
             public Builder gamepadRunning(boolean v) { this.gamepadRunning = v; return this; }
             public Builder connectedGamepadCount(int v) { this.connectedGamepadCount = v; return this; }
             public Builder activePortalCount(int v) { this.activePortalCount = v; return this; }
@@ -399,11 +451,13 @@ public final class DiagnosticsLogic {
             public Builder openWindowCount(int v) { this.openWindowCount = v; return this; }
             public Builder runningAppCount(int v) { this.runningAppCount = v; return this; }
             public Builder runningTerminalCount(int v) { this.runningTerminalCount = v; return this; }
+            public Builder runningDedicatedTerminalCount(int v) { this.runningDedicatedTerminalCount = v; return this; }
             public Builder sharedNixSizeBytes(long v) { this.sharedNixSizeBytes = v; return this; }
             public Builder instances(List<InstanceSummary> v) { this.instances = v; return this; }
             public Builder eventLogs(List<String> v) { this.eventLogs = v; return this; }
             public Builder appLogs(List<String> v) { this.appLogs = v; return this; }
             public Builder nativeLogcat(List<String> v) { this.nativeLogcat = v; return this; }
+            public Builder waylandNativeLogs(List<String> v) { this.waylandNativeLogs = v; return this; }
 
             public Snapshot build() {
                 return new Snapshot(this);
@@ -435,6 +489,69 @@ public final class DiagnosticsLogic {
         out = SDCARD_PATH.matcher(out).replaceAll("$1" + REDACTED);
         out = DATA_MEDIA_PATH.matcher(out).replaceAll("$1" + REDACTED);
         return out;
+    }
+
+    /**
+     * Strips ANSI/OSC/control sequences from a raw PTY tail and returns up to {@code maxLines}
+     * non-empty tail lines, each capped to {@code maxLineChars}.
+     */
+    public static List<String> extractBoundedTailLines(String rawTail, int maxLines, int maxLineChars) {
+        if (rawTail == null || rawTail.isEmpty() || maxLines <= 0 || maxLineChars <= 0) {
+            return Collections.emptyList();
+        }
+        String clean = ANSI_OSC.matcher(rawTail).replaceAll("");
+        clean = ReliabilityLogic.stripAnsi(clean);
+        clean = ANSI_ESC2.matcher(clean).replaceAll("");
+        clean = clean.replace("\r\n", "\n");
+        String[] rawLines = clean.split("\n", -1);
+        List<String> filtered = new ArrayList<>();
+        for (String rawLine : rawLines) {
+            if (rawLine == null || rawLine.isEmpty()) continue;
+            String chosen;
+            if (rawLine.indexOf('\r') >= 0) {
+                String[] segs = rawLine.split("\r", -1);
+                chosen = "";
+                for (int i = segs.length - 1; i >= 0; i--) {
+                    String cand = stripLineControlChars(segs[i]).trim();
+                    if (!cand.isEmpty()) {
+                        chosen = cand;
+                        break;
+                    }
+                }
+            } else {
+                chosen = stripLineControlChars(rawLine).trim();
+            }
+            int start = 0;
+            while (start < chosen.length() && chosen.charAt(start) == '\uFFFD') start++;
+            if (start > 0) chosen = chosen.substring(start).trim();
+            if (chosen.isEmpty()) continue;
+            if (chosen.length() > maxLineChars) {
+                chosen = maxLineChars > 3
+                    ? (chosen.substring(0, maxLineChars - 3) + "...")
+                    : chosen.substring(0, maxLineChars);
+            }
+            filtered.add(chosen);
+        }
+        if (filtered.isEmpty()) return Collections.emptyList();
+        if (filtered.size() > maxLines) {
+            return Collections.unmodifiableList(
+                new ArrayList<>(filtered.subList(filtered.size() - maxLines, filtered.size())));
+        }
+        return Collections.unmodifiableList(filtered);
+    }
+
+    private static String stripLineControlChars(String s) {
+        if (s == null || s.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(s.length());
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '\t') {
+                sb.append(' ');
+            } else if (c >= 0x20 && c != 0x7f) {
+                sb.append(c);
+            }
+        }
+        return sb.toString();
     }
 
     public static String sanitizeMirrorId(String raw) {
@@ -555,6 +672,9 @@ public final class DiagnosticsLogic {
         if (!snap.hostGpuMode.isEmpty()) {
             sb.append("Host GPU Mode: ").append(snap.hostGpuMode).append('\n');
         }
+        if (!snap.gpuVariantWarning.isEmpty()) {
+            sb.append("GPU Variant Warning: ").append(snap.gpuVariantWarning).append('\n');
+        }
         if (!snap.hostSysVkBreakerError.isEmpty()) {
             sb.append("Host SysVk Circuit Breaker: TRIPPED (").append(snap.hostSysVkBreakerError).append(")\n");
         }
@@ -599,6 +719,7 @@ public final class DiagnosticsLogic {
                 if (ex == null) continue;
                 sb.append("  - ");
                 if (!ex.timestampUtc.isEmpty()) sb.append('[').append(ex.timestampUtc).append("] ");
+                if (!ex.processTag.isEmpty()) sb.append('[').append(ex.processTag).append("] ");
                 sb.append(exitReasonLabel(ex.reason))
                     .append(" (reason=").append(ex.reason)
                     .append(", status=").append(ex.status).append(')');
@@ -620,10 +741,21 @@ public final class DiagnosticsLogic {
             .append(" · Gamepad=").append(snap.gamepadRunning ? "running" : "stopped")
             .append(" (").append(snap.connectedGamepadCount).append(" connected)")
             .append(" · Portal=").append(snap.activePortalCount).append(" active").append('\n');
+        sb.append("Microphone: ").append(AudioFocusLogic.isEffectiveMicEnabled(snap.micPrefEnabled, snap.recordAudioGranted)
+                ? (snap.micFgsDeferred ? "deferred" : (snap.activeRecordStreams ? "recording" : "ready"))
+                : (snap.micPrefEnabled ? "no-perm" : "off"))
+            .append(" · preset=").append(snap.micPreset)
+            .append(" · perm=").append(snap.recordAudioGranted ? "granted" : "denied").append('\n');
+        int totalTerms = snap.runningTerminalCount + snap.runningDedicatedTerminalCount;
         sb.append("Instances: ").append(snap.instances.size()).append(" total, ")
             .append(snap.runningInstanceCount).append(" running · Windows: ").append(snap.openWindowCount)
             .append(" · Apps: ").append(snap.runningAppCount)
-            .append(" · Terminals: ").append(snap.runningTerminalCount).append('\n');
+            .append(" · Terminals: ").append(totalTerms);
+        if (snap.runningDedicatedTerminalCount > 0) {
+            sb.append(" (").append(snap.runningTerminalCount).append(" shared, ")
+                .append(snap.runningDedicatedTerminalCount).append(" dedicated)");
+        }
+        sb.append('\n');
         sb.append("Shared /nix Cached Size: ").append(formatBytes(snap.sharedNixSizeBytes)).append('\n');
         for (int i = 0; i < snap.instances.size(); i++) {
             InstanceSummary inst = snap.instances.get(i);
@@ -634,8 +766,11 @@ public final class DiagnosticsLogic {
                 .append(" · user=").append(inst.fakeRoot ? "fake-root" : "non-root")
                 .append(" · zink=").append(inst.zinkEnabled ? "on" : "off")
                 .append(" · gpu=").append(inst.gpuState)
-                .append(" · guestTurnip=").append(inst.guestTurnip)
-                .append(" · apps=").append(inst.appCount >= 0 ? Integer.toString(inst.appCount) : "?")
+                .append(" · guestTurnip=").append(inst.guestTurnip);
+            if (!inst.gpuVariantWarning.isEmpty()) {
+                sb.append(" · variantWarn=").append(inst.gpuVariantWarning);
+            }
+            sb.append(" · apps=").append(inst.appCount >= 0 ? Integer.toString(inst.appCount) : "?")
                 .append(" · size=").append(formatBytes(inst.cachedSizeBytes))
                 .append(" · binds=").append(inst.bindCount)
                 .append(" · sharedSsh=").append(inst.sharedSsh ? "yes" : "no")
@@ -646,7 +781,18 @@ public final class DiagnosticsLogic {
 
         appendLogSection(sb, "Recent Event Logs", snap.eventLogs);
         appendLogSection(sb, "Recent App Logs", snap.appLogs);
-        appendLogSection(sb, "Recent Native/System Logcat", snap.nativeLogcat);
+        boolean logcatEmpty = snap.nativeLogcat.isEmpty();
+        boolean hasWlRing = !snap.waylandNativeLogs.isEmpty();
+        if (logcatEmpty && hasWlRing) {
+            sb.append("\n[Recent Native/System Logcat]\n");
+            sb.append("(empty; logcat unavailable or suppressed by OEM)\n");
+            appendLogSection(sb, "Recent Wayland/GPU Native Ring", snap.waylandNativeLogs);
+        } else {
+            appendLogSection(sb, "Recent Native/System Logcat", snap.nativeLogcat);
+            if (hasWlRing && !hasOronixWlLogLine(snap.nativeLogcat)) {
+                appendLogSection(sb, "Recent Wayland/GPU Native Ring", snap.waylandNativeLogs);
+            }
+        }
 
         return redact(sb.toString());
     }
@@ -751,6 +897,7 @@ public final class DiagnosticsLogic {
         int logIdx = clean.indexOf("\n[Recent Event Logs");
         if (logIdx < 0) logIdx = clean.indexOf("\n[Recent App Logs");
         if (logIdx < 0) logIdx = clean.indexOf("\n[Recent Native");
+        if (logIdx < 0) logIdx = clean.indexOf("\n[Recent Wayland");
 
         String probeMarker = "\n\n... [truncated 9999999 bytes to fit upload limit; tail logs preserved below] ...\n\n";
         int markerReserve = probeMarker.getBytes(StandardCharsets.UTF_8).length;
@@ -880,6 +1027,13 @@ public final class DiagnosticsLogic {
         if (httpCode == 400 || httpCode == 415) return new UploadResult(false, "", "invalid_report", httpCode);
         if (httpCode >= 200 && httpCode < 300) return new UploadResult(false, "", "invalid_response", httpCode);
         return new UploadResult(false, "", "http_" + httpCode, httpCode);
+    }
+
+    private static boolean hasOronixWlLogLine(List<String> lines) {
+        for (String line : lines) {
+            if (line != null && line.contains("OronixWL")) return true;
+        }
+        return false;
     }
 
     private static void appendLogSection(StringBuilder sb, String title, List<String> lines) {

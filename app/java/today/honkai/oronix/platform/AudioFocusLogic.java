@@ -1,15 +1,24 @@
 package today.honkai.oronix.platform;
 
 /**
- * Pure-JVM AudioFocus and becoming-noisy soft-mute state machine.
+ * Pure-JVM AudioFocus, becoming-noisy soft-mute, and opt-in microphone FGS/preset policy.
  * Computes orthogonal host gain (0.0 / 0.25 / 1.0), focus request/abandon actions
- * (0->1 request, 1->0 with 3000ms debounce), noisy receiver lifecycle, and muted
- * notification visibility with zero Android framework dependency.
+ * (0->1 request, 1->0 with 3000ms debounce), noisy receiver lifecycle, muted notification
+ * visibility, microphone preset normalization, and API 29-35 foreground service typing
+ * with zero Android framework dependency.
  */
 public final class AudioFocusLogic {
     public static final String POLICY_STANDARD = "standard";
     public static final String POLICY_DUCK_ONLY = "duck_only";
     public static final String POLICY_IGNORE = "ignore";
+
+    public static final String MIC_PRESET_VOICE_COMM = "voice_comm";
+    public static final String MIC_PRESET_GENERIC = "generic";
+    public static final String MIC_PRESET_UNPROCESSED = "unprocessed";
+
+    public static final int MIC_PRESET_NATIVE_VOICE_COMM = 0;
+    public static final int MIC_PRESET_NATIVE_GENERIC = 1;
+    public static final int MIC_PRESET_NATIVE_UNPROCESSED = 2;
 
     public static final float GAIN_FULL = 1.0f;
     public static final float GAIN_DUCK = 0.25f;
@@ -65,6 +74,56 @@ public final class AudioFocusLogic {
         if (POLICY_DUCK_ONLY.equals(raw)) return POLICY_DUCK_ONLY;
         if (POLICY_IGNORE.equals(raw)) return POLICY_IGNORE;
         return POLICY_STANDARD;
+    }
+
+    public static String normalizeMicPreset(String raw) {
+        if (MIC_PRESET_GENERIC.equals(raw)) return MIC_PRESET_GENERIC;
+        if (MIC_PRESET_UNPROCESSED.equals(raw)) return MIC_PRESET_UNPROCESSED;
+        return MIC_PRESET_VOICE_COMM;
+    }
+
+    public static int micPresetNativeCode(String preset) {
+        String norm = normalizeMicPreset(preset);
+        if (MIC_PRESET_GENERIC.equals(norm)) return MIC_PRESET_NATIVE_GENERIC;
+        if (MIC_PRESET_UNPROCESSED.equals(norm)) return MIC_PRESET_NATIVE_UNPROCESSED;
+        return MIC_PRESET_NATIVE_VOICE_COMM;
+    }
+
+    public enum FgsMode {
+        LEGACY_TWO_ARG,
+        NONE,
+        MICROPHONE,
+        SPECIAL_USE,
+        SPECIAL_USE_AND_MICROPHONE;
+
+        public boolean includesMicrophone() {
+            return this == MICROPHONE || this == SPECIAL_USE_AND_MICROPHONE;
+        }
+    }
+
+    public static FgsMode desiredFgsMode(int sdkInt, boolean micEffectivelyEnabled) {
+        if (sdkInt >= 34) {
+            return micEffectivelyEnabled ? FgsMode.SPECIAL_USE_AND_MICROPHONE : FgsMode.SPECIAL_USE;
+        }
+        if (sdkInt >= 30) {
+            return micEffectivelyEnabled ? FgsMode.MICROPHONE : FgsMode.NONE;
+        }
+        return FgsMode.LEGACY_TWO_ARG;
+    }
+
+    public static FgsMode fallbackFgsMode(int sdkInt) {
+        if (sdkInt >= 34) return FgsMode.SPECIAL_USE;
+        if (sdkInt >= 30) return FgsMode.NONE;
+        return FgsMode.LEGACY_TWO_ARG;
+    }
+
+    public static boolean shouldRefreshViaNotify(boolean alreadyForeground,
+                                                 FgsMode lastMode, FgsMode desiredMode) {
+        return alreadyForeground && lastMode != null && desiredMode != null && lastMode == desiredMode;
+    }
+
+    public static boolean isEffectiveMicEnabled(boolean prefEnabled, boolean permissionGranted) {
+        return prefEnabled && permissionGranted;
     }
 
     public static float focusGainFor(String policy, FocusChange state) {

@@ -224,11 +224,40 @@ int main(void) {
     assert(unpack_sub_mode(st) == WL_HUD_MODE_SC_SHM);
 
     /* Subsurface ABORTED excluded (mode stays SC_SHM) */
-    g_wl_gpu.present_rect_rc = WLGPU_PRESENT_ABORTED;
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_ABORTED;
     attach_and_commit(cidx, SUB_SURF, DMA1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
     assert(unpack_sub_frames(st) == 2U);
     assert(unpack_sub_mode(st) == WL_HUD_MODE_SC_SHM);
+
+    /* Subsurface BUSY coalesces in 1-slot mailbox without stealing or double-counting, emits
+     * wl_buffer.release for overwritten DMA1 immediately, and releases DMA2 after drain */
+    wl_test_drain_client_out(cidx, peer_fd);
+    wl_test_clear_evs();
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    attach_and_commit(cidx, SUB_SURF, DMA1);
+    wl_test_drain_client_out(cidx, peer_fd);
+    assert(g_nsub_mbs == 1);
+    assert(wl_test_find_ev(DMA1, 0, 0) < 0); /* held in mailbox, not released yet */
+
+    wl_test_clear_evs();
+    attach_and_commit(cidx, SUB_SURF, DMA2);
+    wl_test_drain_client_out(cidx, peer_fd);
+    assert(g_nsub_mbs == 1);
+    assert(wl_test_find_ev(DMA1, 0, 0) >= 0); /* coalesced/overwritten DMA1 released immediately */
+    assert(wl_test_find_ev(DMA2, 0, 0) < 0);  /* DMA2 now held in mailbox */
+    st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
+    assert(unpack_sub_frames(st) == 2U);
+
+    wl_test_clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    run_pending_ops();
+    wl_test_drain_client_out(cidx, peer_fd);
+    assert(g_nsub_mbs == 0);
+    assert(wl_test_find_ev(DMA2, 0, 0) >= 0); /* DMA2 released after drain_sub_mailboxes() */
+    st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
+    assert(unpack_sub_frames(st) == 3U);
+    assert(unpack_sub_mode(st) == WL_HUD_MODE_DMABUF);
     g_wl_gpu.present_rect_rc = 1;
 
     /* Popup & popup-subsurface excluded */
@@ -264,9 +293,9 @@ int main(void) {
 
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
     assert(unpack_top_frames(st) == 5U);
-    assert(unpack_sub_frames(st) == 2U);
+    assert(unpack_sub_frames(st) == 3U);
     assert(unpack_top_mode(st) == WL_HUD_MODE_DMABUF);
-    assert(unpack_sub_mode(st) == WL_HUD_MODE_SC_SHM);
+    assert(unpack_sub_mode(st) == WL_HUD_MODE_DMABUF);
 
     /* === TEST 5: wlgpu_has_sync_fd() bitmask states & capability bits === */
     /* 5a. sync_fd = 0 (unsupported) */

@@ -275,11 +275,22 @@ public final class DiagnosticsCollector {
         /* GPU, System Vulkan & read-only device-node probes */
         String gpuRenderer = "";
         try { gpuRenderer = GpuDeviceProbe.probeGpuRenderer(); } catch (Throwable ignored) {}
+        TurnipLogic.DeviceRecommendation rec = null;
         String recSummary = "";
         try {
-            TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(app, gpuRenderer);
-            if (rec.isSupported()) recSummary = rec.family + "/" + rec.variant;
-            else if (rec.isUnsupportedKnown()) recSummary = "unsupported:" + rec.unsupportedId;
+            rec = GpuDeviceProbe.probeRecommendation(app, gpuRenderer);
+            if (rec != null && rec.isSupported()) recSummary = rec.family + "/" + rec.variant;
+            else if (rec != null && rec.isUnsupportedKnown()) recSummary = "unsupported:" + rec.unsupportedId;
+        } catch (Throwable ignored) {}
+        TurnipLogic.DriverCatalog cachedCatalog = null;
+        try { cachedCatalog = TurnipStore.readCachedCatalog(app); } catch (Throwable ignored) {}
+        String topVariantWarn = "";
+        try {
+            TurnipLogic.VariantMismatch hostMismatch = TurnipStore.evaluateInstanceVariantMismatch(
+                app, null, rec, cachedCatalog);
+            if (hostMismatch != null && hostMismatch.hasMismatch()) {
+                topVariantWarn = TurnipLogic.formatMismatchDiagnostic(hostMismatch);
+            }
         } catch (Throwable ignored) {}
         TurnipLogic.GpuState globalGpu = TurnipStore.classifyGlobalGpu(app, instances);
         String globalFam = TurnipStore.detectGlobalDriverFamily(app, instances);
@@ -334,7 +345,16 @@ public final class DiagnosticsCollector {
             if (inst == null) continue;
             TurnipLogic.GpuState igpu = TurnipStore.classifyInstanceGpu(app, inst);
             TurnipLogic.InstalledGuestInfo guestInfo = TurnipStore.readInstalledGuestTurnip(app, inst);
-            String guestLabel = guestInfo != null ? guestInfo.displayName(null) : "none";
+            String guestLabel = guestInfo != null ? guestInfo.displayName(cachedCatalog) : "none";
+            String instVariantWarn = "";
+            try {
+                TurnipLogic.VariantMismatch instMismatch = TurnipStore.evaluateInstanceVariantMismatch(
+                    app, inst, rec, cachedCatalog);
+                if (instMismatch != null && instMismatch.hasMismatch()) {
+                    instVariantWarn = TurnipLogic.formatMismatchDiagnostic(instMismatch);
+                    if (topVariantWarn.isEmpty()) topVariantWarn = instVariantWarn;
+                }
+            } catch (Throwable ignored) {}
             long sz = cachedSizes.containsKey(inst.id) ? cachedSizes.get(inst.id) : -1L;
             String mirrorMode = (inst.mirrorId == null || inst.mirrorId.isEmpty())
                 ? "global" : DiagnosticsLogic.sanitizeMirrorId(inst.mirrorId);
@@ -351,25 +371,38 @@ public final class DiagnosticsCollector {
                 inst.effectiveBinds(app).length,
                 inst.sharedSsh,
                 inst.proxy != null && !inst.proxy.trim().isEmpty(),
-                mirrorMode));
+                mirrorMode,
+                instVariantWarn));
+        }
+        if (!topVariantWarn.isEmpty()) {
+            b.gpuVariantWarning(topVariantWarn);
         }
 
+        int sharedTerms = LinuxService.listSharedTerminals(null).size();
+        int dedicatedTerms = TerminalActivity.listDedicatedTerminals(null).size();
         b.waylandRunning(WaylandServer.isRunning())
             .pulseRunning(PulseServer.isRunning())
+            .micPrefEnabled(PrefsStore.isMicEnabled(app))
+            .recordAudioGranted(SystemSettingsIntents.hasRecordAudioPermission(app))
+            .micPreset(PrefsStore.getMicPreset(app))
+            .micFgsDeferred(LinuxService.isMicFgsDeferred())
+            .activeRecordStreams(PulseServer.hasActiveRecordStreams())
             .gamepadRunning(GamepadServer.isRunning())
             .connectedGamepadCount(GamepadServer.connectedDeviceCount())
             .activePortalCount(PortalBridge.activeInstanceCount())
             .runningInstanceCount(LinuxService.runningCount())
             .openWindowCount(WaylandServer.windowCount())
             .runningAppCount(LinuxService.listRunningApps(null).size())
-            .runningTerminalCount(LinuxService.listSharedTerminals(null).size())
+            .runningTerminalCount(sharedTerms)
+            .runningDedicatedTerminalCount(dedicatedTerms)
             .sharedNixSizeBytes(SharedNixStore.getCachedSharedNixSize())
             .instances(instSummaries);
 
         /* Recent bounded logs */
         b.eventLogs(AppLogStore.recentLines("", AppLogStore.CAT_EVENT, MAX_EVENT_LOG_LINES))
             .appLogs(AppLogStore.recentLines("", AppLogStore.CAT_APP, MAX_APP_LOG_LINES))
-            .nativeLogcat(AppLogStore.recentLogcatLines(MAX_LOGCAT_LINES));
+            .nativeLogcat(AppLogStore.recentLogcatLines(MAX_LOGCAT_LINES))
+            .waylandNativeLogs(WaylandServer.recentNativeLogs(MAX_LOGCAT_LINES));
 
         return b.build();
     }
@@ -419,16 +452,21 @@ public final class DiagnosticsCollector {
             if (am == null) return Collections.emptyList();
             List<ApplicationExitInfo> list = am.getHistoricalProcessExitReasons(app.getPackageName(), 0, MAX_APP_EXITS);
             if (list == null || list.isEmpty()) return Collections.emptyList();
+            String pkg = app.getPackageName();
             List<DiagnosticsLogic.ExitSummary> out = new ArrayList<>(list.size());
             for (ApplicationExitInfo info : list) {
                 if (info == null) continue;
-                String desc = info.getDescription() != null ? info.getDescription().trim() : "";
-                if (desc.length() > 160) desc = desc.substring(0, 160) + "...";
+                String rawDesc = info.getDescription() != null ? info.getDescription().trim() : "";
+                String desc = rawDesc.length() > 160 ? (rawDesc.substring(0, 160) + "...") : rawDesc;
+                ReliabilityLogic.AppExitRecord rec = new ReliabilityLogic.AppExitRecord(
+                    info.getProcessName(), info.getTimestamp(), info.getReason(), info.getStatus(), rawDesc);
+                String procTag = ReliabilityLogic.isMainAppProcess(pkg, rec) ? "" : "isolated";
                 out.add(new DiagnosticsLogic.ExitSummary(
                     info.getTimestamp() > 0L ? formatUtcIso(info.getTimestamp()) : "",
                     info.getReason(),
                     info.getStatus(),
-                    desc));
+                    desc,
+                    procTag));
             }
             return out;
         } catch (Throwable ignored) {

@@ -9,6 +9,91 @@ int32_t vol_to_q16(uint32_t vol, int muted) {
     return (int32_t)(lin * 65536.0 + 0.5);
 }
 
+int pa_mic_state_set_enabled(int want) {
+    int w = want ? 1 : 0;
+    uint64_t prev = __atomic_load_n(&g_mic_state, __ATOMIC_RELAXED);
+    for (;;) {
+        if (PA_MIC_STATE_ENABLED(prev) == w) return 0;
+        uint32_t ep = (PA_MIC_STATE_EPOCH(prev) + 1U) & 0x7FFFFFFFU;
+        uint32_t vg = PA_MIC_STATE_VGEN(prev);
+        uint64_t next = ((uint64_t)ep << 33) | ((uint64_t)vg << 1) | (uint64_t)w;
+        if (__atomic_compare_exchange_n(&g_mic_state, &prev, next, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return 1;
+        }
+    }
+}
+
+void pa_mic_state_bump_vgen(void) {
+    uint64_t prev = __atomic_load_n(&g_mic_state, __ATOMIC_RELAXED);
+    for (;;) {
+        uint32_t ep = PA_MIC_STATE_EPOCH(prev);
+        uint32_t vg = PA_MIC_STATE_VGEN(prev) + 1U;
+        uint64_t en = (uint64_t)PA_MIC_STATE_ENABLED(prev);
+        uint64_t next = ((uint64_t)ep << 33) | ((uint64_t)vg << 1) | en;
+        if (__atomic_compare_exchange_n(&g_mic_state, &prev, next, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return;
+        }
+    }
+}
+
+int pa_mic_preset_set(int preset) {
+    uint64_t p = (uint64_t)(preset & 0xFF);
+    uint64_t prev = __atomic_load_n(&g_mic_preset_state, __ATOMIC_RELAXED);
+    for (;;) {
+        if ((prev & 0xFFULL) == p) return 0;
+        uint64_t gen = (prev >> 8) + 1ULL;
+        uint64_t next = (gen << 8) | p;
+        if (__atomic_compare_exchange_n(&g_mic_preset_state, &prev, next, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return 1;
+        }
+    }
+}
+
+void pa_source_set_vol(uint32_t vol) {
+    uint64_t prev = __atomic_load_n(&g_source_state, __ATOMIC_RELAXED);
+    for (;;) {
+        uint64_t next = PA_VOL_STATE_PACK(vol, PA_VOL_STATE_MUTED(prev));
+        if (__atomic_compare_exchange_n(&g_source_state, &prev, next, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return;
+        }
+    }
+}
+
+void pa_source_set_mute(int muted) {
+    uint64_t prev = __atomic_load_n(&g_source_state, __ATOMIC_RELAXED);
+    for (;;) {
+        uint64_t next = PA_VOL_STATE_PACK(PA_VOL_STATE_VOL(prev), muted);
+        if (__atomic_compare_exchange_n(&g_source_state, &prev, next, 1,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) {
+            return;
+        }
+    }
+}
+
+static pthread_mutex_t g_sink_vol_lock = PTHREAD_MUTEX_INITIALIZER;
+
+void pa_sink_set_vol(uint32_t vol) {
+    pthread_mutex_lock(&g_sink_vol_lock);
+    uint64_t prev = __atomic_load_n(&g_sink_state, __ATOMIC_RELAXED);
+    int muted = PA_VOL_STATE_MUTED(prev);
+    __atomic_store_n(&g_sink_state, PA_VOL_STATE_PACK(vol, muted), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sink_gain_q16, vol_to_q16(vol, muted), __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_sink_vol_lock);
+}
+
+void pa_sink_set_mute(int muted) {
+    pthread_mutex_lock(&g_sink_vol_lock);
+    uint64_t prev = __atomic_load_n(&g_sink_state, __ATOMIC_RELAXED);
+    uint32_t vol = PA_VOL_STATE_VOL(prev);
+    __atomic_store_n(&g_sink_state, PA_VOL_STATE_PACK(vol, muted), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sink_gain_q16, vol_to_q16(vol, muted), __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&g_sink_vol_lock);
+}
+
 uint32_t cvol_avg(const struct pa_cvol *cv) {
     if (cv->ch == 0) return PA_VOL_NORM;
     uint64_t sum = 0;
@@ -190,6 +275,15 @@ static void tw_prop_str(struct pa_wr *w, const char *k, const char *v) {
     tw_byte(w, 'x'); tw_be32(w, n); tw_raw(w, v, n);
 }
 
+void tw_source_proplist(struct pa_wr *w) {
+    tw_byte(w, 'P');
+    tw_prop_str(w, "device.description", "Android Microphone");
+    tw_prop_str(w, "device.class", "sound");
+    tw_prop_str(w, "device.form_factor", "microphone");
+    tw_prop_str(w, "device.icon_name", "audio-input-microphone");
+    tw_byte(w, 'N');
+}
+
 void tw_pcm_format_info(struct pa_wr *w, const struct pa_spec *ss) {
     tw_byte(w, 'f');
     tw_u8(w, 1); /* PA_ENCODING_PCM */
@@ -207,23 +301,40 @@ void tw_pcm_format_info(struct pa_wr *w, const struct pa_spec *ss) {
     tw_byte(w, 'N');
 }
 
-int client_send(struct pa_client *c, struct pa_wr *w) {
-    if (!w->ok || __atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) return -1;
-    uint32_t payload = (uint32_t)(w->n - PA_DESC_BYTES);
-    wr_be32(w->b + 0, payload);
-    wr_be32(w->b + 4, PA_CHAN_CTRL);
-    wr_be32(w->b + 8, 0);
-    wr_be32(w->b + 12, 0);
-    wr_be32(w->b + 16, 0);
+size_t client_out_free(const struct pa_client *c) {
+    size_t pending = (c->out_len >= c->out_off) ? (c->out_len - c->out_off) : 0;
+    return pending < MAX_OUT_BUF ? (MAX_OUT_BUF - pending) : 0;
+}
 
+static int client_queue_bytes(struct pa_client *c, const uint8_t *buf1, size_t n1,
+                              const uint8_t *buf2, size_t n2) {
+    size_t total = n1 + n2;
+    if (total == 0) return 0;
     size_t pending = c->out_len - c->out_off;
     if (pending == 0) {
         c->out_len = c->out_off = 0;
-        ssize_t n = send(c->fd, w->b, w->n, MSG_NOSIGNAL | MSG_DONTWAIT);
-        if (n == (ssize_t)w->n) return 0;
+        ssize_t n;
+        if (n2 == 0) {
+            do {
+                n = send(c->fd, buf1, n1, MSG_NOSIGNAL | MSG_DONTWAIT);
+            } while (n < 0 && errno == EINTR);
+        } else {
+            struct iovec iov[2] = {
+                { .iov_base = (void *)buf1, .iov_len = n1 },
+                { .iov_base = (void *)buf2, .iov_len = n2 },
+            };
+            struct msghdr msg;
+            memset(&msg, 0, sizeof(msg));
+            msg.msg_iov = iov;
+            msg.msg_iovlen = 2;
+            do {
+                n = sendmsg(c->fd, &msg, MSG_NOSIGNAL | MSG_DONTWAIT);
+            } while (n < 0 && errno == EINTR);
+        }
+        if (n == (ssize_t)total) return 0;
         if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) return -1;
         size_t sent = n > 0 ? (size_t)n : 0;
-        size_t rem = w->n - sent;
+        size_t rem = total - sent;
         if (rem > MAX_OUT_BUF) return -1;
         if (rem > c->out_cap) {
             size_t nc = (size_t)next_pow2(rem < 4096 ? 4096 : rem);
@@ -232,27 +343,56 @@ int client_send(struct pa_client *c, struct pa_wr *w) {
             if (!nb) return -1;
             c->out_buf = nb; c->out_cap = nc;
         }
-        memcpy(c->out_buf, w->b + sent, rem);
+        if (sent < n1) {
+            size_t r1 = n1 - sent;
+            memcpy(c->out_buf, buf1 + sent, r1);
+            if (n2 > 0) memcpy(c->out_buf + r1, buf2, n2);
+        } else if (n2 > 0) {
+            memcpy(c->out_buf, buf2 + (sent - n1), rem);
+        }
         c->out_len = rem;
         return 0;
     }
-    if (pending + w->n > MAX_OUT_BUF) return -1;
-    if (c->out_len + w->n > c->out_cap) {
+    if (pending + total > MAX_OUT_BUF) return -1;
+    if (c->out_len + total > c->out_cap) {
         if (c->out_off > 0) {
             memmove(c->out_buf, c->out_buf + c->out_off, pending);
             c->out_len = pending; c->out_off = 0;
         }
-        if (pending + w->n > c->out_cap) {
-            size_t nc = (size_t)next_pow2(pending + w->n);
+        if (pending + total > c->out_cap) {
+            size_t nc = (size_t)next_pow2(pending + total);
             if (nc > MAX_OUT_BUF) nc = MAX_OUT_BUF;
             uint8_t *nb = realloc(c->out_buf, nc);
             if (!nb) return -1;
             c->out_buf = nb; c->out_cap = nc;
         }
     }
-    memcpy(c->out_buf + c->out_len, w->b, w->n);
-    c->out_len += w->n;
+    if (n1 > 0) memcpy(c->out_buf + c->out_len, buf1, n1);
+    if (n2 > 0) memcpy(c->out_buf + c->out_len + n1, buf2, n2);
+    c->out_len += total;
     return 0;
+}
+
+int client_send(struct pa_client *c, struct pa_wr *w) {
+    if (!w->ok || __atomic_load_n(&c->closing, __ATOMIC_ACQUIRE)) return -1;
+    uint32_t payload = (uint32_t)(w->n - PA_DESC_BYTES);
+    wr_be32(w->b + 0, payload);
+    wr_be32(w->b + 4, PA_CHAN_CTRL);
+    wr_be32(w->b + 8, 0);
+    wr_be32(w->b + 12, 0);
+    wr_be32(w->b + 16, 0);
+    return client_queue_bytes(c, w->b, w->n, NULL, 0);
+}
+
+int client_send_raw(struct pa_client *c, uint32_t chan, const uint8_t *data, size_t len) {
+    if (__atomic_load_n(&c->closing, __ATOMIC_ACQUIRE) || len == 0 || len > UINT32_MAX) return -1;
+    uint8_t hdr[PA_DESC_BYTES];
+    wr_be32(hdr + 0, (uint32_t)len);
+    wr_be32(hdr + 4, chan);
+    wr_be32(hdr + 8, 0);
+    wr_be32(hdr + 12, 0);
+    wr_be32(hdr + 16, 0);
+    return client_queue_bytes(c, hdr, sizeof(hdr), data, len);
 }
 
 int send_ack(struct pa_client *c, uint32_t tag) {

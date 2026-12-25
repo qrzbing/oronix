@@ -499,7 +499,7 @@ static void test_slot_allocation_exhaustion_and_wakeup(void) {
     make_sync_pipe(0, &blit_r, &blit_w);
     gw->slots[0].blit_done_fd = blit_r;
     assert(try_pick_slot(gw, gen, 0, &rfd) == SLOT_BUSY);
-    assert(pick_slot(gw, gen, 0, &rfd) == 0);
+    assert(pick_slot(gw, gen, 0, 40, &rfd) == 0);
     release_picked_slot(gw, &gw->slots[0]);
     close(blit_w);
 
@@ -517,6 +517,7 @@ static void test_slot_allocation_exhaustion_and_wakeup(void) {
 struct pick_wait_arg {
     struct wlgpu_win *gw;
     uint32_t expected_gen;
+    int wait_ms;
     int result;
     int rel_fd;
 };
@@ -524,7 +525,7 @@ struct pick_wait_arg {
 static void *pick_slot_thread(void *vp) {
     struct pick_wait_arg *a = (struct pick_wait_arg *)vp;
     a->rel_fd = -99;
-    a->result = pick_slot(a->gw, a->expected_gen, 0, &a->rel_fd);
+    a->result = pick_slot(a->gw, a->expected_gen, 0, a->wait_ms, &a->rel_fd);
     return NULL;
 }
 
@@ -554,7 +555,7 @@ static void test_cancel_wait_and_pick_slot_races(void) {
     }
 
     /* 2a: Blocked pick_slot woken by on_tx_complete returns freed slot 0 */
-    struct pick_wait_arg arg1 = { .gw = gw, .expected_gen = gen, .result = -99 };
+    struct pick_wait_arg arg1 = { .gw = gw, .expected_gen = gen, .wait_ms = 40, .result = -99 };
     pthread_t t_pick, t_wake;
     assert(pthread_create(&t_pick, NULL, pick_slot_thread, &arg1) == 0);
     assert(pthread_create(&t_wake, NULL, delayed_tx_complete_thread, NULL) == 0);
@@ -564,7 +565,7 @@ static void test_cancel_wait_and_pick_slot_races(void) {
     /* Slot 0 is now busy again -> all 4 slots busy again */
 
     /* 2b: Blocked pick_slot aborted promptly by wlgpu_win_cancel_wait() */
-    struct pick_wait_arg arg2 = { .gw = gw, .expected_gen = gen, .result = -99 };
+    struct pick_wait_arg arg2 = { .gw = gw, .expected_gen = gen, .wait_ms = 40, .result = -99 };
     assert(pthread_create(&t_pick, NULL, pick_slot_thread, &arg2) == 0);
     struct timespec ts = { 0, 4000000L }; /* 4 ms */
     nanosleep(&ts, NULL);
@@ -577,10 +578,29 @@ static void test_cancel_wait_and_pick_slot_races(void) {
     assert(gw->cur_slot == 3);
     gw->next_slot = 3; /* force next_slot == cur_slot to exercise wrap-around */
     int rfd = -1;
-    int stolen = pick_slot(gw, new_gen, 0, &rfd);
+    int stolen = pick_slot(gw, new_gen, 0, 40, &rfd);
     assert(stolen >= 0 && stolen < GPU_SLOTS);
     assert(stolen != gw->cur_slot);
     assert(stolen == 0);
+
+    /* 2d: Explicit short wait_ms (10 ms) returns promptly without #ifdef divergence */
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int stolen10 = pick_slot(gw, new_gen, 0, 10, &rfd);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    int64_t elapsed_ms = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000LL +
+                         (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000LL;
+    assert(stolen10 >= 0 && stolen10 < GPU_SLOTS && stolen10 != gw->cur_slot);
+    assert(elapsed_ms >= 5 && elapsed_ms < 150);
+
+    /* 2e: wait_ms <= 0 skips timedwait and falls back immediately */
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    int stolen0 = pick_slot(gw, new_gen, 0, 0, &rfd);
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    elapsed_ms = (int64_t)(t1.tv_sec - t0.tv_sec) * 1000LL +
+                 (int64_t)(t1.tv_nsec - t0.tv_nsec) / 1000000LL;
+    assert(stolen0 >= 0 && stolen0 < GPU_SLOTS && stolen0 != gw->cur_slot);
+    assert(elapsed_ms < 20);
 
     wlgpu_win_unlock_op(gw);
 

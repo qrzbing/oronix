@@ -6,8 +6,7 @@
  * local Android apps cannot inject audio. Using TCP avoids AF_UNIX SCM_CREDENTIALS
  * UID mismatch under janux fake-root and disables SHM/memfd/srbchannel transport.
  *
- * shortcut: playback-only (no recording), PCM-only (no AC3/DTS passthrough), and mono
- * scalar volume gain (averaged cvolume); extend if recording or balance is needed.
+ * Playback + opt-in microphone capture via AAudio (PCM-only, mono scalar volume gain).
  */
 #include "pabridge_priv.h"
 
@@ -20,11 +19,15 @@ static pthread_t g_accept_th;
 static char g_cookie_path[512];
 uint8_t g_cookie[PA_COOKIE_LEN];
 static struct pa_client g_clients[MAX_CLIENTS];
-uint32_t g_sink_vol = PA_VOL_NORM;
-int g_sink_muted = 0;
+uint64_t g_sink_state = PA_VOL_STATE_PACK(PA_VOL_NORM, 0);
 int32_t g_sink_gain_q16 = 65536;
+uint64_t g_source_state = PA_VOL_STATE_PACK(PA_VOL_NORM, 0);
 int32_t g_host_gain_q16 = 65536;
+uint64_t g_mic_state = 0;
+uint64_t g_mic_preset_state = PA_MIC_PRESET_VOICE_COMM;
 int g_global_streams = 0;
+int g_global_record_streams = 0;
+int g_active_record_streams = 0;
 static uint32_t g_next_client_id = 1;
 uint32_t g_server_cookie = 0;
 
@@ -32,17 +35,20 @@ static pthread_mutex_t g_active_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_active_streams = 0;
 static int g_notified_active = 0;
 static int g_notify_in_flight = 0;
+static pthread_mutex_t g_active_rec_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_notified_rec_active = 0;
+static int g_rec_notify_in_flight = 0;
 static JavaVM *g_jvm = NULL;
 static jclass g_cls = NULL;
 static jmethodID g_mid_active_streams = NULL;
+static jmethodID g_mid_active_record_streams = NULL;
 
-static void pa_jni_notify_active_streams(int active) {
+static void pa_jni_notify_bool(jmethodID mid, int active) {
 #ifdef PABRIDGE_HOST_TEST
-    (void)active;
+    (void)mid; (void)active;
 #else
     JavaVM *jvm = __atomic_load_n(&g_jvm, __ATOMIC_ACQUIRE);
     jclass cls = __atomic_load_n(&g_cls, __ATOMIC_ACQUIRE);
-    jmethodID mid = __atomic_load_n(&g_mid_active_streams, __ATOMIC_ACQUIRE);
     if (!jvm || !cls || !mid) return;
 
     JNIEnv *env = NULL;
@@ -81,9 +87,36 @@ void pa_active_streams_delta(int delta) {
         g_notify_in_flight = 1;
         pthread_mutex_unlock(&g_active_lock);
 
-        pa_jni_notify_active_streams(want);
+        pa_jni_notify_bool(__atomic_load_n(&g_mid_active_streams, __ATOMIC_ACQUIRE), want);
 
         pthread_mutex_lock(&g_active_lock);
+    }
+}
+
+/* Serializes 0 <-> 1 active record stream notifications to Java without holding any lock across JNI. */
+void pa_active_record_streams_delta(int delta) {
+    pthread_mutex_lock(&g_active_rec_lock);
+    int cur = __atomic_load_n(&g_active_record_streams, __ATOMIC_RELAXED) + delta;
+    if (cur < 0) cur = 0;
+    __atomic_store_n(&g_active_record_streams, cur, __ATOMIC_RELEASE);
+    if (g_rec_notify_in_flight) {
+        pthread_mutex_unlock(&g_active_rec_lock);
+        return;
+    }
+    for (;;) {
+        int want = __atomic_load_n(&g_active_record_streams, __ATOMIC_RELAXED) > 0 ? 1 : 0;
+        if (want == g_notified_rec_active) {
+            g_rec_notify_in_flight = 0;
+            pthread_mutex_unlock(&g_active_rec_lock);
+            return;
+        }
+        g_notified_rec_active = want;
+        g_rec_notify_in_flight = 1;
+        pthread_mutex_unlock(&g_active_rec_lock);
+
+        pa_jni_notify_bool(__atomic_load_n(&g_mid_active_record_streams, __ATOMIC_ACQUIRE), want);
+
+        pthread_mutex_lock(&g_active_rec_lock);
     }
 }
 
@@ -92,6 +125,16 @@ void wake_fd(int efd) {
     uint64_t one = 1;
     ssize_t r = write(efd, &one, sizeof(one));
     (void)r;
+}
+
+void wake_all_clients(void) {
+    pthread_mutex_lock(&g_srv_lock);
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (g_clients[i].in_use && g_clients[i].efd >= 0) {
+            wake_fd(g_clients[i].efd);
+        }
+    }
+    pthread_mutex_unlock(&g_srv_lock);
 }
 
 uint64_t now_ms(void) {
@@ -121,14 +164,27 @@ static void *client_thread(void *arg) {
         if (c->authorized) {
             timeout = 500;
             uint64_t now = 0;
+            int has_rec = 0;
             for (int i = 0; i < MAX_CLIENT_STREAMS; i++) {
                 struct pa_stream *s = &c->streams[i];
-                if (!s->in_use || s->next_reopen_ms == 0) continue;
+                if (!s->in_use) continue;
+                if (s->is_record && s->rec_slot) has_rec = 1;
+                if (s->next_reopen_ms == 0) continue;
                 if (now == 0) now = now_ms();
                 int rem = (s->next_reopen_ms > now)
                     ? (int)((s->next_reopen_ms - now > 500ULL) ? 500ULL : (s->next_reopen_ms - now))
                     : 0;
                 if (rem < timeout) timeout = rem;
+            }
+            if (has_rec) {
+                uint64_t hub_reopen = rec_hub_next_reopen_ms();
+                if (hub_reopen > 0) {
+                    if (now == 0) now = now_ms();
+                    int rem = (hub_reopen > now)
+                        ? (int)((hub_reopen - now > 500ULL) ? 500ULL : (hub_reopen - now))
+                        : 0;
+                    if (rem < timeout) timeout = rem;
+                }
             }
         } else {
             uint64_t now = now_ms();
@@ -151,6 +207,7 @@ static void *client_thread(void *arg) {
                 ssize_t n = send(c->fd, c->out_buf + c->out_off, c->out_len - c->out_off,
                                  MSG_NOSIGNAL | MSG_DONTWAIT);
                 if (n > 0) { c->out_off += (size_t)n; continue; }
+                if (n < 0 && errno == EINTR) continue;
                 if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) break;
                 alive = 0; break;
             }
@@ -196,6 +253,7 @@ static void *client_thread(void *arg) {
     for (int i = 0; i < MAX_CLIENT_STREAMS; i++) stream_destroy(&c->streams[i]);
     free(c->in_buf); c->in_buf = NULL; c->in_cap = 0;
     free(c->out_buf); c->out_buf = NULL; c->out_cap = 0;
+    free(c->rec_tx_buf); c->rec_tx_buf = NULL; c->rec_tx_cap = 0;
 
     pthread_mutex_lock(&g_srv_lock);
     int fd = c->fd, efd = c->efd;
@@ -260,6 +318,7 @@ static void *accept_thread(void *arg) {
             slot->idx = g_next_client_id++;
             slot->fd = cfd;
             slot->efd = efd;
+            slot->seen_mic_state = __atomic_load_n(&g_mic_state, __ATOMIC_ACQUIRE);
             if (pthread_create(&slot->th, NULL, client_thread, slot) != 0) {
                 slot->in_use = 0;
                 slot->fd = slot->efd = -1;
@@ -320,6 +379,11 @@ Java_today_honkai_oronix_PulseServer_nativeStart(JNIEnv *env, jclass cls, jstrin
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         if (mid) __atomic_store_n(&g_mid_active_streams, mid, __ATOMIC_RELEASE);
     }
+    if (g_cls && !g_mid_active_record_streams) {
+        jmethodID mid = (*env)->GetStaticMethodID(env, g_cls, "onNativeActiveRecordStreamsChanged", "(Z)V");
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        if (mid) __atomic_store_n(&g_mid_active_record_streams, mid, __ATOMIC_RELEASE);
+    }
     if (g_running) {
         int p = g_port;
         pthread_mutex_unlock(&g_srv_lock);
@@ -359,15 +423,23 @@ Java_today_honkai_oronix_PulseServer_nativeStart(JNIEnv *env, jclass cls, jstrin
     g_listen_fd = lfd;
     g_accept_efd = efd;
     g_port = (int)ntohs(sa.sin_port);
-    __atomic_store_n(&g_sink_vol, PA_VOL_NORM, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_sink_muted, 0, __ATOMIC_RELAXED);
-    __atomic_store_n(&g_sink_gain_q16, 65536, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_sink_state, PA_VOL_STATE_PACK(PA_VOL_NORM, 0), __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sink_gain_q16, 65536, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_source_state, PA_VOL_STATE_PACK(PA_VOL_NORM, 0), __ATOMIC_RELEASE);
     __atomic_store_n(&g_host_gain_q16, 65536, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_global_streams, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_global_record_streams, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_active_record_streams, 0, __ATOMIC_RELEASE);
     pthread_mutex_lock(&g_active_lock);
     g_active_streams = 0;
     g_notified_active = 0;
     g_notify_in_flight = 0;
     pthread_mutex_unlock(&g_active_lock);
+    pthread_mutex_lock(&g_active_rec_lock);
+    g_notified_rec_active = 0;
+    g_rec_notify_in_flight = 0;
+    pthread_mutex_unlock(&g_active_rec_lock);
+    rec_hub_reset();
     __atomic_store_n(&g_running, 1, __ATOMIC_RELEASE);
     if (pthread_create(&g_accept_th, NULL, accept_thread, NULL) != 0) {
         __atomic_store_n(&g_running, 0, __ATOMIC_RELEASE);
@@ -432,4 +504,33 @@ Java_today_honkai_oronix_PulseServer_nativeSetHostGain(JNIEnv *env, jclass cls, 
     if (q16 < 0) q16 = 0;
     else if (q16 > 65536) q16 = 65536;
     __atomic_store_n(&g_host_gain_q16, q16, __ATOMIC_RELEASE);
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_PulseServer_nativeSetMicEnabled(JNIEnv *env, jclass cls, jboolean enabled) {
+    (void)env; (void)cls;
+    int want = enabled ? 1 : 0;
+    if (pa_mic_state_set_enabled(want)) {
+        wake_all_clients();
+        LOGI("PulseAudio microphone capture %s", want ? "enabled" : "disabled");
+    }
+}
+
+JNIEXPORT void JNICALL
+Java_today_honkai_oronix_PulseServer_nativeSetMicPreset(JNIEnv *env, jclass cls, jint preset) {
+    (void)env; (void)cls;
+    int p = (int)preset;
+    if (p < PA_MIC_PRESET_VOICE_COMM || p > PA_MIC_PRESET_UNPROCESSED) {
+        p = PA_MIC_PRESET_VOICE_COMM;
+    }
+    if (pa_mic_preset_set(p)) {
+        wake_all_clients();
+        LOGI("PulseAudio microphone input preset set to %d", p);
+    }
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_PulseServer_nativeHasActiveRecordStreams(JNIEnv *env, jclass cls) {
+    (void)env; (void)cls;
+    return __atomic_load_n(&g_active_record_streams, __ATOMIC_ACQUIRE) > 0 ? JNI_TRUE : JNI_FALSE;
 }

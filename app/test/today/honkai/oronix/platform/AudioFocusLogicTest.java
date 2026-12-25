@@ -243,6 +243,54 @@ public final class AudioFocusLogicTest {
         checkGain(1.0f, d.targetGain, "reset restores 1.0 gain");
     }
 
+    private static void testMicPolicyAndPresets() {
+        checkEq(AudioFocusLogic.MIC_PRESET_VOICE_COMM, AudioFocusLogic.normalizeMicPreset(null), "null preset -> voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_VOICE_COMM, AudioFocusLogic.normalizeMicPreset(""), "empty preset -> voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_VOICE_COMM, AudioFocusLogic.normalizeMicPreset("unknown"), "unknown preset -> voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_VOICE_COMM, AudioFocusLogic.normalizeMicPreset("voice_comm"), "voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_GENERIC, AudioFocusLogic.normalizeMicPreset("generic"), "generic");
+        checkEq(AudioFocusLogic.MIC_PRESET_UNPROCESSED, AudioFocusLogic.normalizeMicPreset("unprocessed"), "unprocessed");
+
+        checkEq(AudioFocusLogic.MIC_PRESET_NATIVE_VOICE_COMM, AudioFocusLogic.micPresetNativeCode(null), "native voice_comm");
+        checkEq(AudioFocusLogic.MIC_PRESET_NATIVE_GENERIC, AudioFocusLogic.micPresetNativeCode("generic"), "native generic");
+        checkEq(AudioFocusLogic.MIC_PRESET_NATIVE_UNPROCESSED, AudioFocusLogic.micPresetNativeCode("unprocessed"), "native unprocessed");
+
+        check(!AudioFocusLogic.isEffectiveMicEnabled(false, false), "off + no perm -> disabled");
+        check(!AudioFocusLogic.isEffectiveMicEnabled(false, true), "off + perm -> disabled");
+        check(!AudioFocusLogic.isEffectiveMicEnabled(true, false), "on + no perm -> disabled");
+        check(AudioFocusLogic.isEffectiveMicEnabled(true, true), "on + perm -> enabled");
+
+        /* API 29-35 least-privilege FGS typing matrix */
+        checkEq(AudioFocusLogic.FgsMode.LEGACY_TWO_ARG, AudioFocusLogic.desiredFgsMode(29, false), "API 29 off");
+        checkEq(AudioFocusLogic.FgsMode.LEGACY_TWO_ARG, AudioFocusLogic.desiredFgsMode(29, true), "API 29 on");
+        check(!AudioFocusLogic.desiredFgsMode(29, false).includesMicrophone(), "API 29 legacy flag");
+
+        checkEq(AudioFocusLogic.FgsMode.NONE, AudioFocusLogic.desiredFgsMode(30, false), "API 30 off -> NONE (never MANIFEST!)");
+        checkEq(AudioFocusLogic.FgsMode.MICROPHONE, AudioFocusLogic.desiredFgsMode(30, true), "API 30 on -> MICROPHONE");
+        checkEq(AudioFocusLogic.FgsMode.NONE, AudioFocusLogic.desiredFgsMode(33, false), "API 33 off -> NONE");
+        checkEq(AudioFocusLogic.FgsMode.MICROPHONE, AudioFocusLogic.desiredFgsMode(33, true), "API 33 on -> MICROPHONE");
+
+        checkEq(AudioFocusLogic.FgsMode.SPECIAL_USE, AudioFocusLogic.desiredFgsMode(34, false), "API 34 off -> SPECIAL_USE");
+        checkEq(AudioFocusLogic.FgsMode.SPECIAL_USE_AND_MICROPHONE, AudioFocusLogic.desiredFgsMode(34, true), "API 34 on -> SPECIAL_USE|MICROPHONE");
+        checkEq(AudioFocusLogic.FgsMode.SPECIAL_USE_AND_MICROPHONE, AudioFocusLogic.desiredFgsMode(35, true), "API 35 on -> SPECIAL_USE|MICROPHONE");
+        check(AudioFocusLogic.FgsMode.MICROPHONE.includesMicrophone(), "MICROPHONE includes mic");
+        check(AudioFocusLogic.FgsMode.SPECIAL_USE_AND_MICROPHONE.includesMicrophone(), "SPECIAL_USE_AND_MICROPHONE includes mic");
+        check(!AudioFocusLogic.FgsMode.SPECIAL_USE.includesMicrophone(), "SPECIAL_USE excludes mic");
+        check(!AudioFocusLogic.FgsMode.NONE.includesMicrophone(), "NONE excludes mic");
+
+        checkEq(AudioFocusLogic.FgsMode.LEGACY_TWO_ARG, AudioFocusLogic.fallbackFgsMode(29), "API 29 fallback");
+        checkEq(AudioFocusLogic.FgsMode.NONE, AudioFocusLogic.fallbackFgsMode(33), "API 33 fallback -> NONE");
+        checkEq(AudioFocusLogic.FgsMode.SPECIAL_USE, AudioFocusLogic.fallbackFgsMode(34), "API 34 fallback -> SPECIAL_USE");
+
+        check(!AudioFocusLogic.shouldRefreshViaNotify(false, null, AudioFocusLogic.FgsMode.SPECIAL_USE), "initial must startForeground");
+        check(!AudioFocusLogic.shouldRefreshViaNotify(true, AudioFocusLogic.FgsMode.SPECIAL_USE,
+            AudioFocusLogic.FgsMode.SPECIAL_USE_AND_MICROPHONE), "promotion must startForeground");
+        check(!AudioFocusLogic.shouldRefreshViaNotify(true, AudioFocusLogic.FgsMode.SPECIAL_USE_AND_MICROPHONE,
+            AudioFocusLogic.FgsMode.SPECIAL_USE), "demotion must startForeground");
+        check(AudioFocusLogic.shouldRefreshViaNotify(true, AudioFocusLogic.FgsMode.SPECIAL_USE,
+            AudioFocusLogic.FgsMode.SPECIAL_USE), "unchanged mode refreshes via NotificationManager.notify");
+    }
+
     public static void main(String[] args) {
         testPolicyNormalizationAndGainMatrix();
         testStandardLifecycleAndDebounce();
@@ -250,6 +298,7 @@ public final class AudioFocusLogicTest {
         testDuckOnlyAndIgnorePolicies();
         testBecomingNoisyInteractions();
         testLivePolicySwitchingAndReset();
+        testMicPolicyAndPresets();
         System.out.println("AudioFocusLogicTest: all " + passed + " checks passed");
     }
 }

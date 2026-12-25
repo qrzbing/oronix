@@ -13,7 +13,7 @@ Oronix runs entirely inside Android's standard unprivileged `untrusted_app` sand
 - **Loopback-only local servers**:
   - `TermServer` binds `127.0.0.1` on an ephemeral port, authenticates with a 128-bit random token, rejects duplicate `Origin` headers, and validates WebSocket `Origin` (rejecting `"null"` and cross-origin requests).
   - `CastServer` (Aquicast) is **disabled by default** and binds `127.0.0.1` when enabled, using URL `#token=` authentication paired with constant-time `client_hello.auth`, strict WebSocket `Origin` validation, and `Authorization: Bearer <token>` on HTTP side-channels (`/drop`, `/clip/image`).
-- **Authenticated audio bridge**: `PulseServer` authenticates PulseAudio TCP connections using a 256-byte `0600` random cookie.
+- **Authenticated audio bridge**: `PulseServer` authenticates PulseAudio TCP connections using a 256-byte `0600` random cookie, and keeps microphone capture (`oronix-source`) **disabled by default** (requiring both opt-in and runtime `RECORD_AUDIO` permission, with a notification status badge + one-tap **Disable Mic** kill-switch).
 - **Symlink-safe file sharing & `.ssh` protection**: `OronixDocumentsProvider` and `PortalOpenUri` (`OpenFile`) enforce `S_ISREG` and `O_NOFOLLOW` checks to prevent symlink escapes and block `.ssh` exposure. Per-instance shared `~/.ssh` is stored in a `0700` host-private directory excluded from Android backup and SAF.
 - **Scoped clipboard exposure**: `zwp_primary_selection_v1` (middle-click selection) is strictly isolated from Android's system clipboard, and global Wayland data-control protocols (`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`) are disabled by default.
 
@@ -69,8 +69,8 @@ Aquicast (experimental multi-window & VR browser streaming; see [Desktop, Extern
 
 ### Background Survival
 
-- `LinuxService` runs with `foregroundServiceType="specialUse"`, but OEM battery optimization / Doze and `lmkd` can still kill background sessions.
-- Exclude `today.honkai.oronix` from battery optimization (via **Settings → Battery Optimization** or `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) and use **Settings → Android 12+ Phantom Process Limit** (**Background & Process Restrictions**) for long-running sessions. See [Getting Started](./getting-started.md) for Android 12+ phantom-process guidance.
+- `LinuxService` declares `foregroundServiceType="specialUse|microphone"` (least-privilege dynamic typing: attaching `MICROPHONE` only when microphone capture is explicitly enabled and permitted, and `SPECIAL_USE` / `NONE` otherwise), but OEM battery optimization / Doze, vendor task managers (such as Honor MagicOS / Huawei EMUI `iAware`), and `lmkd` can still kill background sessions.
+- Exclude `today.honkai.oronix` from battery optimization (via **Settings → Battery Optimization** or `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`) and use **Settings → Android 12+ Phantom Process Limit** (**Background & Process Restrictions**) for long-running sessions. On Honor MagicOS / Huawei EMUI, also switch **App Launch** to **Manual management** (Auto-launch, Secondary launch, Run in background) and swipe down to lock Oronix in Recents. Oronix's post-mortem monitor filters out WebView isolated-process exits (`[ISOLATED NOT NEEDED]`) and classifies `iAwareF` background and Recents swipe-up force-stops with targeted guidance. See [Getting Started](./getting-started.md) for Android 12+ phantom-process guidance.
 
 ### janux Runtime
 
@@ -103,6 +103,8 @@ Aquicast (experimental multi-window & VR browser streaming; see [Desktop, Extern
 - **X11 IME & modality**:
   - X11 CJK/Unicode input works when committing from the manually opened soft keyboard or a hardware keyboard via the Android IME (no auto-popup or inline preedit; uses 15 ms keymap sync plus 16 ms per-character paced delivery for multi-process XEmbed apps such as WPS Office).
   - `xwayland-satellite` does not currently forward `_NET_WM_STATE_MODAL`.
+- **Wayland XKB keymap under Android SELinux**:
+  - Because Android SELinux denies reopening `/proc/self/fd/<memfd>` `O_RDONLY` and Linux `< 6.7` rejects `mmap(PROT_READ, MAP_SHARED)` on `F_SEAL_WRITE` + `O_RDWR` memfds (affecting `wl_seat < 7` clients such as Electron 43 and Chromium), `libwlbridge.so` delivers the shared XKB keymap via an unlinked `0400` `O_RDONLY` regular file next to the Wayland socket (falling back to a `F_SEAL_FUTURE_WRITE | F_SEAL_SEAL` memfd when needed).
 - **`dmabuf` formats**:
   - Supports single-plane `create_immed` buffers (`XRGB8888`, `ARGB8888`, `XBGR8888`, `ABGR8888`), rejecting v1 async `create`.
 - **Aquicast (Experimental)**:
@@ -113,8 +115,9 @@ Aquicast (experimental multi-window & VR browser streaming; see [Desktop, Extern
 ### Audio & Portals
 
 - **PulseAudio bridge**:
-  - Supports PCM playback only (no recording, no AC3/DTS passthrough).
-  - Follows Android's system media output routing (on some stock AOSP/Pixel ROMs with wired HDMI audio displays, Android's system output switcher may not expose a built-in speaker toggle).
+  - Supports PCM playback and **opt-in microphone capture** (`oronix-source`, disabled by default; no AC3/DTS passthrough).
+  - Because all running instances share one `PulseServer` and browsers/Electron default to `--no-sandbox`, enabling microphone access exposes `oronix-source` to any running instance (including background processes) until toggled off or stopped via the notification's **Disable Mic** kill-switch. AAudio input hardware is only opened while at least one Linux stream is actively capturing (uncorked), and multiple concurrent Linux recorders share a single AAudio capture hub.
+  - Follows Android's system media output routing (on some stock AOSP/Pixel ROMs with wired HDMI audio displays, Android's system output switcher may not expose a built-in speaker toggle). Voice Communication HAL echo cancellation / Bluetooth HFP routing varies across OEM HALs.
 - **`OpenURI` portal**:
   - Supports `http`, `https`, `mailto`, `tel`, local `file://` URIs, and D-Bus `UNIX_FD` `OpenFile` inside the instance home directory via `OronixDocumentsProvider`.
   - Paths outside home, symlinks, and `.ssh` are rejected; `OpenDirectory` is not supported.

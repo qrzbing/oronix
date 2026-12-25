@@ -4,6 +4,44 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### 新增功能
+- 新增：默认关闭的 PulseAudio 麦克风采集桥接（`oronix-source`，基于 Android AAudio）— 支持 3 档 Android HAL 采集模式（语音通话 / 标准录音 / 原始未处理）、PulseAudio 实时热插拔事件、单路共享 AAudio 采集中心多流无锁扇出、增量式 `peak_detect` 电平表、抗混叠重采样、API 29–35 最小权限前台服务（`specialUse|microphone`）以及通知栏「麦克风就绪 / 正在录音」状态与一键「关闭麦克风」熔断。感谢 [@yzqzss](https://github.com/yzqzss) 的贡献！（[#1](https://github.com/qrzbing/oronix/pull/1) / [2060329](https://github.com/qrzbing/oronix/commit/2060329)，后续加固 [6f5276e](https://github.com/qrzbing/oronix/commit/6f5276e)）
+
+#### 优化改进
+- **GPU 推荐驱动置顶与 Host / Guest 变体错配防护（`TurnipLogic` + `TurnipActivity` + `InstanceDetailActivity`）**：按设备自动将推荐 Guest 变体置顶；当宿主与客体驱动变体不一致或偏离推荐项时，在驱动管理页、安装确认弹窗与实例详情页展示针对性告警并支持一键跳转修复（自动豁免自定义本地驱动、原厂 Mesa、`off`/`system` 宿主模式及不支持的 GPU，避免误报）
+- **可观测性与诊断报告增强（`wl_log.c` + `DiagnosticsCollector` + `TerminalSessionManager` + `PortalOpenUri`）**：
+  - `libwlbridge.so` 新增 32 KiB 静态 BSS 进程内 `OronixWL` 日志环（纯叶子锁 `g_wl_log_lock`、Modified-UTF-8 清洗防 JNI 异常、保持惰性加载），在荣耀 MagicOS 等默认屏蔽 `logcat`/`logd` 的 OEM ROM 上自动补齐原生合成器诊断日志
+  - 独立 CLI 终端的启动/失败/退出（含截断去 ANSI 的非零退出尾部输出）纳入 `AppLogStore` 与诊断统计；`OpenURI` 日志仅对回环地址保留 `:port`（其余仍剥离敏感信息）；诊断报告接入 `GPU Variant Warning:` / `variantWarn=` 告警与 `[isolated]` 进程标记
+- **新增 Oronix vs TAWC 中英双语对比指南**：补充基于 OPD2413 的 ARM64 / x86_64 实测基准与架构对比文档（`docs/comparisons/tawc.md`、`docs/zh-CN/comparisons/tawc.md`）
+- **外接屏启动菜单搜索回车快捷启动（`TouchpadStartMenu`）**：搜索框过滤应用时高亮首个匹配项，支持通过实体键盘 `Enter` / 小键盘回车（在 `ACTION_UP` 且未取消时关闭菜单并启动，避免修饰键/焦点泄漏）或软键盘搜索键直接启动首个匹配应用；无结果提交自动收起软键盘，并在实例列表变化时同步刷新应用网格。感谢 [@yzqzss](https://github.com/yzqzss) 的贡献！（[#7](https://github.com/qrzbing/oronix/pull/7) / [3069e07](https://github.com/qrzbing/oronix/commit/3069e07)，后续打磨 [2a57019](https://github.com/qrzbing/oronix/commit/2a57019)）
+
+#### Bug 修复
+- **修复 Linux `< 6.7` 内核下 Wayland XKB 键盘映射 `MAP_SHARED` 被拒导致的 Electron 43 崩溃与 Chromium 键盘异常（`wl_jni.c` + `wl_types.h`）**：Android SELinux 禁止通过 `/proc/self/fd/<memfd>` 只读重开 `memfd`，原 `O_RDWR` + `F_SEAL_WRITE` 组合在 Linux `< 6.7` 内核上会使客户端 `mmap(PROT_READ, MAP_SHARED)` 返回 `-EPERM`；现优先在 Wayland socket 同级创建 `O_WRONLY` 临时文件、`fchmod(0400)` 后以 `O_RDONLY | O_NOFOLLOW` 重开并经 `fstat` 校验后立即 `unlink`，回退 `memfd` 路径改用 `F_SEAL_FUTURE_WRITE | F_SEAL_SEAL`（老 `< 5.1` 内核回退 `SHRINK|GROW|SEAL`），并补充 `wl_input_gestures_test.c` 宿主 C 回归测试。感谢 [@yzqzss](https://github.com/yzqzss) 的贡献！（[#3](https://github.com/qrzbing/oronix/pull/3) / [7313eab](https://github.com/qrzbing/oronix/commit/7313eab)，后续加固 [a34eb79](https://github.com/qrzbing/oronix/commit/a34eb79)）
+- **修复 Android NDK r28c 构建 `libptybridge.so` 及桌面 Linux 宿主机 `PortalFileChooserLogicTest` 隔离问题（`ptybridge.c` + `PortalFileChooserLogicTest`）**：在 `ptybridge.c` 无条件定义 `_GNU_SOURCE` 以在 NDK r28c (API 29) 暴露 `pipe2()`；在 `PortalFileChooserLogicTest` 中清理宿主机 `DISPLAY`/`WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` 并以空临时目录作为 `PATH`，避免在装有 `/usr/bin/zenity` 的桌面 Linux 宿主机运行 `make test-java` 时弹出真实对话框挂起。感谢 [@yzqzss](https://github.com/yzqzss) 的贡献！（[#2](https://github.com/qrzbing/oronix/pull/2) / [39306fa](https://github.com/qrzbing/oronix/commit/39306fa)，[#9](https://github.com/qrzbing/oronix/pull/9) / [6ee76e9](https://github.com/qrzbing/oronix/commit/6ee76e9)）
+- **修复 WebView 隔离进程退出误报及荣耀 MagicOS / 华为 EMUI `iAwareF` 后台强杀归类（`ReliabilityLogic` + `ReliabilityMonitor` + `ReliabilityUi`）**：事后退出分析自动过滤 `[ISOLATED NOT NEEDED]` / `:sandboxed_process*` 隔离进程退出记录（避免覆盖主进程退出时间戳），将 `iAwareF[SystemManager]` 后台强杀与 `SystemManagerSwipeUp`/`OneKeyClean` 多任务上滑清理从普通 `clear data` 中区分识别并给出对应保活指引，同时修复 `wasSignaled` 状态上报
+
+### English
+
+#### Added
+- Added: Opt-in PulseAudio microphone capture (`oronix-source`, backed by Android AAudio) — disabled by default, with 3 Android HAL input presets (Voice Communication / Standard Recording / Unprocessed), live PulseAudio hot-plug events, a single shared AAudio capture hub fanning out lock-free across concurrent recorders, incremental `peak_detect` metering, anti-aliased downsampling, least-privilege API 29–35 foreground service typing (`specialUse|microphone`), and a foreground notification status badge with a one-tap **Disable Mic** kill-switch. Thanks to [@yzqzss](https://github.com/yzqzss) for the contribution! ([#1](https://github.com/qrzbing/oronix/pull/1) / [2060329](https://github.com/qrzbing/oronix/commit/2060329), follow-up hardening [6f5276e](https://github.com/qrzbing/oronix/commit/6f5276e))
+
+#### Improved
+- **Pinned recommended GPU Guest variant & Host/Guest mismatch guardrails (`TurnipLogic` + `TurnipActivity` + `InstanceDetailActivity`)**: pins each device's recommended Guest variant first and surfaces actionable mismatch warnings / install confirmations across GPU settings and instance details (avoiding false positives for custom local imports, stock Mesa, `off`/`system` host modes, and unsupported GPUs)
+- **Observability & diagnostics report fallback (`wl_log.c` + `DiagnosticsCollector` + `TerminalSessionManager` + `PortalOpenUri`)**:
+  - Added a 32 KiB static BSS in-process `OronixWL` log ring inside `libwlbridge.so` (pure leaf `g_wl_log_lock`, Modified-UTF-8 JNI sanitization, zero eager `.so` loading) so diagnostics stay populated on OEM ROMs (e.g. Honor MagicOS) that suppress `logcat`/`logd` by default
+  - Logged dedicated CLI terminal open/fail/exit events (including bounded ANSI-stripped non-zero exit tails) and included them in terminal counts; retained `:port` only for loopback `OpenURI` log labels while stripping sensitive parts; wired `GPU Variant Warning:` / `variantWarn=` and `[isolated]` exit process tags into diagnostics reports
+- **Bilingual Oronix vs TAWC comparison guide**: added `docs/comparisons/tawc.md` and `docs/zh-CN/comparisons/tawc.md` with OPD2413 ARM64 & x86_64 benchmarks
+- **External-display Start Menu Enter-to-launch search (`TouchpadStartMenu`)**: highlights the primary matched app while filtering and launches it via hardware `Enter` / Numpad Enter (deferred to non-canceled `ACTION_UP` to prevent modifier/focus leaks) or soft-keyboard Search actions; hides the IME when submitting with no results and reloads apps if the selected instance changes while open. Thanks to [@yzqzss](https://github.com/yzqzss) for the contribution! ([#7](https://github.com/qrzbing/oronix/pull/7) / [3069e07](https://github.com/qrzbing/oronix/commit/3069e07), follow-up polish [2a57019](https://github.com/qrzbing/oronix/commit/2a57019))
+
+#### Fixed
+- **Wayland XKB keymap `MAP_SHARED` `-EPERM` on Linux `< 6.7` kernels (Electron 43 SEGV / Chromium XKB errors) (`wl_jni.c` + `wl_types.h`)**: Android SELinux denies reopening `/proc/self/fd/<memfd>` `O_RDONLY`, leaving a sealed `O_RDWR` `memfd` whose `F_SEAL_WRITE` caused Linux `< 6.7` kernels to reject client `mmap(PROT_READ, MAP_SHARED)` with `-EPERM`; now stages an `O_WRONLY` file next to the Wayland socket, restricts it with `fchmod(0400)`, reopens `O_RDONLY | O_NOFOLLOW` with `fstat` inode verification, and immediately unlinks it, falling back to a `F_SEAL_FUTURE_WRITE | F_SEAL_SEAL`-sealed `memfd` (or `SHRINK|GROW|SEAL` on `< 5.1`), with host C regression tests in `wl_input_gestures_test.c`. Thanks to [@yzqzss](https://github.com/yzqzss) for the contribution! ([#3](https://github.com/qrzbing/oronix/pull/3) / [7313eab](https://github.com/qrzbing/oronix/commit/7313eab), follow-up hardening [a34eb79](https://github.com/qrzbing/oronix/commit/a34eb79))
+- **Android NDK r28c `libptybridge.so` build & desktop-host `PortalFileChooserLogicTest` isolation (`ptybridge.c` + `PortalFileChooserLogicTest`)**: unconditionally defines `_GNU_SOURCE` in `ptybridge.c` so `pipe2()` builds under NDK r28c (API 29), and clears `DISPLAY`/`WAYLAND_DISPLAY`/`XDG_RUNTIME_DIR` with an empty temporary `PATH` directory in `PortalFileChooserLogicTest` so desktop Linux hosts with `/usr/bin/zenity` never spawn live GUI dialogs during `make test-java`. Thanks to [@yzqzss](https://github.com/yzqzss) for the contribution! ([#2](https://github.com/qrzbing/oronix/pull/2) / [39306fa](https://github.com/qrzbing/oronix/commit/39306fa), [#9](https://github.com/qrzbing/oronix/pull/9) / [6ee76e9](https://github.com/qrzbing/oronix/commit/6ee76e9))
+- **WebView isolated-process exit false positives & Honor MagicOS / Huawei EMUI `iAwareF` classification (`ReliabilityLogic` + `ReliabilityMonitor` + `ReliabilityUi`)**: filters out `[ISOLATED NOT NEEDED]` / `:sandboxed_process*` exits before advancing `KEY_LAST_SEEN_APP_EXIT_TS`, distinguishes `iAwareF[SystemManager]` background kills and `SystemManagerSwipeUp`/`OneKeyClean` recents swipe-ups from benign `clear data` with targeted guidance, and fixes `wasSignaled` reporting
+
 ## v0.5.4 (2026-12-25)
 
 ### 中文

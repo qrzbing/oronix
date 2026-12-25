@@ -158,16 +158,22 @@ final class PortalOpenUri {
                             dbus.sendResponseAsync(handle, sender, 0, null);
                             return;
                         } catch (Throwable t2) {
-                            Log.w(TAG, "OpenURI file chooser failed for " + doc.displayName + ": " + t2.getMessage());
+                            String msg = "OpenURI file chooser failed for " + doc.displayName + ": " + t2.getMessage();
+                            Log.w(TAG, msg);
+                            AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal", msg);
                             dbus.sendResponseAsync(handle, sender, 2, null);
                             return;
                         }
                     }
-                    Log.w(TAG, "OpenURI file failed for " + doc.displayName + ": " + e.getMessage());
+                    String msg = "OpenURI file failed for " + doc.displayName + ": " + e.getMessage();
+                    Log.w(TAG, msg);
+                    AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal", msg);
                     dbus.sendResponseAsync(handle, sender, 2, null);
                     return;
                 } catch (Throwable t) {
-                    Log.w(TAG, "OpenURI file failed for " + doc.displayName + ": " + t.getMessage());
+                    String msg = "OpenURI file failed for " + doc.displayName + ": " + t.getMessage();
+                    Log.w(TAG, msg);
+                    AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal", msg);
                     dbus.sendResponseAsync(handle, sender, 2, null);
                     return;
                 }
@@ -183,7 +189,11 @@ final class PortalOpenUri {
     private static void dispatchOpenUri(PortalDbusSession dbus, String handle, String sender,
                                         String uri, boolean ask) {
         Uri parsed = Uri.parse(uri);
-        String label = parsed.getScheme() + (parsed.getHost() != null ? ("://" + parsed.getHost()) : "");
+        String rawLabel = DocumentsLogic.formatOpenUriLogLabel(uri);
+        if (rawLabel.isEmpty() && parsed.getScheme() != null) {
+            rawLabel = DocumentsLogic.formatOpenUriLogLabel(parsed.getScheme(), parsed.getHost(), parsed.getPort());
+        }
+        final String label = rawLabel;
         MAIN.post(() -> {
             Intent target = new Intent(Intent.ACTION_VIEW, parsed);
             target.addCategory(Intent.CATEGORY_BROWSABLE);
@@ -197,7 +207,9 @@ final class PortalOpenUri {
                     dbus.sendResponseAsync(handle, sender, 0, null);
                     return;
                 } catch (Throwable t) {
-                    Log.w(TAG, "OpenURI failed for " + label + ": " + t.getMessage());
+                    String msg = "OpenURI failed for " + label + ": " + t.getMessage();
+                    Log.w(TAG, msg);
+                    AppLogStore.append(dbus.instanceId, AppLogStore.CAT_EVENT, "portal", msg);
                     dbus.sendResponseAsync(handle, sender, 2, null);
                     return;
                 }

@@ -11,6 +11,7 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.util.Log;
+import android.widget.Toast;
 import java.io.File;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
@@ -20,11 +21,13 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.AppProcessRunner;
 import today.honkai.oronix.platform.AudioFocusController;
+import today.honkai.oronix.platform.AudioFocusLogic;
 import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.platform.ProcInstanceMapper;
 import today.honkai.oronix.platform.SessionManager;
@@ -47,6 +50,7 @@ public final class LinuxService extends Service {
     private static final String ACTION_STOP_ALL = "today.honkai.oronix.STOP_ALL";
     private static final String ACTION_LAUNCH_APP = "today.honkai.oronix.LAUNCH_APP";
     private static final String ACTION_RESTORE_AUDIO = "today.honkai.oronix.RESTORE_AUDIO";
+    private static final String ACTION_DISABLE_MIC = "today.honkai.oronix.DISABLE_MIC";
     private static final String ACTION_CAST_START = "today.honkai.oronix.CAST_START";
     private static final String ACTION_CAST_STOP = "today.honkai.oronix.CAST_STOP";
     private static final int NOTIF_ID_CAST = 1003;
@@ -106,10 +110,12 @@ public final class LinuxService extends Service {
 
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static volatile LinuxService instance;
+    private static volatile boolean micFgsDeferred;
 
     private final WakeLockController wakeLocks = new WakeLockController();
     private final AudioFocusController audioFocus = new AudioFocusController();
     private final Runnable castStatusListener = this::onCastStatusChanged;
+    private final PulseServer.ActiveStreamsListener recordStreamsListener = this::onRecordStreamsChanged;
     private ExecutorService worker;
     private volatile boolean destroyed;
     private int inFlightCommands;
@@ -152,6 +158,64 @@ public final class LinuxService extends Service {
         if (svc != null) svc.audioFocus.onPolicyChanged();
     }
 
+    public static boolean isMicFgsDeferred() {
+        return micFgsDeferred;
+    }
+
+    public static void syncMicPolicy(Context ctx) {
+        Context app = ctx != null ? ctx.getApplicationContext() : instance;
+        if (app == null) return;
+        boolean wantMic = PrefsStore.isMicEffectivelyEnabled(app);
+        int preset = AudioFocusLogic.micPresetNativeCode(PrefsStore.getMicPreset(app));
+        LinuxService svc = instance;
+
+        if (!wantMic) {
+            /* Disable PulseAudio mic FIRST so AAudio capture stops immediately before demoting FGS. */
+            micFgsDeferred = false;
+            PulseServer.setMicConfig(false, preset);
+            if (svc != null && !svc.destroyed) {
+                Runnable demote = () -> {
+                    try {
+                        if (instance == svc && !svc.destroyed
+                                && (SessionManager.runningCount() > 0 || svc.inFlightCommands > 0)) {
+                            svc.updateForegroundNotif(false);
+                        }
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Failed to demote microphone FGS: " + t.getMessage());
+                    }
+                };
+                if (Looper.myLooper() == Looper.getMainLooper()) demote.run();
+                else MAIN.post(demote);
+            }
+            return;
+        }
+
+        if (svc == null || svc.destroyed) {
+            micFgsDeferred = false;
+            PulseServer.setMicConfig(true, preset);
+            return;
+        }
+
+        /* Promote FGS BEFORE exposing oronix-source so clients never open AAudio ahead of FGS. */
+        Runnable promote = () -> {
+            try {
+                if (instance != svc || svc.destroyed) return;
+                boolean micOk = true;
+                if (SessionManager.runningCount() > 0 || svc.inFlightCommands > 0) {
+                    micOk = svc.updateForegroundNotif(false);
+                }
+                micFgsDeferred = !micOk;
+                PulseServer.setMicConfig(micOk, preset);
+            } catch (Throwable t) {
+                Log.w(TAG, "Failed to promote microphone FGS: " + t.getMessage());
+                micFgsDeferred = true;
+                PulseServer.setMicConfig(false, preset);
+            }
+        };
+        if (Looper.myLooper() == Looper.getMainLooper()) promote.run();
+        else MAIN.post(promote);
+    }
+
     public static void syncWakeLockState() {
         LinuxService svc = instance;
         if (svc == null) {
@@ -162,8 +226,10 @@ public final class LinuxService extends Service {
         svc.wakeLocks.sync(svc, SessionManager.runningCount() > 0);
         MAIN.post(() -> {
             try {
-                if (instance == svc && SessionManager.runningCount() > 0) svc.updateForegroundNotif();
-            } catch (Throwable ignored) {}
+                if (instance == svc && SessionManager.runningCount() > 0) svc.updateForegroundNotif(false);
+            } catch (Throwable t) {
+                Log.w(TAG, "syncWakeLockState notif update failed: " + t.getMessage());
+            }
         });
         SessionManager.notifyStateChanged();
     }
@@ -299,11 +365,13 @@ public final class LinuxService extends Service {
             MAIN.post(() -> {
                 try {
                     if (instance == svc) {
-                        svc.updateForegroundNotif();
+                        svc.updateForegroundNotif(false);
                         svc.audioFocus.refreshLocale();
                         svc.syncCastNotification();
                     }
-                } catch (Throwable ignored) {}
+                } catch (Throwable t) {
+                    Log.w(TAG, "refreshLocale failed: " + t.getMessage());
+                }
             });
         }
     }
@@ -314,6 +382,8 @@ public final class LinuxService extends Service {
     public void onCreate() {
         super.onCreate();
         audioFocus.attach(this, ACTION_RESTORE_AUDIO);
+        PulseServer.addActiveRecordStreamsListener(recordStreamsListener);
+        syncMicPolicy(this);
         CastServer.addStatusListener(castStatusListener);
         worker = Executors.newSingleThreadExecutor(r -> {
             Thread t = new Thread(r, "OronixSvcWorker");
@@ -367,7 +437,7 @@ public final class LinuxService extends Service {
         if (SessionManager.runningCount() == 0) {
             if (inFlightCommands == 0 && latestStartId != 0) stopSelfResult(latestStartId);
         } else {
-            updateForegroundNotif();
+            updateForegroundNotif(false);
         }
     }
 
@@ -376,9 +446,29 @@ public final class LinuxService extends Service {
         WakeLockController.syncTelemetrySampler(() -> instance, SessionManager::runningCount);
     }
 
-    private void updateForegroundNotif() {
-        WakeLockController.updateForegroundNotification(
-            this, SessionManager.snapshotRunningLabels(), ACTION_STOP_ALL);
+    private boolean updateForegroundNotif(boolean forceStartForeground) {
+        boolean wantMic = PrefsStore.isMicEffectivelyEnabled(this);
+        boolean recording = wantMic && PulseServer.hasActiveRecordStreams();
+        boolean micOk = WakeLockController.updateForegroundNotification(
+            this, SessionManager.snapshotRunningLabels(), ACTION_STOP_ALL,
+            ACTION_DISABLE_MIC, wantMic, recording, forceStartForeground);
+        if (wantMic && !micOk) {
+            micFgsDeferred = true;
+            PulseServer.setMicConfig(false, AudioFocusLogic.micPresetNativeCode(PrefsStore.getMicPreset(this)));
+        }
+        return micOk;
+    }
+
+    private void onRecordStreamsChanged(boolean active) {
+        MAIN.post(() -> {
+            try {
+                if (instance == this && !destroyed && SessionManager.runningCount() > 0) {
+                    updateForegroundNotif(false);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "onRecordStreamsChanged notif update failed: " + t.getMessage());
+            }
+        });
     }
 
     private void onCastStatusChanged() {
@@ -469,9 +559,19 @@ public final class LinuxService extends Service {
 
         if (ACTION_START.equals(action) || ACTION_RESTART.equals(action)
                 || ACTION_LAUNCH_APP.equals(action) || ACTION_CAST_START.equals(action)) {
-            updateForegroundNotif();
+            boolean micOk = updateForegroundNotif(true);
+            boolean wantMic = PrefsStore.isMicEffectivelyEnabled(this);
+            micFgsDeferred = wantMic && !micOk;
+            PulseServer.setMicConfig(wantMic && micOk,
+                AudioFocusLogic.micPresetNativeCode(PrefsStore.getMicPreset(this)));
         }
 
+        if (ACTION_DISABLE_MIC.equals(action)) {
+            PrefsStore.setMicEnabled(this, false);
+            Toast.makeText(this, I18n.t(S.svc_notif_mic_disabled_toast), Toast.LENGTH_SHORT).show();
+            maybeStopOrRefreshNotif();
+            return START_NOT_STICKY;
+        }
         if (ACTION_RESTORE_AUDIO.equals(action)) {
             audioFocus.onUserRestoreAudio();
             maybeStopOrRefreshNotif();
@@ -549,8 +649,11 @@ public final class LinuxService extends Service {
 
     @Override
     public void onDestroy() {
+        PulseServer.removeActiveRecordStreamsListener(recordStreamsListener);
         CastServer.removeStatusListener(castStatusListener);
         CastServer.stop();
+        micFgsDeferred = false;
+        WakeLockController.resetForegroundState();
         try {
             NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.cancel(NOTIF_ID_CAST);

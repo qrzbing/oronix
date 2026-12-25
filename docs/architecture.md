@@ -12,10 +12,10 @@ Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) is buil
 Android UI (Instances / Store / Sources / Mirrors / Turnip / Config / Logs / Offline xterm.js)
         │  127.0.0.1 HTTP + WebSocket (random port, 128-bit token & Origin check)
         ▼
-LinuxService (foregroundServiceType="specialUse")
+LinuxService (foregroundServiceType="specialUse|microphone")
         ├─► TermServer            (local HTTP/WS PTY bridge)
         ├─► CastServer            (experimental Aquicast v1.2: 1-to-N zero-copy VR/Niri atlas emitter + on-demand Web client)
-        ├─► PulseServer           (libpabridge.so: PulseAudio TCP v21 → AAudio)
+        ├─► PulseServer           (libpabridge.so: PulseAudio TCP v21 ↔ AAudio playback + opt-in mic capture)
         ├─► GamepadServer         (libgpbridge.so: virtual /dev/input + uevent + FF_RUMBLE)
         ├─► PortalBridge          (per-instance dbus-daemon + xdg-desktop-portal)
         ├─► XwaylandSupervisor    (xwayland-satellite + Xwayland -glamor none -nolisten tcp)
@@ -73,12 +73,12 @@ Oronix ships a zero-dependency pure-C Wayland compositor (`libwlbridge.so`) shar
 | :--- | :--- |
 | **Surface & Shell** | `wl_compositor` v6 (`preferred_buffer_scale` / `preferred_buffer_transform`), `xdg_wm_base` v3 (unified API 29+ child-`ASurfaceControl` `xdg_popup`), `xdg_wm_dialog_v1` (3-state modal vs. non-modal floating tool panel Z-order), `xdg_activation_v1`, `wl_subcompositor`, `wp_fractional_scale_v1`, `wp_viewporter`, `wl_output` (per-client scale sync & dynamic hot-updates) |
 | **GPU** | `zwp_linux_dmabuf_v1` (single-plane `create_immed` with UBWC + async `sync_fd`, 1-slot Mailbox frame coalescing, and physical-size `VK_FILTER_LINEAR` downsample blit via Turnip → `AHardwareBuffer` → `ASurfaceControl`) |
-| **Input** | `wl_touch`, `wl_pointer` (hardware `ASurfaceControl` cursor via `wl_pointer.set_cursor`, opt-in relative trackpad mode, touch-to-pointer fallback, mouse side buttons), `zwp_relative_pointer_manager_v1`, `zwp_pointer_constraints_v1` (Android `requestPointerCapture()` and Aquicast host-coordinated Pointer Lock), `zwp_pointer_gestures_v1` v3 (pinch/swipe), `zwp_tablet_manager_v2` (stylus pressure/tilt/hover, `set_cursor`, palm rejection, barrel/eraser), `zwp_text_input_manager_v3` (IME) |
+| **Input** | `wl_keyboard` (`O_RDONLY` unlinked XKB keymap for Linux `< 6.7` `MAP_SHARED` compatibility), `wl_touch`, `wl_pointer` (hardware `ASurfaceControl` cursor via `wl_pointer.set_cursor`, opt-in relative trackpad mode, touch-to-pointer fallback, mouse side buttons), `zwp_relative_pointer_manager_v1`, `zwp_pointer_constraints_v1` (Android `requestPointerCapture()` and Aquicast host-coordinated Pointer Lock), `zwp_pointer_gestures_v1` v3 (pinch/swipe), `zwp_tablet_manager_v2` (stylus pressure/tilt/hover, `set_cursor`, palm rejection, barrel/eraser), `zwp_text_input_manager_v3` (IME) |
 | **Clipboard & Selection** | `wl_data_device_manager` v3 (focused text/image clipboard & Android → Linux drag-and-drop), `zwp_primary_selection_v1` (middle-click primary selection, isolated from Android clipboard & Box64-gated), opt-in `ext_data_control_manager_v1` / `zwlr_data_control_manager_v1` (disabled by default) |
 
 #### Companion Native & Host Bridges
 
-- **`libpabridge.so` (`PulseServer`)**: PulseAudio native TCP v21 (authenticated via 256-byte `0600` cookie) to low-latency Android AAudio playback bridge with a lock-free SPSC ring buffer, native sample-rate resampling, automatic output-route reopen, 3-state `AudioFocus` policies, and headphone-unplug soft-ramp muting.
+- **`libpabridge.so` (`PulseServer`)**: PulseAudio native TCP v21 (authenticated via 256-byte `0600` cookie) to low-latency Android AAudio playback and opt-in microphone capture (`oronix-source`) bridge with lock-free SPSC ring buffers, a single shared AAudio capture hub fanning out to concurrent recorders, native sample-rate anti-aliased resampling, incremental `peak_detect`, automatic route-change backoff reopen, 3-state `AudioFocus` policies, headphone-unplug soft-ramp muting, and instant kill-switch teardown.
 - **`libgpbridge.so` (`GamepadServer`)**: Rootless virtual gamepad bridge exposing up to 16 Android physical controllers as `/dev/input/event*` + `/sys/class/input` + `NETLINK_KOBJECT_UEVENT` with API 31+ `FF_RUMBLE` haptics (sharing wire contract `janux/include/jx_vinput_proto.h`).
 - **`libptybridge.so` (`PtyBridge`)**: Spawns guest processes over PTYs/pipes with configured bind mounts, detailed `waitpid` exit reporting, and `/proc` child-process counting before `execv` into `libjanux.so`.
 - **`libzinkkopper.so` & `libhardware.so`**: Zero-`DT_NEEDED` guest-side Zink/Kopper preload shim and host-side `libhardware` stub used by dual-side Adreno Turnip acceleration (see [GPU Acceleration](./gpu-acceleration.md)).
@@ -104,7 +104,7 @@ Translations live as modular per-domain JSON files under [`app/i18n/`](../app/i1
 | [`tools/check-arch.sh`](../tools/check-arch.sh) | Zero-dependency static architecture boundary gate enforcing subpackage consistency, root anchors, `core/` and `store/` isolation, pure-JVM zero-Android boundaries, and zero AndroidX/legacy widgets |
 | [`app/assets/nix/`](../app/assets/nix/) | Per-instance Nix graphics base template (`flake.nix` and locked `flake.lock` for `aarch64-linux` / `x86_64-linux`), alongside offline catalog seeds `presets-index.json` and `store-featured.json` |
 | [`app/assets/term/`](../app/assets/term/) | Offline `xterm.js` 5.5.0 frontend assets |
-| [`app/test/`](../app/test/) | 15 host-side C test suites (`wl_pointer_constraints`, `wl_glock_decouple`, `wl_input_gestures`, `wl_xdg_dialog`, `wl_hud`, `wl_clipboard`, `wl_primary_selection`, `wl_cursor`, `wl_external_display`, `wl_tablet_cursor`, `wl_stream`, `wlgpu_sc`, `pabridge_latency`, `ptybridge`, `gpbridge`) and 33 pure-JVM Java unit tests under [`app/test/today/honkai/oronix/`](../app/test/today/honkai/oronix/) mirroring the app subpackages |
+| [`app/test/`](../app/test/) | 18 host-side C test suites (`wl_pointer_constraints`, `wl_glock_decouple`, `wl_input_gestures`, `wl_xdg_dialog`, `wl_hud`, `wl_clipboard`, `wl_primary_selection`, `wl_cursor`, `wl_external_display`, `wl_tablet_cursor`, `wl_stream`, `wl_log`, `wlgpu_sc`, `wlgpu_vk_mode`, `zinkkopper`, `pabridge_latency`, `ptybridge`, `gpbridge`) and 33 pure-JVM Java unit tests under [`app/test/today/honkai/oronix/`](../app/test/today/honkai/oronix/) mirroring the app subpackages |
 | [`janux/test/`](../janux/test/) | Modular `x86_64` / `aarch64` C regression test suite and microbenchmark (`janux/test/run.sh`) for `janux` |
 | [`AGENTS.md`](../AGENTS.md) | Contributor & AI engineering guide detailing Java package boundaries, `PURE_JVM_FILES`, lock ordering, Nix invariants, and native `.so` ELF invariants |
 | [`Makefile`](../Makefile) | Gradle-free build for host `janux`, tests, `arm64-v8a` native `.so` libraries, and APK packaging/signing |

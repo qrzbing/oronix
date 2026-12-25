@@ -2,6 +2,7 @@ package today.honkai.oronix.platform;
 
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.List;
 
 public final class DiagnosticsLogicTest {
     private static int passed = 0;
@@ -240,6 +241,8 @@ public final class DiagnosticsLogicTest {
         check(report.contains("LOW_MEMORY (reason=3, status=0)"), "ApplicationExitInfo present");
         check(report.contains("Services: Wayland=running · PulseAudio=running · Gamepad=running (2 connected) · Portal=1 active"),
             "services summary includes Gamepad & Portal live state");
+        check(report.contains("Microphone: off · preset=voice_comm · perm=denied"),
+            "microphone default off summary present");
         check(report.contains("user=non-root") && report.contains("apps=12") && report.contains("size=512.0 MiB"), "instance summary present");
         check(report.contains("/nix/store/abc-mesa/lib"), "nix store path preserved");
         check(report.contains("OronixPA") && report.contains("OronixGP"), "PA/GP logcat lines present");
@@ -355,11 +358,125 @@ public final class DiagnosticsLogicTest {
         check(!rPlainErr.ok && "http_502".equals(rPlainErr.error), "maps non-JSON 502 to http_502");
     }
 
+    private static void testDedicatedTerminalsNativeRingAndTailExtraction() {
+        /* Dedicated terminal counts in snapshot & report */
+        DiagnosticsLogic.Snapshot dedicatedOnly = DiagnosticsLogic.Snapshot.builder()
+            .runningTerminalCount(0)
+            .runningDedicatedTerminalCount(1)
+            .build();
+        String dedReport = DiagnosticsLogic.buildReport(dedicatedOnly);
+        check(dedReport.contains("Terminals: 1 (0 shared, 1 dedicated)\n"),
+            "dedicated-only terminal breakdown shown: " + dedReport);
+
+        DiagnosticsLogic.Snapshot mixedTerms = DiagnosticsLogic.Snapshot.builder()
+            .runningTerminalCount(1)
+            .runningDedicatedTerminalCount(2)
+            .build();
+        check(DiagnosticsLogic.buildReport(mixedTerms).contains("Terminals: 3 (1 shared, 2 dedicated)\n"),
+            "shared + dedicated terminal breakdown shown");
+
+        DiagnosticsLogic.Snapshot sharedOnly = DiagnosticsLogic.Snapshot.builder()
+            .runningTerminalCount(2)
+            .runningDedicatedTerminalCount(-4)
+            .build();
+        checkEq(0, sharedOnly.runningDedicatedTerminalCount, "negative dedicated terminal count clamped to 0");
+        check(DiagnosticsLogic.buildReport(sharedOnly).contains("Terminals: 2\n"),
+            "shared-only terminal format stays concise");
+
+        /* MagicOS empty logcat fallback to in-process Wayland/GPU native ring + redaction */
+        DiagnosticsLogic.Snapshot emptyLogcatWithRing = DiagnosticsLogic.Snapshot.builder()
+            .waylandNativeLogs(Arrays.asList(
+                "12:34:56.789 I/OronixWL: GPU presenter ready [Turnip]: Adreno 830",
+                "12:34:57.001 W/OronixWL: failed /home/alice/drv token=supersecret12345"))
+            .build();
+        String ringReport = DiagnosticsLogic.buildReport(emptyLogcatWithRing);
+        check(ringReport.contains("[Recent Native/System Logcat]\n(empty; logcat unavailable or suppressed by OEM)\n"),
+            "empty logcat notes OEM suppression when ring is present");
+        check(ringReport.contains("[Recent Wayland/GPU Native Ring (2 lines)]\n"),
+            "Wayland/GPU native ring section rendered");
+        check(ringReport.contains("GPU presenter ready [Turnip]: Adreno 830"),
+            "ring log content present");
+        check(!ringReport.contains("alice") && !ringReport.contains("supersecret12345"),
+            "ring logs pass through redaction");
+
+        /* When logcat already includes OronixWL lines, do not duplicate ring section */
+        DiagnosticsLogic.Snapshot logcatHasWl = DiagnosticsLogic.Snapshot.builder()
+            .nativeLogcat(Collections.singletonList("12-25 12:00:00 I OronixWL: ready"))
+            .waylandNativeLogs(Collections.singletonList("12:00:00.000 I/OronixWL: ready"))
+            .build();
+        String noDupReport = DiagnosticsLogic.buildReport(logcatHasWl);
+        check(!noDupReport.contains("[Recent Wayland/GPU Native Ring"),
+            "ring omitted when logcat already captured OronixWL");
+
+        /* When logcat is non-empty (e.g. error or Java tags) but lacks OronixWL, supplement with ring */
+        DiagnosticsLogic.Snapshot logcatNoWl = DiagnosticsLogic.Snapshot.builder()
+            .nativeLogcat(Collections.singletonList("12-25 12:00:00 I Oronix: Started instance"))
+            .waylandNativeLogs(Collections.singletonList("12:00:00.123 W/OronixWL: vkCreateInstance failed: -9"))
+            .build();
+        String suppReport = DiagnosticsLogic.buildReport(logcatNoWl);
+        check(suppReport.contains("[Recent Native/System Logcat (1 lines)]"), "logcat preserved");
+        check(suppReport.contains("[Recent Wayland/GPU Native Ring (1 lines)]")
+            && suppReport.contains("vkCreateInstance failed: -9"),
+            "ring supplements non-WL logcat");
+
+        /* When both logcat and ring are empty, keep exact legacy empty section */
+        DiagnosticsLogic.Snapshot bothEmpty = DiagnosticsLogic.Snapshot.builder().build();
+        String emptyReport = DiagnosticsLogic.buildReport(bothEmpty);
+        check(emptyReport.contains("[Recent Native/System Logcat]\n(empty)\n"), "legacy empty logcat format");
+        check(!emptyReport.contains("[Recent Wayland/GPU Native Ring"), "no ring section when ring empty");
+
+        /* PTY tail extraction for dedicated terminal non-zero exit diagnostics */
+        String rawTail = "\uFFFD\uFFFD\u001b]0;llama-server\u0007\u001b[31merror:\u001b[0m bind failed\r\n"
+            + "   \r\n"
+            + "loading 10%\rloading 50%\rloading 100% done\r\n"
+            + "line-with-\t-tab\u0007bell\n"
+            + "012345678901234567890123456789\n"
+            + "final crash line";
+        List<String> extracted = DiagnosticsLogic.extractBoundedTailLines(rawTail, 3, 20);
+        checkEq(3, extracted.size(), "tail clamped to last 3 non-empty lines");
+        checkEq("line-with- -tabbell", extracted.get(0), "tab->space and control chars stripped");
+        checkEq("01234567890123456...", extracted.get(1), "overlong line truncated to 20 chars");
+        checkEq("final crash line", extracted.get(2), "last line preserved");
+
+        List<String> firstTwo = DiagnosticsLogic.extractBoundedTailLines(rawTail, 10, 100);
+        checkEq(5, firstTwo.size(), "blank line skipped, 5 non-empty lines extracted");
+        checkEq("error: bind failed", firstTwo.get(0), "OSC, CSI, and leading U+FFFD stripped");
+        checkEq("loading 100% done", firstTwo.get(1), "carriage-return overwrite keeps final frame");
+
+        check(DiagnosticsLogic.extractBoundedTailLines(null, 15, 240).isEmpty(), "null tail -> empty");
+        check(DiagnosticsLogic.extractBoundedTailLines("  \r\n\t ", 15, 240).isEmpty(), "blank tail -> empty");
+        check(DiagnosticsLogic.extractBoundedTailLines("abc", 0, 240).isEmpty(), "zero maxLines -> empty");
+
+        /* GPU variant mismatch + isolated process exit tag rendering */
+        DiagnosticsLogic.Snapshot mismatchSnap = DiagnosticsLogic.Snapshot.builder()
+            .gpuRenderer("Adreno (TM) 720")
+            .recommendedTurnipVariant("turnip/710-720-Test")
+            .gpuVariantWarning("HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test)")
+            .recentAppExits(Arrays.asList(
+                new DiagnosticsLogic.ExitSummary("2026-12-24T23:59:15Z", 13, 0, "[ISOLATED NOT NEEDED]", "isolated"),
+                new DiagnosticsLogic.ExitSummary("2026-12-24T23:59:15Z", 10, 0, "iAwareF[SystemManagerSwipeUp]")))
+            .instances(Collections.singletonList(new DiagnosticsLogic.InstanceSummary(
+                "Nix", "janux", false, true, true, "TURNIP_ZINK", "v27.0.0 · Standard",
+                4, -1L, 2, false, false, "global",
+                "HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test)")))
+            .build();
+        String mismatchReport = DiagnosticsLogic.buildReport(mismatchSnap);
+        check(mismatchReport.contains("GPU Variant Warning: HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test)\n"),
+            "top-level GPU Variant Warning line rendered");
+        check(mismatchReport.contains(" · variantWarn=HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test) · apps=4"),
+            "per-instance variantWarn rendered");
+        check(mismatchReport.contains("[2026-12-24T23:59:15Z] [isolated] OTHER (reason=13, status=0): [ISOLATED NOT NEEDED]"),
+            "isolated exit tag rendered");
+        check(mismatchReport.contains("[2026-12-24T23:59:15Z] USER_REQUESTED (reason=10, status=0): iAwareF[SystemManagerSwipeUp]"),
+            "main process exit omits tag");
+    }
+
     public static void main(String[] args) {
         testTermWsOriginValidation();
         testRedactionRules();
         testReportBuildingAndHelpers();
         testDiagUploadContract();
+        testDedicatedTerminalsNativeRingAndTailExtraction();
         System.out.println("DiagnosticsLogicTest: " + passed + " checks passed");
     }
 }

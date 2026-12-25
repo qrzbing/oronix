@@ -111,6 +111,8 @@ public final class PrefsStore {
     static final String KEY_GAMEPAD_ENABLED = "gamepad_enabled";
     static final String KEY_GAMEPAD_RUMBLE_ENABLED = "gamepad_rumble_enabled";
     static final String KEY_AUDIO_FOCUS_POLICY = "audio_focus_policy";
+    static final String KEY_MIC_ENABLED = "audio_mic_enabled";
+    static final String KEY_MIC_PRESET = "audio_mic_preset";
     static final String KEY_EXT_TABLET_MODE = "ext_tablet_mode";
     static final String KEY_EXT_TABLET_PROPORTIONS = "ext_tablet_proportions";
     static final String KEY_EXT_TABLET_AREA_SCALE = "ext_tablet_area_scale";
@@ -655,6 +657,41 @@ public final class PrefsStore {
         if (AudioFocusLogic.POLICY_DUCK_ONLY.equals(norm)) return I18n.t(S.setsec_audio_focus_duck_short);
         if (AudioFocusLogic.POLICY_IGNORE.equals(norm)) return I18n.t(S.setsec_audio_focus_ignore_short);
         return I18n.t(S.setsec_audio_focus_std_short);
+    }
+
+    public static boolean isMicEnabled(Context ctx) {
+        return ctx != null && prefs(ctx).getBoolean(KEY_MIC_ENABLED, false);
+    }
+
+    public static void setMicEnabled(Context ctx, boolean enabled) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putBoolean(KEY_MIC_ENABLED, enabled).apply();
+        LinuxService.syncMicPolicy(ctx);
+    }
+
+    public static String getMicPreset(Context ctx) {
+        return ctx != null
+            ? AudioFocusLogic.normalizeMicPreset(prefs(ctx).getString(KEY_MIC_PRESET, AudioFocusLogic.MIC_PRESET_VOICE_COMM))
+            : AudioFocusLogic.MIC_PRESET_VOICE_COMM;
+    }
+
+    public static void setMicPreset(Context ctx, String preset) {
+        if (ctx == null) return;
+        prefs(ctx).edit().putString(KEY_MIC_PRESET, AudioFocusLogic.normalizeMicPreset(preset)).apply();
+        LinuxService.syncMicPolicy(ctx);
+    }
+
+    public static boolean isMicEffectivelyEnabled(Context ctx) {
+        return ctx != null && AudioFocusLogic.isEffectiveMicEnabled(
+            isMicEnabled(ctx), SystemSettingsIntents.hasRecordAudioPermission(ctx));
+    }
+
+    public static String audioSettingsSummary(Context ctx) {
+        String focus = audioFocusPolicyLabel(getAudioFocusPolicy(ctx));
+        if (isMicEffectivelyEnabled(ctx)) {
+            return focus + " · " + I18n.t(S.setsec_audio_mic_short_on);
+        }
+        return focus;
     }
 
     public static String getExtTabletMode(Context ctx) {

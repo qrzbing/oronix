@@ -39,6 +39,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import today.honkai.oronix.GamepadServer;
 import today.honkai.oronix.I18n;
+import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
@@ -228,6 +229,9 @@ public final class WaylandActivity extends Activity
         viewport.onResume();
         ime.onResume();
         WaylandServer.setForeground(this, true);
+        if (LinuxService.isMicFgsDeferred()) {
+            LinuxService.syncMicPolicy(this);
+        }
         input.onResume();
         hud.onResume();
         ExternalDisplayController ext = ExternalDisplayController.getInstance();

@@ -11,6 +11,8 @@ import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
 import java.io.File;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.GuestConfigLogic;
@@ -110,8 +112,13 @@ public final class WaylandServer {
     private static int refCount = 0;
     private static String lastSocketPath;
 
+    private static volatile boolean nativeLoaded = false;
+
     private static final class Native {
-        static { System.loadLibrary("wlbridge"); }
+        static {
+            System.loadLibrary("wlbridge");
+            nativeLoaded = true;
+        }
         static void ensureLoaded() {}
     }
 
@@ -192,6 +199,27 @@ public final class WaylandServer {
             return s != null ? s.trim() : "";
         } catch (Throwable ignored) {
             return "";
+        }
+    }
+
+    /**
+     * Returns up to {@code maxLines} recent in-process {@code libwlbridge.so} log lines
+     * in chronological order. Never triggers {@code System.loadLibrary("wlbridge")} if the
+     * library has not already been loaded.
+     */
+    public static List<String> recentNativeLogs(int maxLines) {
+        if (!nativeLoaded || maxLines <= 0) return Collections.emptyList();
+        try {
+            String raw = nativeRecentLogs(maxLines);
+            if (raw == null || raw.isEmpty()) return Collections.emptyList();
+            String[] parts = raw.split("\n");
+            List<String> out = new ArrayList<>(parts.length);
+            for (String line : parts) {
+                if (line != null && !line.isEmpty()) out.add(line);
+            }
+            return out;
+        } catch (Throwable ignored) {
+            return Collections.emptyList();
         }
     }
 
@@ -913,6 +941,7 @@ public final class WaylandServer {
     private static native String nativeProbeSystemVulkan();
     private static native int nativeGpuStatus();
     private static native String nativeGpuError();
+    private static native String nativeRecentLogs(int maxLines);
     private static native boolean nativeStart(String path, int w, int h, int mmW, int mmH,
                                               int scale120, int refreshMhz, String customTurnipPath);
     private static native void nativeStop();

@@ -310,7 +310,7 @@ static void drain_win_mailboxes(void) {
         uint32_t ts_ms = w->mb_ts_ms;
         uint32_t age = (uint32_t)(now_ms() - ts_ms);
         int has_fcb = w->mb_has_frame_cb;
-        int max_busy = (has_fcb || (s && (s->committed_frame_cb != 0 || s->c_pres_n > 0))) ? 4 : 2;
+        int max_busy = (has_fcb || (s && (s->committed_frame_cb != 0 || s->c_pres_n > 0))) ? 3 : 2;
 
         /* Pop mailbox entry under g_lock so concurrent nativeDetachSurface cannot double-release it. */
         struct shm_buf *mb = w->mb_buf;
@@ -328,7 +328,7 @@ static void drain_win_mailboxes(void) {
             .dx = dx, .dy = dy, .dw = dw, .dh = dh,
             .z_order = DMABUF_BASE_Z, .hz = hz,
             .sx = sx, .sy = sy, .sw = sw, .sh = sh,
-            .nonblock = (age < 50U), .max_busy = max_busy,
+            .nonblock = (age < 500U), .max_busy = max_busy,
             .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
             .stream_culled = (w->stream_active && w->stream_culled) ? 1 : 0,
             .flush_on_release = 1, .skip_release_on_busy = 1,
@@ -444,8 +444,9 @@ void drain_pending_surface_ops(void) {
         }
     }
 
-    /* 3. Drain coalesced window dmabuf mailboxes. */
+    /* 3. Drain coalesced window and subsurface dmabuf mailboxes. */
     drain_win_mailboxes();
+    drain_sub_mailboxes();
 
     /* 4. Sync/move hardware cursor ASurfaceControl layer off UI thread. */
     drain_soft_cursor();
@@ -470,6 +471,7 @@ void present_reset_on_stop(void) {
         close(g_rels[i].fd);
     }
     g_nrels = 0;
+    g_nsub_mbs = 0;
 }
 
 /* Phase 1 (caller holds g_lock, <50 us): collect visible layers for up to 4 active streamed

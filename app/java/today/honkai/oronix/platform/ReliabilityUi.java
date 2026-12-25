@@ -6,6 +6,7 @@ import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
 import android.graphics.Typeface;
+import android.net.Uri;
 import android.os.Build;
 import android.provider.Settings;
 import android.view.Gravity;
@@ -43,10 +44,18 @@ public final class ReliabilityUi {
         if (hint == ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER) {
             return I18n.t(S.rel_verdict_app_battery);
         }
+        if (hint == ReliabilityLogic.AppExitHint.OEM_BG_KILL) {
+            return I18n.t(S.rel_verdict_app_oem_bg);
+        }
+        if (hint == ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP) {
+            return I18n.t(S.rel_verdict_app_oem_swipe);
+        }
         if (diag == null) return I18n.t(S.rel_verdict_unknown);
         switch (diag.verdict) {
             case PHANTOM_PROCESS_LIKELY: return I18n.t(S.rel_verdict_phantom);
             case OOM_LMKD_LIKELY: return I18n.t(S.rel_verdict_oom);
+            case OEM_BG_KILL: return I18n.t(S.rel_verdict_app_oem_bg);
+            case OEM_SWIPE_FORCE_STOP: return I18n.t(S.rel_verdict_app_oem_swipe);
             default: return I18n.t(S.rel_verdict_unknown);
         }
     }
@@ -305,12 +314,37 @@ public final class ReliabilityUi {
         body.addView(verdictBox, UiKit.lpMatchWrap(act, 0, 10));
 
         /* Actionable Fixes (decoupled from verdict) */
-        boolean hasAnyAction = diag.showPhantomFix || diag.showBatteryOptFix || diag.showOomTips;
+        boolean showOemBgFix = inc.appExitHint == ReliabilityLogic.AppExitHint.OEM_BG_KILL
+            || diag.verdict == ReliabilityLogic.Verdict.OEM_BG_KILL;
+        boolean showOemSwipeFix = inc.appExitHint == ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP
+            || diag.verdict == ReliabilityLogic.Verdict.OEM_SWIPE_FORCE_STOP;
+        boolean hasAnyAction = showOemBgFix || showOemSwipeFix
+            || diag.showPhantomFix || diag.showBatteryOptFix || diag.showOomTips;
         if (hasAnyAction) {
             TextView secAct = UiKit.text(act, I18n.t(S.rel_diag_sec_actions),
                 12.5f, p.textSecondary, UiKit.SANS_BOLD);
             secAct.setPadding(dp(act, 2), dp(act, 2), dp(act, 2), dp(act, 6));
             body.addView(secAct);
+        }
+
+        if (showOemBgFix) {
+            LinearLayout card = actionCard(act, p, I18n.t(S.rel_diag_fix_oem_bg_title),
+                I18n.t(S.rel_diag_fix_oem_bg_sub));
+            LinearLayout appInfoBtn = compactButton(act, I18n.t(S.rel_btn_open_app_info),
+                p.accentSoft, p.accentText, p.accentPressed);
+            appInfoBtn.setOnClickListener(v -> openAppInfoSettings(act));
+            card.addView(appInfoBtn, UiKit.lpWrap(act, 0, 10, 0, 0));
+            body.addView(card, UiKit.lpMatchWrap(act, 0, 8));
+        }
+
+        if (showOemSwipeFix) {
+            LinearLayout card = actionCard(act, p, I18n.t(S.rel_diag_fix_oem_swipe_title),
+                I18n.t(S.rel_diag_fix_oem_swipe_sub));
+            LinearLayout appInfoBtn = compactButton(act, I18n.t(S.rel_btn_open_app_info),
+                p.accentSoft, p.accentText, p.accentPressed);
+            appInfoBtn.setOnClickListener(v -> openAppInfoSettings(act));
+            card.addView(appInfoBtn, UiKit.lpWrap(act, 0, 10, 0, 0));
+            body.addView(card, UiKit.lpMatchWrap(act, 0, 8));
         }
 
         if (diag.showPhantomFix) {
@@ -673,6 +707,16 @@ public final class ReliabilityUi {
         }
     }
 
+    private static void openAppInfoSettings(Activity act) {
+        if (act == null) return;
+        try {
+            act.startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + act.getPackageName())));
+            return;
+        } catch (Throwable ignored) {}
+        SystemSettingsIntents.openBatteryOptimizationSettings(act);
+    }
+
     private static String explainText(ReliabilityLogic.Diagnosis diag, ReliabilityLogic.AppExitHint hint) {
         if (hint == ReliabilityLogic.AppExitHint.OOM) {
             return I18n.t(S.rel_diag_explain_app_oom);
@@ -680,11 +724,23 @@ public final class ReliabilityUi {
         if (hint == ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER) {
             return I18n.t(S.rel_diag_explain_app_battery);
         }
+        if (hint == ReliabilityLogic.AppExitHint.OEM_BG_KILL) {
+            return I18n.t(S.rel_diag_explain_app_oem_bg);
+        }
+        if (hint == ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP) {
+            return I18n.t(S.rel_diag_explain_app_oem_swipe);
+        }
         if (diag.verdict == ReliabilityLogic.Verdict.PHANTOM_PROCESS_LIKELY) {
             return I18n.t(S.rel_diag_explain_phantom);
         }
         if (diag.verdict == ReliabilityLogic.Verdict.OOM_LMKD_LIKELY) {
             return I18n.t(S.rel_diag_explain_oom);
+        }
+        if (diag.verdict == ReliabilityLogic.Verdict.OEM_BG_KILL) {
+            return I18n.t(S.rel_diag_explain_app_oem_bg);
+        }
+        if (diag.verdict == ReliabilityLogic.Verdict.OEM_SWIPE_FORCE_STOP) {
+            return I18n.t(S.rel_diag_explain_app_oem_swipe);
         }
         return I18n.t(S.rel_diag_explain_unknown);
     }

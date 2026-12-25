@@ -22,7 +22,9 @@ import java.io.File;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import today.honkai.oronix.I18n;
@@ -213,6 +215,16 @@ public final class TurnipActivity extends OronixActivity {
             ? catalog.findHostUpdateAcrossFamilies(meta.family, meta.repo, meta.tag, meta.variant) : null;
         TurnipLogic.DriverFamily updateFam = (catalog != null && meta != null)
             ? catalog.familyOrDefault(meta.family) : null;
+
+        boolean hostCustomActive = hasFile
+            && (GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostMode)
+                || GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(hostMode));
+        TurnipLogic.VariantMismatch hostMismatch = (isArm64 && hostCustomActive && meta != null)
+            ? TurnipLogic.evaluateVariantMismatch(recommendation, meta.family, meta.variant, "", "")
+            : TurnipLogic.VariantMismatch.NONE;
+        if (hostMismatch.hasMismatch()) {
+            form.banner(TurnipLogic.formatMismatchSummary(hostMismatch), p.dangerSoft, p.danger, 4, 6);
+        }
 
         form.section(I18n.t(S.turnip_sec_status), card -> {
             if (GuestConfigLogic.HOST_GPU_MODE_OFF.equals(hostMode)) {
@@ -432,6 +444,58 @@ public final class TurnipActivity extends OronixActivity {
 
     private void renderGuestSections(FormBuilder form, Instance inst) {
         TurnipLogic.InstalledGuestInfo installed = inst != null ? TurnipStore.readInstalledGuestTurnip(this, inst) : null;
+        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? TurnipStore.readActiveHostDriver(this) : null;
+        String hostFam = hostInfo != null ? hostInfo.family : "";
+        String hostVar = hostInfo != null ? hostInfo.variant : "";
+
+        List<Instance> nixInsts = inst == null ? listNixInstances() : Collections.emptyList();
+        List<TurnipLogic.InstalledGuestInfo> globalInfos = inst == null ? new ArrayList<>(nixInsts.size()) : Collections.emptyList();
+        boolean[] globalMismatched = new boolean[nixInsts.size()];
+
+        if (inst != null) {
+            String instCustomIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(this)).trim();
+            if (isArm64 && instCustomIcd.isEmpty() && installed != null) {
+                String gv = installed.variantName(catalog);
+                if (!gv.isEmpty()) {
+                    TurnipLogic.VariantMismatch m = TurnipLogic.evaluateVariantMismatch(
+                        recommendation, hostFam, hostVar, installed.family, gv);
+                    if (m.hostGuestMismatch || m.guestNotRecommended) {
+                        form.banner(TurnipLogic.formatMismatchSummary(m), p.dangerSoft, p.danger, 4, 6);
+                    }
+                }
+            }
+        } else {
+            Map<String, List<String>> groupedWarns = new LinkedHashMap<>();
+            for (int i = 0; i < nixInsts.size(); i++) {
+                Instance item = nixInsts.get(i);
+                TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(this, item);
+                globalInfos.add(gi);
+                String itemCustomIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
+                if (isArm64 && itemCustomIcd.isEmpty() && gi != null) {
+                    String gv = gi.variantName(catalog);
+                    if (!gv.isEmpty()) {
+                        TurnipLogic.VariantMismatch m = TurnipLogic.evaluateVariantMismatch(
+                            recommendation, hostFam, hostVar, gi.family, gv);
+                        if (m.hostGuestMismatch || m.guestNotRecommended) {
+                            globalMismatched[i] = true;
+                            String summary = TurnipLogic.formatMismatchSummary(m);
+                            if (!summary.isEmpty()) {
+                                groupedWarns.computeIfAbsent(summary, k -> new ArrayList<>()).add(item.name);
+                            }
+                        }
+                    }
+                }
+            }
+            if (!groupedWarns.isEmpty()) {
+                StringBuilder warnSb = new StringBuilder();
+                for (Map.Entry<String, List<String>> e : groupedWarns.entrySet()) {
+                    if (warnSb.length() > 0) warnSb.append('\n');
+                    warnSb.append(I18n.t(S.turnip_variant_mismatch_inst_prefix,
+                        String.join(", ", e.getValue()), e.getKey()));
+                }
+                form.banner(warnSb.toString(), p.dangerSoft, p.danger, 4, 6);
+            }
+        }
 
         form.section(I18n.t(S.turnip_sec_status), card -> {
             if (inst != null) {
@@ -467,8 +531,8 @@ public final class TurnipActivity extends OronixActivity {
                         () -> confirmResetGuestToMesa(inst));
                 }
             } else {
-                List<Instance> nixInsts = listNixInstances();
-                int activeCount = TurnipStore.countInstancesWithGuestTurnip(this, nixInsts);
+                int activeCount = 0;
+                for (TurnipLogic.InstalledGuestInfo gi : globalInfos) if (gi != null) activeCount++;
                 if (nixInsts.isEmpty()) {
                     card.info(I18n.t(S.turnip_guest_global_no_instances),
                         I18n.t(S.turnip_guest_global_no_instances_sub),
@@ -479,12 +543,14 @@ public final class TurnipActivity extends OronixActivity {
                         UiKit.pill(this, activeCount + "/" + nixInsts.size(),
                             activeCount > 0 ? p.greenPill : p.surfaceMuted,
                             activeCount > 0 ? p.greenPillText : p.textSecondary, 0, 22, 11f, 999f));
-                    for (Instance item : nixInsts) {
-                        TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(this, item);
+                    for (int i = 0; i < nixInsts.size(); i++) {
+                        Instance item = nixInsts.get(i);
+                        TurnipLogic.InstalledGuestInfo gi = globalInfos.get(i);
                         String customIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
                         String itemSub = !customIcd.isEmpty() ? I18n.t(S.inst_set_turnip_custom_icd, customIcd)
                             : (gi != null ? (gi.isFlakeTurnip ? gi.displayName(catalog) : I18n.t(S.turnip_guest_legacy_local))
                                 : I18n.t(S.turnip_using_mesa));
+                        if (globalMismatched[i]) itemSub += I18n.t(S.turnip_variant_mismatch_badge);
                         card.nav(item.name, itemSub, () -> startActivity(TurnipActivity.intent(this, false, item.id)));
                     }
                 }
@@ -500,17 +566,26 @@ public final class TurnipActivity extends OronixActivity {
         if (fam == null) return;
         String famRecVar = recommendedVariantForFamily(fam);
 
-        List<TurnipLogic.VariantRelease> guestVars = fam.guestVariants();
+        String installedVar = (inst != null && installed != null && fam.id.equals(installed.family))
+            ? installed.variantName(catalog) : "";
+        List<TurnipLogic.VariantRelease> guestVars = fam.orderedGuestVariants(famRecVar, installedVar);
         form.card(0, card -> {
             if (guestVars.isEmpty()) {
                 card.info(I18n.t(S.turnip_no_matching_releases), null);
                 return;
             }
             for (TurnipLogic.VariantRelease vr : guestVars) {
-                String rowTitle = vr.variant.equals(famRecVar) ? I18n.t(S.turnip_chip_rec, vr.variant) : vr.variant;
+                boolean isRec = famRecVar != null && !famRecVar.isEmpty() && vr.variant.equalsIgnoreCase(famRecVar);
+                boolean matchesHost = !hostFam.isEmpty() && !hostVar.isEmpty()
+                    && fam.id.equals(hostFam) && vr.variant.equalsIgnoreCase(hostVar);
+                String rowTitle = isRec ? I18n.t(S.turnip_chip_rec, vr.variant) : vr.variant;
                 String desc = fam.variantDescription(vr.variant);
                 String tagDate = vr.date.isEmpty() ? vr.tag : I18n.t(S.turnip_tag_date, vr.tag, vr.date);
-                String rowSub = (desc.isEmpty() ? "" : (desc + "\n")) + tagDate + " · oronix-packages#" + vr.openglDriverAttr;
+                StringBuilder subSb = new StringBuilder();
+                if (!desc.isEmpty()) subSb.append(desc).append('\n');
+                subSb.append(tagDate).append(" · oronix-packages#").append(vr.openglDriverAttr);
+                if (matchesHost) subSb.append('\n').append(I18n.t(S.turnip_matches_host_note));
+                String rowSub = subSb.toString();
                 boolean sameSlug = inst != null && installed != null && installed.isFlakeTurnip
                     && fam.id.equals(installed.family) && vr.slug.equals(installed.slug);
                 View trailing = (sameSlug && vr.tag.equals(installed.tag))
@@ -522,6 +597,7 @@ public final class TurnipActivity extends OronixActivity {
                     if (inst != null) confirmInstallGuestFlake(inst, fam, vr);
                     else openGuestInstancePicker(fam, vr);
                 });
+                if (isRec) card.lastRow().setTitleColor(p.accentText);
             }
         }).footer(I18n.t(S.turnip_footer_guest_flake));
     }
@@ -723,6 +799,38 @@ public final class TurnipActivity extends OronixActivity {
         return "";
     }
 
+    private String installVariantWarning(boolean isHostSide, TurnipLogic.DriverFamily fam,
+                                         String chosenVariant, String cpFam, String cpVar) {
+        if (!isArm64 || fam == null || chosenVariant == null || chosenVariant.isEmpty()) return "";
+        TurnipLogic.VariantMismatch m = TurnipLogic.evaluateInstallVariantWarning(
+            recommendation, isHostSide, fam.id, chosenVariant, cpFam, cpVar);
+        return TurnipLogic.formatInstallVariantWarning(m, isHostSide);
+    }
+
+    private static String joinWarnings(String first, String second) {
+        boolean has1 = first != null && !first.isEmpty();
+        boolean has2 = second != null && !second.isEmpty();
+        if (has1 && has2) return first + "\n\n" + second;
+        return has1 ? first : (has2 ? second : "");
+    }
+
+    private String findDifferingGuestVariant(String famId, String candidateHostVariant) {
+        if (!isArm64 || famId == null || famId.isEmpty() || candidateHostVariant == null || candidateHostVariant.isEmpty()) {
+            return "";
+        }
+        for (Instance item : listNixInstances()) {
+            String customIcd = (item.vkIcd != null ? item.vkIcd : PrefsStore.getVkIcd(this)).trim();
+            if (!customIcd.isEmpty()) continue;
+            TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(this, item);
+            if (gi == null || !famId.equals(gi.family)) continue;
+            String gv = gi.variantName(catalog);
+            if (!gv.isEmpty() && !gv.equalsIgnoreCase(candidateHostVariant)) {
+                return gv;
+            }
+        }
+        return "";
+    }
+
     /* ======================== HOST ACTIONS (DOWNLOAD / IMPORT / REMOVE) ======================== */
 
     private void confirmDownloadHost(TurnipLogic.DriverFamily fam, TurnipLogic.DriverAsset asset) {
@@ -733,7 +841,9 @@ public final class TurnipActivity extends OronixActivity {
         String repo = fam != null ? fam.upstreamRepo : TurnipLogic.TURNIP_DEFAULT_REPO;
         String desc = fam != null ? fam.variantDescription(asset.variant) : "";
         StringBuilder msg = new StringBuilder();
-        String warn = driverWarningForFamily(fam);
+        String diffGuest = findDifferingGuestVariant(famId, asset.variant);
+        String varWarn = installVariantWarning(true, fam, asset.variant, diffGuest.isEmpty() ? "" : famId, diffGuest);
+        String warn = joinWarnings(driverWarningForFamily(fam), varWarn);
         if (!warn.isEmpty()) msg.append(warn).append("\n\n");
         msg.append(I18n.t(S.turnip_dl_target, I18n.t(S.turnip_side_host))).append('\n')
             .append(I18n.t(S.turnip_dl_version, asset.tag)).append('\n')
@@ -748,7 +858,7 @@ public final class TurnipActivity extends OronixActivity {
         msg.append('\n').append(I18n.t(S.turnip_dl_disclaimer_host, repo));
 
         UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_dl_title), msg.toString(),
-            I18n.t(S.turnip_dl_btn), recommendation.isUnsupportedKnown(), () -> {
+            I18n.t(S.turnip_dl_btn), recommendation.isUnsupportedKnown() || !varWarn.isEmpty(), () -> {
                 Context app = getApplicationContext();
                 AtomicInteger hs = new AtomicInteger(HOST_IDLE);
                 AtomicReference<String> lg = new AtomicReference<>("");
@@ -871,7 +981,11 @@ public final class TurnipActivity extends OronixActivity {
 
     private void confirmInstallGuestFlake(Instance inst, TurnipLogic.DriverFamily fam, TurnipLogic.VariantRelease vr) {
         StringBuilder msg = new StringBuilder();
-        String warn = driverWarningForFamily(fam);
+        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? TurnipStore.readActiveHostDriver(this) : null;
+        String hostFam = hostInfo != null ? hostInfo.family : "";
+        String hostVar = hostInfo != null ? hostInfo.variant : "";
+        String varWarn = installVariantWarning(false, fam, vr.variant, hostFam, hostVar);
+        String warn = joinWarnings(driverWarningForFamily(fam), varWarn);
         if (!warn.isEmpty()) msg.append(warn).append("\n\n");
         String desc = fam != null ? fam.variantDescription(vr.variant) : "";
         String varLabel = desc.isEmpty() ? vr.variant : (vr.variant + " (" + desc + ")");
@@ -880,7 +994,7 @@ public final class TurnipActivity extends OronixActivity {
             NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL + "#" + vr.openglDriverAttr));
 
         UiKit.styledConfirmDialog(this, p, I18n.t(S.turnip_flake_confirm_title), msg.toString(),
-            I18n.t(S.common_install), recommendation.isUnsupportedKnown(),
+            I18n.t(S.common_install), recommendation.isUnsupportedKnown() || !varWarn.isEmpty(),
             () -> runGuestFlakeInstall(Collections.singletonList(inst), vr));
     }
 
@@ -901,7 +1015,11 @@ public final class TurnipActivity extends OronixActivity {
                 gi != null ? gi.displayName(catalog) : I18n.t(S.turnip_using_mesa)));
             checked[i] = true;
         }
-        String warn = driverWarningForFamily(fam);
+        TurnipStore.InstalledHostInfo hostInfo = isArm64 ? TurnipStore.readActiveHostDriver(this) : null;
+        String hostFam = hostInfo != null ? hostInfo.family : "";
+        String hostVar = hostInfo != null ? hostInfo.variant : "";
+        String varWarn = installVariantWarning(false, fam, vr.variant, hostFam, hostVar);
+        String warn = joinWarnings(driverWarningForFamily(fam), varWarn);
         SelectionDialog.showMultiChoice(this, p, I18n.t(S.turnip_flake_pick_instances_title, vr.variant),
             warn.isEmpty() ? null : warn, opts, checked, I18n.t(S.common_install), chosenFlags -> {
                 List<Instance> chosen = new ArrayList<>();

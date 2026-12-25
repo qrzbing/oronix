@@ -25,6 +25,7 @@
   "common.none": "无",
   "common.ok": "确定",
   "common.open": "打开",
+  "common.open_app_settings_failed": "无法自动打开系统应用设置，请前往系统「设置 → 应用 → Oronix」手动调整。",
   "common.preparing": "准备中...",
   "common.ready": "已就绪",
   "common.refresh": "刷新",

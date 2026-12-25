@@ -171,6 +171,7 @@ public final class TurnipLogicTest {
         testParseDriversCatalog();
         testJsonDrivenDeviceRulesAndFallback();
         testFlakeCommandsAndGcRootParsing();
+        testGuestVariantOrderingAndMismatchGuard();
 
         System.out.println("TurnipLogicTest: " + passed + " checks passed");
     }
@@ -834,6 +835,256 @@ public final class TurnipLogicTest {
             "/nix/store/0123456789abcdef0123456789abcdef-mesa-25.0.0") == null, "upstream mesa -> null");
         check(TurnipLogic.parseInstalledGuestTurnipFromStorePath(null) == null, "null -> null");
         check(TurnipLogic.parseInstalledGuestTurnipFromStorePath("/etc/passwd") == null, "non-store path -> null");
+    }
+
+    private static void testGuestVariantOrderingAndMismatchGuard() throws Exception {
+        TurnipLogic.DriverCatalog cat = TurnipLogic.parseDriversCatalog(SAMPLE_DRIVERS_JSON, false);
+        TurnipLogic.DriverFamily turnipFam = cat.family(TurnipLogic.FAMILY_TURNIP);
+        List<TurnipLogic.VariantRelease> rawGuest = turnipFam.guestVariants();
+        check(rawGuest.size() == 5
+            && "Standard".equals(rawGuest.get(0).variant)
+            && "710-720-Test".equals(rawGuest.get(4).variant),
+            "baseline catalog order has Standard first and 710-720-Test last");
+
+        /* 1. orderGuestVariants pins recommendedVariant first and preserves rest without mutating input */
+        List<TurnipLogic.VariantRelease> mutableCopy = new java.util.ArrayList<>(rawGuest);
+        List<TurnipLogic.VariantRelease> ordered720 = TurnipLogic.orderGuestVariants(mutableCopy, "710-720-Test", "");
+        check(ordered720.size() == 5
+            && "710-720-Test".equals(ordered720.get(0).variant)
+            && "Standard".equals(ordered720.get(1).variant)
+            && "A8xx".equals(ordered720.get(2).variant)
+            && "Banners-AIO".equals(ordered720.get(3).variant)
+            && "8G2-OneUI".equals(ordered720.get(4).variant),
+            "Adreno 720 pins 710-720-Test first and keeps original relative order for remaining variants");
+        check("Standard".equals(mutableCopy.get(0).variant) && "710-720-Test".equals(mutableCopy.get(4).variant),
+            "orderGuestVariants does not mutate input list");
+
+        boolean unmod = false;
+        try { ordered720.clear(); } catch (UnsupportedOperationException e) { unmod = true; }
+        check(unmod, "orderGuestVariants returns unmodifiable list");
+
+        List<TurnipLogic.VariantRelease> orderedWithInstalled = turnipFam.orderedGuestVariants("710-720-Test", "8G2-OneUI");
+        check("710-720-Test".equals(orderedWithInstalled.get(0).variant)
+            && "Standard".equals(orderedWithInstalled.get(1).variant)
+            && "8G2-OneUI".equals(orderedWithInstalled.get(4).variant),
+            "recommendedVariant takes precedence and preserves relative order even when installedVariant differs");
+
+        List<TurnipLogic.VariantRelease> orderedCaseInsensitive = TurnipLogic.orderGuestVariants(rawGuest, "710-720-test", "");
+        check("710-720-Test".equals(orderedCaseInsensitive.get(0).variant),
+            "orderGuestVariants matches recommendedVariant case-insensitively");
+
+        List<TurnipLogic.VariantRelease> orderedFallbackInstalled = TurnipLogic.orderGuestVariants(rawGuest, "", "8G2-OneUI");
+        check("8G2-OneUI".equals(orderedFallbackInstalled.get(0).variant)
+            && "Standard".equals(orderedFallbackInstalled.get(1).variant)
+            && "710-720-Test".equals(orderedFallbackInstalled.get(4).variant),
+            "without recommendation, installedVariant is pinned first while keeping relative order for rest");
+
+        List<TurnipLogic.VariantRelease> orderedUnmatched = TurnipLogic.orderGuestVariants(rawGuest, "NonExistent", "");
+        check("Standard".equals(orderedUnmatched.get(0).variant) && "710-720-Test".equals(orderedUnmatched.get(4).variant),
+            "unmatched recommendedVariant preserves original order");
+        check(TurnipLogic.orderGuestVariants(null, "Standard", "").isEmpty()
+            && TurnipLogic.orderGuestVariants(Collections.emptyList(), "Standard", "").isEmpty(),
+            "null/empty input returns empty list");
+
+        /* 2. Adreno 720 (SM7550 / OX-F72A67) variant mismatch evaluation */
+        TurnipLogic.DeviceRecommendation rec720 = TurnipLogic.recommendDevice(
+            cat.deviceRules, true, "Adreno (TM) 720", "SM7550", "Xiaomi", "Redmi", false, false);
+        check(rec720.isSupported() && TurnipLogic.FAMILY_TURNIP.equals(rec720.family)
+            && "710-720-Test".equals(rec720.variant), "Adreno 720 recommends turnip/710-720-Test");
+
+        TurnipLogic.VariantMismatch oxMismatch = TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "710-720-Test", TurnipLogic.FAMILY_TURNIP, "Standard");
+        check(oxMismatch.hasMismatch()
+            && oxMismatch.kind == TurnipLogic.VariantMismatchKind.HOST_GUEST_AND_RECOMMENDED_MISMATCH
+            && oxMismatch.hostGuestMismatch
+            && oxMismatch.guestNotRecommended
+            && !oxMismatch.hostNotRecommended
+            && "710-720-Test".equals(oxMismatch.recommendedVariant)
+            && "710-720-Test".equals(oxMismatch.hostVariant)
+            && "Standard".equals(oxMismatch.guestVariant),
+            "OX-F72A67: Host 710-720-Test vs Guest Standard flags combined mismatch + guestNotRecommended");
+
+        I18n.setLanguage("en", Locale.US);
+        String oxEn = TurnipLogic.formatMismatchSummary(oxMismatch);
+        check(oxEn.contains("710-720-Test") && oxEn.contains("Standard") && oxEn.contains("Guest"),
+            "EN summary names Host 710-720-Test and Guest Standard: " + oxEn);
+        check("HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test)"
+            .equals(TurnipLogic.formatMismatchDiagnostic(oxMismatch)),
+            "formatMismatchDiagnostic emits concise ASCII summary");
+
+        I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
+        String oxZh = TurnipLogic.formatMismatchSummary(oxMismatch);
+        check(oxZh.contains("710-720-Test") && oxZh.contains("Standard") && oxZh.contains("客体"),
+            "ZH summary names Host 710-720-Test and Guest Standard: " + oxZh);
+        I18n.setLanguage("en", Locale.US);
+
+        /* Matched pair & case-insensitive slug match -> NONE */
+        check(!TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "710-720-Test", TurnipLogic.FAMILY_TURNIP, "710-720-Test").hasMismatch(),
+            "Host 710-720-Test + Guest 710-720-Test -> NONE");
+        check(!TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "710-720-Test", TurnipLogic.FAMILY_TURNIP, "710-720-test").hasMismatch(),
+            "case-insensitive slug equality produces no false mismatch");
+
+        /* Reverse combined mismatch: Host Standard, Guest 710-720-Test */
+        TurnipLogic.VariantMismatch revMismatch = TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "Standard", TurnipLogic.FAMILY_TURNIP, "710-720-Test");
+        check(revMismatch.kind == TurnipLogic.VariantMismatchKind.HOST_GUEST_AND_RECOMMENDED_MISMATCH
+            && revMismatch.hostGuestMismatch && revMismatch.hostNotRecommended && !revMismatch.guestNotRecommended,
+            "Host Standard vs Guest 710-720-Test flags hostNotRecommended + hostGuestMismatch");
+        check(TurnipLogic.formatMismatchSummary(revMismatch).contains("Switch Host to 710-720-Test"),
+            "reverse mismatch recommends switching Host");
+
+        /* Triple mismatch: Host Standard, Guest Banners-AIO, Rec 710-720-Test */
+        TurnipLogic.VariantMismatch triple = TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "Standard", TurnipLogic.FAMILY_TURNIP, "Banners-AIO");
+        check(triple.kind == TurnipLogic.VariantMismatchKind.HOST_GUEST_AND_RECOMMENDED_MISMATCH
+            && triple.hostGuestMismatch && triple.hostNotRecommended && triple.guestNotRecommended,
+            "Host Standard + Guest Banners-AIO on Adreno 720 flags all three bits");
+        String tripleEn = TurnipLogic.formatMismatchSummary(triple);
+        check(tripleEn.contains("Standard") && tripleEn.contains("Banners-AIO") && tripleEn.contains("710-720-Test"),
+            "triple mismatch summary mentions host, guest, and recommended");
+
+        /* Both match each other, both differ from recommendation */
+        TurnipLogic.VariantMismatch bothWrong = TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "Standard", TurnipLogic.FAMILY_TURNIP, "Standard");
+        check(bothWrong.kind == TurnipLogic.VariantMismatchKind.BOTH_NOT_RECOMMENDED
+            && !bothWrong.hostGuestMismatch && bothWrong.hostNotRecommended && bothWrong.guestNotRecommended,
+            "Host Standard + Guest Standard on Adreno 720 -> BOTH_NOT_RECOMMENDED");
+        check(TurnipLogic.formatMismatchSummary(bothWrong).contains("Standard")
+            && TurnipLogic.formatMismatchSummary(bothWrong).contains("710-720-Test"),
+            "BOTH_NOT_RECOMMENDED summary mentions current and recommended");
+
+        /* Single-side mismatches */
+        TurnipLogic.VariantMismatch guestOnlyWrong = TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "", TurnipLogic.FAMILY_TURNIP, "Standard");
+        check(guestOnlyWrong.kind == TurnipLogic.VariantMismatchKind.GUEST_NOT_RECOMMENDED
+            && !guestOnlyWrong.hostGuestMismatch && !guestOnlyWrong.hostNotRecommended && guestOnlyWrong.guestNotRecommended,
+            "custom imported host (empty variant) + Guest Standard -> GUEST_NOT_RECOMMENDED only");
+
+        TurnipLogic.VariantMismatch hostOnlyWrong = TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "Standard", "", "");
+        check(hostOnlyWrong.kind == TurnipLogic.VariantMismatchKind.HOST_NOT_RECOMMENDED
+            && !hostOnlyWrong.hostGuestMismatch && hostOnlyWrong.hostNotRecommended && !hostOnlyWrong.guestNotRecommended,
+            "Host Standard + unset Guest -> HOST_NOT_RECOMMENDED only");
+
+        /* Unknown recommendation + Host/Guest difference -> HOST_GUEST_MISMATCH */
+        TurnipLogic.VariantMismatch hgOnly = TurnipLogic.evaluateVariantMismatch(
+            TurnipLogic.DeviceRecommendation.unknown(),
+            TurnipLogic.FAMILY_TURNIP, "710-720-Test", TurnipLogic.FAMILY_TURNIP, "Standard");
+        check(hgOnly.kind == TurnipLogic.VariantMismatchKind.HOST_GUEST_MISMATCH
+            && hgOnly.hostGuestMismatch && !hgOnly.hostNotRecommended && !hgOnly.guestNotRecommended,
+            "unknown rec + differing Host/Guest -> HOST_GUEST_MISMATCH");
+        check(TurnipLogic.formatMismatchSummary(hgOnly).contains("710-720-Test")
+            && TurnipLogic.formatMismatchSummary(hgOnly).contains("Standard"),
+            "HOST_GUEST_MISMATCH summary mentions both sides");
+
+        /* 3. False-positive avoidance (custom host, unset guest, unsupported/unknown, PanVK, cross-family) */
+        check(!TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "", TurnipLogic.FAMILY_TURNIP, "710-720-Test").hasMismatch(),
+            "custom imported host (empty variant) + recommended Guest -> NONE");
+        check(!TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "", "", "").hasMismatch(),
+            "custom imported host + unset Guest -> NONE");
+        check(!TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "710-720-Test", "", "").hasMismatch(),
+            "recommended Host + unset (stock Mesa) Guest -> NONE");
+        TurnipLogic.DeviceRecommendation unsupported = TurnipLogic.recommendDevice(
+            null, true, "PowerVR D-Series DXT-48-1536", "Tensor G5", "Google", "google", false, false);
+        check(unsupported.isUnsupportedKnown()
+            && !TurnipLogic.evaluateVariantMismatch(unsupported, TurnipLogic.FAMILY_TURNIP, "Standard", "", "").hasMismatch(),
+            "unsupported device does not trigger variant mismatch false positive");
+        check(!TurnipLogic.evaluateVariantMismatch(null, TurnipLogic.FAMILY_TURNIP, "Standard", "", "").hasMismatch(),
+            "null recommendation + single side -> NONE");
+        TurnipLogic.DeviceRecommendation panvkRec = TurnipLogic.recommendDevice(
+            null, true, "Immortalis-G925 MC12", "MT6991", "", "", false, false);
+        check(panvkRec.isSupported()
+            && !TurnipLogic.evaluateVariantMismatch(
+                panvkRec, TurnipLogic.FAMILY_PANVK, "PanVK-Universal", TurnipLogic.FAMILY_PANVK, "PanVK-Universal").hasMismatch()
+            && !TurnipLogic.evaluateVariantMismatch(
+                panvkRec, "", "", TurnipLogic.FAMILY_PANVK, "PanVK-Universal").hasMismatch(),
+            "PanVK matched or System-Vulkan host + PanVK guest -> NONE");
+        check(!TurnipLogic.evaluateVariantMismatch(
+            panvkRec, TurnipLogic.FAMILY_TURNIP, "Standard", TurnipLogic.FAMILY_PANVK, "PanVK-Universal").hasMismatch(),
+            "cross-family Host/Guest does not report same-family variant mismatch");
+        check(TurnipLogic.formatMismatchSummary(TurnipLogic.VariantMismatch.NONE).isEmpty()
+            && TurnipLogic.formatMismatchDiagnostic(TurnipLogic.VariantMismatch.NONE).isEmpty(),
+            "NONE mismatch formats to empty strings");
+        check(oxMismatch.sameAs(TurnipLogic.evaluateVariantMismatch(
+            rec720, TurnipLogic.FAMILY_TURNIP, "710-720-Test", TurnipLogic.FAMILY_TURNIP, "Standard"))
+            && !oxMismatch.sameAs(TurnipLogic.VariantMismatch.NONE),
+            "VariantMismatch.sameAs compares all fields accurately");
+
+        /* 4. Install-time variant warnings (Guest & Host) */
+        TurnipLogic.VariantMismatch instGuestStd = TurnipLogic.evaluateInstallVariantWarning(
+            rec720, false, TurnipLogic.FAMILY_TURNIP, "Standard", TurnipLogic.FAMILY_TURNIP, "710-720-Test");
+        check(instGuestStd.kind == TurnipLogic.VariantMismatchKind.HOST_GUEST_AND_RECOMMENDED_MISMATCH
+            && instGuestStd.guestNotRecommended && instGuestStd.hostGuestMismatch && !instGuestStd.hostNotRecommended,
+            "installing Guest Standard when Host=710-720-Test warns on both rec and host");
+        String warnGuestStdEn = TurnipLogic.formatInstallVariantWarning(instGuestStd, false);
+        check(warnGuestStdEn.contains("Standard") && warnGuestStdEn.contains("Host") && warnGuestStdEn.contains("710-720-Test"),
+            "EN install warning mentions Standard, Host, and 710-720-Test: " + warnGuestStdEn);
+        I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
+        String warnGuestStdZh = TurnipLogic.formatInstallVariantWarning(instGuestStd, false);
+        check(warnGuestStdZh.contains("Standard") && warnGuestStdZh.contains("宿主") && warnGuestStdZh.contains("710-720-Test"),
+            "ZH install warning mentions Standard, 宿主, and 710-720-Test: " + warnGuestStdZh);
+        I18n.setLanguage("en", Locale.US);
+
+        /* Installing Guest Standard when Host is Banners-AIO (different from rec 710-720-Test) */
+        TurnipLogic.VariantMismatch instGuest3Way = TurnipLogic.evaluateInstallVariantWarning(
+            rec720, false, TurnipLogic.FAMILY_TURNIP, "Standard", TurnipLogic.FAMILY_TURNIP, "Banners-AIO");
+        String warn3Way = TurnipLogic.formatInstallVariantWarning(instGuest3Way, false);
+        check(warn3Way.contains("Standard") && warn3Way.contains("710-720-Test") && warn3Way.contains("Banners-AIO"),
+            "3-way install warning lists chosen, rec, and counterpart: " + warn3Way);
+
+        /* Installing recommended Guest 710-720-Test when Host is already 710-720-Test -> no warning */
+        TurnipLogic.VariantMismatch instGuestOk = TurnipLogic.evaluateInstallVariantWarning(
+            rec720, false, TurnipLogic.FAMILY_TURNIP, "710-720-Test", TurnipLogic.FAMILY_TURNIP, "710-720-Test");
+        check(!instGuestOk.hasMismatch() && TurnipLogic.formatInstallVariantWarning(instGuestOk, false).isEmpty(),
+            "installing recommended Guest matching Host produces no warning");
+
+        /* Installing recommended Guest 710-720-Test when Host is Standard -> counterpart warning only */
+        TurnipLogic.VariantMismatch instGuestFix = TurnipLogic.evaluateInstallVariantWarning(
+            rec720, false, TurnipLogic.FAMILY_TURNIP, "710-720-Test", TurnipLogic.FAMILY_TURNIP, "Standard");
+        check(instGuestFix.kind == TurnipLogic.VariantMismatchKind.HOST_GUEST_MISMATCH
+            && !instGuestFix.guestNotRecommended && instGuestFix.hostGuestMismatch,
+            "installing recommended Guest when Host is Standard warns only on Host mismatch");
+        String warnFix = TurnipLogic.formatInstallVariantWarning(instGuestFix, false);
+        check(warnFix.contains("710-720-Test") && warnFix.contains("Standard") && !warnFix.contains("recommended variant"),
+            "counterpart-only warning does not falsely claim chosen variant is unrecommended: " + warnFix);
+
+        /* Installing Guest Standard with custom-imported Host (empty variant) -> rec warning only */
+        TurnipLogic.VariantMismatch instGuestCustomHost = TurnipLogic.evaluateInstallVariantWarning(
+            rec720, false, TurnipLogic.FAMILY_TURNIP, "Standard", TurnipLogic.FAMILY_TURNIP, "");
+        check(instGuestCustomHost.kind == TurnipLogic.VariantMismatchKind.GUEST_NOT_RECOMMENDED
+            && !instGuestCustomHost.hostGuestMismatch,
+            "custom imported host + Guest Standard warns on rec mismatch only");
+
+        /* Installing Host Standard when Guest is 710-720-Test */
+        TurnipLogic.VariantMismatch instHostStd = TurnipLogic.evaluateInstallVariantWarning(
+            rec720, true, TurnipLogic.FAMILY_TURNIP, "Standard", TurnipLogic.FAMILY_TURNIP, "710-720-Test");
+        check(instHostStd.kind == TurnipLogic.VariantMismatchKind.HOST_GUEST_AND_RECOMMENDED_MISMATCH
+            && instHostStd.hostNotRecommended && instHostStd.hostGuestMismatch && !instHostStd.guestNotRecommended,
+            "installing Host Standard when Guest=710-720-Test warns on both rec and guest");
+        check(TurnipLogic.formatInstallVariantWarning(instHostStd, true).contains("Guest"),
+            "Host install warning references Guest counterpart");
+
+        /* Installing Host Standard with no Guest -> HOST_NOT_RECOMMENDED */
+        TurnipLogic.VariantMismatch instHostNoGuest = TurnipLogic.evaluateInstallVariantWarning(
+            rec720, true, TurnipLogic.FAMILY_TURNIP, "Standard", "", "");
+        check(instHostNoGuest.kind == TurnipLogic.VariantMismatchKind.HOST_NOT_RECOMMENDED,
+            "installing Host Standard with no Guest warns HOST_NOT_RECOMMENDED");
+
+        /* Cross-family & unsupported & empty install candidates -> NONE */
+        check(!TurnipLogic.evaluateInstallVariantWarning(
+            panvkRec, false, TurnipLogic.FAMILY_TURNIP, "Standard", "", "").hasMismatch(),
+            "cross-family install candidate produces no variant warning (handled by family warning)");
+        check(!TurnipLogic.evaluateInstallVariantWarning(
+            unsupported, false, TurnipLogic.FAMILY_TURNIP, "Standard", "", "").hasMismatch(),
+            "unsupported device with no host produces no variant warning");
+        check(!TurnipLogic.evaluateInstallVariantWarning(
+            rec720, false, TurnipLogic.FAMILY_TURNIP, "", TurnipLogic.FAMILY_TURNIP, "710-720-Test").hasMismatch(),
+            "empty chosenVariant produces NONE");
     }
 
     private static void verifyOpenGlDriverShellGuardrails(String panvkCmd, String resetCmd) throws Exception {

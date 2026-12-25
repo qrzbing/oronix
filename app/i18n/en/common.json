@@ -25,6 +25,7 @@
   "common.none": "None",
   "common.ok": "OK",
   "common.open": "Open",
+  "common.open_app_settings_failed": "Could not open Android App Settings. Please open Settings → Apps → Oronix manually.",
   "common.preparing": "Preparing...",
   "common.ready": "Ready",
   "common.refresh": "Refresh",

@@ -23,6 +23,7 @@ import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PosixFs;
+import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.GuestFsSync;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
@@ -266,6 +267,8 @@ public final class SessionManager {
                 PosixFs.writeTextIfChanged(marker, "1\n");
             } catch (Throwable e) {
                 Log.w(TAG, "Failed to write wl-dmabuf marker in " + rtDir, e);
+                AppLogStore.append("", AppLogStore.CAT_EVENT, "instance",
+                    "Failed to write wl-dmabuf marker: " + e.getMessage());
             }
         } else if (marker.exists()) {
             marker.delete();
@@ -352,6 +355,9 @@ public final class SessionManager {
             wlDir.mkdirs();
             try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
             wlOk = WaylandServer.acquire(ctx, new File(wlDir, "wayland-0").getAbsolutePath());
+            PulseServer.setMicConfig(
+                PrefsStore.isMicEffectivelyEnabled(ctx),
+                AudioFocusLogic.micPresetNativeCode(PrefsStore.getMicPreset(ctx)));
             paOk = wlOk && PulseServer.acquire(wlDir) > 0;
             File inRoot = new File(ctx.getCacheDir(), "in");
             inRoot.mkdirs();
@@ -555,6 +561,8 @@ public final class SessionManager {
                     sess.xwayland.respawnAfterWaylandRestart(1500);
                 } catch (Throwable e) {
                     Log.w(TAG, "Failed to respawn Xwayland after Wayland restart for " + sess.id, e);
+                    AppLogStore.append(sess.id, AppLogStore.CAT_EVENT, "xwayland",
+                        "Failed to respawn Xwayland after Wayland restart: " + e.getMessage());
                 }
             }
             notifyStateChanged();

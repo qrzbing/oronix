@@ -16,6 +16,7 @@ import android.util.Log;
 import android.widget.Toast;
 import java.io.FileInputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.List;
@@ -55,6 +56,7 @@ public final class ReliabilityMonitor {
     private static final long SAMPLE_INTERVAL_MS = 2_000L;
     private static final long USER_KILL_TTL_MS = 10_000L;
     private static final long POSTMORTEM_MAX_AGE_MS = 24L * 3600_000L;
+    private static final int POSTMORTEM_QUERY_LIMIT = 10;
     private static final long HEAVY_WARN_COOLDOWN_MS = 60_000L;
 
     public static final class Incident {
@@ -488,53 +490,55 @@ public final class ReliabilityMonitor {
         try {
             ActivityManager am = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
             if (am == null) return;
-            List<ApplicationExitInfo> reasons = am.getHistoricalProcessExitReasons(app.getPackageName(), 0, 5);
+            List<ApplicationExitInfo> reasons = am.getHistoricalProcessExitReasons(
+                app.getPackageName(), 0, POSTMORTEM_QUERY_LIMIT);
             if (reasons == null || reasons.isEmpty()) return;
-            ApplicationExitInfo latest = reasons.get(0);
-            if (latest == null) return;
-            long ts = latest.getTimestamp();
+
+            List<ReliabilityLogic.AppExitRecord> records = new ArrayList<>(reasons.size());
+            for (ApplicationExitInfo info : reasons) {
+                if (info == null) continue;
+                records.add(new ReliabilityLogic.AppExitRecord(
+                    info.getProcessName(),
+                    info.getTimestamp(),
+                    info.getReason(),
+                    info.getStatus(),
+                    info.getDescription()));
+            }
+            if (records.isEmpty()) return;
+
             long lastSeen = PrefsStore.prefs(app).getLong(KEY_LAST_SEEN_APP_EXIT_TS, 0L);
-            if (ts <= lastSeen) return;
-            PrefsStore.prefs(app).edit().putLong(KEY_LAST_SEEN_APP_EXIT_TS, ts).apply();
-
             long now = System.currentTimeMillis();
-            if (ts <= 0L || (now - ts) > POSTMORTEM_MAX_AGE_MS) return;
+            ReliabilityLogic.AppExitSelection selection = ReliabilityLogic.selectPreviousAppExit(
+                records, app.getPackageName(), lastSeen, now, POSTMORTEM_MAX_AGE_MS);
+            if (selection.newestMainExitTs > lastSeen) {
+                PrefsStore.prefs(app).edit().putLong(KEY_LAST_SEEN_APP_EXIT_TS, selection.newestMainExitTs).apply();
+            }
+            if (selection.selectedRecord == null || selection.hint == ReliabilityLogic.AppExitHint.NONE) {
+                return;
+            }
 
-            int reason = latest.getReason();
-            int status = latest.getStatus();
-            ReliabilityLogic.AppExitHint hint = ReliabilityLogic.classifyAppExitReason(reason, status);
-            if (hint == ReliabilityLogic.AppExitHint.NONE) return;
+            ReliabilityLogic.AppExitRecord chosen = selection.selectedRecord;
+            ReliabilityLogic.AppExitHint hint = selection.hint;
+            int reason = chosen.reason;
+            int status = chosen.status;
+            long ts = chosen.timestamp;
+            String desc = chosen.description;
 
             boolean batteryIgnored = SystemSettingsIntents.isIgnoringBatteryOptimizations(app);
             int phantomSetting = readPhantomMonitorSetting(app);
             MemSnapshot mem = readMemSnapshot(app);
-            boolean isOom = hint == ReliabilityLogic.AppExitHint.OOM;
+            ReliabilityLogic.Diagnosis diag = ReliabilityLogic.buildAppExitDiagnosis(
+                hint, reason, status, Build.VERSION.SDK_INT, phantomSetting, batteryIgnored,
+                mem.availBytes, mem.totalBytes);
 
-            String telemetry = ReliabilityLogic.formatTelemetryLine(
-                Build.VERSION.SDK_INT, -1, mem.availBytes, mem.totalBytes,
-                phantomSetting, true, batteryIgnored, isOom, false)
-                + " · exitReason=" + reason + " status=" + status;
-
-            ReliabilityLogic.Diagnosis diag = new ReliabilityLogic.Diagnosis(
-                isOom ? ReliabilityLogic.Verdict.OOM_LMKD_LIKELY : ReliabilityLogic.Verdict.SIGKILL_UNKNOWN,
-                ReliabilityLogic.Confidence.HIGH,
-                Build.VERSION.SDK_INT >= 31 && phantomSetting != ReliabilityLogic.PHANTOM_SETTING_DISABLED,
-                Build.VERSION.SDK_INT == 31,
-                !batteryIgnored,
-                isOom,
-                -1,
-                mem.availBytes,
-                mem.totalBytes,
-                telemetry);
-
-            String desc = latest.getDescription() != null ? latest.getDescription().trim() : "";
+            boolean wasSignaled = reason == ReliabilityLogic.EXIT_REASON_SIGNALED;
             Incident inc = new Incident(
                 INCIDENT_SEQ.getAndIncrement(),
                 ts,
                 I18n.t(S.rel_src_app_process),
                 "",
                 status,
-                true,
+                wasSignaled,
                 diag,
                 hint,
                 trimNote(desc, 300));
