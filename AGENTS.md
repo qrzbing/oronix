@@ -106,6 +106,27 @@ All 7 static gates in `./tools/check-arch.sh` run as part of `make test-java` an
   - Dedicated CLI terminals (`TerminalSessionManager.startDedicatedScript`) log open/fail/exit events (and bounded ANSI-stripped non-zero exit tails) to `AppLogStore` and are counted alongside shared terminals in diagnostics; `PortalOpenUri` retains `:port` only for loopback URIs (`DocumentsLogic.formatOpenUriLogLabel`) while still stripping userinfo/path/query/fragment.
   - Diagnostics collection (`DiagnosticsCollector`) must always run off the UI thread (`AsyncActionRunner`), guard System Vulkan probing via `TurnipStore.probeSystemVulkanGuarded()`, surface `Runtime ABI:` (packaged `libjanux.so` ABI, 64-bit ABIs, mismatch warning), `Bootstrap Cache:` status, GPU variant mismatch warnings, `Chromium/Electron vGBM:` (opt-in toggle + host `dma_heap` import self-test), `Guest Present Sync:` status, and `[isolated]` exit tags, and pass through `DiagnosticsLogic.redact()` (stripping URL userinfo, auth/cookie/token/password/secret/proxy values, Nix `(extra-)?access-tokens=` lines, literal `gh[pousr]_*`/`github_pat_*` tokens, `/home/<username>`, and external storage subpaths while preserving `/nix/store/...`, `/etc/...`, `/proc/...`, `today.honkai.oronix`, and technical traces; surfacing only `GitHub Auth: PAT configured / none`). `ptybridge.c` emits an async-signal-safe `execve` errno diagnostic to stderr before `_exit(127)`, and `InstanceProvisioner` / `GuestCommandRunner` log redacted `Oronix.Distro` + `AppLogStore` events for ABI blocks, bootstrap/provisioning errors, `spawnPipe` failures, and non-137 guest command exits. Optional one-click upload (`POST https://oronix-doctor.honkai.today/diag`, HTTPS-only, no redirects, ≤64 KiB UTF-8 safe truncation) forwards redacted text to a zero-storage Cloudflare Worker (`oronix-tg-webhook`) returning an `OX-XXXXXX` reference code.
 
+### UI, Settings Information Architecture & Doc-Sync Rules
+
+- **Strict App vs. Instance scope**: Android app-wide permissions (All Files Access, Notifications, Battery Optimization, Shortcut Permissions, Phantom Process Limit) belong exclusively in Global Settings (`SettingsSectionActivity.SECTION_PERMISSIONS`), never inside per-instance screens. `InstanceSettingsActivity` owns only per-instance tools, overrides, base maintenance/backup, and destructive actions.
+- **Zero duplicate entry points & instant-save subpages**: Do not duplicate actions already exposed on the screen (e.g., Terminal in Hero, Package Store in Apps bar) inside top-bar menus. Any settings or management surface with >5 actions must use a full `OronixActivity` + `FormBuilder` categorized-card screen with instant-save rows and scroll-position preservation across `render()` — never sprawling multi-field modal dialogs or uncategorized flat `PopupMenu`s.
+- **Concise LSPosed-style Settings presentation**:
+  - Omit decorative leading row icons on settings lists.
+  - Keep every section card focused (2–6 cohesive rows; never mix Appearance, Window, Input, and Portal into one card).
+  - When a navigation row already shows a self-explanatory right-hand summary value, omit its subtitle (`null`) or keep it to a single concise line; place multi-line technical explanations and security warnings inside the dedicated subpage (`SECTION_COMPAT`, `SECTION_PERMISSIONS`, etc.).
+- **Intuitive domain boundaries (no hidden cross-domain sub-settings)**: Keep **On-Screen Keyboard** (`SECTION_IME_MODE`) strictly for soft-keyboard layout; keep local physical keyboard input mode, shortcuts, key remapping, and KeyBridge together under **Hardware Keyboard & Shortcuts** (`SECTION_KEYBINDINGS`); group low-frequency rendering/sandbox/clipboard toggles under **Rendering & Compatibility** (`SECTION_COMPAT`) and host/kernel/PID diagnostics inside **About** (`SECTION_ABOUT`).
+- **Flow-wrapping chips & actionable badges**: Multi-chip and hero button rows must use `UiKit.flowRow()` (`UiKit.FlowLayout`) paired with `ChipLinearLayout` (never rigid single-row horizontal `LinearLayout`s that ellipsize status pills). Keep card watermarks low-alpha (e.g., `0.16f`) so foreground text remains legible in light and dark themes, and make actionable status chips (`UiKit.clickableGpuChip` / `UiKit.clickableMetaChip`) route directly to their fix/management screen.
+- **Search index & redesign doc-sync checklist** (mandatory whenever adding, renaming, moving, or removing settings):
+  1. **Code & tests**: Update `SettingsSearchLogic.buildDefaultCatalog()` (with EN + `zh-CN` titles, deep sub-setting entries, and bilingual aliases), `MainActivity.openSettingsSearchTarget()`, `SettingsSearchLogicTest`, and `app/i18n/{en,zh-CN}/{main,settings,instance}.json` (prune zero-referenced keys symmetrically and run `make i18n && make test-java`). Register any new pure-JVM `*Logic` class in both `tools/check-arch.sh` (`PURE_JVM_FILES`) and `Makefile` (`test-java`).
+  2. **Paired EN + `docs/zh-CN/` docs by affected domain**:
+     - Architecture / class map / pure-JVM counts → `AGENTS.md`, `docs/{,zh-CN/}architecture.md`, `docs/{,zh-CN/}building.md`
+     - Permissions / battery / quick start / instance management → `README.md`, `README_zh.md`, `docs/{,zh-CN/}getting-started.md`
+     - Soft keyboard / hardware keyboard / trackpad / modifier rail / KeyBridge → `docs/{,zh-CN/}keyboard-and-ime.md`, `docs/{,zh-CN/}desktop-and-casting.md`
+     - GPU / Turnip / PanVK / Zink / vGBM / Vulkan ICD → `docs/{,zh-CN/}gpu-acceleration.md`
+     - Sandboxes / clipboard `data-control` / security & survival → `docs/{,zh-CN/}security-and-limitations.md`
+     - Leave historical archives untouched (`CHANGELOG.md` only gets a new section on `v*` releases; do not rewrite `discuss/`, `docs/comparisons/`, or `work/`).
+  3. **Stale-path verification**: Run `grep -rn "<old zh name>|<old en name>" AGENTS.md README.md README_zh.md docs/` and verify zero stale matches before committing.
+
 ---
 
 ## 3. Common Commands
@@ -162,6 +183,7 @@ make apk BUILD_TYPE=debug
 
 - **Do** keep UI work off the main thread (`AsyncActionRunner.runAsync` / `runWithProgress`) for logcat, `/proc`, `ApplicationExitInfo`, EGL probes, file I/O, and Nix commands.
 - **Do** extract testable pure-JVM logic into `*Logic` classes and register them in `tools/check-arch.sh` and `Makefile`.
+- **Do** keep `SettingsSearchLogic` (+ `SettingsSearchLogicTest`), EN/`zh-CN` i18n keys, and affected EN/`docs/zh-CN/` navigation paths in sync whenever adding, renaming, or moving settings (following the `UI, Settings Information Architecture & Doc-Sync Rules` above).
 - **Do** run `make i18n && make test-jni && make test-java && ./tools/check-arch.sh` (and `make test-janux` when touching `janux/`) before committing.
 - **Don't** add Gradle files, AndroidX dependencies, `AlertDialog`/`Spinner`, wildcard `today.honkai.oronix.*` imports, or bundled third-party GPU `.so` drivers.
 - **Don't** bypass `SharedNixStore.NIX_LOCK` or hold Wayland `g_lock` across blocking/GPU/Binder operations.
