@@ -35,6 +35,32 @@ public final class ImePolicyLogicTest {
             && !ImePolicyLogic.containsNonAscii(null), "ascii/empty/null only");
         check(ImePolicyLogic.containsNonAscii("你好") && ImePolicyLogic.containsNonAscii("a，b"), "detects non-ascii");
 
+        /* 2b. Virtual modifier shortcut routing for IME commit/preedit */
+        check(ImePolicyLogic.virtualModShortcutEvdev(0, false, "a") == 0, "no virt mod -> normal IME");
+        check(ImePolicyLogic.virtualModShortcutEvdev(ModifierRailLogic.MOD_CTRL, true, "a") == 0,
+            "active composing -> normal IME");
+        check(ImePolicyLogic.virtualModShortcutEvdev(ModifierRailLogic.MOD_CTRL, false, "ab") == 0,
+            "multi-char -> normal IME");
+        check(ImePolicyLogic.virtualModShortcutEvdev(ModifierRailLogic.MOD_CTRL, false, "中") == 0,
+            "non-ascii -> normal IME");
+        check(ImePolicyLogic.virtualModShortcutEvdev(ModifierRailLogic.MOD_CTRL, false, "a") == 30,
+            "Ctrl+a -> evdev 30");
+        check(ImePolicyLogic.virtualModShortcutEvdev(ModifierRailLogic.MOD_CTRL, false, "A") == 30,
+            "Ctrl+A (auto-cap) strips shift -> evdev 30");
+        check(ImePolicyLogic.virtualModShortcutEvdev(
+            ModifierRailLogic.MOD_CTRL | ModifierRailLogic.MOD_SHIFT, false, "A") == 30,
+            "Ctrl+Shift+A keeps virtual Shift via virt_mods -> evdev 30");
+        check(ImePolicyLogic.virtualModShortcutEvdev(ModifierRailLogic.MOD_SHIFT, false, "a") == 30,
+            "Shift+a -> evdev 30 (virtual Shift active)");
+        check(ImePolicyLogic.virtualModShortcutEvdev(ModifierRailLogic.MOD_CTRL, false, "+") == (13 | 0x100),
+            "Ctrl++ keeps symbol shift -> evdev 13|shift");
+        check(ImePolicyLogic.virtualModShortcutEvdev(ModifierRailLogic.MOD_ALT, false, "f") == 33,
+            "Alt+f -> evdev 33");
+        check(ImePolicyLogic.hasNonShiftVirtualMod(ModifierRailLogic.MOD_CTRL)
+            && ImePolicyLogic.hasNonShiftVirtualMod(ModifierRailLogic.MOD_ALT)
+            && !ImePolicyLogic.hasNonShiftVirtualMod(ModifierRailLogic.MOD_SHIFT)
+            && !ImePolicyLogic.hasNonShiftVirtualMod(0), "hasNonShiftVirtualMod");
+
         /* 3. IME mode normalization & overrides */
         check("resize".equals(ImePolicyLogic.normalizeImeMode(null))
             && "resize".equals(ImePolicyLogic.normalizeImeMode("bogus"))

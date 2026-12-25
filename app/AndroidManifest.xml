@@ -145,6 +145,15 @@
         </activity>
 
         <activity
+            android:name=".display.WaylandDesktopActivity"
+            android:exported="false"
+            android:launchMode="singleTask"
+            android:resizeableActivity="true"
+            android:theme="@style/Theme.Oronix.Wayland"
+            android:windowSoftInputMode="adjustResize|stateHidden"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|density|uiMode" />
+
+        <activity
             android:name=".display.TouchpadControllerActivity"
             android:exported="false"
             android:launchMode="singleTask"
@@ -167,6 +176,19 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Runs user-initiated local Linux container sessions, Wayland compositor, and audio/portal bridges" />
+        </service>
+
+        <service
+            android:name=".input.KeyboardInterceptService"
+            android:exported="true"
+            android:label="@string/a11y_key_intercept_label"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/key_intercept_accessibility" />
         </service>
 
         <provider

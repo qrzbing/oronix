@@ -1,5 +1,6 @@
 package today.honkai.oronix.input;
 
+import android.app.Activity;
 import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.Typeface;
@@ -20,13 +21,21 @@ import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.WaylandActivity;
 
 /**
- * Collapsible floating edge modifier & MMB rail for WaylandActivity.
- * Strictly non-focusable so it never steals focus or IME from WaylandView,
+ * Collapsible floating edge modifier & MMB rail for WaylandActivity and WaylandDesktopActivity.
+ * Strictly non-focusable so it never steals focus or IME from WaylandView/DesktopSurfaceView,
  * supports multi-touch motion splitting for simultaneous rail-hold + canvas drag,
  * delegates slot/instant button touch & palm filtering to ModifierBarTouchBinder,
  * and reports its gesture-exclusion rect.
  */
-final class WaylandModifierRailView extends FrameLayout {
+public final class WaylandModifierRailView extends FrameLayout {
+    public interface Host {
+        Activity getHostActivity();
+        FrameLayout getRailRoot();
+        int dp(int v);
+        default void setRailGestureExclusionRect(Rect rect) {}
+        default boolean supportsTrackpadToggle() { return true; }
+    }
+
     interface StylusNearProbe extends ModifierBarTouchBinder.StylusNearProbe {}
 
     private static final int RAIL_SLOT_COUNT = 4; /* Compact phone rail: Ctrl / Shift / Alt / MMB */
@@ -45,7 +54,8 @@ final class WaylandModifierRailView extends FrameLayout {
     private static final int COLOR_BTN_EXT = 0x992563EB;
     private static final int COLOR_STROKE_EXT = 0xCC93C5FD;
 
-    private final WaylandActivity act;
+    private final Host host;
+    private final Activity act;
     private final ModifierRailLogic logic;
     private final ModifierBarTouchBinder binder;
     private final int dragSlopSq;
@@ -67,21 +77,32 @@ final class WaylandModifierRailView extends FrameLayout {
     private float dragDownRawX, dragDownRawY, dragStartTx, dragStartTy;
 
     WaylandModifierRailView(WaylandActivity act, ModifierRailLogic logic, StylusNearProbe stylusNearProbe) {
-        super(act);
-        this.act = act;
+        this(new Host() {
+            @Override public Activity getHostActivity() { return act; }
+            @Override public FrameLayout getRailRoot() { return act.root; }
+            @Override public int dp(int v) { return act.dp(v); }
+            @Override public void setRailGestureExclusionRect(Rect rect) { act.setRailGestureExclusionRect(rect); }
+        }, logic, stylusNearProbe);
+    }
+
+    public WaylandModifierRailView(Host host, ModifierRailLogic logic,
+                                   ModifierBarTouchBinder.StylusNearProbe stylusNearProbe) {
+        super(host.getHostActivity());
+        this.host = host;
+        this.act = host.getHostActivity();
         this.logic = logic;
         this.binder = new ModifierBarTouchBinder(
             this, logic, stylusNearProbe,
             COLOR_BTN_OFF, 0x33FFFFFF, COLOR_BTN_PRESSED,
-            act.dp(1), act.dp(2));
+            host.dp(1), host.dp(2));
         int slop = ViewConfiguration.get(act).getScaledTouchSlop();
-        int minSlop = act.dp(8);
+        int minSlop = host.dp(8);
         this.dragSlopSq = Math.max(slop * slop, minSlop * minSlop);
 
         setFocusable(false);
         setFocusableInTouchMode(false);
         setMotionEventSplittingEnabled(true);
-        setElevation(act.dp(6));
+        setElevation(host.dp(6));
 
         /* --- 1. Collapsed 22dp x 48dp edge pill --- */
         collapsedPill = new LinearLayout(act);
@@ -107,7 +128,7 @@ final class WaylandModifierRailView extends FrameLayout {
         dotsRow.setFocusable(false);
         LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        dlp.topMargin = act.dp(3);
+        dlp.topMargin = host.dp(3);
         for (int s = 0; s < RAIL_SLOT_COUNT; s++) {
             View dot = new View(act);
             dot.setFocusable(false);
@@ -115,16 +136,16 @@ final class WaylandModifierRailView extends FrameLayout {
             dbg.setShape(GradientDrawable.OVAL);
             dbg.setColor(COLOR_DOT_ONESHOT);
             dot.setBackground(dbg);
-            int dsz = act.dp(3);
+            int dsz = host.dp(3);
             LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(dsz, dsz);
-            if (s > 0) itemLp.leftMargin = act.dp(1);
+            if (s > 0) itemLp.leftMargin = host.dp(1);
             dot.setVisibility(View.GONE);
             slotDots[s] = dot;
             dotsRow.addView(dot, itemLp);
         }
         collapsedPill.addView(dotsRow, dlp);
         installDragHandle(collapsedPill, logic::toggleExpanded);
-        addView(collapsedPill, new FrameLayout.LayoutParams(act.dp(22), act.dp(48)));
+        addView(collapsedPill, new FrameLayout.LayoutParams(host.dp(22), host.dp(48)));
 
         /* --- 2. Expanded 48dp floating vertical strip --- */
         expandedStrip = new LinearLayout(act);
@@ -134,7 +155,7 @@ final class WaylandModifierRailView extends FrameLayout {
         expandedStrip.setFocusableInTouchMode(false);
         expandedStrip.setMotionEventSplittingEnabled(true);
         expandedStrip.setBackground(makeRoundBg(COLOR_BG_STRIP, COLOR_STROKE_IDLE, 16f));
-        expandedStrip.setPadding(act.dp(4), act.dp(2), act.dp(4), act.dp(6));
+        expandedStrip.setPadding(host.dp(4), host.dp(2), host.dp(4), host.dp(6));
 
         expandedHandle = new TextView(act);
         expandedHandle.setTextColor(0xFFD1D5DB);
@@ -145,7 +166,7 @@ final class WaylandModifierRailView extends FrameLayout {
         expandedHandle.setFocusable(false);
         expandedHandle.setFocusableInTouchMode(false);
         installDragHandle(expandedHandle, () -> logic.setUserExpanded(false));
-        expandedStrip.addView(expandedHandle, new LinearLayout.LayoutParams(act.dp(40), act.dp(28)));
+        expandedStrip.addView(expandedHandle, new LinearLayout.LayoutParams(host.dp(40), host.dp(28)));
 
         buttonScroll = new ScrollView(act);
         buttonScroll.setVerticalScrollBarEnabled(false);
@@ -165,29 +186,29 @@ final class WaylandModifierRailView extends FrameLayout {
         for (int s = 0; s < RAIL_SLOT_COUNT; s++) {
             TextView btn = buildRailButton(I18n.t(slotLabelIds[s]), 11.5f);
             binder.bindSlotButton(s, btn);
-            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(act.dp(40), act.dp(38));
-            blp.topMargin = act.dp(3);
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(host.dp(40), host.dp(38));
+            blp.topMargin = host.dp(3);
             buttonCol.addView(btn, blp);
         }
 
         View divider = new View(act);
         divider.setBackgroundColor(0x33FFFFFF);
         divider.setFocusable(false);
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(act.dp(28), act.dp(1));
-        divLp.topMargin = act.dp(5);
-        divLp.bottomMargin = act.dp(2);
+        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(host.dp(28), host.dp(1));
+        divLp.topMargin = host.dp(5);
+        divLp.bottomMargin = host.dp(2);
         buttonCol.addView(divider, divLp);
 
         TextView escBtn = buildRailButton(I18n.t(S.wl_rail_esc), 11f);
         binder.bindInstantButton(escBtn, logic::onEscTap);
-        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
-        elp.topMargin = act.dp(3);
+        LinearLayout.LayoutParams elp = new LinearLayout.LayoutParams(host.dp(40), host.dp(34));
+        elp.topMargin = host.dp(3);
         buttonCol.addView(escBtn, elp);
 
         TextView undoBtn = buildRailButton(I18n.t(S.wl_rail_undo), 10.5f);
         binder.bindUndoButton(undoBtn);
-        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
-        ulp.topMargin = act.dp(3);
+        LinearLayout.LayoutParams ulp = new LinearLayout.LayoutParams(host.dp(40), host.dp(34));
+        ulp.topMargin = host.dp(3);
         buttonCol.addView(undoBtn, ulp);
 
         padBtn = buildRailButton(I18n.t(S.wl_rail_pad), 10.5f);
@@ -196,23 +217,24 @@ final class WaylandModifierRailView extends FrameLayout {
             if (pressed) binder.setInstantPressed(b, true);
             else stylePadButton(logic.isTrackpadMode());
         });
-        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
-        plp.topMargin = act.dp(3);
+        if (!host.supportsTrackpadToggle()) padBtn.setVisibility(View.GONE);
+        LinearLayout.LayoutParams plp = new LinearLayout.LayoutParams(host.dp(40), host.dp(34));
+        plp.topMargin = host.dp(3);
         buttonCol.addView(padBtn, plp);
 
         extBtn = buildRailButton(I18n.t(S.wl_rail_ext), 10.5f);
         extBtn.setContentDescription(I18n.t(S.wl_rail_ext_cd));
         binder.bindInstantButton(extBtn, logic::onExternalProjectTap, (b, pressed) -> styleExtButton(pressed));
         extBtn.setVisibility(View.GONE);
-        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(act.dp(40), act.dp(34));
-        xlp.topMargin = act.dp(3);
+        LinearLayout.LayoutParams xlp = new LinearLayout.LayoutParams(host.dp(40), host.dp(34));
+        xlp.topMargin = host.dp(3);
         buttonCol.addView(extBtn, xlp);
 
         buttonScroll.addView(buttonCol, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         expandedStrip.addView(buttonScroll, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        addView(expandedStrip, new FrameLayout.LayoutParams(act.dp(48), ViewGroup.LayoutParams.WRAP_CONTENT));
+        addView(expandedStrip, new FrameLayout.LayoutParams(host.dp(48), ViewGroup.LayoutParams.WRAP_CONTENT));
 
         /* --- 3. Pointer-capture low-opacity finger-tappable Unlock pill --- */
         unlockPill = new TextView(act);
@@ -222,14 +244,14 @@ final class WaylandModifierRailView extends FrameLayout {
         unlockPill.setTypeface(Typeface.DEFAULT_BOLD);
         unlockPill.setGravity(Gravity.CENTER);
         unlockPill.setSingleLine(true);
-        unlockPill.setMinWidth(act.dp(52));
-        unlockPill.setPadding(act.dp(10), 0, act.dp(10), 0);
+        unlockPill.setMinWidth(host.dp(52));
+        unlockPill.setPadding(host.dp(10), 0, host.dp(10), 0);
         unlockPill.setFocusable(false);
         unlockPill.setFocusableInTouchMode(false);
         unlockPill.setBackground(makeRoundBg(COLOR_BG_UNLOCK, COLOR_STROKE_IDLE, 18f));
         unlockPill.setAlpha(0.55f);
         installDragHandle(unlockPill, logic::onUnlockTap);
-        addView(unlockPill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, act.dp(36)));
+        addView(unlockPill, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, host.dp(36)));
 
         syncFromLogic();
     }
@@ -252,9 +274,9 @@ final class WaylandModifierRailView extends FrameLayout {
     private GradientDrawable makeRoundBg(int fillColor, int strokeColor, float radiusDp) {
         GradientDrawable bg = new GradientDrawable();
         bg.setShape(GradientDrawable.RECTANGLE);
-        bg.setCornerRadius(act.dp(Math.round(radiusDp)));
+        bg.setCornerRadius(host.dp(Math.round(radiusDp)));
         bg.setColor(fillColor);
-        bg.setStroke(act.dp(1), strokeColor);
+        bg.setStroke(host.dp(1), strokeColor);
         return bg;
     }
 
@@ -262,11 +284,11 @@ final class WaylandModifierRailView extends FrameLayout {
         GradientDrawable bg = (GradientDrawable) padBtn.getBackground();
         if (active) {
             bg.setColor(COLOR_BTN_PAD_ON);
-            bg.setStroke(act.dp(1), COLOR_STROKE_PAD_ON);
+            bg.setStroke(host.dp(1), COLOR_STROKE_PAD_ON);
             padBtn.setTextColor(Color.WHITE);
         } else {
             bg.setColor(COLOR_BTN_OFF);
-            bg.setStroke(act.dp(1), 0x33FFFFFF);
+            bg.setStroke(host.dp(1), 0x33FFFFFF);
             padBtn.setTextColor(0xFFE5E7EB);
         }
     }
@@ -274,7 +296,7 @@ final class WaylandModifierRailView extends FrameLayout {
     private void styleExtButton(boolean pressed) {
         GradientDrawable bg = (GradientDrawable) extBtn.getBackground();
         bg.setColor(pressed ? ModifierBarTouchBinder.COLOR_BTN_HOLDING : COLOR_BTN_EXT);
-        bg.setStroke(act.dp(1), pressed ? Color.WHITE : COLOR_STROKE_EXT);
+        bg.setStroke(host.dp(1), pressed ? Color.WHITE : COLOR_STROKE_EXT);
         extBtn.setTextColor(Color.WHITE);
     }
 
@@ -326,30 +348,30 @@ final class WaylandModifierRailView extends FrameLayout {
     }
 
     private void applyDraggedTranslation(float rawTx, float rawTy) {
-        FrameLayout root = act.root;
+        FrameLayout root = host.getRailRoot();
         if (root == null) return;
         int rw = root.getWidth(), rh = root.getHeight();
         int vw = getWidth(), vh = getHeight();
         if (rw <= 0 || rh <= 0 || vw <= 0 || vh <= 0) return;
-        int marginX = act.dp(2);
+        int marginX = host.dp(2);
         int leftBound = root.getPaddingLeft() + marginX;
         int rightBound = Math.max(leftBound, rw - root.getPaddingRight() - marginX - vw);
-        int minY = root.getPaddingTop() + act.dp(48);
+        int minY = root.getPaddingTop() + host.dp(48);
         int bottomPad = Math.max(root.getPaddingBottom(), imeLiftPx);
-        int maxY = Math.max(minY, rh - bottomPad - act.dp(12) - vh);
+        int maxY = Math.max(minY, rh - bottomPad - host.dp(12) - vh);
         setTranslationX(Math.max(leftBound, Math.min(rightBound, rawTx)));
         setTranslationY(Math.max(minY, Math.min(maxY, rawTy)));
     }
 
     private void finishDragSnap() {
-        FrameLayout root = act.root;
+        FrameLayout root = host.getRailRoot();
         if (root == null) return;
         int rw = root.getWidth(), rh = root.getHeight();
         int vw = getWidth(), vh = getHeight();
         if (rw <= 0 || rh <= 0 || vw <= 0 || vh <= 0) return;
-        int minY = root.getPaddingTop() + act.dp(48);
+        int minY = root.getPaddingTop() + host.dp(48);
         int bottomPad = Math.max(root.getPaddingBottom(), imeLiftPx);
-        int maxY = Math.max(minY, rh - bottomPad - act.dp(12) - vh);
+        int maxY = Math.max(minY, rh - bottomPad - host.dp(12) - vh);
         float curY = Math.max(minY, Math.min(maxY, getTranslationY()));
         float yFrac = maxY > minY ? (curY - minY) / (float) (maxY - minY) : 0.5f;
         boolean snapRight = (getTranslationX() + vw * 0.5f) > (rw * 0.5f);
@@ -361,7 +383,7 @@ final class WaylandModifierRailView extends FrameLayout {
         clampAndPosition(false);
     }
 
-    void setImeLiftPx(int liftPx) {
+    public void setImeLiftPx(int liftPx) {
         int clean = Math.max(0, liftPx);
         if (imeLiftPx != clean) {
             imeLiftPx = clean;
@@ -369,21 +391,21 @@ final class WaylandModifierRailView extends FrameLayout {
         }
     }
 
-    void cancelPendingTimers() {
+    public void cancelPendingTimers() {
         binder.cancelPendingTimers();
         dragActive = false;
         dragging = false;
     }
 
-    void cleanup() {
+    public void cleanup() {
         cancelPendingTimers();
     }
 
-    void syncFromLogic() {
+    public void syncFromLogic() {
         boolean captured = logic.isPointerCaptured();
         boolean expanded = logic.isExpanded();
         boolean dockRight = logic.isDockRight();
-        boolean padOn = logic.isTrackpadMode();
+        boolean padOn = logic.isTrackpadMode() && host.supportsTrackpadToggle();
         boolean extAvail = logic.isExternalDisplayAvailable();
 
         unlockPill.setVisibility(captured ? View.VISIBLE : View.GONE);
@@ -395,6 +417,7 @@ final class WaylandModifierRailView extends FrameLayout {
         expandedHandle.setText(dockRight ? "\u203A" : "\u2039");
         expandedHandle.setContentDescription(I18n.t(S.wl_rail_collapse_cd));
         unlockPill.setText(I18n.t(S.wl_rail_unlock));
+        padBtn.setVisibility(host.supportsTrackpadToggle() ? View.VISIBLE : View.GONE);
         padBtn.setText(I18n.t(S.wl_rail_pad));
         padBtn.setContentDescription(I18n.t(S.wl_rail_pad_cd));
         stylePadButton(padOn);
@@ -405,7 +428,7 @@ final class WaylandModifierRailView extends FrameLayout {
         styleExtButton(false);
 
         GradientDrawable pillBg = (GradientDrawable) collapsedPill.getBackground();
-        pillBg.setStroke(act.dp(1), padOn ? COLOR_STROKE_PILL_PAD : COLOR_STROKE_IDLE);
+        pillBg.setStroke(host.dp(1), padOn ? COLOR_STROKE_PILL_PAD : COLOR_STROKE_IDLE);
 
         boolean anyActive = false;
         for (int s = 0; s < RAIL_SLOT_COUNT; s++) {
@@ -421,32 +444,64 @@ final class WaylandModifierRailView extends FrameLayout {
         binder.syncSlotVisuals();
         collapsedPill.setAlpha((anyActive || padOn) ? 0.94f : 0.78f);
 
+        clampAndPosition(true);
         post(() -> clampAndPosition(false));
     }
 
     @Override
     protected void onSizeChanged(int w, int h, int oldw, int oldh) {
         super.onSizeChanged(w, h, oldw, oldh);
-        if (w > 0 && h > 0) post(() -> clampAndPosition(false));
+        if (w > 0 && h > 0) {
+            FrameLayout root = host.getRailRoot();
+            if (root != null && root.getWidth() > 0 && root.getHeight() > 0) {
+                applyClampedPosition(root, w, h);
+            }
+            post(() -> clampAndPosition(false));
+        }
     }
 
-    void clampAndPosition(boolean forceMeasure) {
-        FrameLayout root = act.root;
+    private void applyClampedPosition(FrameLayout root, int vw, int vh) {
+        int rw = root.getWidth(), rh = root.getHeight();
+        if (rw <= 0 || rh <= 0 || vw <= 0 || vh <= 0) return;
+        int minTop = root.getPaddingTop() + host.dp(48);
+        int bottomPad = Math.max(root.getPaddingBottom(), imeLiftPx);
+        int maxBottom = rh - bottomPad - host.dp(12);
+        int marginX = (expandedStrip.getVisibility() == View.VISIBLE) ? host.dp(6) : host.dp(2);
+        int leftBound = root.getPaddingLeft() + marginX;
+        int rightBound = Math.max(leftBound, rw - root.getPaddingRight() - marginX - vw);
+        float tx = logic.isDockRight() ? rightBound : leftBound;
+        int maxY = Math.max(minTop, maxBottom - vh);
+        float ty = minTop + (maxY - minTop) * logic.getYFraction();
+        ty = Math.max(minTop, Math.min(maxY, ty));
+
+        setTranslationX(tx);
+        setTranslationY(ty);
+        invalidate();
+        root.invalidate();
+        root.postInvalidateOnAnimation();
+
+        int l = Math.round(tx);
+        int t = Math.round(ty);
+        host.setRailGestureExclusionRect(new Rect(l, t, l + vw, t + vh));
+    }
+
+    public void clampAndPosition(boolean forceMeasure) {
+        FrameLayout root = host.getRailRoot();
         if (root == null || getVisibility() != View.VISIBLE) return;
         int rw = root.getWidth(), rh = root.getHeight();
         if (rw <= 0 || rh <= 0) return;
 
-        int minTop = root.getPaddingTop() + act.dp(48);
+        int minTop = root.getPaddingTop() + host.dp(48);
         int bottomPad = Math.max(root.getPaddingBottom(), imeLiftPx);
-        int bottomMargin = act.dp(12);
+        int bottomMargin = host.dp(12);
         int maxBottom = rh - bottomPad - bottomMargin;
-        int availH = Math.max(act.dp(48), maxBottom - minTop);
+        int availH = Math.max(host.dp(48), maxBottom - minTop);
 
         if (expandedStrip.getVisibility() == View.VISIBLE) {
-            int handleHeight = act.dp(28) + act.dp(8);
-            int maxScrollH = Math.max(act.dp(44), availH - handleHeight);
-            int extraBtns = logic.isExternalDisplayAvailable() ? 4 : 3;
-            int naturalButtonsH = RAIL_SLOT_COUNT * act.dp(41) + act.dp(8) + extraBtns * act.dp(37) + act.dp(4);
+            int handleHeight = host.dp(28) + host.dp(8);
+            int maxScrollH = Math.max(host.dp(44), availH - handleHeight);
+            int extraBtns = 2 + (host.supportsTrackpadToggle() ? 1 : 0) + (logic.isExternalDisplayAvailable() ? 1 : 0);
+            int naturalButtonsH = RAIL_SLOT_COUNT * host.dp(41) + host.dp(8) + extraBtns * host.dp(37) + host.dp(4);
             int wantScrollH = naturalButtonsH > maxScrollH ? maxScrollH : ViewGroup.LayoutParams.WRAP_CONTENT;
             ViewGroup.LayoutParams slp = buttonScroll.getLayoutParams();
             if (slp != null && slp.height != wantScrollH) {
@@ -465,21 +520,6 @@ final class WaylandModifierRailView extends FrameLayout {
         }
         if (vw <= 0 || vh <= 0) return;
 
-        int marginX = (expandedStrip.getVisibility() == View.VISIBLE) ? act.dp(6) : act.dp(2);
-        int leftBound = root.getPaddingLeft() + marginX;
-        int rightBound = Math.max(leftBound, rw - root.getPaddingRight() - marginX - vw);
-        float tx = logic.isDockRight() ? rightBound : leftBound;
-
-        int minY = minTop;
-        int maxY = Math.max(minY, maxBottom - vh);
-        float ty = minY + (maxY - minY) * logic.getYFraction();
-        ty = Math.max(minY, Math.min(maxY, ty));
-
-        setTranslationX(tx);
-        setTranslationY(ty);
-
-        int l = Math.round(tx);
-        int t = Math.round(ty);
-        act.setRailGestureExclusionRect(new Rect(l, t, l + vw, t + vh));
+        applyClampedPosition(root, vw, vh);
     }
 }

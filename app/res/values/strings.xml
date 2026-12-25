@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="a11y_key_intercept_label">Oronix Hardware Keyboard Shortcuts</string>
+    <string name="a11y_key_intercept_desc">Forwards hardware keyboard shortcuts (Alt+Tab, Super/Meta, Ctrl+Space, Esc) directly to foreground Linux windows before the system intercepts them. Does not read screen content.</string>
+</resources>

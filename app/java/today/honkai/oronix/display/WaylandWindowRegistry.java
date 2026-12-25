@@ -289,6 +289,7 @@ public final class WaylandWindowRegistry {
             }
         }
         for (WaylandActivity act : toDetach) act.detachForExternalProjection();
+        WaylandDesktopActivity.detachForExternalProjection();
     }
 
     static void clearPopupsForWindow(int winId) {
@@ -709,6 +710,7 @@ public final class WaylandWindowRegistry {
                 if (act != null && !act.isFinishing() && !act.isDestroyed()) act.applyDisplaySettings();
             }
             ExternalDisplayController.getInstance().onDisplaySettingsChanged();
+            WaylandDesktopActivity.refreshDisplaySettings();
         });
     }
 
@@ -843,6 +845,13 @@ public final class WaylandWindowRegistry {
             }
             WaylandTaskController.onModalChanged(winId, mode);
             notifyWindowChanged(winId);
+        });
+    }
+
+    public static void onWindowWmRequest(int winId, int action, int arg0, int arg1) {
+        WaylandServer.MAIN.post(() -> {
+            WaylandWindowHost host = resolveHost(WINDOWS.get(winId));
+            if (host != null) host.onHostWmRequest(winId, action, arg0, arg1);
         });
     }
 }

@@ -39,6 +39,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.input.CapturedMouseController;
 import today.honkai.oronix.input.ExternalStylusController;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.input.KeyboardInterceptService;
 import today.honkai.oronix.input.ModifierRailLogic;
 import today.honkai.oronix.input.TrackpadSessionAdapter;
 import today.honkai.oronix.input.WaylandImeController;
@@ -59,7 +60,8 @@ import today.honkai.oronix.ui.SettingsSectionActivity;
  */
 public final class TouchpadControllerActivity extends Activity
     implements WaylandImeHost, WaylandKeyHost,
-               ExternalDisplayController.TouchpadHostCallback, DimWakeContainer.DimHost {
+               ExternalDisplayController.TouchpadHostCallback, DimWakeContainer.DimHost,
+               KeyboardInterceptService.Host {
 
     private static final long DOUBLE_BACK_EXIT_MS = 2000L;
     private static final int COLOR_BG_OLED = 0xFF000000;
@@ -327,6 +329,7 @@ public final class TouchpadControllerActivity extends Activity
         super.onResume();
         resumed = true;
         WaylandServer.setForeground(this, true);
+        KeyboardInterceptService.registerHost(this);
         trackpadAdapter.syncSettings(this);
         ExternalDisplayController ext = ExternalDisplayController.getInstance();
         ext.onControllerResumed(this);
@@ -376,6 +379,7 @@ public final class TouchpadControllerActivity extends Activity
         ime.onPause();
         syncHudState(false);
         lastBackExitMs = 0L;
+        KeyboardInterceptService.unregisterHost(this);
         WaylandServer.setForeground(this, false);
         super.onPause();
     }
@@ -385,6 +389,7 @@ public final class TouchpadControllerActivity extends Activity
         super.onWindowFocusChanged(hasFocus);
         syncGamepadFocus(hasFocus);
         if (hasFocus) {
+            KeyboardInterceptService.registerHost(this);
             WaylandServer.syncClipboardFromAndroid(this);
             if (activeWinId > 0) {
                 WaylandServer.setFocus(activeWinId, true);
@@ -473,6 +478,23 @@ public final class TouchpadControllerActivity extends Activity
         }
         if (GamepadServer.dispatchKeyEvent(ev)) return true;
         return (keyboard != null && keyboard.dispatchKeyEvent(ev)) || super.dispatchKeyEvent(ev);
+    }
+
+    @Override
+    public boolean isKeyInterceptHostActive() {
+        return isAlive() && resumed && hasWindowFocus() && activeWinId > 0;
+    }
+
+    @Override
+    public boolean isKeyInterceptModalOpen() {
+        return isStartMenuOpen() || (dockMenu != null && dockMenu.isShowing());
+    }
+
+    @Override
+    public boolean dispatchInterceptedKeyEvent(KeyEvent ev) {
+        if (ev == null) return false;
+        if (GamepadServer.dispatchKeyEvent(ev)) return true;
+        return keyboard != null && keyboard.dispatchKeyEvent(ev);
     }
 
     @Override
@@ -846,6 +868,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
     @Override public void onImeButtonStateChanged(boolean s, boolean active, boolean en, boolean ad) { imeBtnActive = active; syncKbdButton(); }
     @Override public String getHwKbdMode() { return PrefsStore.getExtHwKbdMode(this); }
+    @Override public int getActiveVirtualModMask() { return railLogic != null ? railLogic.getActiveVirtualModMask() : 0; }
 
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }

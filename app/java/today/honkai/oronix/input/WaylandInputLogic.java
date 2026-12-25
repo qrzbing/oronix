@@ -5,7 +5,11 @@ package today.honkai.oronix.input;
  * main canvas (popupId = 0), all xdg_popup surfaces (popupId > 0), and letterbox background.
  * Zero android.* imports so it runs directly under host JVM tests.
  */
-final class WaylandInputLogic {
+public final class WaylandInputLogic {
+    /* AccessibilityService physical key interception scopes (stored in PrefsStore). */
+    public static final String KEY_INTERCEPT_SCOPE_SHORTCUTS = "shortcuts";
+    public static final String KEY_INTERCEPT_SCOPE_EXTENDED  = "extended";
+    public static final String KEY_INTERCEPT_SCOPE_ALL       = "all";
     /* MotionEvent action constants (matching Android MotionEvent values). */
     static final int ACTION_DOWN = 0;
     static final int ACTION_UP = 1;
@@ -739,5 +743,121 @@ final class WaylandInputLogic {
             lastStylusActiveMs = nowMs;
             if (sink != null) sink.onStylusHoverExit(popupId, nowMs);
         }
+    }
+
+    /* Android KeyEvent meta-state masks (duplicated here so this class stays pure-JVM / zero android.*). */
+    static final int META_ALT_ON = 0x02;
+    static final int META_CTRL_ON = 0x1000;
+    static final int META_META_ON = 0x10000;
+
+    public static String normalizeKeyInterceptScope(String raw) {
+        if (KEY_INTERCEPT_SCOPE_EXTENDED.equals(raw)) return KEY_INTERCEPT_SCOPE_EXTENDED;
+        if (KEY_INTERCEPT_SCOPE_ALL.equals(raw)) return KEY_INTERCEPT_SCOPE_ALL;
+        return KEY_INTERCEPT_SCOPE_SHORTCUTS;
+    }
+
+    /**
+     * Convenience overload defaulting to {@link #KEY_INTERCEPT_SCOPE_SHORTCUTS}.
+     */
+    public static boolean shouldAccessibilityInterceptKey(
+            int keyCode, int action, int metaState,
+            boolean hostFocused, boolean modalOverlayOpen, boolean altTabActive) {
+        return shouldAccessibilityInterceptKey(
+            keyCode, action, metaState, hostFocused, modalOverlayOpen, altTabActive,
+            KEY_INTERCEPT_SCOPE_SHORTCUTS);
+    }
+
+    /**
+     * Pure-JVM policy for KeyboardInterceptService (optional AccessibilityService raw-key filter).
+     *
+     * Supports three user-configurable scopes to adapt across tablet OEM ROMs (MIUI/HyperOS,
+     * ColorOS, OneUI, ZUI, etc.):
+     * - {@code shortcuts} (default): Alt+Tab, Alt+F4, Alt+Esc, Meta/Super & Meta chords, plus
+     *   active Alt+Tab preview navigation keys. Leaves regular typing keys & Ctrl+Space free for
+     *   Android IME.
+     * - {@code extended}: {@code shortcuts} plus bare Esc and Ctrl+Space (for ROMs that map Esc
+     *   to Back or hijack Ctrl+Space when using Linux fcitx/Vim).
+     * - {@code all}: All non-system keys except Home/Back/Volume/Power/Media (best for Direct
+     *   Linux keyboard mode).
+     */
+    public static boolean shouldAccessibilityInterceptKey(
+            int keyCode, int action, int metaState,
+            boolean hostFocused, boolean modalOverlayOpen, boolean altTabActive, String scope) {
+        if (!hostFocused || modalOverlayOpen) return false;
+        if (action != 0 && action != 1) return false; /* ACTION_DOWN=0, ACTION_UP=1 */
+        if (keyCode <= 0) return false;
+
+        /* Never hijack system hardware/media/nav keys. */
+        switch (keyCode) {
+            case 3:   /* KEYCODE_HOME */
+            case 4:   /* KEYCODE_BACK */
+            case 24:  /* KEYCODE_VOLUME_UP */
+            case 25:  /* KEYCODE_VOLUME_DOWN */
+            case 26:  /* KEYCODE_POWER */
+            case 27:  /* KEYCODE_CAMERA */
+            case 79:  /* KEYCODE_HEADSETHOOK */
+            case 85:  /* KEYCODE_MEDIA_PLAY_PAUSE */
+            case 86:  /* KEYCODE_MEDIA_STOP */
+            case 87:  /* KEYCODE_MEDIA_NEXT */
+            case 88:  /* KEYCODE_MEDIA_PREVIOUS */
+            case 126: /* KEYCODE_MEDIA_PLAY */
+            case 127: /* KEYCODE_MEDIA_PAUSE */
+            case 164: /* KEYCODE_VOLUME_MUTE */
+            case 187: /* KEYCODE_APP_SWITCH */
+            case 220: /* KEYCODE_BRIGHTNESS_DOWN */
+            case 221: /* KEYCODE_BRIGHTNESS_UP */
+            case 223: /* KEYCODE_SLEEP */
+            case 224: /* KEYCODE_WAKEUP */
+                return false;
+            default:
+                break;
+        }
+
+        String norm = normalizeKeyInterceptScope(scope);
+        if (KEY_INTERCEPT_SCOPE_ALL.equals(norm)) {
+            return true;
+        }
+
+        /* While Alt+Tab preview switcher is active, capture its navigation/commit/cancel keys. */
+        if (altTabActive) {
+            switch (keyCode) {
+                case 21:  /* KEYCODE_DPAD_LEFT */
+                case 22:  /* KEYCODE_DPAD_RIGHT */
+                case 57:  /* KEYCODE_ALT_LEFT */
+                case 58:  /* KEYCODE_ALT_RIGHT */
+                case 59:  /* KEYCODE_SHIFT_LEFT */
+                case 60:  /* KEYCODE_SHIFT_RIGHT */
+                case 61:  /* KEYCODE_TAB */
+                case 66:  /* KEYCODE_ENTER */
+                case 111: /* KEYCODE_ESCAPE */
+                case 160: /* KEYCODE_NUMPAD_ENTER */
+                    return true;
+                default:
+                    break;
+            }
+        }
+
+        /* Meta / Super key itself and any Meta+key chord (e.g. Win, Win+D, Win+Arrows, Win+Tab). */
+        boolean metaPressed = (metaState & META_META_ON) != 0;
+        if (keyCode == 117 || keyCode == 118 || metaPressed) { /* KEYCODE_META_LEFT / RIGHT */
+            return true;
+        }
+
+        /* Alt shortcuts intercepted by MIUI/HyperOS (Alt+Tab, Alt+F4, Alt+Esc). */
+        boolean altPressed = (metaState & META_ALT_ON) != 0;
+        boolean ctrlPressed = (metaState & META_CTRL_ON) != 0;
+        if (altPressed && !ctrlPressed) {
+            if (keyCode == 61 || keyCode == 134 || keyCode == 111) { /* TAB, F4, ESCAPE */
+                return true;
+            }
+        }
+
+        /* Extended scope: also capture bare Esc and Ctrl+Space before OEM ROMs hijack them. */
+        if (KEY_INTERCEPT_SCOPE_EXTENDED.equals(norm)) {
+            if (keyCode == 111) return true; /* KEYCODE_ESCAPE */
+            if (keyCode == 62 && ctrlPressed && !altPressed) return true; /* Ctrl+Space */
+        }
+
+        return false;
     }
 }

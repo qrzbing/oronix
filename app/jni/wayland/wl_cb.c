@@ -6,7 +6,7 @@
 jmethodID g_mid_open, g_mid_close, g_mid_title, g_mid_app_id, g_mid_activate, g_mid_parent, g_mid_vsync, g_mid_client_size;
 jmethodID g_mid_popup_open, g_mid_popup_close;
 jmethodID g_mid_clip_set, g_mid_ime_state, g_mid_ime_surr, g_mid_ime_cursor, g_mid_ptr_lock;
-jmethodID g_mid_modal, g_mid_clip_file;
+jmethodID g_mid_modal, g_mid_clip_file, g_mid_wm_req;
 
 struct java_cb g_cbs[MAX_CBS];
 int g_ncbs;
@@ -35,6 +35,7 @@ static const struct cb_mid_entry k_cb_mids[] = {
     { &g_mid_ptr_lock,    "onPointerLock",        "(IZ)V" },
     { &g_mid_modal,       "onWindowModal",        "(II)V" },
     { &g_mid_clip_file,   "onGuestClipboardFile", "(ILjava/lang/String;Ljava/lang/String;)V" },
+    { &g_mid_wm_req,      "onWindowWmRequest",    "(IIII)V" },
 };
 
 void cb_init_mids(JNIEnv *env, jclass cls) {
@@ -233,6 +234,14 @@ void drain_cbs(JNIEnv *env) {
                     (*env)->CallStaticVoidMethod(env, g_cls, mid, (jint)local[i].win_id, jp, jm);
                     if (jp) (*env)->DeleteLocalRef(env, jp);
                     if (jm) (*env)->DeleteLocalRef(env, jm);
+                }
+                break;
+            }
+            case CB_WM_REQ: {
+                jmethodID mid = resolve_mid_fallback(env, &g_mid_wm_req, "onWindowWmRequest", "(IIII)V");
+                if (mid) {
+                    (*env)->CallStaticVoidMethod(env, g_cls, mid, (jint)local[i].win_id,
+                                                 (jint)local[i].i0, (jint)local[i].i1, (jint)local[i].i2);
                 }
                 break;
             }

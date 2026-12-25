@@ -705,6 +705,10 @@ public final class MainActivity extends OronixActivity {
                 })
                 .nav(I18n.t(S.main_set_app_lang), I18n.t(S.main_set_app_lang_sub),
                     PrefsStore.appLangLabel(this), () -> openSettingsSection(SettingsSectionActivity.SECTION_APP_LANG))
+                .nav(I18n.t(S.main_set_desktop_mode), I18n.t(S.main_set_desktop_mode_sub),
+                    PrefsStore.isDesktopModeEnabled(this)
+                        ? I18n.t(S.main_set_desktop_mode_on) : I18n.t(S.main_set_desktop_mode_off),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_DESKTOP_MODE))
                 .nav(I18n.t(S.main_set_status_bar), I18n.t(S.main_set_status_bar_sub),
                     PrefsStore.statusBarModeLabel(PrefsStore.getStatusBarMode(this)),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_STATUS_BAR))

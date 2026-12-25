@@ -27,8 +27,10 @@ final class WaylandInputConnection extends BaseInputConnection {
         int getWinId();
         boolean isHostAlive();
         boolean isWaylandImeEnabled();
+        int getActiveVirtualModMask();
         void sendSyntheticKey(int evdev, boolean shift);
         void sendManualText(String text);
+        void restartInputAfterShortcut();
         void onConnectionClosed(WaylandInputConnection conn);
     }
 
@@ -333,6 +335,19 @@ final class WaylandInputConnection extends BaseInputConnection {
     @Override
     public boolean setComposingText(CharSequence text, int newCursorPosition) {
         String s = text != null ? text.toString() : "";
+        boolean hadComp = !composing.isEmpty() || sentPreedit;
+        int shortcut = ImePolicyLogic.virtualModShortcutEvdev(host.getActiveVirtualModMask(), hadComp, s);
+        if (shortcut != 0) {
+            composing = "";
+            composingCursor = 0;
+            if (pendCommit.length() > 0 || pendDelBeforeBytes > 0 || pendDelAfterBytes > 0) {
+                dirty = true;
+                flushNow();
+            }
+            host.sendSyntheticKey(shortcut & 0xFF, (shortcut & 0x100) != 0);
+            host.restartInputAfterShortcut();
+            return true;
+        }
         composing = s;
         composingCursor = newCursorPosition > 0 ? s.length() : 0;
         if (!host.isWaylandImeEnabled()) return true;
@@ -345,6 +360,17 @@ final class WaylandInputConnection extends BaseInputConnection {
     public boolean commitText(CharSequence text, int newCursorPosition) {
         String s = text != null ? text.toString() : "";
         boolean hadComp = !composing.isEmpty() || sentPreedit;
+        int shortcut = ImePolicyLogic.virtualModShortcutEvdev(host.getActiveVirtualModMask(), hadComp, s);
+        if (shortcut != 0) {
+            composing = "";
+            composingCursor = 0;
+            if (pendCommit.length() > 0 || pendDelBeforeBytes > 0 || pendDelAfterBytes > 0) {
+                dirty = true;
+                flushNow();
+            }
+            host.sendSyntheticKey(shortcut & 0xFF, (shortcut & 0x100) != 0);
+            return true;
+        }
         composing = "";
         composingCursor = 0;
         if (!host.isWaylandImeEnabled()) {
@@ -398,6 +424,12 @@ final class WaylandInputConnection extends BaseInputConnection {
     @Override
     public boolean deleteSurroundingText(int beforeLength, int afterLength) {
         if (beforeLength <= 0 && afterLength <= 0) return true;
+        if (ImePolicyLogic.hasNonShiftVirtualMod(host.getActiveVirtualModMask())
+                && beforeLength == 1 && afterLength == 0) {
+            flushNow();
+            host.sendSyntheticKey(14, false);
+            return true;
+        }
         if (!surr.hasSurrounding()) {
             flushNow();
             for (int i = 0; i < Math.min(beforeLength, 64); i++) host.sendSyntheticKey(14, false);

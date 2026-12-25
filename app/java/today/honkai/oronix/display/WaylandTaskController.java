@@ -427,6 +427,9 @@ public final class WaylandTaskController {
             }
             return true;
         }
+        if (WaylandDesktopActivity.shouldHostWindow(WaylandServer.appContext(), e)) {
+            return WaylandDesktopActivity.bringWindowToFront(fg, e.winId);
+        }
         if (fg == null || fg.isFinishing() || fg.isDestroyed()) return false;
         WaylandWindowRegistry.WindowEntry top = findTopmostExplicitModalTarget(e);
         if (top != null) {
@@ -747,6 +750,9 @@ public final class WaylandTaskController {
                 if (ctx != null) {
                     Toast.makeText(ctx, I18n.t(S.wl_toast_sent_to_cast, label), Toast.LENGTH_SHORT).show();
                 }
+            } else if (WaylandDesktopActivity.shouldHostNewWindows(ctx)) {
+                if (handoffWinId > 0) finishHandoff();
+                WaylandDesktopActivity.onWindowOpened(e, foregroundActivity());
             } else if (ctx != null) {
                 boolean castFull = CastServer.isClientConnected();
                 Activity fg = foregroundActivity();
@@ -813,6 +819,7 @@ public final class WaylandTaskController {
             if (projecting) {
                 ExternalDisplayController.getInstance().onWindowClosedWhileProjecting(winId, closedParent);
             }
+            WaylandDesktopActivity.onWindowClosed(winId);
             WaylandWindowRegistry.notifyWindowClosed(winId);
             WaylandWindowRegistry.notifyWindowChanged(winId);
         });
@@ -845,6 +852,8 @@ public final class WaylandTaskController {
                 if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE) {
                     ExternalDisplayController.getInstance().onWindowHierarchyOrModalChanged(winId, true);
                 }
+            } else if (WaylandDesktopActivity.isHostingWindow(winId)) {
+                WaylandDesktopActivity.onWindowHierarchyChanged(winId, e.parentWinId, e.modalMode);
             } else if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE && isLiftEligible(e)) {
                 Activity fg = foregroundActivity();
                 if (fg instanceof WaylandActivity && !fg.isFinishing() && !fg.isDestroyed()
@@ -869,6 +878,10 @@ public final class WaylandTaskController {
         if (e == null || !isLiftEligible(e)) return;
         if (ExternalDisplayController.isProjecting()) {
             ExternalDisplayController.getInstance().onWindowHierarchyOrModalChanged(winId, false);
+            return;
+        }
+        if (WaylandDesktopActivity.isHostingWindow(winId)) {
+            WaylandDesktopActivity.onWindowHierarchyChanged(winId, e.parentWinId, modalMode);
             return;
         }
         Activity fg = foregroundActivity();

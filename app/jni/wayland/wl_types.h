@@ -89,6 +89,8 @@
 #define MAX_ACT_TOKENS   16
 #define MAX_SUB_DEPTH    32
 #define DMABUF_BASE_Z    1000
+#define DESK_WIN_Z_BASE  1000
+#define DESK_WIN_Z_STRIDE 256
 #define POPUP_BASE_Z     20000
 #define POPUP_Z_STRIDE   512
 #define CURSOR_Z         100000
@@ -102,6 +104,18 @@
 #define WL_TABLET_CURSOR_RETICLE 1
 #define WIN_FLAG_UNMAXIMIZED 1
 #define WIN_FLAG_EXTERNAL_VSYNC 2
+#define WIN_FLAG_DESKTOP     4
+#define WIN_FLAG_FLOATING    8
+#define WIN_FLAG_HIDDEN      16
+#define WL_WM_REQ_MOVE         1
+#define WL_WM_REQ_RESIZE       2
+#define WL_WM_REQ_MAXIMIZE     3
+#define WL_WM_REQ_UNMAXIMIZE   4
+#define WL_WM_REQ_MINIMIZE     5
+#define WL_WM_REQ_FULLSCREEN   6
+#define WL_WM_REQ_UNFULLSCREEN 7
+#define WL_WM_REQ_MIN_SIZE     8
+#define WL_WM_REQ_MAX_SIZE     9
 #define WL_MODAL_LEGACY_UNKNOWN 0
 #define WL_MODAL_EXPLICIT_FALSE 1
 #define WL_MODAL_EXPLICIT_TRUE  2
@@ -420,6 +434,15 @@ struct wl_win {
     int stream_saved_unmaximized;
     float stream_saved_refresh_hz;
     int unmaximized;
+    int desk_active;
+    int desk_floating;
+    int desk_hidden;
+    int32_t desk_x, desk_y;
+    int32_t desk_z_base;
+    struct wlgpu_win *deco_gpu;
+    struct cursor_pix *deco_pix;
+    int32_t deco_x, deco_y, deco_w, deco_h;
+    int deco_dirty; /* 0=clean, 1=upload pix, 2=move/restack only, 3=hide/detach */
     int32_t last_client_w, last_client_h;
     uint32_t last_dnd_drop_ms;
     int has_dnd_drop;
@@ -673,6 +696,7 @@ enum cb_kind {
     CB_PTR_LOCK = 17,
     CB_MODAL = 18,
     CB_CLIP_FILE = 19,
+    CB_WM_REQ = 20,
 };
 struct java_cb {
     enum cb_kind kind;

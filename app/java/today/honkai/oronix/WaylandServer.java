@@ -39,6 +39,18 @@ public final class WaylandServer {
     public static final int MODAL_EXPLICIT_TRUE = 2;
     public static final int WIN_FLAG_UNMAXIMIZED = 1;
     public static final int WIN_FLAG_EXTERNAL_VSYNC = 2;
+    public static final int WIN_FLAG_DESKTOP = 4;
+    public static final int WIN_FLAG_FLOATING = 8;
+    public static final int WIN_FLAG_HIDDEN = 16;
+    public static final int WM_REQ_MOVE = 1;
+    public static final int WM_REQ_RESIZE = 2;
+    public static final int WM_REQ_MAXIMIZE = 3;
+    public static final int WM_REQ_UNMAXIMIZE = 4;
+    public static final int WM_REQ_MINIMIZE = 5;
+    public static final int WM_REQ_FULLSCREEN = 6;
+    public static final int WM_REQ_UNFULLSCREEN = 7;
+    public static final int WM_REQ_MIN_SIZE = 8;
+    public static final int WM_REQ_MAX_SIZE = 9;
     public static final int PTR_GESTURE_SWIPE = 1;
     public static final int PTR_GESTURE_PINCH = 2;
     static final int PTR_GESTURE_HOLD = 3;
@@ -620,6 +632,25 @@ public final class WaylandServer {
         if (started) nativeVsync(winId, timeMs);
     }
 
+    public static boolean attachDesktopWindow(int winId, Surface surface,
+                                              int deskX, int deskY, int dispW, int dispH,
+                                              int scale120, int zRank, int flags) {
+        return started && winId > 0
+            && nativeAttachDesktopWindow(winId, surface, deskX, deskY, dispW, dispH, scale120, zRank, flags);
+    }
+
+    public static void setDesktopDeco(int winId, byte[] rgba, int w, int h, int dx, int dy) {
+        if (started && winId > 0) nativeSetDesktopDeco(winId, rgba, w, h, dx, dy);
+    }
+
+    public static void onDesktopVsync(int timeMs) {
+        if (started) nativeDesktopVsync(timeMs);
+    }
+
+    public static boolean stepDesktopDamageFlush(Surface surface, int w, int h, int minFrames) {
+        return started && nativeStepDesktopDamageFlush(surface, w, h, minFrames);
+    }
+
     public static void pointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg) {
         if (!started) return;
         if (kind == 1 || kind == 5) WaylandWindowRegistry.markInteracted(winId);
@@ -909,6 +940,10 @@ public final class WaylandServer {
         WaylandWindowRegistry.onWindowModal(winId, modalMode);
     }
 
+    static void onWindowWmRequest(int winId, int action, int arg0, int arg1) {
+        WaylandWindowRegistry.onWindowWmRequest(winId, action, arg0, arg1);
+    }
+
     private static native boolean nativeInitGpu(String driverPath, int targetMode);
     private static native String nativeProbeSystemVulkan();
     private static native int nativeGpuStatus();
@@ -919,6 +954,13 @@ public final class WaylandServer {
     private static native boolean nativeAttachSurface(
         int winId, Surface surface, int dispW, int dispH,
         int virtW, int virtH, int scale120, int flags);
+    private static native boolean nativeAttachDesktopWindow(
+        int winId, Surface surface, int deskX, int deskY,
+        int dispW, int dispH, int scale120, int zRank, int flags);
+    private static native void nativeSetDesktopDeco(
+        int winId, byte[] rgba, int w, int h, int dx, int dy);
+    private static native void nativeDesktopVsync(int timeMs);
+    private static native boolean nativeStepDesktopDamageFlush(Surface surface, int w, int h, int minFrames);
     private static native void nativeDetachSurface(int winId);
     private static native boolean nativeDetachSurfaceIfMatch(int winId, Surface expectedSurface);
     private static native boolean nativeStreamSinkOpen(Surface encSurface, int width, int height, int fps);

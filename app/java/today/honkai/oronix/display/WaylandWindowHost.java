@@ -20,5 +20,7 @@ interface WaylandWindowHost {
 
     void onHostPointerLockChanged(int winId, boolean locked);
 
+    default void onHostWmRequest(int winId, int action, int arg0, int arg1) {}
+
     default void onHostReattachSurface(int winId) {}
 }

@@ -48,6 +48,15 @@ JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeSetWindowRef
     JNIEnv *env, jclass cls, jint winId, jfloat refreshHz);
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeRequestClose(
     JNIEnv *env, jclass cls, jint winId);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeAttachDesktopWindow(
+    JNIEnv *env, jclass cls, jint winId, jobject jSurface,
+    jint deskX, jint deskY, jint dispW, jint dispH, jint scale, jint zRank, jint flags);
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeSetDesktopDeco(
+    JNIEnv *env, jclass cls, jint winId, jbyteArray jRgba, jint w, jint h, jint dx, jint dy);
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopVsync(
+    JNIEnv *env, jclass cls, jint timeMs);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeStepDesktopDamageFlush(
+    JNIEnv *env, jclass cls, jobject jSurface, jint w, jint h, jint minFrames);
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeVsync(
     JNIEnv *env, jclass cls, jint winId, jint timeMs);
 JNIEXPORT jint JNICALL Java_today_honkai_oronix_WaylandServer_nativeClientPid(
