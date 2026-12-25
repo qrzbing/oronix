@@ -662,6 +662,52 @@ static void write_synthetic_elf(const char *path, int num_loads, uint64_t p_alig
     close(fd);
 }
 
+struct hwstub_once_mt_ctx {
+    void (*fn_call_once)(pthread_once_t *, void (*)(void));
+    pthread_once_t *flag;
+    void (*cb)(void);
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int ready;
+    int go;
+    int nthreads;
+};
+
+static int g_hwstub_once_seq_calls = 0;
+static int g_hwstub_once_mt_calls = 0;
+static int g_hwstub_once_alt_calls = 0;
+
+static void hwstub_once_seq_cb(void) {
+    __atomic_add_fetch(&g_hwstub_once_seq_calls, 1, __ATOMIC_RELAXED);
+}
+
+static void hwstub_once_mt_cb(void) {
+    __atomic_add_fetch(&g_hwstub_once_mt_calls, 1, __ATOMIC_RELAXED);
+}
+
+static void hwstub_once_alt_cb(void) {
+    __atomic_add_fetch(&g_hwstub_once_alt_calls, 1, __ATOMIC_RELAXED);
+}
+
+static void *hwstub_once_worker(void *arg) {
+    struct hwstub_once_mt_ctx *ctx = (struct hwstub_once_mt_ctx *)arg;
+    pthread_mutex_lock(&ctx->mu);
+    ctx->ready++;
+    if (ctx->ready == ctx->nthreads) {
+        ctx->go = 1;
+        pthread_cond_broadcast(&ctx->cv);
+    } else {
+        while (!ctx->go) {
+            pthread_cond_wait(&ctx->cv, &ctx->mu);
+        }
+    }
+    pthread_mutex_unlock(&ctx->mu);
+    for (int i = 0; i < 64; i++) {
+        ctx->fn_call_once(ctx->flag, ctx->cb);
+    }
+    return NULL;
+}
+
 static void copy_file(const char *src, const char *dst) {
     int in = open(src, O_RDONLY);
     assert(in >= 0);
@@ -1216,6 +1262,155 @@ int main(void) {
         wlgpu_slot_destroy_vk(&slot);
         wlgpu_shutdown();
         assert_zero_leaks();
+    }
+
+    /* 15. Android 10 (API 29) hwstub call_once shim & API-gated RTLD_GLOBAL preload policy */
+    {
+        /* 15a. Policy helper: API < 30 -> RTLD_NOW|RTLD_GLOBAL; API >= 30 or <= 0 -> RTLD_NOW|RTLD_LOCAL */
+        assert(wlgpu_hwstub_dlopen_flags(28) == (RTLD_NOW | RTLD_GLOBAL));
+        assert(wlgpu_hwstub_dlopen_flags(29) == (RTLD_NOW | RTLD_GLOBAL));
+        assert(wlgpu_hwstub_dlopen_flags(30) == (RTLD_NOW | RTLD_LOCAL));
+        assert(wlgpu_hwstub_dlopen_flags(31) == (RTLD_NOW | RTLD_LOCAL));
+        assert(wlgpu_hwstub_dlopen_flags(35) == (RTLD_NOW | RTLD_LOCAL));
+        assert(wlgpu_hwstub_dlopen_flags(0) == (RTLD_NOW | RTLD_LOCAL));
+        assert(wlgpu_hwstub_dlopen_flags(-1) == (RTLD_NOW | RTLD_LOCAL));
+
+        /* 15b. Direct hwstub.c symbol tests (hw_get_module + single/multi-threaded call_once) */
+        const char *hwstub_so = "build/host/libhardware_host.so";
+        void *hw = dlopen(hwstub_so, RTLD_NOW | RTLD_LOCAL);
+        assert(hw != NULL);
+        int (*fn_hw_get_module)(const char *, const void **) =
+            (int (*)(const char *, const void **))dlsym(hw, "hw_get_module");
+        void (*fn_call_once)(pthread_once_t *, void (*)(void)) =
+            (void (*)(pthread_once_t *, void (*)(void)))dlsym(hw, "call_once");
+        assert(fn_hw_get_module != NULL);
+        assert(fn_call_once != NULL);
+
+        const void *mod = (const void *)(uintptr_t)0xdeadbeefU;
+        assert(fn_hw_get_module("gralloc", &mod) == -ENOENT);
+        assert(mod == NULL);
+        assert(fn_hw_get_module("gralloc", NULL) == -ENOENT);
+
+        g_hwstub_once_seq_calls = 0;
+        pthread_once_t seq_flag = PTHREAD_ONCE_INIT;
+        fn_call_once(NULL, hwstub_once_seq_cb);
+        fn_call_once(&seq_flag, NULL);
+        assert(g_hwstub_once_seq_calls == 0);
+        for (int i = 0; i < 8; i++) {
+            fn_call_once(&seq_flag, hwstub_once_seq_cb);
+        }
+        assert(g_hwstub_once_seq_calls == 1);
+
+        g_hwstub_once_mt_calls = 0;
+        pthread_once_t mt_flag = PTHREAD_ONCE_INIT;
+        struct hwstub_once_mt_ctx mctx = {
+            .fn_call_once = fn_call_once,
+            .flag = &mt_flag,
+            .cb = hwstub_once_mt_cb,
+            .mu = PTHREAD_MUTEX_INITIALIZER,
+            .cv = PTHREAD_COND_INITIALIZER,
+            .ready = 0,
+            .go = 0,
+            .nthreads = 8,
+        };
+        pthread_t ths[8];
+        for (int i = 0; i < 8; i++) {
+            assert(pthread_create(&ths[i], NULL, hwstub_once_worker, &mctx) == 0);
+        }
+        for (int i = 0; i < 8; i++) {
+            assert(pthread_join(ths[i], NULL) == 0);
+        }
+        assert(g_hwstub_once_mt_calls == 1);
+
+        g_hwstub_once_alt_calls = 0;
+        pthread_once_t alt_flag = PTHREAD_ONCE_INIT;
+        fn_call_once(&alt_flag, hwstub_once_alt_cb);
+        fn_call_once(&alt_flag, hwstub_once_alt_cb);
+        assert(g_hwstub_once_alt_calls == 1);
+        assert(dlclose(hw) == 0);
+        assert(dlsym(RTLD_DEFAULT, "hw_get_module") == NULL);
+
+        /* 15c. End-to-end wlgpu_vk.c preload/teardown/reload lifecycle across SysVk, API 30, and API 29 */
+        g_wlgpu_test_hwstub_path = hwstub_so;
+
+        /* SysVk & probe NEVER preload libhardware.so, even on API 29 */
+        g_wlgpu_test_api_level = 29;
+        g_wlgpu_test_hwstub_dlopen_count = 0;
+        g_wlgpu_test_hwstub_dlopen_last_flags = 0;
+        g_wlgpu_test_hwstub_dlclose_count = 0;
+        reset_cfg("Mali-G1-Ultra", 0x13B5U);
+        assert(wlgpu_init_target(NULL, WLGPU_TARGET_SYSVK) == 1);
+        {
+            char pbuf[256];
+            assert(wlgpu_probe_system_vulkan(pbuf, sizeof(pbuf)) == 1);
+        }
+        assert(g_wlgpu_test_hwstub_dlopen_count == 0);
+        assert(g_wlgpu_test_hwstub_dlclose_count == 0);
+        assert(dlsym(RTLD_DEFAULT, "hw_get_module") == NULL);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+
+        /* API >= 30 Custom ICD: RTLD_LOCAL, symmetric dlopen/dlclose across reload */
+        g_wlgpu_test_api_level = 30;
+        g_wlgpu_test_hwstub_dlopen_count = 0;
+        g_wlgpu_test_hwstub_dlopen_last_flags = 0;
+        g_wlgpu_test_hwstub_dlclose_count = 0;
+        reset_cfg("Turnip Adreno (TM) 750", 0x5143U);
+        assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        assert(g_wlgpu_test_hwstub_dlopen_count == 1);
+        assert(g_wlgpu_test_hwstub_dlopen_last_flags == (RTLD_NOW | RTLD_LOCAL));
+        assert(g_wlgpu_test_hwstub_dlclose_count == 0);
+        assert(dlsym(RTLD_DEFAULT, "hw_get_module") == NULL);
+        wlgpu_shutdown();
+        assert(g_wlgpu_test_hwstub_dlclose_count == 1);
+        assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        assert(g_wlgpu_test_hwstub_dlopen_count == 2);
+        wlgpu_shutdown();
+        assert(g_wlgpu_test_hwstub_dlclose_count == 2);
+        assert_zero_leaks();
+
+        /* API 29 Custom ICD dlopen failure: RTLD_GLOBAL attempted, cleanly unloaded on failure */
+        g_wlgpu_test_api_level = 29;
+        g_wlgpu_test_hwstub_dlopen_count = 0;
+        g_wlgpu_test_hwstub_dlopen_last_flags = 0;
+        g_wlgpu_test_hwstub_dlclose_count = 0;
+        assert(wlgpu_init_target(elf16k, WLGPU_TARGET_CUSTOM_ICD) == 0);
+        assert(g_wlgpu_test_hwstub_dlopen_count == 1);
+        assert(g_wlgpu_test_hwstub_dlopen_last_flags == (RTLD_NOW | RTLD_GLOBAL));
+        assert(g_wlgpu_test_hwstub_dlclose_count == 1);
+        assert(dlsym(RTLD_DEFAULT, "hw_get_module") == NULL);
+
+        /* API 29 Custom ICD success: RTLD_GLOBAL exposes symbols, stays pinned across shutdown/reload */
+        g_wlgpu_test_hwstub_dlopen_count = 0;
+        g_wlgpu_test_hwstub_dlopen_last_flags = 0;
+        g_wlgpu_test_hwstub_dlclose_count = 0;
+        reset_cfg("Turnip Adreno (TM) 650", 0x5143U);
+        assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        assert(g_wlgpu_test_hwstub_dlopen_count == 1);
+        assert(g_wlgpu_test_hwstub_dlopen_last_flags == (RTLD_NOW | RTLD_GLOBAL));
+        assert(g_wlgpu_test_hwstub_dlclose_count == 0);
+        assert(dlsym(RTLD_DEFAULT, "hw_get_module") != NULL);
+        wlgpu_shutdown();
+        assert(g_wlgpu_test_hwstub_dlclose_count == 0);
+        assert(dlsym(RTLD_DEFAULT, "hw_get_module") != NULL);
+        /* Re-init after shutdown reuses the global pin without extra dlopen churn */
+        assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        assert(g_wlgpu_test_hwstub_dlopen_count == 1);
+        assert(g_wlgpu_test_hwstub_dlclose_count == 0);
+        assert(dlsym(RTLD_DEFAULT, "hw_get_module") != NULL);
+        wlgpu_shutdown();
+        assert(g_wlgpu_test_hwstub_dlclose_count == 0);
+        assert_zero_leaks();
+
+        /* Release test pin & verify reset is idempotent (note: glibc marks a DSO nodelete
+         * once the main executable resolves a symbol from it via dlsym(RTLD_DEFAULT), so we
+         * verify handle release via dlclose_count rather than asserting glibc unmaps it). */
+        wlgpu_test_reset_hw_pin();
+        assert(g_wlgpu_test_hwstub_dlclose_count == 1);
+        wlgpu_test_reset_hw_pin();
+        assert(g_wlgpu_test_hwstub_dlclose_count == 1);
+        g_wlgpu_test_hwstub_path = NULL;
+        g_wlgpu_test_api_level = 30;
     }
 
     unlink(elf4k); unlink(elf16k); unlink(elf2k); unlink(elf_mis);

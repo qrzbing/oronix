@@ -99,6 +99,7 @@ JNI_TEST_BINS := $(WL_TEST_BINS) build/wlgpu_sc_test build/wlgpu_vk_mode_test bu
 HOST_ZINK_SO := build/host/libzinkkopper_host.so
 HOST_VGBM_SO := build/host/libvgbm_host.so
 HOST_MOCK_VK_SO := build/host/libmock_vk_test.so
+HOST_HWSTUB_SO := build/host/libhardware_host.so
 HOST_MOCK_ICD_SO := build/host/libmock_icd_test.so
 HOST_MOCK_DOWNSTREAM_SO := build/host/libmock_downstream_dlsym.so
 HOST_MOCK_GBM_SO := build/host/libgbm_mock.so
@@ -178,7 +179,11 @@ $(HOST_MOCK_VK_SO): app/test/wlgpu_vk_mode_test.c
 	@mkdir -p $(dir $@)
 	$(CC) -O2 -Wall -Wextra -DMOCK_VK_SO -shared -fPIC -Wl,-z,max-page-size=16384 -Iapp/test/stubs -Iapp/jni/gpu $< -o $@
 
-build/wlgpu_vk_mode_test: $(WLGPU_VK_HOST_OBJS) $(HOST_MOCK_VK_SO)
+$(HOST_HWSTUB_SO): app/jni/gpu/hwstub.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -shared -fPIC -Wl,-soname,libhardware.so $< -pthread -o $@
+
+build/wlgpu_vk_mode_test: $(WLGPU_VK_HOST_OBJS) $(HOST_MOCK_VK_SO) $(HOST_HWSTUB_SO)
 	@mkdir -p $(dir $@)
 	$(CC) $(WLGPU_VK_HOST_OBJS) -rdynamic -ldl -pthread -o $@
 
@@ -288,7 +293,7 @@ test-janux: janux
 bench-janux: janux
 	CC="$(CC)" JANUX_BIN=./build/janux ./janux/test/run.sh --bench
 
-test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO) $(HOST_VGBM_SO) $(HOST_MOCK_VK_SO) $(HOST_MOCK_ICD_SO) $(HOST_MOCK_DOWNSTREAM_SO) $(HOST_MOCK_GBM_SO) $(HOST_MOCK_DRM_SO) $(HOST_MOCK_DTNEEDED_SO)
+test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO) $(HOST_VGBM_SO) $(HOST_MOCK_VK_SO) $(HOST_HWSTUB_SO) $(HOST_MOCK_ICD_SO) $(HOST_MOCK_DOWNSTREAM_SO) $(HOST_MOCK_GBM_SO) $(HOST_MOCK_DRM_SO) $(HOST_MOCK_DTNEEDED_SO)
 	@set -e; for t in $(JNI_TEST_BINS); do \
 		echo "=== $$t ==="; \
 		./"$$t"; \
@@ -484,6 +489,16 @@ endif
 		bad = [(w[2], w[4].split("@")[0], syms.get(w[4].split("@")[0], "UND")) for l in subprocess.check_output(["readelf", "-r", "-W", p], text=True).splitlines() if ("JUMP_SLOT" in l or "GLOB_DAT" in l) for w in [l.split()] if len(w) >= 5 and syms.get(w[4].split("@")[0], "UND") != "UND"]; \
 		assert not bad, f"internal JUMP_SLOT/GLOB_DAT in {p}: {bad}"' build/jni/arm64-v8a/libvgbm.so
 	@if readelf -d build/jni/arm64-v8a/libwlbridge.so | grep -qiE 'libEGL|libGLES|libvulkan'; then echo "ERROR: static EGL/GLES/Vulkan DT_NEEDED in libwlbridge.so"; readelf -d build/jni/arm64-v8a/libwlbridge.so; exit 1; fi
+	@python3 -c 'import subprocess, sys; p = sys.argv[1]; \
+		dyn = subprocess.check_output(["readelf", "-d", p], text=True); \
+		assert "(VERDEF)" not in dyn and "(VERDEFNUM)" not in dyn, f"unexpected VERDEF in {p}:\n{dyn}"; \
+		vers = subprocess.check_output(["readelf", "-V", p], text=True); \
+		assert "Version definition" not in vers, f"unexpected VERDEF section in {p}:\n{vers}"; \
+		loads = [l.split()[-1] for l in subprocess.check_output(["readelf", "-l", "-W", p], text=True).splitlines() if l.lstrip().startswith("LOAD")]; \
+		assert loads and all(int(a, 16) >= 0x4000 for a in loads), f"PT_LOAD not 16KB aligned in {p}: {loads}"; \
+		syms = {w[7]: (w[3], w[4], w[6]) for l in subprocess.check_output(["readelf", "--dyn-syms", "-W", p], text=True).splitlines() for w in [l.split()] if len(w) == 8 and w[0].endswith(":")}; \
+		bad = [n for n in ("hw_get_module", "call_once") if n not in syms or syms[n][0] != "FUNC" or syms[n][1] != "GLOBAL" or syms[n][2] == "UND"]; \
+		assert not bad, f"missing unversioned global FUNC {bad} in {p}: {syms}"' build/jni/arm64-v8a/libhardware.so
 	@ls -lh build/jni/arm64-v8a/*.so
 
 apk: android-bins

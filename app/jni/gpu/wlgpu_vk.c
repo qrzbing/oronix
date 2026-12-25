@@ -19,12 +19,20 @@
 #include <sys/stat.h>
 #ifndef WLGPU_VK_HOST_TEST
 #include <sys/utsname.h>
+#ifdef __ANDROID__
+#include <android/api-level.h>
+#endif
 #endif
 
 #ifdef WLGPU_VK_HOST_TEST
 const char *g_wlgpu_test_sysvk_path = NULL;
 int g_vk_test_needs_guest_sync = 0;
 int g_vk_test_dmaheap_import = 0;
+int g_wlgpu_test_api_level = 30;
+const char *g_wlgpu_test_hwstub_path = NULL;
+int g_wlgpu_test_hwstub_dlopen_count = 0;
+int g_wlgpu_test_hwstub_dlopen_last_flags = 0;
+int g_wlgpu_test_hwstub_dlclose_count = 0;
 #endif
 
 static char g_vk_err[256];
@@ -43,6 +51,41 @@ static uint32_t g_vk_caps;
 
 struct wlgpu_vk_state g_vk;
 static uint64_t g_next_ahb_uid;
+
+/* Process-lifetime pin for RTLD_GLOBAL libhardware.so on Android API < 30 once a custom
+ * Host ICD has actually loaded against it. Bionic does not add a DT_NEEDED parent edge
+ * for symbols resolved from the global group (e.g. call_once@LIBC_R), so unmapping
+ * libhardware.so after dlclose(vk_lib) could leave a dangling GOT entry if the ICD stays
+ * resident (e.g. DF_1_NODELETE or TLS destructors). Remains NULL on API >= 30 and when
+ * dlopen(custom_icd) fails before loading. */
+static void *g_hw_global_pin;
+
+int wlgpu_hwstub_dlopen_flags(int api_level) {
+    if (api_level > 0 && api_level < 30) {
+        return RTLD_NOW | RTLD_GLOBAL;
+    }
+    return RTLD_NOW | RTLD_LOCAL;
+}
+
+static int vk_device_api_level(void) {
+#ifdef WLGPU_VK_HOST_TEST
+    return g_wlgpu_test_api_level;
+#elif defined(__ANDROID__)
+    return android_get_device_api_level();
+#else
+    return 0;
+#endif
+}
+
+#ifdef WLGPU_VK_HOST_TEST
+void wlgpu_test_reset_hw_pin(void) {
+    void *h = __atomic_exchange_n(&g_hw_global_pin, NULL, __ATOMIC_ACQ_REL);
+    if (h) {
+        dlclose(h);
+        g_wlgpu_test_hwstub_dlclose_count++;
+    }
+}
+#endif
 
 /* Leaf mutex protecting Vulkan g_vk.pool / g_vk.queue / dmabuf import & free / slot Vk alloc.
  * NEVER acquire while holding g_lock; NEVER hold across AHardwareBuffer_allocate/release,
@@ -108,7 +151,12 @@ static void vk_shutdown_only(void) {
     if (g_vk.inst && g_vk.destroyInstance) g_vk.destroyInstance(g_vk.inst, NULL);
     if (g_vk.hdev && g_vk.hdev->common.close) g_vk.hdev->common.close(&g_vk.hdev->common);
     if (g_vk.vk_lib) dlclose(g_vk.vk_lib);
-    if (g_vk.hw_lib) dlclose(g_vk.hw_lib);
+    if (g_vk.hw_lib) {
+        dlclose(g_vk.hw_lib);
+#ifdef WLGPU_VK_HOST_TEST
+        g_wlgpu_test_hwstub_dlclose_count++;
+#endif
+    }
     memset(&g_vk, 0, sizeof(g_vk));
 }
 
@@ -626,8 +674,31 @@ static int vk_init_driver(const char *path, int target_mode) {
                  path ? path : "(null)", err_copy);
             return 0;
         }
-        /* Preload bundled libhardware.so stub so custom host ICD resolves hw_get_module in app namespace. */
-        g_vk.hw_lib = dlopen("libhardware.so", RTLD_NOW | RTLD_LOCAL);
+        int hw_flags = wlgpu_hwstub_dlopen_flags(vk_device_api_level());
+        int hw_global = (hw_flags & RTLD_GLOBAL) != 0;
+        const char *hw_path = "libhardware.so";
+#ifdef WLGPU_VK_HOST_TEST
+        if (g_wlgpu_test_hwstub_path && g_wlgpu_test_hwstub_path[0]) {
+            hw_path = g_wlgpu_test_hwstub_path;
+        }
+#endif
+        /* Preload bundled libhardware.so stub so custom host ICD resolves hw_get_module
+         * in app namespace (and call_once@LIBC_R via RTLD_GLOBAL on Android API < 30). */
+        if (!hw_global || !__atomic_load_n(&g_hw_global_pin, __ATOMIC_ACQUIRE)) {
+            g_vk.hw_lib = dlopen(hw_path, hw_flags);
+#ifdef WLGPU_VK_HOST_TEST
+            g_wlgpu_test_hwstub_dlopen_count++;
+            g_wlgpu_test_hwstub_dlopen_last_flags = hw_flags;
+#endif
+            if (!g_vk.hw_lib) {
+                const char *hw_err = dlerror();
+#ifdef __ANDROID__
+                LOGW("Bundled libhardware.so stub not preloaded (%s)", hw_err ? hw_err : "unknown");
+#else
+                (void)hw_err;
+#endif
+            }
+        }
         g_vk.vk_lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
         if (!g_vk.vk_lib) {
             const char *err = dlerror();
@@ -635,6 +706,13 @@ static int vk_init_driver(const char *path, int target_mode) {
             set_vk_err("dlopen: %s", err ? err : "unknown");
             vk_shutdown_locked();
             return 0;
+        }
+        if (hw_global && g_vk.hw_lib) {
+            void *expected = NULL;
+            if (__atomic_compare_exchange_n(&g_hw_global_pin, &expected, g_vk.hw_lib,
+                                            0, __ATOMIC_RELEASE, __ATOMIC_RELAXED)) {
+                g_vk.hw_lib = NULL;
+            }
         }
 
         gipa = (PFN_vkGetInstanceProcAddr)dlsym(g_vk.vk_lib, "vk_icdGetInstanceProcAddr");
