@@ -123,11 +123,26 @@ void fire_win_vsync_locked(struct wl_win *win, uint32_t time_ms) {
     int wi = (int)(win - g_wins);
     struct wl_client *c = &g_clients[win->client_idx];
     if (!c->in_use || c->dead) return;
-    fire_tree_frames(c, surf_get(c, win->surf_id), time_ms, 0);
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    uint32_t out_id = 0;
+    for (uint32_t i = 1; i < c->objs_hi; i++) {
+        if (c->objs[i].type == OBJ_OUTPUT) { out_id = i; break; }
+    }
+    win->pres_seq++;
+    struct wl_pres_info pi = {
+        .output_id = out_id,
+        .sec = (uint64_t)ts.tv_sec,
+        .nsec = (uint32_t)ts.tv_nsec,
+        .refresh_ns = win_vsync_period_ns(win),
+        .seq = win->pres_seq,
+        .flags = 0x1U | 0x2U, /* WP_PRESENTATION_FEEDBACK_KIND_VSYNC | HW_CLOCK */
+    };
+    fire_tree_frames(c, surf_get(c, win->surf_id), time_ms, &pi, 0);
     for (int i = 0; i < MAX_POPUPS; i++) {
         if (g_popups[i].in_use && g_popups[i].win_idx == wi &&
             popup_host_nw(&g_popups[i]) && !g_popups[i].done_sent) {
-            fire_tree_frames(c, surf_get(c, g_popups[i].surf_id), time_ms, 0);
+            fire_tree_frames(c, surf_get(c, g_popups[i].surf_id), time_ms, &pi, 0);
         }
     }
     cursor_fire_vsync_frames_locked(c, win, time_ms);

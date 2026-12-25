@@ -91,6 +91,14 @@ static inline uint64_t win_vsync_period_us(const struct wl_win *w) {
     return p > 0 ? p : 16667ULL;
 }
 
+static inline uint32_t win_vsync_period_ns(const struct wl_win *w) {
+    float hz = win_target_refresh_hz(w);
+    if (!(hz >= 24.0f)) hz = 24.0f;
+    if (hz > 480.0f) hz = 480.0f;
+    uint64_t ns = (uint64_t)(1000000000.0 / (double)hz + 0.5);
+    return ns > 0 ? (uint32_t)ns : 16666667U;
+}
+
 static inline uint64_t clip_now_ms(void) {
     return now_us() / 1000ULL;
 }

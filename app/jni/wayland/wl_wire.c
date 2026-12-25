@@ -318,6 +318,49 @@ void send_callback_done(struct wl_client *c, uint32_t cb_id, uint32_t data) {
     send_delete_id(c, cb_id);
 }
 
+void send_pres_discarded(struct wl_client *c, uint32_t fb_id) {
+    if (!c || !c->in_use || c->dead || !fb_id) return;
+    wl_send_raw(c, fb_id, 2, NULL, 0, -1); /* wp_presentation_feedback.discarded */
+    send_delete_id(c, fb_id);
+}
+
+void send_pres_presented(struct wl_client *c, uint32_t fb_id, const struct wl_pres_info *pi) {
+    if (!c || !c->in_use || c->dead || !fb_id || !pi) return;
+    if (pi->output_id) {
+        wl_send_raw(c, fb_id, 0, &pi->output_id, 4, -1); /* sync_output */
+    }
+    struct msg_buf m = {.n = 0};
+    mb_u32(&m, (uint32_t)(pi->sec >> 32));
+    mb_u32(&m, (uint32_t)(pi->sec & 0xffffffffU));
+    mb_u32(&m, pi->nsec);
+    mb_u32(&m, pi->refresh_ns);
+    mb_u32(&m, (uint32_t)(pi->seq >> 32));
+    mb_u32(&m, (uint32_t)(pi->seq & 0xffffffffU));
+    mb_u32(&m, pi->flags);
+    wl_send_raw(c, fb_id, 1, m.b, m.n, -1); /* presented */
+    send_delete_id(c, fb_id);
+}
+
+void pres_discard_list(struct wl_client *c, uint32_t *ids, int *n) {
+    if (!ids || !n) return;
+    int cnt = *n;
+    *n = 0;
+    if (!c || !c->in_use || c->dead) return;
+    for (int i = 0; i < cnt; i++) {
+        if (ids[i]) send_pres_discarded(c, ids[i]);
+    }
+}
+
+void pres_move_list(struct wl_client *c, uint32_t *dst, int *dst_n, uint32_t *src, int *src_n) {
+    if (!dst || !dst_n || !src || !src_n || *src_n <= 0) return;
+    if (*dst_n > 0) pres_discard_list(c, dst, dst_n);
+    int cnt = *src_n;
+    if (cnt > MAX_PRES_FBS) cnt = MAX_PRES_FBS;
+    for (int i = 0; i < cnt; i++) dst[i] = src[i];
+    *dst_n = cnt;
+    *src_n = 0;
+}
+
 void send_error(struct wl_client *c, uint32_t obj, uint32_t code, const char *msg) {
     struct msg_buf m = {.n = 0};
     mb_u32(&m, obj); mb_u32(&m, code); mb_str(&m, msg);

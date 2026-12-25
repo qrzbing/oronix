@@ -139,6 +139,7 @@ enum global_name {
     G_PTR_GESTURES = 19,
     G_WLR_DATA_CTRL = 20,
     G_PRIM_SEL   = 21,
+    G_PRESENTATION = 22,
 };
 
 enum obj_type {
@@ -201,6 +202,18 @@ enum obj_type {
     OBJ_PTR_GESTURE_SWIPE,
     OBJ_PTR_GESTURE_PINCH,
     OBJ_PTR_GESTURE_HOLD,
+    OBJ_PRESENTATION,
+};
+
+#define MAX_PRES_FBS 4
+
+struct wl_pres_info {
+    uint32_t output_id;
+    uint64_t sec;
+    uint32_t nsec;
+    uint32_t refresh_ns;
+    uint64_t seq;
+    uint32_t flags;
 };
 
 struct shm_map {
@@ -296,6 +309,8 @@ struct wl_sub {
     struct shm_buf *cached_buf;
     uint32_t cached_buf_id;
     uint32_t cached_frame_cb;
+    uint32_t cached_pres_fb[MAX_PRES_FBS];
+    int cached_pres_n;
     int has_cached_src;
     int32_t ch_sx, ch_sy, ch_sw, ch_sh;
     int has_cached_dst;
@@ -320,6 +335,10 @@ struct wl_surf {
     uint32_t pending_buf_id;
     uint32_t pending_frame_cb;
     uint32_t committed_frame_cb;
+    uint32_t p_pres_fb[MAX_PRES_FBS];
+    int p_pres_n;
+    uint32_t c_pres_fb[MAX_PRES_FBS];
+    int c_pres_n;
     uint32_t frac_scale_id;
     int32_t last_frac_scale;
     int32_t last_pref_scale;
@@ -401,6 +420,7 @@ struct wl_win {
     int32_t disp_w, disp_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
     float refresh_hz; /* per-window target refresh rate; <=0 falls back to g_disp_refresh_mhz */
+    uint64_t pres_seq; /* monotonic wp_presentation_feedback sequence counter */
     int external_vsync;
     int ext_vsync_armed;
     uint64_t ext_vsync_last_us;

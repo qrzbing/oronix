@@ -38,6 +38,8 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         tablet_leave_surface(c, s->id, !c->dead);
         dnd_on_surface_destroy(cidx, s->id, !c->dead);
         cursor_on_surface_destroy(c, s);
+        pres_discard_list(c, s->p_pres_fb, &s->p_pres_n);
+        pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
         free(s->p_stack.ids);
         free(s->c_stack.ids);
         buf_unref(s->pending_buf);
@@ -119,6 +121,9 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 sub->cached_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
             }
+            if (s->p_pres_n > 0) {
+                pres_move_list(c, sub->cached_pres_fb, &sub->cached_pres_n, s->p_pres_fb, &s->p_pres_n);
+            }
             sub->has_cached = 1;
             return;
         }
@@ -177,7 +182,8 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 if (pbuf) { s->c_bw = pbuf->w; s->c_bh = pbuf->h; }
                 if (pbuf && w->nw) {
                     if (pbuf->is_dmabuf) {
-                        int has_frame_cb = (s->pending_frame_cb != 0 || s->committed_frame_cb != 0);
+                        int has_frame_cb = (s->pending_frame_cb != 0 || s->committed_frame_cb != 0 ||
+                                            s->p_pres_n > 0 || s->c_pres_n > 0);
                         if (w->mb_buf) {
                             /* 1-slot Mailbox coalescing hot path: 100% inside g_lock, zero unlock overhead. */
                             uint32_t ts = w->mb_ts_ms;
@@ -316,12 +322,18 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 s = surf_get(c, snap_sid);
                 if (!s) return;
             }
+            int need_vsync = 0;
             if (s->pending_frame_cb) {
                 if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
-                if (w->nw) win_request_vsync_locked(w);
+                need_vsync = 1;
             }
+            if (s->p_pres_n > 0) {
+                pres_move_list(c, s->c_pres_fb, &s->c_pres_n, s->p_pres_fb, &s->p_pres_n);
+                need_vsync = 1;
+            }
+            if (need_vsync && w->nw) win_request_vsync_locked(w);
         } else if (s->popup_idx >= 0) {
             int snap_pi = s->popup_idx;
             uint32_t snap_sid = s->id;
@@ -386,13 +398,19 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 s = surf_get(c, snap_sid);
                 if (!s) return;
             }
+            int need_vsync = 0;
             if (s->pending_frame_cb) {
                 if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
-                if (popup_host_nw(p) && g_wins[p->win_idx].in_use) {
-                    win_request_vsync_locked(&g_wins[p->win_idx]);
-                }
+                need_vsync = 1;
+            }
+            if (s->p_pres_n > 0) {
+                pres_move_list(c, s->c_pres_fb, &s->c_pres_n, s->p_pres_fb, &s->p_pres_n);
+                need_vsync = 1;
+            }
+            if (need_vsync && popup_host_nw(p) && g_wins[p->win_idx].in_use) {
+                win_request_vsync_locked(&g_wins[p->win_idx]);
             }
         } else if (s->sub) {
             /* Desynchronized subsurface: apply immediately */
@@ -414,10 +432,18 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             if (!c->in_use || c->dead) return;
             s = surf_get(c, snap_sid);
             if (!s) return;
+            int need_vsync = 0;
             if (s->pending_frame_cb) {
                 if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
+                need_vsync = 1;
+            }
+            if (s->p_pres_n > 0) {
+                pres_move_list(c, s->c_pres_fb, &s->c_pres_n, s->p_pres_fb, &s->p_pres_n);
+                need_vsync = 1;
+            }
+            if (need_vsync) {
                 struct surf_host h;
                 if (find_surf_host(c, s, &h) && h.nw && h.win && h.win->in_use) {
                     win_request_vsync_locked(h.win);

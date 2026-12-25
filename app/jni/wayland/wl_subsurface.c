@@ -269,7 +269,7 @@ void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int d
 
 int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth) {
     if (!s || depth >= MAX_SUB_DEPTH) return 0;
-    if (s->committed_frame_cb) return 1;
+    if (s->committed_frame_cb || s->c_pres_n > 0) return 1;
     for (int i = 0; i < s->c_stack.n; i++) {
         uint32_t cid = s->c_stack.ids[i];
         if (cid != s->id && surf_tree_has_frame_cb(c, surf_get(c, cid), depth + 1)) return 1;
@@ -277,16 +277,25 @@ int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth) {
     return 0;
 }
 
-void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms, int depth) {
+void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms,
+                      const struct wl_pres_info *pi, int depth) {
     if (!s || depth >= MAX_SUB_DEPTH) return;
     if (s->committed_frame_cb) {
         uint32_t cb = s->committed_frame_cb;
         s->committed_frame_cb = 0;
         send_callback_done(c, cb, time_ms);
     }
+    if (s->c_pres_n > 0) {
+        int cnt = s->c_pres_n;
+        s->c_pres_n = 0;
+        for (int i = 0; i < cnt; i++) {
+            if (pi) send_pres_presented(c, s->c_pres_fb[i], pi);
+            else send_pres_discarded(c, s->c_pres_fb[i]);
+        }
+    }
     for (int i = 0; i < s->c_stack.n; i++) {
         uint32_t cid = s->c_stack.ids[i];
-        if (cid != s->id) fire_tree_frames(c, surf_get(c, cid), time_ms, depth + 1);
+        if (cid != s->id) fire_tree_frames(c, surf_get(c, cid), time_ms, pi, depth + 1);
     }
 }
 
@@ -301,6 +310,9 @@ static void sub_free_cached(struct wl_client *c, struct wl_sub *sub) {
     if (sub->cached_frame_cb) {
         if (c && c->in_use && !c->dead) send_callback_done(c, sub->cached_frame_cb, now_ms());
         sub->cached_frame_cb = 0;
+    }
+    if (sub->cached_pres_n > 0) {
+        pres_discard_list(c, sub->cached_pres_fb, &sub->cached_pres_n);
     }
     sub->has_cached = sub->has_cached_src = sub->has_cached_dst = sub->has_cached_scale = sub->has_cached_input = 0;
 }
@@ -622,6 +634,10 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
     sub->cached_buf_id = 0;
     uint32_t fcb = sub->cached_frame_cb;
     sub->cached_frame_cb = 0;
+    uint32_t pfb[MAX_PRES_FBS];
+    int pn = sub->cached_pres_n;
+    for (int i = 0; i < pn; i++) pfb[i] = sub->cached_pres_fb[i];
+    sub->cached_pres_n = 0;
     sub->has_cached = 0;
 
     if (has_buf) {
@@ -633,10 +649,21 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
     }
     if (!c->in_use || c->dead) return;
     s = surf_get(c, snap_sid);
-    if (!s) return;
+    if (!s) {
+        if (pn > 0) pres_discard_list(c, pfb, &pn);
+        return;
+    }
+    int need_vsync = 0;
     if (fcb) {
         if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
         s->committed_frame_cb = fcb;
+        need_vsync = 1;
+    }
+    if (pn > 0) {
+        pres_move_list(c, s->c_pres_fb, &s->c_pres_n, pfb, &pn);
+        need_vsync = 1;
+    }
+    if (need_vsync) {
         struct surf_host h;
         if (find_surf_host(c, s, &h) && h.nw && h.win && h.win->in_use) win_request_vsync_locked(h.win);
     }

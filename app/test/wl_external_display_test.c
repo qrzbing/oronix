@@ -929,6 +929,50 @@ static void test_suite7_real_eventfd_wakeup_and_lock_order(void) {
     printf("  [PASS] Suite 7: real eventfd wakeup & lock-ordering deadlock freedom\n");
 }
 
+/* ============================================================================
+ * Suite 8: wp_presentation v1 (clock_id, feedback, supersede discard, 144Hz refresh_ns)
+ * ============================================================================ */
+static void test_suite8_wp_presentation_v1(void) {
+    reset_server_state();
+    ANativeWindow nw = {88};
+    int fd = setup_base_client(0, 4); /* binds wl_output on oid 9 */
+    int wid = create_toplevel_win(0, 20, 21, 22, 23);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 144.0f);
+
+    /* Bind wp_presentation v1 -> immediate clock_id(CLOCK_MONOTONIC) */
+    clear_evs();
+    send_bind(0, 2, G_PRESENTATION, "wp_presentation", 1, 61);
+    drain_client_out(0, fd);
+    int clk_ev = find_ev(61, 0);
+    assert(clk_ev >= 0 && g_evs[clk_ev].args[0] == (uint32_t)CLOCK_MONOTONIC);
+
+    /* Commit feedback 70, supersede with 71 before vsync -> 70 gets discarded(op 2),
+     * then nativeVsync delivers sync_output(op 0, out_id=9) + presented(op 1, refresh=6944444ns, VSYNC). */
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 70); /* wp_presentation.feedback(surf=20, cb=70) */
+    send_req(0, 20, 6, NULL);     /* commit */
+    send_u32_2(0, 61, 1, 20, 71); /* wp_presentation.feedback(surf=20, cb=71) */
+    send_req(0, 20, 6, NULL);     /* supersede commit */
+    drain_client_out(0, fd);
+    assert(find_ev(70, 2) >= 0);  /* 70 discarded */
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 12352);
+    drain_client_out(0, fd);
+    int so_ev = find_ev(71, 0);
+    int pr_ev = find_ev(71, 1);
+    assert(so_ev >= 0 && g_evs[so_ev].args[0] == 9U);        /* sync_output(wl_output=9) */
+    assert(pr_ev >= 0 && g_evs[pr_ev].args[3] == 6944444U);  /* 144Hz refresh_ns */
+    assert((g_evs[pr_ev].args[6] & 0x1U) != 0);              /* VSYNC flag */
+
+    close(fd);
+    reset_server_state();
+    assert(g_live_gws == 0 && g_live_gbufs == 0);
+    printf("  [PASS] Suite 8: wp_presentation v1 clock_id, supersede discard & 144Hz presented\n");
+}
+
 int main(void) {
     wl_test_jni_set_hooks(&(struct wl_test_jni_hooks){
         .call_static_void = mock_call_static_void,
@@ -958,6 +1002,7 @@ int main(void) {
     test_suite5_phone_3x_4k_1080p_fit_roundtrip();
     test_suite6_cursor_cross_dpi_hover_and_constraints();
     test_suite7_real_eventfd_wakeup_and_lock_order();
-    printf("ALL 7 wl_external_display_test SUITES PASSED!\n");
+    test_suite8_wp_presentation_v1();
+    printf("ALL 8 wl_external_display_test SUITES PASSED!\n");
     return 0;
 }

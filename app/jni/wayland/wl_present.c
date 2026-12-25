@@ -310,7 +310,7 @@ static void drain_win_mailboxes(void) {
         uint32_t ts_ms = w->mb_ts_ms;
         uint32_t age = (uint32_t)(now_ms() - ts_ms);
         int has_fcb = w->mb_has_frame_cb;
-        int max_busy = (has_fcb || (s && s->committed_frame_cb != 0)) ? 4 : 2;
+        int max_busy = (has_fcb || (s && (s->committed_frame_cb != 0 || s->c_pres_n > 0))) ? 4 : 2;
 
         /* Pop mailbox entry under g_lock so concurrent nativeDetachSurface cannot double-release it. */
         struct shm_buf *mb = w->mb_buf;

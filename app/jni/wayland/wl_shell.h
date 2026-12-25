@@ -63,7 +63,8 @@ void collect_detach_sub_tree(struct wl_client *c, struct wl_surf *s, struct gw_l
 void detach_sub_tree(struct wl_client *c, struct wl_surf *s, int depth);
 void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
 int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth);
-void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms, int depth);
+void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms,
+                      const struct wl_pres_info *pi, int depth);
 void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub);
 void present_sub_buffer(struct wl_client *c, int cidx, struct wl_surf *s, struct shm_buf *buf, uint32_t buf_id);
 void commit_child_subsurfaces(struct wl_client *c, int cidx, struct wl_surf *s, int depth);

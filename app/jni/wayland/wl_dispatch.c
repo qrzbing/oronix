@@ -44,6 +44,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 { G_PTR_CONSTR, "zwp_pointer_constraints_v1", 1 },
                 { G_XDG_DIALOG, "xdg_wm_dialog_v1", 1 },
                 { G_PTR_GESTURES, "zwp_pointer_gestures_v1", 3 },
+                { G_PRESENTATION, "wp_presentation", 1 },
             };
             for (size_t i = 0; i < sizeof(globs) / sizeof(globs[0]); i++) {
                 /* Omit data-control globals unless explicitly enabled (default off to prevent
@@ -163,6 +164,11 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 }
             } else if (name == G_PTR_GESTURES) {
                 obj_set(c, nid, OBJ_PTR_GESTURE_MGR, v > 3 ? 3 : v, NULL, 0);
+            } else if (name == G_PRESENTATION) {
+                if (obj_set(c, nid, OBJ_PRESENTATION, 1, NULL, 0)) {
+                    uint32_t clk = (uint32_t)CLOCK_MONOTONIC;
+                    wl_send_raw(c, nid, 0, &clk, 4, -1); /* wp_presentation.clock_id */
+                }
             }
         }
         break;
@@ -532,6 +538,26 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         }
         break;
     }
+
+    case OBJ_PRESENTATION:
+        if (op == 0) { /* destroy */
+            obj_del(c, oid, 1);
+        } else if (op == 1) { /* feedback(surface, callback) */
+            uint32_t sid = rd_u32(&r), fbid = rd_u32(&r);
+            if (!r.ok || !fbid) break;
+            struct wl_surf *s = surf_get(c, sid);
+            if (!s) {
+                send_pres_discarded(c, fbid);
+                break;
+            }
+            if (s->p_pres_n >= MAX_PRES_FBS) {
+                send_pres_discarded(c, s->p_pres_fb[0]);
+                for (int i = 1; i < MAX_PRES_FBS; i++) s->p_pres_fb[i - 1] = s->p_pres_fb[i];
+                s->p_pres_n = MAX_PRES_FBS - 1;
+            }
+            s->p_pres_fb[s->p_pres_n++] = fbid;
+        }
+        break;
 
     case OBJ_TEXT_INPUT_MGR:
     case OBJ_TEXT_INPUT:
