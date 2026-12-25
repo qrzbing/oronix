@@ -106,8 +106,10 @@ HOST_MOCK_DRM_SO := build/host/libdrm_mock.so
 HOST_MOCK_DTNEEDED_SO := build/host/libmock_dtneeded_ctor.so
 HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(WLGPU_VK_HOST_OBJS:.o=.d) $(ZINK_TEST_OBJ:.o=.d) $(VGBM_TEST_OBJ:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
+DESKTOP_SPI_SRCS := $(shell find app/java/today/honkai/oronix/desktop/spi -name '*.java' 2>/dev/null | sort)
+
 .SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(WLGPU_VK_HOST_OBJS) $(ZINK_TEST_OBJ) $(VGBM_TEST_OBJ) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
-.PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk keybridge-apk clean
+.PHONY: all i18n janux desktop-spi-jar test test-janux test-jni test-java bench-janux android-bins apk keybridge-apk clean
 
 all: janux
 
@@ -123,6 +125,42 @@ build/janux: $(JANUX_SRCS)
 	@ls -lh $@
 
 janux: build/janux
+
+desktop-spi-jar: $(DESKTOP_SPI_SRCS)
+	@if [ -z "$(DESKTOP_SPI_SRCS)" ]; then echo "ERROR: no SPI sources found under app/java/today/honkai/oronix/desktop/spi" >&2; exit 1; fi
+	@JAVAC_BIN=""; \
+	if [ -n "$(JAVA_HOME)" ] && [ -x "$(JAVA_HOME)/bin/javac" ]; then \
+		JAVAC_BIN="$(JAVA_HOME)/bin/javac"; \
+	elif command -v javac >/dev/null 2>&1; then \
+		JAVAC_BIN="$$(command -v javac)"; \
+	else \
+		echo "ERROR: javac not found (set JAVA_HOME or install JDK 11+)" >&2; \
+		exit 1; \
+	fi; \
+	rm -rf build/desktop-spi build/oronix-desktop-spi.jar && \
+	mkdir -p build/desktop-spi/classes && \
+	"$$JAVAC_BIN" --release 11 -Xlint:all,-serial -Werror -parameters \
+		-d build/desktop-spi/classes $(DESKTOP_SPI_SRCS)
+	@python3 -c 'import hashlib, os, sys, zipfile; \
+		cls_dir, out_jar = sys.argv[1:3]; \
+		files = sorted((os.path.relpath(os.path.join(r, n), cls_dir).replace(os.sep, "/"), os.path.join(r, n)) for r, _, ns in os.walk(cls_dir) for n in ns if n.endswith(".class")); \
+		assert files, "ERROR: no compiled .class files for desktop-spi-jar"; \
+		bad_src = [rel for rel, _ in files if not rel.startswith("today/honkai/oronix/desktop/spi/")]; \
+		assert not bad_src, f"ERROR: non-SPI class in SPI jar: {bad_src}"; \
+		zf = zipfile.ZipFile(out_jar, "w"); \
+		mf = "Manifest-Version: 1.0\r\nOronix-Desktop-SPI-Version: 1\r\nCreated-By: Oronix-Makefile\r\n\r\n"; \
+		zf.writestr(zipfile.ZipInfo("META-INF/MANIFEST.MF", (1980,1,1,0,0,0)), mf.encode("utf-8"), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9); \
+		[zf.writestr(zipfile.ZipInfo(rel, (1980,1,1,0,0,0)), open(full, "rb").read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9) for rel, full in files]; \
+		zf.close(); \
+		zr = zipfile.ZipFile(out_jar, "r"); \
+		cls_entries = [n for n in zr.namelist() if n.endswith(".class")]; \
+		zr.close(); \
+		bad = [n for n in cls_entries if not n.startswith("today/honkai/oronix/desktop/spi/")]; \
+		assert not bad, f"ERROR: unexpected classes in {out_jar}: {bad}"; \
+		raw = open(out_jar, "rb").read(); \
+		sha = hashlib.sha256(raw).hexdigest(); \
+		print(f"Desktop SPI JAR verified: {out_jar} ({len(raw)} bytes, {len(cls_entries)} classes, sha256={sha})")' \
+		build/desktop-spi/classes build/oronix-desktop-spi.jar
 
 # --- Cached host C test compilation rules ---
 build/obj/host/wl/%.o: app/jni/wayland/%.c
@@ -356,6 +394,16 @@ test-java:
 			app/java/today/honkai/oronix/display/HudLogic.java \
 			app/java/today/honkai/oronix/display/ViewportLayoutLogic.java \
 			app/java/today/honkai/oronix/display/WindowTaskMatcher.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopSpiVersion.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopPluginDescriptor.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopHostInfo.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopPluginFactory.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopWindowMeta.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopAppEntry.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopLayerSpec.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopFrameOut.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopSession.java \
+			app/java/today/honkai/oronix/desktop/spi/DesktopHost.java \
 			app/test/today/honkai/oronix/I18nTest.java \
 			app/test/today/honkai/oronix/core/GithubMirrorPolicyTest.java \
 			app/test/today/honkai/oronix/core/GuestConfigLogicTest.java \
@@ -393,7 +441,8 @@ test-java:
 			app/test/today/honkai/oronix/display/ExternalDisplayLogicTest.java \
 			app/test/today/honkai/oronix/display/HudLogicTest.java \
 			app/test/today/honkai/oronix/display/ViewportLayoutLogicTest.java \
-			app/test/today/honkai/oronix/display/WindowTaskMatcherTest.java && \
+			app/test/today/honkai/oronix/display/WindowTaskMatcherTest.java \
+			app/test/today/honkai/oronix/desktop/spi/DesktopSpiContractTest.java && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GithubMirrorPolicyTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GuestConfigLogicTest && \
@@ -431,7 +480,8 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ExternalDisplayLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.HudLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ViewportLayoutLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.WindowTaskMatcherTest; \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.WindowTaskMatcherTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.desktop.spi.DesktopSpiContractTest; \
 	fi
 
 test:
@@ -532,6 +582,7 @@ keybridge-apk:
 		--manifest keybridge/AndroidManifest.xml --java build/keybridge/gen build/keybridge/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/keybridge/classes \
+		app/java/today/honkai/oronix/core/CompanionPackageVerifier.java \
 		app/java/today/honkai/oronix/input/KeyBridgeLogic.java \
 		app/java/today/honkai/oronix/input/KeyBridgeVerifier.java \
 		app/java/today/honkai/oronix/input/KeyBridgeProtocol.java \
@@ -576,9 +627,13 @@ keybridge-apk:
 		sz = os.path.getsize(p); \
 		z = zipfile.ZipFile(p, "r"); \
 		libs = [n for n in z.namelist() if n.startswith("lib/")]; \
+		dex_names = [n for n in z.namelist() if n.startswith("classes") and n.endswith(".dex")]; \
+		kb_refs = [n for n in dex_names if b"KeybindingLogic" in z.read(n)]; \
 		z.close(); \
 		assert not libs, f"ERROR: unexpected lib/ entries in {p}: {libs}"; \
-		print(f"KeyBridge APK verified: {sz} bytes, 0 lib/ entries")' \
+		assert dex_names, f"ERROR: missing classes*.dex in {p}"; \
+		assert not kb_refs, f"ERROR: dangling KeybindingLogic reference in {p}: {kb_refs}"; \
+		print(f"KeyBridge APK verified: {sz} bytes, 0 lib/ entries, 0 KeybindingLogic DEX refs")' \
 		build/oronix-keybridge.apk
 	@ls -lh build/oronix-keybridge.apk
 

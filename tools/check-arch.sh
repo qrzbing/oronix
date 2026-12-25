@@ -2,14 +2,15 @@
 set -euo pipefail
 
 # Zero-dependency static architecture boundary gate for Oronix Java sources.
-# Enforces:
-#   1. Package-directory consistency & no wildcard internal imports
-#   2. Root Manifest/JNI anchor pinning
-#   3. core/ package boundary (no ui/store/template/gpu/portal/x11 imports)
-#   4. store/ (NixStore) isolation from core/distro/gpu/display/input/x11/portal/platform
-#   5. Pure-JVM zero-Android boundary across all pure-JVM classes
-#   6. Zero AndroidX & zero legacy AlertDialog/Spinner widgets
-#   7. Manifest & Accessibility hygiene (main APK zero a11y; companion zero permissions & canRetrieveWindowContent=false)
+# Enforces (8 gates):
+#   1.  Package-directory consistency & no wildcard internal imports
+#   2.  Root Manifest/JNI anchor pinning
+#   3.  core/ package boundary (no ui/store/template/gpu/portal/x11 imports)
+#   3b. desktop/spi/ leaf boundary (zero references to any other today.honkai.oronix.* package)
+#   4.  store/ (NixStore) isolation from core/distro/gpu/display/input/x11/portal/platform/desktop
+#   5.  Pure-JVM zero-Android boundary across all pure-JVM classes (incl. desktop/spi/*)
+#   6.  Zero AndroidX & zero legacy AlertDialog/Spinner widgets
+#   7.  Manifest & Accessibility hygiene (main APK zero a11y + desktop <queries>; companion zero permissions & canRetrieveWindowContent=false)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -208,11 +209,46 @@ if [ "$c3_err" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 4. store/ (NixStore) isolation from core|distro|gpu|display|input|x11|portal|platform
+# 3b. desktop/spi/ leaf boundary: zero refs to any other today.honkai.oronix.*
+# ---------------------------------------------------------------------------
+c3b_err=0
+DESKTOP_SPI_FILES=()
+if [ -d "$JAVA_ROOT/desktop/spi" ]; then
+    mapfile -t DESKTOP_SPI_FILES < <(find "$JAVA_ROOT/desktop/spi" -name '*.java' | sort)
+fi
+if [ "${#DESKTOP_SPI_FILES[@]}" -eq 0 ]; then
+    fail "Missing Desktop SPI classes under $JAVA_ROOT/desktop/spi"
+    c3b_err=1
+else
+    matches="$(scan_java_files '(^|[^A-Za-z0-9_$.])today\.honkai\.oronix\.' "${DESKTOP_SPI_FILES[@]}" | awk '
+        {
+            idx1 = index($0, ":")
+            rest = substr($0, idx1 + 1)
+            idx2 = index(rest, ":")
+            code = substr(rest, idx2 + 1)
+            gsub(/today\.honkai\.oronix\.desktop\.spi(\.[A-Za-z0-9_$]+|[[:space:]]*;)/, "", code)
+            if (code ~ /(^|[^A-Za-z0-9_$.])today\.honkai\.oronix\./) {
+                print $0
+            }
+        }')"
+    if [ -n "$matches" ]; then
+        while IFS= read -r m; do
+            fail "desktop/spi/ leaf boundary violation in $m"
+        done <<< "$matches"
+        c3b_err=1
+    fi
+fi
+if [ "$c3b_err" -eq 0 ]; then
+    pass "3b. desktop/spi/ leaf boundary (${#DESKTOP_SPI_FILES[@]} classes, zero non-SPI internal refs)"
+fi
+
+# ---------------------------------------------------------------------------
+# 4. store/ (NixStore) isolation from core|distro|gpu|display|input|x11|portal|platform|desktop
 # ---------------------------------------------------------------------------
 c4_err=0
 STORE_ISOLATED_FILES=()
-for sub in core distro gpu display input x11 portal platform; do
+for sub in core distro gpu display input x11 portal platform desktop; do
+    [ -d "$JAVA_ROOT/$sub" ] || continue
     while IFS= read -r f; do
         STORE_ISOLATED_FILES+=("$f")
     done < <(find "$JAVA_ROOT/$sub" -name '*.java' | sort)
@@ -225,7 +261,7 @@ if [ -n "$matches" ]; then
     c4_err=1
 fi
 if [ "$c4_err" -eq 0 ]; then
-    pass "4. store/ isolation (no imports from core/distro/gpu/display/input/x11/portal/platform)"
+    pass "4. store/ isolation (no imports from core/distro/gpu/display/input/x11/portal/platform/desktop)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -275,6 +311,9 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/display/ViewportLayoutLogic.java"
     "$JAVA_ROOT/display/WindowTaskMatcher.java"
 )
+if [ "${#DESKTOP_SPI_FILES[@]}" -gt 0 ]; then
+    PURE_JVM_FILES+=("${DESKTOP_SPI_FILES[@]}")
+fi
 c5_err=0
 EXISTING_PURE_JVM=()
 for f in "${PURE_JVM_FILES[@]}"; do
@@ -332,6 +371,13 @@ try:
         for k, v in elem.attrib.items():
             if "BIND_ACCESSIBILITY_SERVICE" in v or "AccessibilityService" in v:
                 errs.append(f"app/AndroidManifest.xml must NOT reference {v} in {elem.tag}@{k}")
+    has_desktop_query = False
+    for q in main_root.findall("queries"):
+        for pkg in q.findall("package"):
+            if pkg.attrib.get(ANDROID_NS + "name") == "today.honkai.oronix.desktop":
+                has_desktop_query = True
+    if not has_desktop_query:
+        errs.append('app/AndroidManifest.xml <queries> must declare <package android:name="today.honkai.oronix.desktop" />')
 except Exception as e:
     errs.append(f"Failed to parse app/AndroidManifest.xml: {e}")
 
@@ -366,7 +412,7 @@ if [ -n "$c7_out" ]; then
     done <<< "$c7_out"
 fi
 if [ "$c7_err" -eq 0 ]; then
-    pass "7. Manifest & Accessibility hygiene (main zero-a11y, companion zero-permission & canRetrieveWindowContent=false)"
+    pass "7. Manifest & Accessibility hygiene (main zero-a11y + desktop <queries>, companion zero-permission & canRetrieveWindowContent=false)"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then
