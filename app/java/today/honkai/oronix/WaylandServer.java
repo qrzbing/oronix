@@ -65,6 +65,19 @@ public final class WaylandServer {
         desktopCallbackListener = listener;
     }
 
+    public interface WmIpcListener {
+        default void onWmClientState(boolean connected, String name) {}
+        default void onWmFocusedWinChanged(int winId) {}
+        default void onWmWinAction(int winId, int action) {}
+        default void onWmHostAction(int action, int arg) {}
+    }
+
+    private static volatile WmIpcListener wmIpcListener;
+
+    public static void setWmIpcListener(WmIpcListener listener) {
+        wmIpcListener = listener;
+    }
+
     public interface WindowListener {
         void onWindowOpened(int winId, String title, String appId, String instanceId);
         void onWindowClosed(int winId);
@@ -739,6 +752,75 @@ public final class WaylandServer {
         }
     }
 
+    public static boolean wmIpcStart(long ownerToken, String sockPath,
+                                     int canvasW, int canvasH, int densityDpi, int refreshMhz,
+                                     int safeL, int safeT, int safeR, int safeB,
+                                     int imeBottom, int flags) {
+        return started && ownerToken > 0L && sockPath != null && !sockPath.isEmpty()
+            && nativeWmIpcStart(ownerToken, sockPath, canvasW, canvasH, densityDpi, refreshMhz,
+                                safeL, safeT, safeR, safeB, imeBottom, flags);
+    }
+
+    public static void wmIpcStop() {
+        if (nativeLoaded) nativeWmIpcStop();
+    }
+
+    public static boolean wmIpcIsConnected() {
+        return started && nativeWmIpcIsConnected();
+    }
+
+    public static boolean wmIpcWantsVsync() {
+        return started && nativeWmIpcWantsVsync();
+    }
+
+    public static void wmIpcSendOutput(int canvasW, int canvasH, int densityDpi, int refreshMhz,
+                                       int safeL, int safeT, int safeR, int safeB,
+                                       int imeBottom, int flags) {
+        if (started) {
+            nativeWmIpcSendOutput(canvasW, canvasH, densityDpi, refreshMhz,
+                                  safeL, safeT, safeR, safeB, imeBottom, flags);
+        }
+    }
+
+    public static void wmIpcSendWinMeta(boolean isUpdate, int winId, int parentId,
+                                        int clientW, int clientH, int flags,
+                                        String title, String appId) {
+        if (started && winId > 0) {
+            nativeWmIpcSendWinMeta(isUpdate, winId, parentId, clientW, clientH, flags,
+                                   title != null ? title : "", appId != null ? appId : "");
+        }
+    }
+
+    public static void wmIpcSendWinClose(int winId) {
+        if (started && winId > 0) nativeWmIpcSendWinClose(winId);
+    }
+
+    public static void wmIpcSendWinReq(int winId, int reqKind, int arg0, int arg1) {
+        if (started && winId > 0) nativeWmIpcSendWinReq(winId, reqKind, arg0, arg1);
+    }
+
+    public static void wmIpcSendVsync(long nowNs) {
+        if (started) nativeWmIpcSendVsync(nowNs);
+    }
+
+    public static void wmIpcSendKey(int timeMs, int evdevKey, int state,
+                                    int modsDepressed, int modsLocked) {
+        if (started) nativeWmIpcSendKey(timeMs, evdevKey, state, modsDepressed, modsLocked);
+    }
+
+    public static void wmIpcSendBack() {
+        if (started) nativeWmIpcSendBack();
+    }
+
+    public static boolean wmIpcDispatchTouch(int action, int timeMs, int activeId, int count,
+                                             int[] pointerIds, float[] xs, float[] ys) {
+        return started && nativeWmIpcDispatchTouch(action, timeMs, activeId, count, pointerIds, xs, ys);
+    }
+
+    public static boolean wmIpcDispatchPointer(int kind, int timeMs, float x, float y, int arg) {
+        return started && nativeWmIpcDispatchPointer(kind, timeMs, x, y, arg);
+    }
+
     public static void updateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz) {
         if (started && w > 0 && h > 0) {
             nativeUpdateDisplayInfo(w, h, mmW, mmH, scale120, refreshMhz);
@@ -1111,6 +1193,26 @@ public final class WaylandServer {
         if (l != null) l.onDesktopVsyncRequest();
     }
 
+    static void onWmClientState(boolean connected, String name) {
+        WmIpcListener l = wmIpcListener;
+        if (l != null) l.onWmClientState(connected, name != null ? name : "");
+    }
+
+    static void onWmFocusedWinChanged(int winId) {
+        WmIpcListener l = wmIpcListener;
+        if (l != null) l.onWmFocusedWinChanged(winId);
+    }
+
+    static void onWmWinAction(int winId, int action) {
+        WmIpcListener l = wmIpcListener;
+        if (l != null) l.onWmWinAction(winId, action);
+    }
+
+    static void onWmHostAction(int action, int arg) {
+        WmIpcListener l = wmIpcListener;
+        if (l != null) l.onWmHostAction(action, arg);
+    }
+
     private static native boolean nativeInitGpu(String driverPath, int targetMode);
     private static native String nativeProbeSystemVulkan();
     private static native int nativeGpuStatus();
@@ -1157,6 +1259,29 @@ public final class WaylandServer {
     private static native void nativeDesktopVsync(long ownerToken, long frameTimeNanos);
     private static native void nativeDesktopUpdateCursor(
         long ownerToken, int targetWinId, float canvasXPx, float canvasYPx, int cursorShape, boolean visible);
+    private static native boolean nativeWmIpcStart(
+        long ownerToken, String sockPath, int canvasW, int canvasH, int densityDpi, int refreshMhz,
+        int safeL, int safeT, int safeR, int safeB, int imeBottom, int flags);
+    private static native void nativeWmIpcStop();
+    private static native boolean nativeWmIpcIsConnected();
+    private static native boolean nativeWmIpcWantsVsync();
+    private static native void nativeWmIpcSendOutput(
+        int canvasW, int canvasH, int densityDpi, int refreshMhz,
+        int safeL, int safeT, int safeR, int safeB, int imeBottom, int flags);
+    private static native void nativeWmIpcSendWinMeta(
+        boolean isUpdate, int winId, int parentId, int clientW, int clientH, int flags,
+        String title, String appId);
+    private static native void nativeWmIpcSendWinClose(int winId);
+    private static native void nativeWmIpcSendWinReq(int winId, int reqKind, int arg0, int arg1);
+    private static native void nativeWmIpcSendVsync(long nowNs);
+    private static native void nativeWmIpcSendKey(
+        int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked);
+    private static native void nativeWmIpcSendBack();
+    private static native boolean nativeWmIpcDispatchTouch(
+        int action, int timeMs, int activeId, int count,
+        int[] pointerIds, float[] xs, float[] ys);
+    private static native boolean nativeWmIpcDispatchPointer(
+        int kind, int timeMs, float x, float y, int arg);
     private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native boolean nativeDismissPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);
