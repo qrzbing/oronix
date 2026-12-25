@@ -98,7 +98,7 @@ make -C janux && make -C janux test
 | `make -C janux test SUITE=<name>` | `gcc`、`readelf`、`make` | 仅运行单个 `janux` 测试套件（等价于 `./janux/test/run.sh --suite <name>`） |
 | `make bench-janux` / `make -C janux bench` | `gcc`、`readelf`、`make` | 运行 `janux` 微基准测试（`./janux/test/run.sh --bench`，支持 `--markdown` / `--json`；详见 [性能基准测试](./benchmarks.md)） |
 | `make test-jni` | `gcc`、`readelf`、`make` | 编译并运行全部 19 套宿主机 C 桥接测试（12 套 Wayland 含 `wl_log_test`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），并校验宿主机 `libzinkkopper_host.so` 与 `libvgbm_host.so` 具有 0 `DT_NEEDED` 与 0 Android / RELR 重定位 |
-| `make test-java` | JDK 11+ | 执行 `./tools/check-arch.sh`、编译多语言资源表（`make i18n`），并以 `--release 11 -Xlint:deprecation` 运行全部 35 套纯 JVM Java 单元测试 |
+| `make test-java` | JDK 11+ | 执行 `./tools/check-arch.sh`、编译多语言资源表（`make i18n`），并以 `--release 11 -Xlint:deprecation` 运行全部 38 套纯 JVM Java 单元测试 |
 | `./tools/check-arch.sh` | `bash`、`awk`、`python3` | 静态架构边界门禁，校验全部 7 项包目录、根锚点、模块隔离、纯 JVM、零 AndroidX 及 Manifest / 无障碍卫生不变量 |
 
 提交 Pull Request 前，请阅读 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) 了解贡献流程与双授权条款、[`AGENTS.md`](../../AGENTS.md) 了解工程架构不变量，以及 [`app/i18n/README.md`](../../app/i18n/README.md) 了解多语言翻译校验规范。

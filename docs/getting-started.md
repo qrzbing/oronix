@@ -37,7 +37,11 @@ Official presets are served from [`qrzbing/oronix-packages`](https://github.com/
 | **Local Vulkan AI (`llama-cpp-vulkan`)** | Medium | `llama.cpp` (Vulkan backend), `vulkan-tools`, and `curl` with Zink enabled plus one-tap Vulkan AI device inspector and Llama.cpp WebUI launchers. |
 | **WPS Office Suite** (WPS Office 365) | Large | WPS Office 365 (from built-in `qrzbing/nur-packages`, requires unfree opt-in) and metric-compatible Office fonts (Carlito, Caladea, Liberation, DejaVu) with an unprivileged `office` user and sandbox compatibility. |
 | **Windows Apps (Box64 + Wine · Experimental)** | Large | ARM64-only preset with Box64, x86_64 Wine WoW64 (Wayland driver), DXVK, an unprivileged `wine` user, Zink/Turnip acceleration, and `.exe` / `winecfg` / Explorer / DXVK helpers. Requires Qualcomm Adreno with Turnip/Zink (see [GPU Acceleration](./gpu-acceleration.md#experimental-arm64-windows-apps-box64--wine--dxvk)). |
-| **Minimal Default** | Light | Pure Nix graphical runtime base with no extra apps installed — add only the packages you want from the Store or terminal. |
+| **CLI Workspace (`preset-cli`)** | Light | Lightweight terminal workspace built on the **`CLI` managed base** (no Xwayland/font/Mesa GUI overhead) with Git, `ripgrep`, `fd`, `jq`, `curl`, `htop`, `tmux`, and `neovim`. |
+| **Minimal Default** | Light | Pure Nix runtime base (`Desktop` or `CLI`) with no extra apps installed — add only the packages you want from the Store or terminal. |
+
+> [!TIP]
+> **Custom Third-Party Template Sources**: Tap the **Template Sources** button in the Presets screen to subscribe to up to 16 community `templates/index.json` catalogs via HTTPS or `github:owner/repo`. Third-party presets are strictly isolated from official ones: they never appear in Quick Start, never run local builds (`--max-jobs 0`), block dangerous environment variables, and always show a **Review Third-Party Preset** dialog (with custom launchers and env/args unchecked by default) before applying.
 
 ---
 
@@ -78,41 +82,27 @@ Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & P
 ### Shared `/nix` Store & Guest Environment
 
 - **Shared store, isolated instances**: Every Nix instance shares a single host `/nix` store so common dependencies are downloaded once, while maintaining isolated per-instance profiles (`/nix/var/nix/profiles/oronix/<id>/profile`) and GC roots (`/nix/var/nix/gcroots/oronix/<id>/`). Deleting or resetting one instance never breaks others.
-- **Glibc runtime base & declarative config**: New instances bootstrap from a minimal Alpine 3.21.3 + Nix 2.23.3 stage-0 environment into a per-instance glibc graphical base (`/etc/oronix/flake/flake.nix`, powered by `oronix-packages.lib.mkInstance`) with `en_US.UTF-8` as the default guest locale (configurable under **Settings → Guest Locale (LANG)**; falls back to `C.UTF-8` during bootstrap), automatic Android timezone sync, `GSETTINGS_BACKEND=keyfile` (persisting GTK settings without `dconf-service`), `GTK_A11Y=none`, and idempotent first-run `~/.config/user-dirs.dirs` setup. Guest OS identity (`/etc/os-release`), `/usr/bin/ldd`, and `/bin/sh` are aligned to the Nix glibc runtime so tools like VS Code, Zed, `rustup`, `uv`, and `detect-libc` detect glibc instead of Alpine/musl.
+- **Managed glibc runtime bases (`Desktop` & `CLI`)**: New instances bootstrap from a minimal Alpine 3.21.3 + Nix 2.23.3 stage-0 environment and pull a managed base directly from `qrzbing/oronix-packages` — either **`Desktop`** (full Wayland/X11 graphical runtime, fonts, `alsa-pulse`, `nix-ld`) or lightweight **`CLI`** (terminal-only glibc base without GUI/Mesa/font bloat). Defaults include `en_US.UTF-8` (configurable under **Settings → Guest Locale (LANG)**; falls back to `C.UTF-8` during bootstrap), automatic Android timezone sync, `GSETTINGS_BACKEND=keyfile` (persisting GTK settings without `dconf-service`), `GTK_A11Y=none`, and idempotent first-run `~/.config/user-dirs.dirs` setup. Guest OS identity (`/etc/os-release`), `/usr/bin/ldd`, and `/bin/sh` are aligned to the Nix glibc runtime so tools like VS Code, Zed, `rustup`, `uv`, and `detect-libc` detect glibc instead of Alpine/musl.
 - **Runtime user**: Run as default `fake-root` (`/root`) or create a per-instance unprivileged user (`/home/<username>`, recommended for desktop apps and development tools).
-- **AppImage support**: `APPIMAGE_EXTRACT_AND_RUN=1` is exported by default so Type-2 AppImages run without kernel FUSE (you can override this in your shell, `local.nix`, or per-app environment).
+- **AppImage support**: `APPIMAGE_EXTRACT_AND_RUN=1` is exported by default so Type-2 AppImages run without kernel FUSE (you can override this in your shell, instance environment variables, or per-app environment).
 
-### Declarative Instance & Per-App Configuration (`local.nix`)
+### Instance Customization, Zero-Rebuild Drop-In & Hot-Updatable Compat Rules
 
-Open **Instance Menu → Edit Config Files** (or tap the `local.nix` link inside any app's **Display & Launch Settings**) to edit `/etc/oronix/flake/local.nix` and tap **Apply Config** directly in the editor (rebuilds only the tiny `#config` derivation in under a second when packages haven't changed):
+You never need to write Nix code to customize an instance or app:
 
-```nix
-{ pkgs, lib, ... }:
-{
-  # Instance-wide environment variables (set to null to unset)
-  env = {
-    EDITOR = "nvim";
-    NO_AT_BRIDGE = null;
-  };
+- **Instance Environment Variables**: Open **Instance Settings → Instance Environment Variables** to add `KEY=VALUE` pairs or unset inherited defaults with `!KEY` / `unset KEY` (synced to `/etc/oronix/instance-env.sh` and sourced by both shells and GUI app launches).
+- **Per-App Overrides & Hot-Updatable Compat Rules**: Open any app's **Display & Launch Settings** to customize window mode, scale, CLI arguments, and per-app environment variables (also supporting `!KEY` / `unset KEY`). Built-in compatibility rules for Firefox, Electron/Chromium, VS Code, Zed, X11, and Wine live in `compat/app-recipes.json` (bundled offline and updated automatically via `ETag` from `qrzbing/oronix-packages`).
+- **Zero-Rebuild User Shell Drop-In (`~/.config/oronix/profile.sh`)**: Open **Instance Menu → Edit Config Files** and edit `~/.config/oronix/profile.sh` (listed first) for shell aliases, `PATH` tweaks, or exports — sourced immediately on every new shell and app launch with zero Nix rebuild.
+- **Update Base & Default Config Anytime**: Run **Instance Menu → Update Base & Default Config** to pull the latest upstream `oronix-packages` base runtime and defaults (via configured GitHub mirrors) without wiping your instance or overwriting your settings. You can also switch an instance between **`CLI`** and **`Desktop`** base profiles in **Instance Settings**.
 
-  # Extra POSIX shell snippet sourced by login shells
-  shellInit = ''
-    alias ll='ls -la'
-  '';
+### One-Tap Backup, Share & Sync (Portable JSON)
 
-  # Per-app overrides (keyed by binary name like "firefox", or .desktop key)
-  apps.firefox = {
-    env = { MOZ_USE_XINPUT2 = "1"; GSK_RENDERER = null; };
-    extraArgs = [ "--new-instance" ];
-    workDir = "/home/user/Projects";
-    preExec = ''mkdir -p "$HOME/Downloads"'';
-  };
-}
-```
+Oronix uses a single lightweight, human-readable JSON format (`schemaVersion: 1`) for device migration, sharing setups, and multi-device sync:
 
-- **Priority order**: Built-in Oronix recipes → `local.nix` `apps.<name>` (`execBase` then `.desktop` key) → Android UI per-app **Display & Launch Settings** (UI `Environment Variables` also supports `!KEY` or `unset KEY` to unset inherited variables).
-- **Terminal parity**: Run `oronix-run <cmd> [args...]` from any terminal to apply the same `local.nix` `apps.<name>` environment, working directory, `preExec`, and `extraArgs`.
-- **Update config defaults anytime**: Run **Instance Menu → Update Oronix Config (`oronix-packages`)** to pull the latest upstream `oronix-packages` module defaults (using configured GitHub mirrors) without reinstalling the instance or overwriting your `local.nix`.
+- **Full Device Migration (**Settings → Backup, Restore & Sync → Export Full Backup**)**: Exports display, input, audio, keybinding, network/mirror, custom Nix/template source, and GPU preferences alongside all instances and their installed package lists. Strictly excludes secrets (`github_token`), GPU circuit-breaker states, `/nix` binary blobs, and personal `$HOME` files.
+- **Share a Single Instance (**Instance Menu → Export Instance Config (Share)**)**: Exports an instance's base profile, portable settings, installed packages, custom launchers, and app overrides in a preset-compatible JSON while automatically stripping proxy settings, host bind mounts, custom `vkIcd` paths, and secrets.
+- **Import from File or URL / GitHub**: Import from local files (SAF) or from HTTPS, GitHub Raw/Blob, Gist, or `github:owner/repo/path` URLs (with automatic GitHub mirror failover). Every import opens a **categorized security preview** where sensitive items (custom launchers, env vars/args, network/mirrors/sources, host bind mounts) are shown verbatim and **unchecked by default**, dangerous env vars (`LD_PRELOAD`, `PATH`, `ORONIX_*`, etc.) are hard-blocked, and existing instance rootfs files are never overwritten.
+- **One-Tap Sync Target**: Under **Settings → Backup, Restore & Sync**, remember either a synced SAF file (e.g., in Syncthing, Nextcloud, or cloud storage — supports one-tap **Push Backup** and **Pull & Import**) or an HTTPS / GitHub URL (**Pull & Import**).
 
 ### Graphical Package Store & Mirrors
 
@@ -140,7 +130,7 @@ Oronix keeps the APK minimal (~1.4 MB) by sourcing optional presets, drivers, ex
 
 | Repository | Purpose |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Declarative `lib.mkInstance` runtime & config module, official one-click instance presets, SHA-256-verified Host/Guest GPU driver catalog (Turnip & PanVK) & Flake outputs, curated Store catalog, and zero-compile Oronix glue packages. |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Managed `desktop`/`cli` base profiles (`legacyPackages.<system>.bases.*`), externalized `compat/app-recipes.json`, official one-click instance presets (incl. `preset-cli`), SHA-256-verified Host/Guest GPU driver catalog (Turnip & PanVK) & Flake outputs, curated Store catalog, and zero-compile Oronix glue packages. |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | Built-in NUR Flake package source (including WPS Office 365) with prebuilt lightweight index and binary cache. |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 protocol specification and on-demand, SHA-256-verified Web client for multi-window and VR browser streaming. |
 

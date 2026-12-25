@@ -37,7 +37,11 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 | **本地 Vulkan AI（`llama-cpp-vulkan`）** | 中等 | `llama.cpp`（Vulkan 后端）、`vulkan-tools` 与 `curl`（默认开启 Zink），附带一键 Vulkan AI 设备检测与 Llama.cpp WebUI 启动入口。 |
 | **WPS Office 办公套件**（WPS Office 365） | 大型 | WPS Office 365（来自内置 `qrzbing/nur-packages`，需确认启用非自由软件 `unfree`）与度量兼容 Office 字体（Carlito、Caladea、Liberation、DejaVu），预设非特权用户 `office` 与沙盒兼容。 |
 | **Windows 应用 (Box64 + Wine · 实验性)** | 大型 | 仅限 ARM64 的预设，包含 Box64、x86_64 Wine WoW64（Wayland 驱动）、DXVK、非特权用户 `wine`、Zink/Turnip 加速及 `.exe` / `winecfg` / 资源管理器 / DXVK 辅助工具。需配合高通 Adreno GPU 与 Turnip/Zink 使用（详见 [GPU 硬件加速](./gpu-acceleration.md#实验性-arm64-windows-应用box64--wine--dxvk)）。 |
-| **极简默认** | 轻量 | 纯净的 Nix 图形运行底座，不含额外软件——按需从软件包商店或终端自行安装。 |
+| **CLI 工作区（`preset-cli`）** | 轻量 | 基于 **`CLI` 托管底座**（无 Xwayland / 字体 / Mesa 图形开销）的轻量终端环境，包含 Git、`ripgrep`、`fd`、`jq`、`curl`、`htop`、`tmux` 与 `neovim`。 |
+| **极简默认** | 轻量 | 纯净的 Nix 运行底座（`Desktop` 或 `CLI`），不含额外软件——按需从软件包商店或终端自行安装。 |
+
+> [!TIP]
+> **自定义第三方预设源**：在**一键预设**页面点击顶栏**模板源管理**，即可通过 HTTPS 或 `github:owner/repo` 订阅最多 16 个社区 `templates/index.json` 预设源。第三方预设与官方预设严格隔离：不会进入首页快速开始、无条件禁用本机编译（`--max-jobs 0`）、自动拦截高危环境变量，且每次应用前都会弹出**审查第三方预设**对话框（自定义启动入口与环境变量/参数默认不勾选）。
 
 ---
 
@@ -78,41 +82,27 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 ### 共享 `/nix` 存储与客体环境
 
 - **共享存储，实例隔离**：所有 Nix 实例共享宿主机上的同一份 `/nix` 存储，公共依赖只需下载一次；同时每个实例各自维护独立的 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）与 GC root（`/nix/var/nix/gcroots/oronix/<id>/`）。删除或重置某个实例不会破坏其他实例。
-- **glibc 图形运行底座与声明式配置**：新实例由精简的 Alpine 3.21.3 + Nix 2.23.3 Stage-0 环境引导，再经 `/etc/oronix/flake/flake.nix`（基于 `oronix-packages.lib.mkInstance`）构建实例级 glibc 图形底座与 `#config` 配置输出。默认客体语言环境为 `en_US.UTF-8`（可在 **设置 → 语言环境 (LANG)** 调整；引导阶段自动回退 `C.UTF-8`），自动同步 Android 宿主时区，并默认启用 `GSETTINGS_BACKEND=keyfile`（无需 `dconf-service` 即可持久化 GTK 设置）、`GTK_A11Y=none` 与首次幂等初始化 `~/.config/user-dirs.dirs`。客体系统标识（`/etc/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 均对齐至 Nix glibc 运行时，确保 VS Code、Zed、`rustup`、`uv` 与 `detect-libc` 等工具正确识别为 glibc 而非 Alpine/musl。
+- **托管式 glibc 运行底座（`Desktop` 与 `CLI`）**：新实例由精简的 Alpine 3.21.3 + Nix 2.23.3 Stage-0 环境引导，直接从 `qrzbing/oronix-packages` 拉取托管底座——可选 **`Desktop`**（完整 Wayland/X11 图形运行时、字体、`alsa-pulse`、`nix-ld`）或轻量 **`CLI`**（纯终端 glibc 底座，免去图形/Mesa/字体体积）。默认客体语言环境为 `en_US.UTF-8`（可在 **设置 → 语言环境 (LANG)** 调整；引导阶段自动回退 `C.UTF-8`），自动同步 Android 宿主时区，并默认启用 `GSETTINGS_BACKEND=keyfile`（无需 `dconf-service` 即可持久化 GTK 设置）、`GTK_A11Y=none` 与首次幂等初始化 `~/.config/user-dirs.dirs`。客体系统标识（`/etc/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 均对齐至 Nix glibc 运行时，确保 VS Code、Zed、`rustup`、`uv` 与 `detect-libc` 等工具正确识别为 glibc 而非 Alpine/musl。
 - **运行用户**：默认以伪 root（`fake-root`，`/root`）运行，也可按实例创建非特权普通用户（`/home/<用户名>`，推荐用于桌面应用与开发工具）。
-- **AppImage 支持**：默认导出 `APPIMAGE_EXTRACT_AND_RUN=1`，无需内核 FUSE 即可直接运行 Type-2 AppImage（可在 Shell、`local.nix` 或单应用环境变量中覆盖）。
+- **AppImage 支持**：默认导出 `APPIMAGE_EXTRACT_AND_RUN=1`，无需内核 FUSE 即可直接运行 Type-2 AppImage（可在 Shell、实例环境变量或单应用环境变量中覆盖）。
 
-### 声明式实例与单应用配置（`local.nix`）
+### 实例自定义、零重建脚本与热更新应用兼容规则
 
-打开 **实例菜单 → 编辑配置文件**（或在任意应用的 **编辑显示与启动设置** 中点击直达按钮），编辑 `/etc/oronix/flake/local.nix` 并点击底部 **应用配置** 即可生效（仅修改配置时无需重装底座，1 秒内重建轻量 `#config`）：
+定制实例与应用运行行为无需手写 Nix 配置：
 
-```nix
-{ pkgs, lib, ... }:
-{
-  # 实例级环境变量（设为 null 表示取消设置）
-  env = {
-    EDITOR = "nvim";
-    NO_AT_BRIDGE = null;
-  };
+- **实例环境变量**：打开 **实例设置 → 实例环境变量**，按行填写 `KEY=VALUE` 或使用 `!KEY` / `unset KEY` 取消继承默认变量（自动同步至 `/etc/oronix/instance-env.sh`，同时对终端与图形应用生效）。
+- **单应用覆写与热更新兼容规则**：在任意应用的 **编辑显示与启动设置** 中可自定义窗口模式、缩放、启动参数与单应用环境变量（同样支持 `!KEY` / `unset KEY`）。Firefox、Electron/Chromium、VS Code、Zed、X11 与 Wine 等默认兼容性配方已外置至 `compat/app-recipes.json`（APK 内置离线副本，并从 `qrzbing/oronix-packages` 经 `ETag` 自动热更新）。
+- **零重建用户脚本（`~/.config/oronix/profile.sh`）**：打开 **实例菜单 → 编辑配置文件**，首项即可编辑 `~/.config/oronix/profile.sh`，用于编写常用别名、`PATH` 调整或自定义导出——每次新开终端或启动应用时即时生效，无需重建 Nix 环境。
+- **随时更新托管底座与默认配置**：在 **实例菜单 → 更新底座与默认配置** 可通过已配置 GitHub 镜像一键拉取最新 `oronix-packages` 底座与默认配置，不会清空实例也不会覆盖你的设置；你也可以随时在 **实例设置** 中切换 **`CLI`** 与 **`Desktop`** 底座档位。
 
-  # 登录 Shell 额外执行的 POSIX 脚本片段
-  shellInit = ''
-    alias ll='ls -la'
-  '';
+### 一键备份、分享与同步（便携 JSON）
 
-  # 按程序名（如 "firefox"）或 .desktop 键名定制单应用启动配置
-  apps.firefox = {
-    env = { MOZ_USE_XINPUT2 = "1"; GSK_RENDERER = null; };
-    extraArgs = [ "--new-instance" ];
-    workDir = "/home/user/Projects";
-    preExec = ''mkdir -p "$HOME/Downloads"'';
-  };
-}
-```
+Oronix 使用统一、轻量且可读的便携 JSON 格式（`schemaVersion: 1`）完成换机迁移、配置分享与多端同步：
 
-- **覆盖优先级**：Oronix 内置配方 → `local.nix` 中的 `apps.<name>`（先匹配二进制名再匹配 `.desktop` 键）→ Android 界面单应用 **编辑显示与启动设置**（UI 环境变量栏同样支持 `!KEY` 或 `unset KEY` 取消继承变量）。
-- **终端复用**：在任意终端中执行 `oronix-run <命令> [参数...]`，即可套用同一套 `local.nix` 中 `apps.<name>` 的环境变量、工作目录、`preExec` 与 `extraArgs`。
-- **随时更新官方配置模块**：在 **实例菜单 → 更新 Oronix 配置（oronix-packages）** 可通过已配置 GitHub 镜像一键同步上游最新默认配置，不会重装实例也不会覆盖你的 `local.nix`。
+- **整机换机备份（设置 → 备份、恢复与同步 → 导出完整配置备份）**：导出显示、输入、音频、快捷键、网络/镜像、自定义 Nix 与模板源、GPU 偏好，以及全部实例配置与已安装软件包清单；严格排除敏感密钥（`github_token`）、GPU 熔断状态、`/nix` 缓存二进制与个人 `$HOME` 文件。
+- **单实例配置分享（实例菜单 → 导出实例配置（分享））**：以兼容预设的 JSON 格式导出该实例的底座档位、常规设置、已安装软件包、自定义启动入口与应用覆写，并自动剥离代理配置、宿主目录挂载、自定义 `vkIcd` 与密钥。
+- **从文件或链接 / GitHub 导入**：支持选择本地文件（SAF）或输入 HTTPS、GitHub Raw/Blob、Gist 及 `github:owner/repo/path` 链接（自动走 GitHub 镜像回退）。每次导入前均会弹出**分类透明安全预览**，所有敏感项（自定义启动入口、环境变量/参数、网络/镜像与软件源、宿主目录挂载）逐条明文展示且**默认不勾选**，高危环境变量（`LD_PRELOAD`、`PATH`、`ORONIX_*` 等）强制拦截，且绝不覆盖已有实例的 rootfs。
+- **一键同步目标**：在 **设置 → 备份、恢复与同步** 中可记住一个同步目录中的 SAF 文件（如 Syncthing、Nextcloud 或网盘，支持一键**推送备份**与**拉取并导入**），或记住一个 HTTPS / GitHub 链接（支持一键**拉取并导入**）。
 
 ### 图形化软件包商店与镜像源
 
@@ -140,7 +130,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 | 仓库 | 用途 |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 声明式 `lib.mkInstance` 运行时与配置模块、官方一键实例预设、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 托管式 `desktop`/`cli` 运行底座（`legacyPackages.<system>.bases.*`）、外置 `compat/app-recipes.json` 兼容配方、官方一键实例预设（含 `preset-cli`）、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | 内置 NUR Flake 软件源（含 WPS Office 365），附带预生成轻量索引与二进制缓存。 |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 协议规范，以及按需下载、强制 SHA-256 校验的多窗口与 VR 浏览器串流 Web 客户端。 |
 
