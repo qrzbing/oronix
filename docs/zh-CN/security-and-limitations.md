@@ -16,7 +16,7 @@ Oronix 完全运行在 Android 标准的非特权 `untrusted_app` 应用沙盒�
 - **带认证的音频桥**：`PulseServer` 使用 256 字节、`0600` 权限的随机 Cookie 对 PulseAudio TCP 连接进行认证；麦克风采集源（`oronix-source`）**默认关闭**（需手动开启并授予运行时 `RECORD_AUDIO` 权限，且在通知栏展示就绪/录音状态并提供一键「关闭麦克风」熔断）。
 - **防符号链接逃逸的文件共享与 `.ssh` 保护**：`OronixDocumentsProvider` 与 `PortalOpenUri`（`OpenFile`）强制执行 `S_ISREG` 与 `O_NOFOLLOW` 校验，防止符号链接越权并阻止 `.ssh` 暴露。按实例共享的 `~/.ssh` 存放在 `0700` 权限的宿主机私有目录中，且被排除在 Android 云备份与 SAF 访问范围之外。
 - **分级隔离的剪贴板暴露**：`zwp_primary_selection_v1`（Linux 划词中键选择）与 Android 系统剪贴板严格隔离；全局 Wayland 数据控制协议（`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`）默认关闭。
-- **主包零无障碍权限与可选独立 UID 的 KeyBridge 伴生插件**：Oronix 主包不声明 `BIND_ACCESSIBILITY_SERVICE`。若需要在平板上抢回被 OEM 拦截的 `Super/Win` 或 `Alt+Tab`，可按需安装独立的 `< 50 KB` 伴生插件 `today.honkai.oronix.keybridge`：声明**零权限**（无 `INTERNET`）、强制 `canRetrieveWindowContent="false"`、每次 Binder 事务双向校验 UID 与对称 SHA-256 签名证书、由插件自身持有最大作用域上限（默认仅「系统快捷键」）、锁屏/息屏与 27 个系统键永久放行，并在分屏下自动降级「全部实体按键」。
+- **主包零无障碍权限与可选独立 UID 的 KeyBridge 伴生插件**：Oronix 主包不声明 `BIND_ACCESSIBILITY_SERVICE`。若需要在平板上抢回被 OEM 拦截的 `Super/Win` 或 `Alt+Tab`，可按需安装独立的约 `50 KB`（Release）伴生插件 `today.honkai.oronix.keybridge`：声明**零权限**（无 `INTERNET`）、强制 `canRetrieveWindowContent="false"`、每次 Binder 事务双向校验 UID 与对称 SHA-256 签名证书、由插件自身持有最大作用域上限（默认仅「系统快捷键」）、锁屏/息屏与 27 个系统键永久放行，并在分屏下自动降级「全部实体按键」。
 
 ---
 

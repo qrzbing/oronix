@@ -20,7 +20,7 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 - **Native Wayland & rootless X11**: Each app is an Android window, with external display, Graphics Tablet Mode, and experimental Aquicast VR/browser streaming.
 - **Optional GPU acceleration (Adreno & experimental Mali)**: Dual-side Turnip (Qualcomm Adreno) and experimental `PanVK-kbase` / System Vulkan Mode 2A (Mali v6–v14, e.g. MediaTek Dimensity & Xiaomi XRing O1) for Vulkan 1.4 & Zink OpenGL 4.6 over zero-copy `dmabuf`, with automatic CPU fallback elsewhere.
 - **Multi-instance Nix & zero-compile Store**: Shared `/nix`, isolated glibc roots, `--max-jobs 0`, mirrors, and 1-click presets (Dev, Creative, Vulkan AI, Box64+Wine).
-- **Full desktop integration**: Low-latency PulseAudio ↔ AAudio (playback + opt-in mic), customizable shortcuts & key remapping, rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
+- **Full desktop integration**: Low-latency PulseAudio ↔ AAudio (playback + opt-in mic), soft-keyboard & customizable shortcuts, key remapping, optional zero-network KeyBridge companion APK, rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
 - **Tiny ~1.4 MB Gradle-free APK**: Pure Java 11 and C, zero AndroidX, and zero bundled third-party GPU drivers.
 
 ---
@@ -87,7 +87,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 | :--- | :--- |
 | [Getting Started](docs/getting-started.md) | Install, presets, Nix store & mirrors, storage/GC, `~/.ssh`, Android 12+ reliability |
 | [Comparison](docs/comparison.md) | Oronix vs [TAWC](docs/comparisons/tawc.md), `nix-on-droid`, Termux + `proot-distro`, AVF |
-| [GPU Acceleration](docs/gpu-acceleration.md) | Adreno Turnip & experimental Mali PanVK + Zink, `oronix-gpu-smoke`, Box64+Wine+DXVK |
+| [GPU Acceleration](docs/gpu-acceleration.md) | Adreno Turnip & experimental Mali PanVK + Zink, opt-in Chromium/Electron `vGBM`, `oronix-gpu-smoke`, Box64+Wine+DXVK |
 | [Desktop & Casting](docs/desktop-and-casting.md) | Wayland/X11, input/IME/DnD, audio/gamepad/portals, external display, Tablet Mode, Aquicast |
 | [Keyboard, IME & KeyBridge](docs/keyboard-and-ime.md) | Soft-keyboard modifier shortcuts, customizable shortcuts & remaps, optional zero-network KeyBridge companion APK |
 | [Benchmarks](docs/benchmarks.md) | Full 10-row CPU table, Adreno 830 GPU results, verified apps |

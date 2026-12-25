@@ -41,7 +41,7 @@ make apk \
   JAVA_HOME=/path/to/jdk-21 \
   NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
-# 4b. (Optional) Build and sign zero-network KeyBridge companion APK with the SAME keystore (output: build/oronix-keybridge.apk, < 50 KB)
+# 4b. (Optional) Build and sign zero-network KeyBridge companion APK with the SAME keystore (output: build/oronix-keybridge.apk, ~50 KB release)
 make keybridge-apk \
   KEYSTORE_PROPERTIES=/path/to/keystore.properties \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
@@ -66,6 +66,9 @@ make clean
 | `KEYSTORE` / `KEY_ALIAS` / `KEYSTORE_PASS` / `KEY_PASS` | Explicit signing credentials (alternative to `KEYSTORE_PROPERTIES`) |
 
 If signing variables are omitted, `tools/sign-apk.sh` reads `./keystore.properties` when present, or automatically generates and uses `~/.android/debug.keystore`.
+
+> [!NOTE]
+> **CI & GitHub Releases (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**: Both workflows automatically build and verify release and debug APKs for **Oronix** and **Oronix KeyBridge** using the same release signing key, publishing `oronix-<tag>.apk`, `oronix-<tag>-debug.apk`, `oronix-keybridge-<tag>.apk`, and `oronix-keybridge-<tag>-debug.apk` alongside `.sha256` checksums (and validating that `keybridge/AndroidManifest.xml` `versionName` matches `app/AndroidManifest.xml` and the release tag).
 
 ---
 

@@ -81,7 +81,7 @@ Pass overrides via `EXTRA_CFLAGS="-D..."`:
 | :--- | :---: | :--- |
 | `JANUX_ENABLE_SYSV` | `1` | Userspace SysV `shm*`/`sem*` IPC emulation (`0` compiles stubs returning `-ENOSYS` and omits SysV BPF traps) |
 | `JANUX_ENABLE_BINFMT` | `1` | Foreign-arch ELF binfmt (`ORONIX_BINFMT_*` / `box64`) and `ORONIX_NO_SANDBOX=1` Chromium hook |
-| `JANUX_ENABLE_VINPUT` | `1` | Virtual `/dev/input/event*`, `/dev/hidraw*`, and `NETLINK_KOBJECT_UEVENT` subsystem |
+| `JANUX_ENABLE_VINPUT` | `1` | Virtual `/dev/input/event*`, `/dev/hidraw*`, and `NETLINK_KOBJECT_UEVENT` subsystem (its `ioctl` BPF rule allows `(cmd & 0xFFFF) == 0x4800` / `DMA_HEAP_IOCTL_ALLOC` directly via `SECCOMP_RET_ALLOW` so `/dev/dma_heap/*` GPU allocations incur zero `SIGSYS` traps while all Linux `hidraw` ioctls `nr=0x01..0x0d` remain intercepted) |
 | `JANUX_ENABLE_DIR_CACHE` | `1` | Cross-process coherent rootfs directory non-symlink cache (`MAP_SHARED` epoch `<ipc_dir>/dirgen`) |
 | `JANUX_ENABLE_DYN_MOUNT` | `1` | In-process dynamic mount table & virtual namespaces (`mount`/`umount2`/`pivot_root`/`unshare`/`mount_setattr`) |
 | `JANUX_ENABLE_TEST_HOOKS` | `1` | Enables `ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1` test hook (disabled in Android NDK builds) |

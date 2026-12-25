@@ -10,8 +10,9 @@ Oronix lets you run unmodified Linux CLI and GUI applications (Wayland and rootl
 
 - **Supported devices**: Android 10+ (`minSdk=29`, `targetSdk=35`), native **`arm64-v8a`** (uses Android `ASurfaceControl` for software and hardware-accelerated Linux window presentation; `x86_64` devices and ARM-translated `x86_64` emulators are not supported).
 - **Downloads**: Prebuilt APKs are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases), including both tagged releases and rolling `prerelease` builds:
-  - **`release` APK (~1.4 MB)**: Compact, stripped production build for daily use. Ships with zero bundled third-party GPU drivers.
-  - **`*-debug.apk`**: Same-signature build containing unstripped native symbols for crash investigation and bug reports (can be installed directly over a release build without losing data).
+  - **`oronix-v*.apk` (`release`, ~1.4 MB)**: Compact, stripped production build for daily use. Ships with zero bundled third-party GPU drivers and zero Accessibility permissions.
+  - **`oronix-v*-debug.apk`**: Same-signature build containing unstripped native symbols for crash investigation and bug reports (can be installed directly over a release build without losing data).
+  - **`oronix-keybridge-v*.apk` *(Optional, ~50 KB release)* & `-debug.apk`**: Separate, zero-permission (zero `INTERNET`) Accessibility companion APK signed with the same release key for reclaiming OEM-hijacked physical keyboard shortcuts (`Super/Win`, `Alt+Tab`, `Alt+F4`, etc.) on tablets — see [Keyboard, IME, Shortcuts & KeyBridge](./keyboard-and-ime.md). (Rolling pre-releases publish matching `oronix-prerelease*.apk` and `oronix-keybridge-prerelease*.apk` assets.)
 - **App language**: Oronix ships with **English** and **Simplified Chinese**. Switch anytime under **Settings → App Language** (`English`, `Simplified Chinese`, or `Follow System`) — this changes only the Android UI and leaves your guest Linux locale (`LANG`) untouched. Community translations are welcome; see [app/i18n/README.md](../app/i18n/README.md).
 
 ---
@@ -116,6 +117,7 @@ Oronix keeps the APK minimal (~1.4 MB) by sourcing optional presets, drivers, ex
 
 - **Qualcomm Adreno or supported Mali device?** Follow [GPU Acceleration (Adreno & Experimental Mali)](./gpu-acceleration.md) to unlock hardware Vulkan 1.4 and OpenGL 4.6 / GLES 3.2.
 - **Explore windowing, stylus, external monitors & VR streaming**: See [Desktop, External Display & Aquicast Streaming](./desktop-and-casting.md).
+- **Customize shortcuts, soft-keyboard modifier chords, or install KeyBridge**: See [Keyboard, IME, Shortcuts & KeyBridge](./keyboard-and-ime.md).
 - **Review security trade-offs & limits**: Read [Security & Limitations](./security-and-limitations.md).
 - **Compare with `nix-on-droid`, Termux, and AVF**: Read [How Oronix Compares](./comparison.md).
 - **Want to run `janux` standalone on Linux or inspect internals?** See [janux/README.md](../janux/README.md), [Architecture](./architecture.md), and [AGENTS.md](../AGENTS.md).

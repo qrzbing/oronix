@@ -50,7 +50,7 @@ LinuxService（foregroundServiceType="specialUse|microphone"）
 - **进程身份、IPC、`binfmt` 与 Android 兼容性**：
   - 虚拟凭据（默认 `fake-root` 或按实例配置的非 root 普通用户）与用户态 SysV `shm*`/`sem*` 模拟。
   - 异构 ELF 用户态 `binfmt` 路由（`ORONIX_BINFMT_*` / Box64）以及默认导出 `APPIMAGE_EXTRACT_AND_RUN=1` 的免 FUSE AppImage 支持。
-  - 虚拟输入设备桥接（`/dev/input/event*`、`/dev/hidraw*`、`NETLINK_KOBJECT_UEVENT`）。
+  - 虚拟输入设备桥接（`/dev/input/event*`、`/dev/hidraw*`、`NETLINK_KOBJECT_UEVENT`），并对 `DMA_HEAP_IOCTL_ALLOC`（`'H'` 且 `nr=0`）直接走 `SECCOMP_RET_ALLOW` 放行，使 `/dev/dma_heap/*` GPU 缓冲分配零 `SIGSYS` 陷入。
   - 跨 `execve` 更新内核进程名（`PR_SET_NAME` + `/proc/self/task/<pid>/comm`）与原地更新 `/proc/<pid>/cmdline`，使 `fastfetch`、`ps`、`htop`、`pgrep` 显示真实的客体进程名与命令行。
   - Android SELinux / Zygote 兼容回退：`mprotect(PROT_EXEC)` 原子 `mremap` 回退、被动 `set_robust_list` / `get_robust_list` 回退、SELinux `-EACCES` 下的跨进程合成 `/proc/net/tcp[6]`（`src/jx_net_tcp.c`，原生支持未修改的 `lsof` 与 Steam IPC 鉴权）、面向 Gecko（`mozilla-ipc*`）的 `/proc/self/fd/<memfd>` 只读重开定向回退（`src/jx_procfs.c`，在 Linux ≥ 5.1 上使 Firefox ≥ 155 全进程保持纯 RAM `memfd` 与内核 `F_SEAL_FUTURE_WRITE`/`VM_MAYWRITE` 保护，并在缺该特性的老 `< 5.1` 内核上自动回退 `-ENOSYS`），以及默认拒绝 `PTRACE_ATTACH` / `PTRACE_SEIZE`（返回 `-EPERM`）的防 Breakpad 死锁保护。
 
@@ -85,7 +85,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 - **`PortalBridge`**：按实例启动 `dbus-daemon` 与 `xdg-desktop-portal`（`OpenURI`、Linux 原生优先的 `FileChooser` 及深浅色 `Settings`），并配套 `OronixDocumentsProvider`。
 - **`XwaylandSupervisor`**：按需拉起基于 `xwayland-satellite` 的无根 `Xwayland`，配套 `X11ImeBridge`（中文 / Unicode 输入）与 `X11DndBridge`（`XDND` v5 拖放）。
 - **`CastServer`**：实验性 Aquicast v1.3 Hyprland 风格编号多工作区与 1-to-N 零拷贝多浏览器 / VR 空间窗口 `MediaCodec` 串流服务，配套按需拉取的 Web 客户端（详见 [桌面、外接投屏与串流](./desktop-and-casting.md)）。
-- **`Oronix KeyBridge`（`today.honkai.oronix.keybridge`，可选伴生插件 APK）**：独立 `< 50 KB`、零权限（无 `INTERNET`、`canRetrieveWindowContent="false"`）的纯 Java 11 无障碍伴生插件，与主包共享 `KeyBridgeLogic` / `KeyBridgeProtocol` / `KeyBridgeVerifier`，经紧凑 60 字节 `FLAG_ONEWAY` Binder 协议（`KeyBridgeClient` ↔ `KeyBridgeIpcService` / `KeyBridgeHub`）在不给主包引入无障碍权限的前提下抢回被 OEM 拦截的桌面快捷键（详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)）。
+- **`Oronix KeyBridge`（`today.honkai.oronix.keybridge`，可选伴生插件 APK）**：独立约 `50 KB`（Release）、零权限（无 `INTERNET`、`canRetrieveWindowContent="false"`）的纯 Java 11 无障碍伴生插件，与主包共享 `KeyBridgeLogic` / `KeyBridgeProtocol` / `KeyBridgeVerifier`，经紧凑 60 字节 `FLAG_ONEWAY` Binder 协议（`KeyBridgeClient` ↔ `KeyBridgeIpcService` / `KeyBridgeHub`）在不给主包引入无障碍权限的前提下抢回被 OEM 拦截的桌面快捷键（详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)）。
 
 ### 轻量级多语言（i18n）管线
 
@@ -100,7 +100,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 | [`janux/`](../../janux/) | 零 Android 依赖的独立 freestanding `static-pie` Linux 运行时（[README](../../janux/README.md)）：Unity Build 入口 `janux.c`、头文件 `include/jx_*.h`（含 `jx_vinput_proto.h`）、模块化子系统 `src/jx_*.c`、共享 `janux.mk` 与独立 `Makefile` |
 | [`app/jni/`](../../app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[`wayland/`](../../app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[`gpu/`](../../app/jni/gpu/)（多后端宿主 Vulkan / `ASurfaceControl` 呈现器 `wlgpu_*.c`、`zinkkopper.c` 与 `vgbm.c` 客体垫片、`hwstub.c`）、[`audio/`](../../app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[`pty/`](../../app/jni/pty/)（`ptybridge.c`）与 [`gamepad/`](../../app/jni/gamepad/)（`gpbridge.c`，共享 `janux/include/jx_vinput_proto.h`） |
 | [`app/java/today/honkai/oronix/`](../../app/java/today/honkai/oronix/) | 模块化 Android 应用层（纯 Java 11，无 AndroidX / Compose）：根包 Manifest / JNI / i18n 锚点（`OronixApp`、`MainActivity`、`LinuxService`、`WaylandServer`、`PulseServer`、`PtyBridge`、`GamepadServer`、`I18n` 等）以及 11 个业务子包（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`ui/`） |
-| [`keybridge/`](../../keybridge/) | 可选独立零网络权限无障碍伴生插件 APK（`today.honkai.oronix.keybridge`，`< 50 KB`、零 `.so`、零 `<uses-permission>`、`canRetrieveWindowContent="false"`）：`KeyBridgeAccessibilityService`、`KeyBridgeIpcService`、`KeyBridgeHub`、`KeyBridgeSetupActivity`，零重复复用 `app/java/.../input/` 下的 `KeyBridgeLogic` / `KeyBridgeProtocol` / `KeyBridgeVerifier` |
+| [`keybridge/`](../../keybridge/) | 可选独立零网络权限无障碍伴生插件 APK（`today.honkai.oronix.keybridge`，Release 约 `50 KB`、零 `.so`、零 `<uses-permission>`、`canRetrieveWindowContent="false"`）：`KeyBridgeAccessibilityService`、`KeyBridgeIpcService`、`KeyBridgeHub`、`KeyBridgeSetupActivity`，零重复复用 `app/java/.../input/` 下的 `KeyBridgeLogic` / `KeyBridgeProtocol` / `KeyBridgeVerifier` |
 | [`app/i18n/`](../../app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，以及贡献指南 [`app/i18n/README.md`](../../app/i18n/README.md)） |
 | [`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验翻译表并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验全部 7 项约束：子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界、零 AndroidX / 旧版控件约束，以及 Manifest 与无障碍卫生门禁 |

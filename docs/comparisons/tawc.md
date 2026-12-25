@@ -3,7 +3,7 @@
 # Oronix vs. TAWC (`wmww/tawc`)
 
 > [!NOTE]
-> **Verified snapshot (2026-12-25):** This comparison is audited directly against source code for **Oronix `v0.5.5`** and **TAWC post-`v8` (`commit dbbb002`)** (runtime benchmarks below were measured on `Oronix v0.5.4`, whose `janux` runtime is identical in `v0.5.5`). It strictly separates **shipping release features** from **debug-only / experimental / planned** work. Both projects evolve quickly — check upstream releases for the latest status.
+> **Verified snapshot (2026-12-25):** This comparison is audited directly against source code for **Oronix `v0.5.6`** and **TAWC post-`v8` (`commit dbbb002`)** (runtime benchmarks below were measured on `Oronix v0.5.4`, whose benchmarked `janux` CPU/path/exec/SysV paths are unchanged in `v0.5.6`). It strictly separates **shipping release features** from **debug-only / experimental / planned** work. Both projects evolve quickly — check upstream releases for the latest status.
 
 ---
 
@@ -13,7 +13,7 @@
 
 Their fundamental split comes down to product focus:
 
-- **Oronix** aims to be a **lightweight, complete Linux desktop workstation out of the box**: a **~1.40 MB Gradle-free APK** pairing a shared `/nix` multi-instance ecosystem with open-source Mesa GPU acceleration (full OpenGL 4.6 + Vulkan 1.4), true multi-window / external display / VR casting, low-latency audio, rumble gamepads, pressure stylus / tablet mode, X11 CJK IME & file DnD, and Box64 + Wine presets.
+- **Oronix** aims to be a **lightweight, complete Linux desktop workstation out of the box**: a **~1.4 MB Gradle-free APK** pairing a shared `/nix` multi-instance ecosystem with open-source Mesa GPU acceleration (full OpenGL 4.6 + Vulkan 1.4), true multi-window / external display / VR casting, low-latency audio, rumble gamepads, pressure stylus / tablet mode, X11 CJK IME & file DnD, and Box64 + Wine presets.
 - **TAWC** aims to deliver **faithful stock Linux distributions and meticulous open-source engineering**: a **~15 MB APK** running stock Arch Linux ARM or Debian sid (`pacman`/`apt`), reusing stock Android GLES drivers via forked `libhybris` (proven on Pixel 10 PowerVR), with polished single-screen phone UX, a native Termux multi-tab terminal, built-in SSH/SFTP with encrypted relay, and F-Droid reproducible builds.
 
 ### Pick by Your Device & Workflow
@@ -33,7 +33,7 @@ Their fundamental split comes down to product focus:
 
 ## At a Glance
 
-| Dimension | **Oronix** (`v0.5.5`) | **TAWC** (`v8` / `dbbb002`) |
+| Dimension | **Oronix** (`v0.5.6`) | **TAWC** (`v8` / `dbbb002`) |
 | :--- | :--- | :--- |
 | **Distro & Packages** | Stage-0 Alpine + **shared `/nix`** + 1-click presets + GUI Store + per-package rollback | Stock **Arch ARM / Debian sid** (`pacman`/`apt`) + full Zstd export/import |
 | **GPU Stack (Shipping)** | Open-source **Mesa Turnip (Adreno)** + exp. **PanVK / Mode 2A (Mali v6–v14)** + Zink | Forked **`libhybris`** loading stock Android drivers (`gfxstream`/`zink` are debug-only, excluded from Release) |
@@ -45,7 +45,7 @@ Their fundamental split comes down to product focus:
 | **Audio / Gamepad / Stylus / x86** | **All shipping** (AAudio playback + opt-in mic, 16-slot rumble gamepad, `zwp_tablet_v2` + Tablet Mode, Box64+Wine preset) | **Not implemented** (audio & x86 remain in `plans/`; gamepads & tablet protocol explicitly out of scope) |
 | **Terminal & Remote** | Offline `xterm.js` WebView; **Aquicast graphical/VR streaming** | **Native Termux multi-tab terminal** (`chsh` aware); **built-in SSH/SFTP + encrypted relay** |
 | **Android Integration** | Standard **`xdg-desktop-portal`** (OpenURI/FileChooser/dark mode) + zero-permission **SAF Files provider** + text/image clipboard & DnD | **`ando` CLI bridge** + visual `:ro` bind UI + **zero-Toast lazy text clipboard** |
-| **APK, Build & Distribution** | **~1.40 MB**, Gradle-free, zero AndroidX, full 16 KB alignment; GPL-3.0 / Commercial; EN + ZH | **~15 MB** (unstripped symbols), Gradle + Kotlin + Rust; **F-Droid reproducible builds**; GPL-3.0 APK; English-only |
+| **APK, Build & Distribution** | **~1.4 MB**, Gradle-free, zero AndroidX, full 16 KB alignment; GPL-3.0 / Commercial; EN + ZH | **~15 MB** (unstripped symbols), Gradle + Kotlin + Rust; **F-Droid reproducible builds**; GPL-3.0 APK; English-only |
 
 ---
 
@@ -112,7 +112,7 @@ The two apps are strikingly complementary in day-to-day polish:
 
 - **Oronix shines as a full multi-screen workstation:**
   - **Multi-window & external screens:** Independent `ASurfaceControl` layers enable simultaneous split-screen / freeform rendering, per-window custom resolution/DPI, dedicated **external monitor projection** (with phone-as-touchpad / Graphics Tablet Mode), and **Aquicast v1.3** (low-latency multi-workspace browser/VR streaming).
-  - **Complete peripherals & media:** Built-in low-latency AAudio playback & opt-in microphone capture, customizable host shortcuts & physical key remapping, 16-slot virtual rumble gamepads, pressure/tilt stylus (`zwp_tablet_v2`), screen trackpad, Pointer Lock / relative mouse, bidirectional text + image clipboard, host-to-guest file drag-and-drop, and an **X11 IME bridge** for out-of-the-box CJK soft-keyboard input in X11 apps.
+  - **Complete peripherals & media:** Built-in low-latency AAudio playback & opt-in microphone capture, soft-keyboard virtual-modifier shortcuts, customizable host shortcuts & physical key remapping (plus an optional zero-network KeyBridge companion APK for OS-hijacked tablet shortcuts), 16-slot virtual rumble gamepads, pressure/tilt stylus (`zwp_tablet_v2`), screen trackpad, Pointer Lock / relative mouse, bidirectional text + image clipboard, host-to-guest file drag-and-drop, and an **X11 IME bridge** for out-of-the-box CJK soft-keyboard input in X11 apps.
   - **Desktop portals & diagnostics:** `xdg-desktop-portal` (open links in Android browser, file choosers, dark-mode sync), zero-permission Android Files provider (SAF), bilingual EN/ZH UI, in-app Android 12+ kill triage, and redacted diagnostics.
 - **TAWC shines in single-screen phone ergonomics, terminal & remote SSH:**
   - **Clean single-screen dialogs & launches:** Child dialogs ("Open File", "Preferences") and X11 popups render centered inside the parent Activity over a translucent scrim — avoiding extra Android Recents cards and task-switch animations. Tapping an app icon opens a `LaunchSplash` placeholder immediately in the final Activity, handing off cleanly to the first frame (or showing crash logs inline).
@@ -121,7 +121,7 @@ The two apps are strikingly complementary in day-to-day polish:
 
 ### 5. APK size, distribution, and security model
 
-- **Oronix:** Gradle-free, zero AndroidX, pure Java 11 + C, **~1.40 MB** Release APK with all 8 `.so` binaries **16 KB page-aligned** and zero bundled GPU drivers or Xwayland; dual-licensed under **GPL-3.0-only / Commercial**.
+- **Oronix:** Gradle-free, zero AndroidX, pure Java 11 + C, **~1.4 MB** Release APK with all 8 `.so` binaries **16 KB page-aligned** and zero bundled GPU drivers or Xwayland (plus an optional `~50 KB` zero-permission KeyBridge companion APK); dual-licensed under **GPL-3.0-only / Commercial**.
 - **TAWC:** Gradle + Kotlin + Material3 + Rust, bundling unstripped `libhybris` and Bionic `Xwayland` (**~15 MB** Release APK; full 16 KB alignment still pending); ships **F-Droid byte-for-byte reproducible builds** with strict fail-closed PGP/Minisign bootstrap verification; **GPL-3.0-only** APK (due to `termux-extrakeys`).
 - **Shared boundary:** Both run inside Android's `untrusted_app` sandbox (not a VM) and effectively disable nested Chromium/Electron sandboxes due to shared `seccomp` filters (see [Security & Limitations](../security-and-limitations.md)).
 

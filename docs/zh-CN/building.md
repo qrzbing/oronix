@@ -41,7 +41,7 @@ make apk \
   JAVA_HOME=/path/to/jdk-21 \
   NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
-# 4b.（可选）使用同一密钥打包并签名零网络权限伴生插件（产物：build/oronix-keybridge.apk，< 50 KB）
+# 4b.（可选）使用同一密钥打包并签名零网络权限伴生插件（产物：build/oronix-keybridge.apk，Release 约 50 KB）
 make keybridge-apk \
   KEYSTORE_PROPERTIES=/path/to/keystore.properties \
   ANDROID_SDK_ROOT=/path/to/android-sdk \
@@ -66,6 +66,9 @@ make clean
 | `KEYSTORE` / `KEY_ALIAS` / `KEYSTORE_PASS` / `KEY_PASS` | 显式签名凭据（可替代 `KEYSTORE_PROPERTIES`） |
 
 若未指定签名变量，`tools/sign-apk.sh` 会优先读取仓库根目录下的 `./keystore.properties`；若不存在，则自动生成并使用 `~/.android/debug.keystore`。
+
+> [!NOTE]
+> **CI 与 GitHub Releases（`.github/workflows/ci.yml`、`.github/workflows/release.yml`）**：两条工作流均会自动使用同一正式签名密钥同步构建、验签并发布 **Oronix 主包**与 **Oronix KeyBridge 伴生插件**的正式版与调试版 APK（`oronix-<tag>.apk`、`oronix-<tag>-debug.apk`、`oronix-keybridge-<tag>.apk`、`oronix-keybridge-<tag>-debug.apk` 及对应 `.sha256` 校验文件），并在正式发版时强制校验 `keybridge/AndroidManifest.xml` 与 `app/AndroidManifest.xml`、`tag` 版本号一致。
 
 ---
 

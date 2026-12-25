@@ -3,7 +3,7 @@
 # Oronix 对比 TAWC (`wmww/tawc`)
 
 > [!NOTE]
-> **核对基线（2026-12-25）**：本文基于双方公开源码实证核对——**Oronix `v0.5.5`** 对比 **TAWC `v8` 之后主线（`commit dbbb002`）**（下文运行时基准实测于 `Oronix v0.5.4`，其 `janux` 运行时与 `v0.5.5` 完全一致）。文中严格区分**正式版已落地能力（Shipping）**与**仅 Debug 实验 / 文档规划中（WIP / Plan）**的功能；两个项目都在快速迭代，具体请以最新源码与 Release 为准。
+> **核对基线（2026-12-25）**：本文基于双方公开源码实证核对——**Oronix `v0.5.6`** 对比 **TAWC `v8` 之后主线（`commit dbbb002`）**（下文运行时基准实测于 `Oronix v0.5.4`，其参与基准测试的 `janux` CPU/路径/exec/SysV 路径在 `v0.5.6` 中保持一致）。文中严格区分**正式版已落地能力（Shipping）**与**仅 Debug 实验 / 文档规划中（WIP / Plan）**的功能；两个项目都在快速迭代，具体请以最新源码与 Release 为准。
 
 ---
 
@@ -13,7 +13,7 @@
 
 它们的核心分叉用一句话就能概括：
 
-- **Oronix** 追求的是**「开箱即用的轻量化全功能 Linux 桌面工作站」**：以约 **1.40 MB 免 Gradle APK** 交付共享 `/nix` 多实例生态、开源 Mesa GPU 加速（完整 OpenGL 4.6 + Vulkan 1.4）、多窗分屏/外接屏/VR 投屏、低延迟音频、震动手柄、手写笔、X11 中文输入/拖放与 Box64+Wine。
+- **Oronix** 追求的是**「开箱即用的轻量化全功能 Linux 桌面工作站」**：以约 **1.4 MB 免 Gradle APK** 交付共享 `/nix` 多实例生态、开源 Mesa GPU 加速（完整 OpenGL 4.6 + Vulkan 1.4）、多窗分屏/外接屏/VR 投屏、低延迟音频、震动手柄、手写笔、X11 中文输入/拖放与 Box64+Wine。
 - **TAWC** 追求的是**「原汁原味的传统 Linux 发行版体验与极致的开源工程打磨」**：在约 **15 MB APK** 内整合原生 Arch ARM / Debian、借 `libhybris` 复用手机原厂 GLES 驱动（已实测跑通 Pixel 10 PowerVR）、优雅的手机单屏弹窗/启动过渡、原生 Termux 多标签终端、嵌入式 SSH/SFTP 公网穿透与 F-Droid 字节级可复现构建。
 
 ### 按你的手机和需求直接选
@@ -33,7 +33,7 @@
 
 ## 一览对比
 
-| 维度 | **Oronix**（`v0.5.5`） | **TAWC**（`v8` / `dbbb002`） |
+| 维度 | **Oronix**（`v0.5.6`） | **TAWC**（`v8` / `dbbb002`） |
 | :--- | :--- | :--- |
 | **发行版与装软件** | Stage-0 Alpine + **共享 `/nix`** + 一键预设 + 中文商店 + 国内镜像 + 按包回滚 | 原生 **Arch ARM / Debian sid**（`pacman`/`apt`）+ 整机 Zstd 导出/导入 |
 | **GPU 驱动路线** | 开源 **Mesa Turnip（Adreno）** + 实验性 **PanVK / Mode 2A（Mali v6–v14）** + Zink | 魔改 **`libhybris`** 加载手机原厂 Android 驱动（`gfxstream`/`zink` 仅 Debug，未进 Release） |
@@ -45,7 +45,7 @@
 | **音频 / 手柄 / 手写笔 / x86** | **全部可用**（AAudio 播放与可选麦克风、16 路震动手柄、压感笔/数位板、Box64+Wine 预设） | **当前均未实现**（音频、x86 仍在 `plans/` 规划，手柄/压感笔明确不在范围内） |
 | **终端与远程连接** | 离线 `xterm.js` WebView 终端；**Aquicast 图形/VR 投屏** | **原生 Termux 多标签终端**（支持 `chsh`）；**内置 SSH/SFTP + 加密公网穿透** |
 | **Android 互通** | 标准桌面 **`xdg-desktop-portal`**（点链接/文件框/暗黑模式）+ 零权限 **SAF 文件提供器** + 图文剪贴板/拖放 | **`ando` CLI 命令桥** + 可视化 `:ro` 目录绑定 + **零 Toast 延迟纯文本剪贴板** |
-| **APK 体积与分发** | **~1.40 MB**，免 Gradle/无 AndroidX，全量 16 KB 对齐；GPL-3.0 / 商业双许可；中英双语 | **~15 MB**（保留符号），Gradle + Kotlin + Rust；**F-Droid 可复现构建**；成品 GPL-3.0；纯英文 |
+| **APK 体积与分发** | **~1.4 MB**，免 Gradle/无 AndroidX，全量 16 KB 对齐；GPL-3.0 / 商业双许可；中英双语 | **~15 MB**（保留符号），Gradle + Kotlin + Rust；**F-Droid 可复现构建**；成品 GPL-3.0；纯英文 |
 
 ---
 
@@ -112,7 +112,7 @@
 
 - **Oronix 强在「完整桌面闭环与多屏扩展」**：
   - **真多窗口与大屏**：基于 `ASurfaceControl` 硬件图层，平板分屏/小窗多窗口可同时活跃渲染，支持逐窗口自定义分辨率与 DPI、独立**外接显示器投影**（手机秒变触控板/数位板）以及 **Aquicast v1.3**（将手机里的 Linux 桌面以多工作区低延迟投屏到 PC/iPad/VR 头显浏览器）；
-  - **外设与媒体全齐**：自带低延迟 AAudio 播放与可选麦克风采集、自定义快捷键与实体改键、16 路带双马达震动的虚拟游戏手柄、压感倾角手写笔（`zwp_tablet_v2`）、屏幕相对触控板、Pointer Lock 相对鼠标、双向图片剪贴板与文件拖放，以及开箱支持中文输入的 **X11 IME 桥**；
+  - **外设与媒体全齐**：自带低延迟 AAudio 播放与可选麦克风采集、软键盘虚拟修饰键快捷路由、自定义快捷键与实体改键（以及按需安装的独立零网络权限 KeyBridge 伴生插件用于抢回平板系统抢键）、16 路带双马达震动的虚拟游戏手柄、压感倾角手写笔（`zwp_tablet_v2`）、屏幕相对触控板、Pointer Lock 相对鼠标、双向图片剪贴板与文件拖放，以及开箱支持中文输入的 **X11 IME 桥**；
   - **桌面集成与中文支持**：支持 `xdg-desktop-portal`（Linux 应用点链接直接拉起手机浏览器、随系统切暗黑模式）、零权限 SAF 文件提供器、中英双语界面、应用内 Android 12+ 防杀分诊与脱敏一键报障。
 - **TAWC 强在「手机单屏手感、终端与远程开发」**：
   - **手机单屏弹窗与启动体验极佳**：所有子对话框（如“打开文件”“设置”）与 X11 菜单都直接居中叠画在父窗口内并压一层半透明遮罩，不会像多 Task 弹窗那样触发切屏动画或弄脏最近任务栏；点击桌面图标瞬间即进入带应用图标的 `LaunchSplash` 占位页，首帧无缝切入、失败直接原地展示日志；
@@ -121,7 +121,7 @@
 
 ### 5. 安装包体积、分发与安全取舍
 
-- **Oronix**：无 Gradle、无 AndroidX，纯 Java 11 + C，Release APK 仅 **~1.40 MB**，8 个 `.so` 全量 **16 KB 页对齐**（已适配 Android 15+ 16 KB 设备），不内置任何第三方 GPU 驱动或 Xwayland；采用 **GPL-3.0-only + 商业双许可**。
+- **Oronix**：无 Gradle、无 AndroidX，纯 Java 11 + C，Release APK 仅 **~1.4 MB**，8 个 `.so` 全量 **16 KB 页对齐**（已适配 Android 15+ 16 KB 设备），不内置任何第三方 GPU 驱动或 Xwayland（另提供可选约 `50 KB` 零权限 KeyBridge 伴生插件）；采用 **GPL-3.0-only + 商业双许可**。
 - **TAWC**：Gradle + Kotlin + Material3 + Rust，内置未剥离符号的 `libhybris` 与自编译 Bionic `Xwayland`，Release APK 约 **15 MB**（当前尚未完成全量 16 KB 页对齐）；已推进 **F-Droid 字节级可复现构建**，发行版引导采用极其严格的内置公钥 PGP/Minisign Fail-Closed 校验，成品 APK 受 `termux-extrakeys` 影响为 **GPL-3.0-only**。
 - **共同的安全边界**：两者都运行在 Android `untrusted_app` 沙盒内（非真 VM 隔离），出于 `seccomp` 兼容原因，浏览器/Electron 嵌套沙盒均实质关闭（详见 [安全与已知限制](../security-and-limitations.md)）。
 
