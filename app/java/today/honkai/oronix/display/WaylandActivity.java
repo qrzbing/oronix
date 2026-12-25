@@ -467,6 +467,9 @@ public final class WaylandActivity extends Activity
     @Override public View getImeTargetView() { return sv; }
     @Override public View getImeRootView() { return root; }
     @Override public void sendSyntheticKey(int evdev, boolean shift) { input.sendSyntheticKey(evdev, shift); }
+    @Override public void sendPlainKey(int evdev, boolean shift) { input.sendPlainKey(evdev, shift); }
+    @Override public void sendIsolatedChordNoConsume(int evdev, int chordMods) { input.sendIsolatedChord(evdev, chordMods, false); }
+    @Override public void consumeVirtualModifiersAfterKey() { input.consumeVirtualModifiersAfterKey(); }
     @Override public boolean hasOpenPopups() { return popups.hasPopups(); }
     @Override public int getImeGestureInsetLeft() { return viewport.getGestureInsetLeft(); }
     @Override public int getImeGestureInsetRight() { return viewport.getGestureInsetRight(); }
@@ -475,6 +478,7 @@ public final class WaylandActivity extends Activity
     }
     @Override public void setImeButtonExclusionRect(Rect rect) { viewport.setKbdGestureExclusionRect(rect); }
     @Override public String getHwKbdMode() { return PrefsStore.getLocalHwKbdMode(this); }
+    @Override public int getActiveVirtualModMask() { return input != null ? input.getActiveVirtualModMask() : 0; }
 
     private void syncExternalDisplayBanner() {
         boolean connected = ExternalDisplayController.getInstance().hasAvailableDisplay();

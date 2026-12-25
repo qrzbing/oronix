@@ -9,6 +9,69 @@ public final class ImePolicyLogic {
     public static final String IME_MODE_RESIZE = "resize";
     public static final String IME_MODE_OVERLAY = "overlay";
 
+    public static final int EVDEV_BACKSPACE = 14;
+    public static final int EVDEV_ENTER = 28;
+    public static final int EVDEV_DELETE = 111;
+    private static final int SHIFT_FLAG = 0x100;
+    private static final int NON_SHIFT_VIRT_MODS =
+        ModifierRailLogic.MOD_CTRL | ModifierRailLogic.MOD_ALT | ModifierRailLogic.MOD_SUPER;
+
+    /** Result of evaluating soft-IME setComposingText / commitText against active virtual modifiers. */
+    public static final class SoftImeAction {
+        public enum Kind {
+            PASS_THROUGH,
+            SWALLOW,
+            SEND_KEY,
+            COMMIT_DELTA
+        }
+
+        public static final SoftImeAction PASS =
+            new SoftImeAction(Kind.PASS_THROUGH, 0, false, "", null, false);
+        public static final SoftImeAction SWALLOW_CLEAR =
+            new SoftImeAction(Kind.SWALLOW, 0, false, "", null, false);
+
+        public final Kind kind;
+        public final int evdev;
+        public final boolean shift;
+        public final String nextSuppressedComposing;
+        /** Non-null when stripping an already-intercepted composing prefix (PASS_THROUGH on commitText or COMMIT_DELTA on setComposingText). */
+        public final String effectiveText;
+        public final boolean scheduleRestart;
+
+        private SoftImeAction(Kind kind, int evdev, boolean shift,
+                              String nextSuppressedComposing, String effectiveText,
+                              boolean scheduleRestart) {
+            this.kind = kind;
+            this.evdev = evdev;
+            this.shift = shift;
+            this.nextSuppressedComposing = nextSuppressedComposing != null ? nextSuppressedComposing : "";
+            this.effectiveText = effectiveText;
+            this.scheduleRestart = scheduleRestart;
+        }
+
+        static SoftImeAction passThroughWithText(String effectiveText) {
+            return new SoftImeAction(Kind.PASS_THROUGH, 0, false, "", effectiveText, false);
+        }
+
+        static SoftImeAction swallow(String nextSuppressedComposing, boolean scheduleRestart) {
+            if ((nextSuppressedComposing == null || nextSuppressedComposing.isEmpty()) && !scheduleRestart) {
+                return SWALLOW_CLEAR;
+            }
+            return new SoftImeAction(Kind.SWALLOW, 0, false, nextSuppressedComposing, null, scheduleRestart);
+        }
+
+        static SoftImeAction sendKey(int evdev, boolean shift,
+                                     String nextSuppressedComposing, boolean scheduleRestart) {
+            return new SoftImeAction(Kind.SEND_KEY, evdev, shift, nextSuppressedComposing, null, scheduleRestart);
+        }
+
+        static SoftImeAction commitDelta(String effectiveText, String nextSuppressedComposing,
+                                         boolean scheduleRestart) {
+            return new SoftImeAction(Kind.COMMIT_DELTA, 0, false,
+                nextSuppressedComposing, effectiveText, scheduleRestart);
+        }
+    }
+
     private static final short[] ASCII_EVDEV = new short[128];
     static {
         mapKeyRow(2, "1234567890-=", "!@#$%^&*()_+");
@@ -157,5 +220,188 @@ public final class ImePolicyLogic {
         if (trackedPreImeDown) return true;
         if (imeComposing) return false;
         return hasCtrlAltMeta || isShiftSpace || forcePreImeKey;
+    }
+
+    private static int resolveVirtualModChar(char ch, int mods) {
+        int code = asciiToEvdev(ch);
+        if (code == 0) return 0;
+        int evdev = code & 0xFF;
+        boolean needShift = (code & SHIFT_FLAG) != 0;
+        boolean hasNonShift = (mods & NON_SHIFT_VIRT_MODS) != 0;
+        boolean hasShift = (mods & ModifierRailLogic.MOD_SHIFT) != 0;
+        if (hasNonShift) {
+            if (!hasShift && ch >= 'A' && ch <= 'Z') {
+                needShift = false;
+            }
+            if (hasShift) {
+                needShift = true;
+            }
+        } else {
+            needShift = true;
+        }
+        return evdev | (needShift ? SHIFT_FLAG : 0);
+    }
+
+    /**
+     * Resolves a single ASCII character to a synthetic evdev shortcut {@code evdev | (shift ? 0x100 : 0)}
+     * when a virtual modifier is active and no prior IME composition is in progress, or 0 otherwise.
+     * Strips soft-keyboard auto-capitalization Shift for {@code 'A'..'Z'} when a non-Shift virtual
+     * modifier is active without virtual Shift, while preserving shifted ASCII punctuation.
+     */
+    public static int resolveVirtualModTextShortcut(CharSequence text, int virtualModMask,
+                                                    boolean hadPriorComposing) {
+        int mods = virtualModMask & ModifierRailLogic.MOD_MASK;
+        if (mods == 0 || hadPriorComposing || text == null || text.length() != 1) return 0;
+        return resolveVirtualModChar(text.charAt(0), mods);
+    }
+
+    /**
+     * Resolves single-step soft-IME delete operations ({@code before=1, after=0} -> Backspace;
+     * {@code before=0, after=1} -> Forward Delete) to an evdev code when a non-Shift virtual
+     * modifier (Ctrl/Alt/Super) is active and no prior IME composition is in progress, or 0 otherwise.
+     */
+    public static int resolveVirtualModDeleteShortcut(int beforeLength, int afterLength,
+                                                      int virtualModMask, boolean hadPriorComposing) {
+        int mods = virtualModMask & ModifierRailLogic.MOD_MASK;
+        if ((mods & NON_SHIFT_VIRT_MODS) == 0 || hadPriorComposing) return 0;
+        if (beforeLength == 1 && afterLength == 0) return EVDEV_BACKSPACE;
+        if (beforeLength == 0 && afterLength == 1) return EVDEV_DELETE;
+        return 0;
+    }
+
+    /**
+     * UTF-16 char-count variant of {@link #resolveVirtualModDeleteShortcut} for
+     * {@code InputConnection.deleteSurroundingText()}: treats a single UTF-16 surrogate pair
+     * ({@code beforeChars=2, afterChars=0} or {@code beforeChars=0, afterChars=2}) as one
+     * code point so {@code Ctrl+Backspace}/{@code Ctrl+Delete} still triggers next to emoji.
+     */
+    public static int resolveVirtualModDeleteChars(int beforeChars, int afterChars,
+                                                   CharSequence textBeforeCursor,
+                                                   CharSequence textAfterCursor,
+                                                   int virtualModMask,
+                                                   boolean hadPriorComposing) {
+        int effBefore = beforeChars;
+        int effAfter = afterChars;
+        if (beforeChars == 2 && afterChars == 0 && textBeforeCursor != null
+                && textBeforeCursor.length() >= 2) {
+            int n = textBeforeCursor.length();
+            if (Character.isHighSurrogate(textBeforeCursor.charAt(n - 2))
+                    && Character.isLowSurrogate(textBeforeCursor.charAt(n - 1))) {
+                effBefore = 1;
+            }
+        } else if (beforeChars == 0 && afterChars == 2 && textAfterCursor != null
+                && textAfterCursor.length() >= 2) {
+            if (Character.isHighSurrogate(textAfterCursor.charAt(0))
+                    && Character.isLowSurrogate(textAfterCursor.charAt(1))) {
+                effAfter = 1;
+            }
+        }
+        return resolveVirtualModDeleteShortcut(effBefore, effAfter, virtualModMask, hadPriorComposing);
+    }
+
+    private static boolean isAsciiAlnum(int cp) {
+        return (cp >= 'a' && cp <= 'z') || (cp >= 'A' && cp <= 'Z') || (cp >= '0' && cp <= '9');
+    }
+
+    /**
+     * Returns true when a {@code commitText} delta appended to {@code suppressedComposing}
+     * represents a single code point (including emoji surrogate pairs) or short trailing
+     * non-ASCII-alphanumeric text (e.g. Gboard auto-spaced {@code ", "}, CRLF, compound emoji,
+     * or CJK), rather than a multi-letter ASCII word paste (e.g. {@code "clipboard"}).
+     */
+    private static boolean isSuppressedCommitDelta(String delta) {
+        if (delta == null || delta.isEmpty()) return false;
+        int cpCount = Character.codePointCount(delta, 0, delta.length());
+        if (cpCount == 1) return true;
+        if (cpCount > 8) return false;
+        for (int i = 0; i < delta.length(); ) {
+            int cp = delta.codePointAt(i);
+            if (isAsciiAlnum(cp)) return false;
+            i += Character.charCount(cp);
+        }
+        return true;
+    }
+
+    /**
+     * Evaluates {@code InputConnection.setComposingText()} against active virtual modifiers and any
+     * already-intercepted composing text awaiting a deferred {@code restartInput()}.
+     * Only non-Shift virtual modifiers (Ctrl/Alt/Super) intercept composing text so virtual Shift
+     * never hijacks Pinyin or Gboard symbol layouts.
+     */
+    public static SoftImeAction evaluateComposingShortcut(CharSequence text,
+                                                          String suppressedComposing,
+                                                          boolean hadPriorComposing,
+                                                          int virtualModMask) {
+        if (hadPriorComposing) return SoftImeAction.PASS;
+        String s = text != null ? text.toString() : "";
+        String sup = suppressedComposing != null ? suppressedComposing : "";
+        int mods = virtualModMask & ModifierRailLogic.MOD_MASK;
+        boolean hasNonShift = (mods & NON_SHIFT_VIRT_MODS) != 0;
+
+        if (!sup.isEmpty()) {
+            if (s.equals(sup)) {
+                return SoftImeAction.swallow(sup, true);
+            }
+            if (s.isEmpty()) {
+                return SoftImeAction.SWALLOW_CLEAR;
+            }
+            if (s.length() < sup.length() && sup.startsWith(s)) {
+                return SoftImeAction.swallow(s, true);
+            }
+            if (s.startsWith(sup) && s.length() > sup.length()) {
+                String delta = s.substring(sup.length());
+                if (hasNonShift && delta.length() == 1) {
+                    int code = resolveVirtualModChar(delta.charAt(0), mods);
+                    if (code != 0) {
+                        return SoftImeAction.sendKey(code & 0xFF, (code & SHIFT_FLAG) != 0, s, true);
+                    }
+                }
+                return SoftImeAction.commitDelta(delta, s, true);
+            }
+            /* Fall through to single-char shortcut check in case the IME reset its own composing span. */
+        }
+
+        if (!hasNonShift || s.length() != 1) return SoftImeAction.PASS;
+        int code = resolveVirtualModChar(s.charAt(0), mods);
+        if (code == 0) return SoftImeAction.PASS;
+        return SoftImeAction.sendKey(code & 0xFF, (code & SHIFT_FLAG) != 0, s, true);
+    }
+
+    /**
+     * Evaluates {@code InputConnection.commitText()} against active virtual modifiers and any
+     * already-intercepted composing text awaiting a deferred {@code restartInput()}.
+     */
+    public static SoftImeAction evaluateCommitShortcut(CharSequence text,
+                                                       String suppressedComposing,
+                                                       boolean hadPriorComposing,
+                                                       int virtualModMask) {
+        if (hadPriorComposing) return SoftImeAction.PASS;
+        String s = text != null ? text.toString() : "";
+        String sup = suppressedComposing != null ? suppressedComposing : "";
+        int mods = virtualModMask & ModifierRailLogic.MOD_MASK;
+
+        if (!sup.isEmpty()) {
+            if (s.equals(sup)) {
+                return SoftImeAction.SWALLOW_CLEAR;
+            }
+            if (s.startsWith(sup) && s.length() > sup.length()) {
+                String delta = s.substring(sup.length());
+                if (delta.length() == 1 && mods != 0) {
+                    int code = resolveVirtualModChar(delta.charAt(0), mods);
+                    if (code != 0) {
+                        return SoftImeAction.sendKey(code & 0xFF, (code & SHIFT_FLAG) != 0, "", false);
+                    }
+                }
+                if (isSuppressedCommitDelta(delta)) {
+                    return SoftImeAction.passThroughWithText(delta);
+                }
+            }
+            /* Fall through to single-char shortcut check in case the IME reset its own composing span. */
+        }
+
+        if (mods == 0 || s.length() != 1) return SoftImeAction.PASS;
+        int code = resolveVirtualModChar(s.charAt(0), mods);
+        if (code == 0) return SoftImeAction.PASS;
+        return SoftImeAction.sendKey(code & 0xFF, (code & SHIFT_FLAG) != 0, "", false);
     }
 }

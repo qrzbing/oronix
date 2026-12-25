@@ -179,6 +179,324 @@ public final class ImePolicyLogicTest {
             check(actual == expected, "preIme truth table mask=" + mask);
         }
 
+        /* 9. Virtual-modifier soft-IME single-char shortcut resolution */
+        int CTRL = ModifierRailLogic.MOD_CTRL;
+        int SHIFT = ModifierRailLogic.MOD_SHIFT;
+        int ALT = ModifierRailLogic.MOD_ALT;
+        int SUPER = ModifierRailLogic.MOD_SUPER;
+
+        /* 9a. virtualModMask == 0 or unknown/stray bits never intercept */
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("c", 0, false) == 0, "vmod=0 never intercepts");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("C", 0, false) == 0, "vmod=0 uppercase never intercepts");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("\n", 0, false) == 0, "vmod=0 newline never intercepts");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("c", 0x82, false) == 0, "stray unknown mod bits ignored");
+
+        /* 9b. Active prior composing blocks interception */
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("c", CTRL, true) == 0, "prior composing blocks Ctrl+c");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("a", SHIFT, true) == 0, "prior composing blocks Shift+a");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("+", CTRL, true) == 0, "prior composing blocks Ctrl++");
+
+        /* 9c. Non-ASCII, empty, null, multi-char, unmapped control chars never intercept */
+        check(ImePolicyLogic.resolveVirtualModTextShortcut(null, CTRL, false) == 0, "null text");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("", CTRL, false) == 0, "empty text");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("cc", CTRL, false) == 0, "multi-char paste/swipe");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("hello", CTRL, false) == 0, "multi-char word");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("你", CTRL, false) == 0, "single CJK char");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("你", SHIFT, false) == 0, "single CJK char with Shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("，", CTRL, false) == 0, "fullwidth punctuation");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("\uD83D\uDE00", CTRL, false) == 0, "emoji surrogate pair");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("\0", CTRL, false) == 0, "unmapped NUL");
+
+        /* 9d. Ctrl / Alt / Super with lowercase and auto-capitalized uppercase A..Z */
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("c", CTRL, false) == 46, "Ctrl+c -> evdev 46, no shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("v", CTRL, false) == 47, "Ctrl+v -> evdev 47, no shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("a", CTRL, false) == 30, "Ctrl+a -> evdev 30, no shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("z", CTRL, false) == 44, "Ctrl+z -> evdev 44, no shift");
+        for (char upper = 'A'; upper <= 'Z'; upper++) {
+            int lowerEvdev = ImePolicyLogic.asciiToEvdev((char) (upper + ('a' - 'A')));
+            for (int mod : new int[]{ CTRL, ALT, SUPER, CTRL | ALT, CTRL | SUPER }) {
+                int code = ImePolicyLogic.resolveVirtualModTextShortcut(String.valueOf(upper), mod, false);
+                check(code == lowerEvdev, "auto-cap stripped for " + upper + " mod=" + mod);
+            }
+            for (int mod : new int[]{ CTRL | SHIFT, ALT | SHIFT, SUPER | SHIFT }) {
+                int code = ImePolicyLogic.resolveVirtualModTextShortcut(String.valueOf(upper), mod, false);
+                check(code == (lowerEvdev | 0x100), "virtual Shift preserved for " + upper + " mod=" + mod);
+            }
+        }
+        /* Lowercase + virtual Shift + Ctrl also keeps shift bit */
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("z", CTRL | SHIFT, false) == (44 | 0x100),
+            "Ctrl+Shift+z -> evdev 44 + shift");
+
+        /* 9e. Shifted ASCII punctuation preserves Shift even without virtual Shift */
+        String shiftedPunct = "!@#$%^&*()_+{}:\"~|<>?";
+        for (int i = 0; i < shiftedPunct.length(); i++) {
+            char ch = shiftedPunct.charAt(i);
+            int expected = ImePolicyLogic.asciiToEvdev(ch);
+            check((expected & 0x100) != 0, "sanity shifted punct: " + ch);
+            check(ImePolicyLogic.resolveVirtualModTextShortcut(String.valueOf(ch), CTRL, false) == expected,
+                "Ctrl+" + ch + " preserves shift");
+            check(ImePolicyLogic.resolveVirtualModTextShortcut(String.valueOf(ch), ALT, false) == expected,
+                "Alt+" + ch + " preserves shift");
+            check(ImePolicyLogic.resolveVirtualModTextShortcut(String.valueOf(ch), CTRL | SHIFT, false) == expected,
+                "Ctrl+Shift+" + ch + " preserves shift");
+        }
+        /* Unshifted punctuation and whitespace */
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("-", CTRL, false) == 12, "Ctrl+- -> 12 no shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("=", CTRL, false) == 13, "Ctrl+= -> 13 no shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut(" ", CTRL, false) == 57, "Ctrl+Space -> 57 no shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("\t", ALT, false) == 15, "Alt+Tab -> 15 no shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("\n", CTRL, false) == 28, "Ctrl+Enter -> 28 no shift");
+
+        /* 9f. Virtual Shift ONLY routes mapped ASCII with shift bit set */
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("a", SHIFT, false) == (30 | 0x100), "Shift+a -> 30+shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("A", SHIFT, false) == (30 | 0x100), "Shift+A -> 30+shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut(" ", SHIFT, false) == (57 | 0x100), "Shift+Space -> 57+shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("\n", SHIFT, false) == (28 | 0x100), "Shift+Enter -> 28+shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("\t", SHIFT, false) == (15 | 0x100), "Shift+Tab -> 15+shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("1", SHIFT, false) == (2 | 0x100), "Shift+1 -> 2+shift");
+        check(ImePolicyLogic.resolveVirtualModTextShortcut("!", SHIFT, false) == (2 | 0x100), "Shift+! -> 2+shift");
+
+        /* 10. Virtual-modifier soft-IME delete resolution */
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(1, 0, CTRL, false) == ImePolicyLogic.EVDEV_BACKSPACE,
+            "Ctrl+Backspace -> 14");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(1, 0, ALT, false) == ImePolicyLogic.EVDEV_BACKSPACE,
+            "Alt+Backspace -> 14");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(1, 0, SUPER, false) == ImePolicyLogic.EVDEV_BACKSPACE,
+            "Super+Backspace -> 14");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(1, 0, CTRL | SHIFT, false) == ImePolicyLogic.EVDEV_BACKSPACE,
+            "Ctrl+Shift+Backspace -> 14");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(0, 1, CTRL, false) == ImePolicyLogic.EVDEV_DELETE,
+            "Ctrl+Delete -> 111");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(0, 1, ALT, false) == ImePolicyLogic.EVDEV_DELETE,
+            "Alt+Delete -> 111");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(0, 1, SUPER, false) == ImePolicyLogic.EVDEV_DELETE,
+            "Super+Delete -> 111");
+        /* Shift-only, mod=0, composing, multi-char, both>0, zero/negative do not intercept */
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(1, 0, 0, false) == 0, "vmod=0 delete -> 0");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(1, 0, SHIFT, false) == 0, "Shift-only backspace -> 0");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(0, 1, SHIFT, false) == 0, "Shift-only forward del -> 0");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(1, 0, CTRL, true) == 0, "composing blocks Ctrl+Backspace");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(0, 1, CTRL, true) == 0, "composing blocks Ctrl+Delete");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(2, 0, CTRL, false) == 0, "before>1 falls through");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(0, 2, CTRL, false) == 0, "after>1 falls through");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(1, 1, CTRL, false) == 0, "both>0 falls through");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(0, 0, CTRL, false) == 0, "0,0 -> 0");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(-1, 0, CTRL, false) == 0, "negative before -> 0");
+        check(ImePolicyLogic.resolveVirtualModDeleteShortcut(0, -1, CTRL, false) == 0, "negative after -> 0");
+
+        /* 10b. UTF-16 deleteSurroundingText surrogate-pair shortcut resolution (P2 #7) */
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(2, 0, "\uD83D\uDE00", null, CTRL, false)
+            == ImePolicyLogic.EVDEV_BACKSPACE, "Ctrl+Backspace on surrogate pair before cursor");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(2, 0, "x\uD83D\uDE00", null, ALT, false)
+            == ImePolicyLogic.EVDEV_BACKSPACE, "Alt+Backspace on trailing surrogate pair");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(0, 2, null, "\uD83D\uDE00", CTRL, false)
+            == ImePolicyLogic.EVDEV_DELETE, "Ctrl+Delete on surrogate pair after cursor");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(0, 2, null, "\uD83D\uDE00y", SUPER, false)
+            == ImePolicyLogic.EVDEV_DELETE, "Super+Delete on leading surrogate pair");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(2, 0, "ab", null, CTRL, false) == 0,
+            "2 BMP chars before cursor does not hijack as single delete");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(0, 2, null, "ab", CTRL, false) == 0,
+            "2 BMP chars after cursor does not hijack as single delete");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(2, 0, null, null, CTRL, false) == 0,
+            "null surrounding text with len=2 falls through");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(2, 0, "\uD83D\uDE00", null, SHIFT, false) == 0,
+            "Shift-only never intercepts surrogate-pair delete");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(2, 0, "\uD83D\uDE00", null, CTRL, true) == 0,
+            "prior composing blocks surrogate-pair delete");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(1, 0, "a", null, CTRL, false)
+            == ImePolicyLogic.EVDEV_BACKSPACE, "1-char delete still resolves Backspace");
+        check(ImePolicyLogic.resolveVirtualModDeleteChars(0, 1, null, "a", CTRL, false)
+            == ImePolicyLogic.EVDEV_DELETE, "1-char forward delete still resolves Delete");
+
+        /* 11. Composing & commit shortcut evaluation (deferred restart & locked-Ctrl rapid taps) */
+        /* 11a. Locked Ctrl rapid taps before deferred restartInput runs: "z" -> "zz" -> "zzy" */
+        ImePolicyLogic.SoftImeAction a1 = ImePolicyLogic.evaluateComposingShortcut("z", "", false, CTRL);
+        check(a1.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && a1.evdev == 44 && !a1.shift
+            && "z".equals(a1.nextSuppressedComposing) && a1.scheduleRestart,
+            "locked Ctrl tap 1: setComposingText('z')");
+        ImePolicyLogic.SoftImeAction a2 = ImePolicyLogic.evaluateComposingShortcut("zz", a1.nextSuppressedComposing, false, CTRL);
+        check(a2.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && a2.evdev == 44 && !a2.shift
+            && "zz".equals(a2.nextSuppressedComposing) && a2.scheduleRestart,
+            "locked Ctrl rapid tap 2: setComposingText('zz') extracts delta 'z'");
+        ImePolicyLogic.SoftImeAction a3 = ImePolicyLogic.evaluateComposingShortcut("zzy", a2.nextSuppressedComposing, false, CTRL);
+        check(a3.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && a3.evdev == 21 && !a3.shift
+            && "zzy".equals(a3.nextSuppressedComposing) && a3.scheduleRestart,
+            "locked Ctrl rapid tap 3: setComposingText('zzy') extracts delta 'y'");
+
+        /* 11b. Auto-cap locked Ctrl rapid taps: "Z" -> "Zz" */
+        ImePolicyLogic.SoftImeAction cap1 = ImePolicyLogic.evaluateComposingShortcut("Z", "", false, CTRL);
+        check(cap1.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && cap1.evdev == 44 && !cap1.shift
+            && "Z".equals(cap1.nextSuppressedComposing) && cap1.scheduleRestart,
+            "auto-cap tap 1: 'Z' strips shift, records 'Z'");
+        ImePolicyLogic.SoftImeAction cap2 = ImePolicyLogic.evaluateComposingShortcut("Zz", cap1.nextSuppressedComposing, false, CTRL);
+        check(cap2.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && cap2.evdev == 44 && !cap2.shift
+            && "Zz".equals(cap2.nextSuppressedComposing) && cap2.scheduleRestart,
+            "auto-cap rapid tap 2: 'Zz' extracts delta 'z'");
+
+        /* 11c. Redundant echo & composing clear/shrink on suppressed span swallow without firing keys */
+        ImePolicyLogic.SoftImeAction echo = ImePolicyLogic.evaluateComposingShortcut("z", "z", false, CTRL);
+        check(echo.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW && "z".equals(echo.nextSuppressedComposing)
+            && echo.scheduleRestart, "redundant composing echo swallowed while locked");
+        ImePolicyLogic.SoftImeAction echo0 = ImePolicyLogic.evaluateComposingShortcut("z", "z", false, 0);
+        check(echo0.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW && "z".equals(echo0.nextSuppressedComposing)
+            && echo0.scheduleRestart, "redundant composing echo swallowed after oneshot consumed");
+        ImePolicyLogic.SoftImeAction clr = ImePolicyLogic.evaluateComposingShortcut("", "z", false, CTRL);
+        check(clr.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW && clr.nextSuppressedComposing.isEmpty()
+            && !clr.scheduleRestart, "clearing suppressed composing swallows without destructive Backspace");
+        ImePolicyLogic.SoftImeAction shrink = ImePolicyLogic.evaluateComposingShortcut("z", "zz", false, CTRL);
+        check(shrink.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW && "z".equals(shrink.nextSuppressedComposing)
+            && shrink.scheduleRestart, "shrinking suppressed composing swallows and keeps restart");
+
+        /* 11d. Suppressed composing leak prevention via COMMIT_DELTA (P0 #1) & Shift-only gate (P1 #2) */
+        /* After one-shot Ctrl+c consumed (mods=0), typing 'a' -> setComposingText("ca") commits delta "a" only */
+        ImePolicyLogic.SoftImeAction afterOneshot = ImePolicyLogic.evaluateComposingShortcut("ca", "c", false, 0);
+        check(afterOneshot.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA
+            && "a".equals(afterOneshot.effectiveText)
+            && "ca".equals(afterOneshot.nextSuppressedComposing)
+            && afterOneshot.scheduleRestart,
+            "setComposingText('ca') after oneshot Ctrl+c emits COMMIT_DELTA('a') without leaking 'c'");
+        ImePolicyLogic.SoftImeAction afterOneshot2 = ImePolicyLogic.evaluateComposingShortcut("cat", afterOneshot.nextSuppressedComposing, false, 0);
+        check(afterOneshot2.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA
+            && "t".equals(afterOneshot2.effectiveText)
+            && "cat".equals(afterOneshot2.nextSuppressedComposing)
+            && afterOneshot2.scheduleRestart,
+            "chained setComposingText('cat') before restart emits COMMIT_DELTA('t')");
+        ImePolicyLogic.SoftImeAction afterOneshotCommit = ImePolicyLogic.evaluateCommitShortcut("cat", afterOneshot2.nextSuppressedComposing, false, 0);
+        check(afterOneshotCommit.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW
+            && afterOneshotCommit.nextSuppressedComposing.isEmpty(),
+            "subsequent commitText('cat') swallows without duplicating 'a'/'t' or leaking 'c'");
+
+        /* Non-ASCII, emoji surrogate pair, and multi-char auto-spaced deltas never leak sup into composing */
+        ImePolicyLogic.SoftImeAction cjkDelta = ImePolicyLogic.evaluateComposingShortcut("z你", "z", false, CTRL);
+        check(cjkDelta.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA
+            && "你".equals(cjkDelta.effectiveText)
+            && "z你".equals(cjkDelta.nextSuppressedComposing)
+            && cjkDelta.scheduleRestart,
+            "non-ASCII delta commits '你' without leaking 'z'");
+        ImePolicyLogic.SoftImeAction emojiDelta0 = ImePolicyLogic.evaluateComposingShortcut("c\uD83D\uDE00", "c", false, 0);
+        check(emojiDelta0.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA
+            && "\uD83D\uDE00".equals(emojiDelta0.effectiveText)
+            && "c\uD83D\uDE00".equals(emojiDelta0.nextSuppressedComposing)
+            && emojiDelta0.scheduleRestart,
+            "emoji surrogate-pair delta after oneshot commits emoji only");
+        ImePolicyLogic.SoftImeAction emojiDeltaCtrl = ImePolicyLogic.evaluateComposingShortcut("c\uD83D\uDE00", "c", false, CTRL);
+        check(emojiDeltaCtrl.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA
+            && "\uD83D\uDE00".equals(emojiDeltaCtrl.effectiveText)
+            && "c\uD83D\uDE00".equals(emojiDeltaCtrl.nextSuppressedComposing)
+            && emojiDeltaCtrl.scheduleRestart,
+            "emoji surrogate-pair delta while Ctrl locked commits emoji only");
+        ImePolicyLogic.SoftImeAction autoSpacePunct = ImePolicyLogic.evaluateComposingShortcut("c, ", "c", false, 0);
+        check(autoSpacePunct.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA
+            && ", ".equals(autoSpacePunct.effectiveText)
+            && "c, ".equals(autoSpacePunct.nextSuppressedComposing)
+            && autoSpacePunct.scheduleRestart,
+            "Gboard auto-spaced ', ' delta never leaks 'c'");
+        ImePolicyLogic.SoftImeAction prefixMulti = ImePolicyLogic.evaluateComposingShortcut("zebra", "z", false, CTRL);
+        check(prefixMulti.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA
+            && "ebra".equals(prefixMulti.effectiveText)
+            && "zebra".equals(prefixMulti.nextSuppressedComposing)
+            && prefixMulti.scheduleRestart,
+            "multi-char delta starting with sup strips 'z' so sup never leaks into composing");
+        ImePolicyLogic.SoftImeAction nonPrefixWord = ImePolicyLogic.evaluateComposingShortcut("hello", "z", false, CTRL);
+        check(nonPrefixWord.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH
+            && nonPrefixWord.nextSuppressedComposing.isEmpty(),
+            "unrelated multi-char composing word passes through cleanly");
+
+        /* Shift-only never hijacks setComposingText (preserves Pinyin & Gboard ?123), while Ctrl+Shift still intercepts */
+        check(ImePolicyLogic.evaluateComposingShortcut("a", "", false, SHIFT) == ImePolicyLogic.SoftImeAction.PASS,
+            "Shift-only setComposingText('a') passes through");
+        check(ImePolicyLogic.evaluateComposingShortcut("A", "", false, SHIFT) == ImePolicyLogic.SoftImeAction.PASS,
+            "Shift-only setComposingText('A') passes through");
+        ImePolicyLogic.SoftImeAction shiftDelta = ImePolicyLogic.evaluateComposingShortcut("ca", "c", false, SHIFT);
+        check(shiftDelta.kind == ImePolicyLogic.SoftImeAction.Kind.COMMIT_DELTA
+            && "a".equals(shiftDelta.effectiveText)
+            && "ca".equals(shiftDelta.nextSuppressedComposing)
+            && shiftDelta.scheduleRestart,
+            "Shift-only delta on suppressed composing emits COMMIT_DELTA without firing Shift shortcut");
+        ImePolicyLogic.SoftImeAction ctrlShiftZ = ImePolicyLogic.evaluateComposingShortcut("z", "", false, CTRL | SHIFT);
+        check(ctrlShiftZ.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && ctrlShiftZ.evdev == 44 && ctrlShiftZ.shift
+            && "z".equals(ctrlShiftZ.nextSuppressedComposing) && ctrlShiftZ.scheduleRestart,
+            "Ctrl+Shift+z composing still intercepts with shift=true");
+        ImePolicyLogic.SoftImeAction ctrlShiftZ2 = ImePolicyLogic.evaluateComposingShortcut("zz", "z", false, CTRL | SHIFT);
+        check(ctrlShiftZ2.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && ctrlShiftZ2.evdev == 44 && ctrlShiftZ2.shift
+            && "zz".equals(ctrlShiftZ2.nextSuppressedComposing) && ctrlShiftZ2.scheduleRestart,
+            "Ctrl+Shift+z rapid composing tap 2 still intercepts with shift=true");
+
+        /* IME reset its own composing span then sent fresh single char */
+        ImePolicyLogic.SoftImeAction fresh = ImePolicyLogic.evaluateComposingShortcut("a", "z", false, CTRL);
+        check(fresh.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && fresh.evdev == 30 && !fresh.shift
+            && "a".equals(fresh.nextSuppressedComposing) && fresh.scheduleRestart,
+            "fresh single char after implicit IME reset still intercepts");
+        check(ImePolicyLogic.evaluateComposingShortcut("a", "z", false, 0) == ImePolicyLogic.SoftImeAction.PASS,
+            "fresh single char after implicit IME reset with mods=0 passes through");
+
+        /* 11e. Same-batch setComposingText('c') + commitText('c') swallows duplicate/leak */
+        ImePolicyLogic.SoftImeAction cOneshot = ImePolicyLogic.evaluateCommitShortcut("c", "c", false, 0);
+        check(cOneshot.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW && cOneshot.nextSuppressedComposing.isEmpty(),
+            "same-batch commit after oneshot Ctrl+c swallowed (no 'c' leak)");
+        ImePolicyLogic.SoftImeAction cLocked = ImePolicyLogic.evaluateCommitShortcut("c", "c", false, CTRL);
+        check(cLocked.kind == ImePolicyLogic.SoftImeAction.Kind.SWALLOW && cLocked.nextSuppressedComposing.isEmpty(),
+            "same-batch commit after locked Ctrl+c swallowed (no double Ctrl+c)");
+
+        /* 11f. Trailing char/emoji/punctuation commit after suppressed composing (P2 #7) */
+        ImePolicyLogic.SoftImeAction cSpace0 = ImePolicyLogic.evaluateCommitShortcut("c ", "c", false, 0);
+        check(cSpace0.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH && " ".equals(cSpace0.effectiveText)
+            && cSpace0.nextSuppressedComposing.isEmpty(), "commit 'c ' after oneshot Ctrl+c strips 'c' -> ' '");
+        ImePolicyLogic.SoftImeAction cSpaceCtrl = ImePolicyLogic.evaluateCommitShortcut("c ", "c", false, CTRL);
+        check(cSpaceCtrl.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && cSpaceCtrl.evdev == 57
+            && !cSpaceCtrl.shift && cSpaceCtrl.nextSuppressedComposing.isEmpty(),
+            "commit 'c ' while Ctrl locked -> Ctrl+Space");
+        ImePolicyLogic.SoftImeAction cSpaceShift = ImePolicyLogic.evaluateCommitShortcut("c ", "c", false, SHIFT);
+        check(cSpaceShift.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && cSpaceShift.evdev == 57
+            && cSpaceShift.shift && cSpaceShift.nextSuppressedComposing.isEmpty(),
+            "commit 'c ' while Shift active -> Shift+Space");
+        ImePolicyLogic.SoftImeAction cEmoji0 = ImePolicyLogic.evaluateCommitShortcut("c\uD83D\uDE00", "c", false, 0);
+        check(cEmoji0.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH && "\uD83D\uDE00".equals(cEmoji0.effectiveText)
+            && cEmoji0.nextSuppressedComposing.isEmpty(), "commit 'c😀' strips 'c' -> '😀'");
+        ImePolicyLogic.SoftImeAction cEmojiCtrl = ImePolicyLogic.evaluateCommitShortcut("c\uD83D\uDE00", "c", false, CTRL);
+        check(cEmojiCtrl.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH && "\uD83D\uDE00".equals(cEmojiCtrl.effectiveText),
+            "commit 'c😀' while Ctrl locked strips 'c' -> '😀'");
+        ImePolicyLogic.SoftImeAction cCommaSpace = ImePolicyLogic.evaluateCommitShortcut("c, ", "c", false, 0);
+        check(cCommaSpace.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH && ", ".equals(cCommaSpace.effectiveText),
+            "commit 'c, ' strips 'c' -> ', '");
+        ImePolicyLogic.SoftImeAction cDotSpaceCtrl = ImePolicyLogic.evaluateCommitShortcut("c. ", "c", false, CTRL);
+        check(cDotSpaceCtrl.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH && ". ".equals(cDotSpaceCtrl.effectiveText),
+            "commit 'c. ' while Ctrl locked strips 'c' -> '. '");
+        ImePolicyLogic.SoftImeAction cCrlf = ImePolicyLogic.evaluateCommitShortcut("c\r\n", "c", false, 0);
+        check(cCrlf.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH && "\r\n".equals(cCrlf.effectiveText),
+            "commit 'c\\r\\n' strips 'c' -> '\\r\\n'");
+        ImePolicyLogic.SoftImeAction cCompoundEmoji = ImePolicyLogic.evaluateCommitShortcut("c\uD83D\uDC4D\uD83C\uDFFD", "c", false, 0);
+        check(cCompoundEmoji.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH
+            && "\uD83D\uDC4D\uD83C\uDFFD".equals(cCompoundEmoji.effectiveText),
+            "commit compound emoji strips 'c'");
+        ImePolicyLogic.SoftImeAction zCjk = ImePolicyLogic.evaluateCommitShortcut("z你好", "z", false, 0);
+        check(zCjk.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH && "你好".equals(zCjk.effectiveText),
+            "commit 'z你好' strips 'z' -> '你好'");
+        ImePolicyLogic.SoftImeAction cPaste = ImePolicyLogic.evaluateCommitShortcut("clipboard", "c", false, 0);
+        check(cPaste.kind == ImePolicyLogic.SoftImeAction.Kind.PASS_THROUGH && cPaste.effectiveText == null,
+            "multi-char ASCII paste starting with 'c' is not stripped");
+
+        /* 11g. Direct commitText shortcuts & pass-throughs (Shift-only stays active on commitText) */
+        ImePolicyLogic.SoftImeAction directPlus = ImePolicyLogic.evaluateCommitShortcut("+", "", false, CTRL);
+        check(directPlus.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && directPlus.evdev == 13
+            && directPlus.shift && !directPlus.scheduleRestart, "commitText '+' with Ctrl -> Ctrl+Shift+=");
+        ImePolicyLogic.SoftImeAction directShiftA = ImePolicyLogic.evaluateCommitShortcut("a", "", false, SHIFT);
+        check(directShiftA.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && directShiftA.evdev == 30
+            && directShiftA.shift && !directShiftA.scheduleRestart, "commitText 'a' with Shift -> Shift+a");
+        ImePolicyLogic.SoftImeAction directShiftSpace = ImePolicyLogic.evaluateCommitShortcut(" ", "", false, SHIFT);
+        check(directShiftSpace.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && directShiftSpace.evdev == 57
+            && directShiftSpace.shift && !directShiftSpace.scheduleRestart, "commitText ' ' with Shift -> Shift+Space");
+        ImePolicyLogic.SoftImeAction directShiftEnter = ImePolicyLogic.evaluateCommitShortcut("\n", "", false, SHIFT);
+        check(directShiftEnter.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && directShiftEnter.evdev == 28
+            && directShiftEnter.shift && !directShiftEnter.scheduleRestart, "commitText '\\n' with Shift -> Shift+Enter");
+        ImePolicyLogic.SoftImeAction directShiftTab = ImePolicyLogic.evaluateCommitShortcut("\t", "", false, SHIFT);
+        check(directShiftTab.kind == ImePolicyLogic.SoftImeAction.Kind.SEND_KEY && directShiftTab.evdev == 15
+            && directShiftTab.shift && !directShiftTab.scheduleRestart, "commitText '\\t' with Shift -> Shift+Tab");
+        ImePolicyLogic.SoftImeAction directPass = ImePolicyLogic.evaluateCommitShortcut("c", "", false, 0);
+        check(directPass == ImePolicyLogic.SoftImeAction.PASS, "vmod=0 commitText uses PASS singleton");
+        ImePolicyLogic.SoftImeAction directComp = ImePolicyLogic.evaluateCommitShortcut("c", "", true, CTRL);
+        check(directComp == ImePolicyLogic.SoftImeAction.PASS, "prior composing commitText uses PASS singleton");
+
         System.out.println("ImePolicyLogicTest: " + passed + " checks passed");
     }
 }

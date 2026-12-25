@@ -290,6 +290,14 @@ public final class ModifierRailLogic {
         boolean changed = false;
         for (int s = 0; s < SLOT_COUNT; s++) {
             if (s == SLOT_MMB) continue;
+            if (fingerDown[s]) {
+                actedDuringHold[s] = true;
+                if (lockedByCurrentPress[s]) {
+                    lockedByCurrentPress[s] = false;
+                    states[s] = STATE_HOLDING;
+                    changed = true;
+                }
+            }
             if (states[s] == STATE_ONESHOT) {
                 states[s] = STATE_OFF;
                 lastOneshotTapMs[s] = 0L;

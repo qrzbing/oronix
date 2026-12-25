@@ -188,7 +188,10 @@ public final class TouchpadControllerActivity extends Activity
         };
 
     private final ModifierRailLogic.Listener railListener = new ModifierRailLogic.Listener() {
-        @Override public void onVirtualModifiersChanged(int mask) { if (activeWinId > 0) WaylandServer.setVirtualModifiers(activeWinId, mask); }
+        @Override public void onVirtualModifiersChanged(int mask) {
+            if (activeWinId > 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
+            if (mask == 0 && ime != null) ime.onVirtualModifiersCleared();
+        }
         @Override public void onEscRequested() { keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_ESC, 0); }
         @Override public void onUndoRequested() { keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_Z, ModifierRailLogic.MOD_CTRL); }
         @Override public void onRedoRequested() { keyboard.sendIsolatedChord(WaylandKeyboardController.EVDEV_Z, ModifierRailLogic.MOD_CTRL | ModifierRailLogic.MOD_SHIFT); }
@@ -860,6 +863,9 @@ public final class TouchpadControllerActivity extends Activity
     @Override public View getImeTargetView() { return trackpadView; }
     @Override public View getImeRootView() { return root; }
     @Override public void sendSyntheticKey(int evdev, boolean shift) { keyboard.sendSyntheticKey(evdev, shift); }
+    @Override public void sendPlainKey(int evdev, boolean shift) { keyboard.sendPlainKey(evdev, shift); }
+    @Override public void sendIsolatedChordNoConsume(int evdev, int chordMods) { keyboard.sendIsolatedChord(evdev, chordMods, false); }
+    @Override public void consumeVirtualModifiersAfterKey() { keyboard.consumeVirtualModifiersAfterKey(); }
     @Override public boolean hasOpenPopups() {
         return ExternalDisplayController.getInstance().hasProjectedPopups()
             || (dockMenu != null && dockMenu.isShowing());
@@ -867,6 +873,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
     @Override public void onImeButtonStateChanged(boolean s, boolean active, boolean en, boolean ad) { imeBtnActive = active; syncKbdButton(); }
     @Override public String getHwKbdMode() { return PrefsStore.getExtHwKbdMode(this); }
+    @Override public int getActiveVirtualModMask() { return railLogic != null ? railLogic.getActiveVirtualModMask() : 0; }
 
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }

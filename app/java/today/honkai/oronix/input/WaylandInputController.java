@@ -34,6 +34,7 @@ public final class WaylandInputController {
         @Override
         public void onVirtualModifiersChanged(int mask) {
             if (act.winId > 0) WaylandServer.setVirtualModifiers(act.winId, mask);
+            if (mask == 0 && act.ime != null) act.ime.onVirtualModifiersCleared();
         }
 
         @Override
@@ -273,12 +274,28 @@ public final class WaylandInputController {
         return pointer.handleGenericMotion(popupId, ev);
     }
 
+    public int getActiveVirtualModMask() {
+        return railLogic.getActiveVirtualModMask();
+    }
+
     public void sendSyntheticKey(int evdev, boolean shift) {
         keyboard.sendSyntheticKey(evdev, shift);
     }
 
+    public void sendPlainKey(int evdev, boolean shift) {
+        keyboard.sendPlainKey(evdev, shift);
+    }
+
     public void sendIsolatedChord(int evdev, int chordMods) {
         keyboard.sendIsolatedChord(evdev, chordMods);
+    }
+
+    public void sendIsolatedChord(int evdev, int chordMods, boolean consumeVirtualMods) {
+        keyboard.sendIsolatedChord(evdev, chordMods, consumeVirtualMods);
+    }
+
+    public void consumeVirtualModifiersAfterKey() {
+        keyboard.consumeVirtualModifiersAfterKey();
     }
 
     public boolean dispatchKeyEventPreIme(KeyEvent ev) {

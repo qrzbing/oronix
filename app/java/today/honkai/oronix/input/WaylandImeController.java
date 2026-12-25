@@ -15,6 +15,7 @@ import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.x11.X11ImeBridge;
 
 /**
  * Coordinates zwp_text_input_v3 lifecycle, manual soft-IME override, X11 hardware-keyboard
@@ -25,6 +26,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private static final long IME_DISABLE_DEBOUNCE_MS = 150L;
     private static final long IME_SHOW_VERIFY_MS = 450L;
     private static final long IME_MANUAL_GRACE_MS = 500L;
+    private static final long IME_LOCKED_MOD_RESTART_DEBOUNCE_MS = 250L;
 
     private final WaylandImeHost host;
     private final WaylandInputConnection.SurroundingState surr = new WaylandInputConnection.SurroundingState();
@@ -35,6 +37,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     private boolean imeEnabled, imeManual, imeHwX11, imeSuppressAuto;
     private boolean imeWantShow, imeWasVisible, imeInputDirty, imeDisablePending, imeManualOverride;
+    private boolean imeDeferredRestartPending, imeDeferredRestartDelayed;
     private long imeLastManualShowMs;
     private int imeHint, imePurpose;
     private boolean hasImeCursor;
@@ -45,6 +48,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     private final Runnable imeDisableTask = this::commitImeDisable;
     private final Runnable imeShowVerifyTask = this::verifyImeShown;
+    private final Runnable imeDeferredRestartTask = this::runDeferredRestartInput;
 
     public WaylandImeController(WaylandImeHost host) {
         this.host = host;
@@ -63,9 +67,105 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         return a != null && !a.isFinishing() && !a.isDestroyed();
     }
     @Override public boolean isWaylandImeEnabled() { return imeEnabled; }
-    @Override public void sendSyntheticKey(int evdev, boolean shift) { host.sendSyntheticKey(evdev, shift); }
+    @Override public int getActiveVirtualModMask() { return host.getActiveVirtualModMask(); }
+    @Override public void sendSyntheticKey(int evdev, boolean shift) {
+        int wid = getWinId();
+        if (wid <= 0 || evdev <= 0) return;
+        if (!imeEnabled && X11ImeBridge.isBusy() && X11ImeBridge.isX11Window(wid)) {
+            Activity a = host.getHostActivity();
+            if (a != null) {
+                int chordMods = (host.getActiveVirtualModMask() & ModifierRailLogic.MOD_MASK)
+                    | (shift ? ModifierRailLogic.MOD_SHIFT : 0);
+                if (!KeybindingLogic.isModifierEvdev(evdev)) {
+                    host.consumeVirtualModifiersAfterKey();
+                }
+                X11ImeBridge.runOrdered(() -> a.runOnUiThread(() -> {
+                    if (isHostAlive() && getWinId() == wid) {
+                        host.sendIsolatedChordNoConsume(evdev, chordMods);
+                    }
+                }));
+                return;
+            }
+        }
+        host.sendSyntheticKey(evdev, shift);
+    }
+    @Override public void sendPlainKey(int evdev, boolean shift) {
+        int wid = getWinId();
+        if (wid <= 0 || evdev <= 0) return;
+        if (!imeEnabled && X11ImeBridge.isBusy() && X11ImeBridge.isX11Window(wid)) {
+            Activity a = host.getHostActivity();
+            if (a != null) {
+                X11ImeBridge.runOrdered(() -> a.runOnUiThread(() -> {
+                    if (isHostAlive() && getWinId() == wid) {
+                        host.sendPlainKey(evdev, shift);
+                    }
+                }));
+                return;
+            }
+        }
+        host.sendPlainKey(evdev, shift);
+    }
+    @Override public void sendPlainKeyDirect(int evdev, boolean shift) {
+        host.sendPlainKey(evdev, shift);
+    }
+    @Override public void sendPlainKeys(int evdev, int count) {
+        int wid = getWinId();
+        int n = Math.min(count, 64);
+        if (wid <= 0 || evdev <= 0 || n <= 0) return;
+        if (!imeEnabled && X11ImeBridge.isBusy() && X11ImeBridge.isX11Window(wid)) {
+            Activity a = host.getHostActivity();
+            if (a != null) {
+                X11ImeBridge.runOrdered(() -> a.runOnUiThread(() -> {
+                    if (isHostAlive() && getWinId() == wid) {
+                        for (int i = 0; i < n; i++) host.sendPlainKey(evdev, false);
+                    }
+                }));
+                return;
+            }
+        }
+        for (int i = 0; i < n; i++) host.sendPlainKey(evdev, false);
+    }
     @Override public void sendManualText(String s) { textRouter.sendManualText(this, s); }
-    @Override public void onConnectionClosed(WaylandInputConnection conn) { if (activeIc == conn) activeIc = null; }
+    @Override public void scheduleDeferredRestartInput(WaylandInputConnection conn) {
+        if (conn == null || conn != activeIc || !isHostAlive()) return;
+        View target = targetView();
+        if (target == null || !target.isAttachedToWindow() || target.getWindowToken() == null) return;
+        if (host.getActiveVirtualModMask() != 0) {
+            target.removeCallbacks(imeDeferredRestartTask);
+            imeDeferredRestartDelayed = true;
+            imeDeferredRestartPending = target.postDelayed(imeDeferredRestartTask, IME_LOCKED_MOD_RESTART_DEBOUNCE_MS);
+            if (!imeDeferredRestartPending) imeDeferredRestartDelayed = false;
+        } else {
+            if (imeDeferredRestartPending && !imeDeferredRestartDelayed) return;
+            target.removeCallbacks(imeDeferredRestartTask);
+            imeDeferredRestartDelayed = false;
+            imeDeferredRestartPending = target.post(imeDeferredRestartTask);
+        }
+    }
+    @Override public void onConnectionClosed(WaylandInputConnection conn) {
+        if (activeIc == conn) {
+            cancelDeferredRestartInput();
+            activeIc = null;
+        }
+    }
+
+    public void onVirtualModifiersCleared() {
+        if (!isHostAlive()) return;
+        if (!imeDeferredRestartPending && (activeIc == null || !activeIc.hasSuppressedComposing())) return;
+        View target = targetView();
+        if (target == null || !target.isAttachedToWindow() || target.getWindowToken() == null) {
+            cancelDeferredRestartInput();
+            return;
+        }
+        if (activeIc != null && activeIc.isInBatchEdit()) {
+            cancelDeferredRestartInput();
+            activeIc.markPendingRestartAfterBatch();
+            return;
+        }
+        target.removeCallbacks(imeDeferredRestartTask);
+        imeDeferredRestartDelayed = false;
+        imeDeferredRestartPending = target.post(imeDeferredRestartTask);
+    }
 
     private int winId() { return host.getImeWinId(); }
     private View targetView() { return host.getImeTargetView(); }
@@ -73,7 +173,31 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private boolean hasWindowFocus() { Activity a = host.getHostActivity(); return a != null && a.hasWindowFocus(); }
     private Configuration hostConfig() { Activity a = host.getHostActivity(); return a != null ? a.getResources().getConfiguration() : null; }
     private InputMethodManager getImm() { Activity a = host.getHostActivity(); return a != null ? (InputMethodManager) a.getSystemService(Context.INPUT_METHOD_SERVICE) : null; }
-    private void restartInput(View target) { InputMethodManager imm = getImm(); if (imm != null && target != null) imm.restartInput(target); }
+    private void cancelDeferredRestartInput() {
+        imeDeferredRestartPending = false;
+        imeDeferredRestartDelayed = false;
+        View target = targetView();
+        if (target != null) target.removeCallbacks(imeDeferredRestartTask);
+    }
+    private void runDeferredRestartInput() {
+        imeDeferredRestartPending = false;
+        imeDeferredRestartDelayed = false;
+        if (!isHostAlive()) return;
+        View target = targetView();
+        if (target == null || !target.isAttachedToWindow() || target.getWindowToken() == null) return;
+        if (activeIc == null || !activeIc.hasSuppressedComposing() || activeIc.hasComposing()) return;
+        if (activeIc.isInBatchEdit()) {
+            activeIc.markPendingRestartAfterBatch();
+            return;
+        }
+        activeIc.clearSuppressedComposing();
+        restartInput(target);
+    }
+    private void restartInput(View target) {
+        cancelDeferredRestartInput();
+        InputMethodManager imm = getImm();
+        if (imm != null && target != null) imm.restartInput(target);
+    }
     private boolean isAutoImeDisabled() { int wid = winId(); return wid > 0 && WaylandServer.isWindowAutoImeDisabled(wid); }
     private boolean isHardKeyboardActive(Configuration cfg) { return hwKbdObserver.isHardKeyboardActive(cfg); }
     private boolean isEditorBindingSuppressed(boolean hwKbd) { return hwKbdObserver.isEditorBindingSuppressed(hwKbd, imeManualOverride); }
@@ -101,6 +225,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     public InputConnection createInputConnection(View target, EditorInfo outAttrs) {
+        cancelDeferredRestartInput();
         if (!isTextEditor()) return null;
         boolean x11WithSocket = !imeEnabled && WaylandInputConnection.TextRouter.hasX11BridgeSocket(winId());
         WaylandInputConnection.configureEditorInfo(
@@ -109,7 +234,15 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         return activeIc;
     }
 
-    public void commitKeyChars(String s) { textRouter.commitKeyChars(this, s); }
+    public void commitKeyChars(String s) {
+        if (getWinId() <= 0) return;
+        int code = ImePolicyLogic.resolveVirtualModTextShortcut(s, getActiveVirtualModMask(), isImeComposing());
+        if (code != 0) {
+            sendSyntheticKey(code & 0xFF, (code & 0x100) != 0);
+            return;
+        }
+        textRouter.commitKeyChars(this, s);
+    }
     public void updateKbdButtonImeMargin(int liftPx) { if (kbdBtn != null) kbdBtn.updateImeMargin(liftPx); }
     public void clampKbdButton(boolean snapEdge) { if (kbdBtn != null) kbdBtn.clampPosition(snapEdge); }
 
@@ -212,6 +345,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void onPause() {
         hwKbdObserver.unregister();
         imeReshowToken++;
+        cancelDeferredRestartInput();
         View target = targetView();
         if (target != null) target.removeCallbacks(imeShowVerifyTask);
         boolean wasManualOverride = imeManualOverride;
@@ -228,6 +362,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         hwKbdObserver.unregister();
         imeReshowToken++;
         cancelPendingImeDisable();
+        cancelDeferredRestartInput();
         View target = targetView();
         if (target != null) target.removeCallbacks(imeShowVerifyTask);
         imeManualOverride = false;
@@ -236,6 +371,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void onActiveWindowChanged(int newWinId, int cachedState, int cachedHint,
                                int cachedPurpose, boolean cachedSuppressAuto) {
         cancelPendingImeDisable();
+        cancelDeferredRestartInput();
         View target = targetView();
         if (target != null) target.removeCallbacks(imeShowVerifyTask);
         imeReshowToken++;
@@ -267,6 +403,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     private void resetImeFields(boolean clearHwX11) {
+        cancelDeferredRestartInput();
         if (activeIc != null) activeIc.resetLocal();
         imeEnabled = false;
         imeManual = false;
@@ -297,6 +434,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         InputMethodManager imm = getImm();
         if (imm != null && (imeInputDirty || activeIc == null)) {
             imeInputDirty = false;
+            cancelDeferredRestartInput();
             imm.restartInput(target);
         }
         boolean ok = imm != null && imm.showSoftInput(target, 0);
@@ -518,8 +656,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             imeInputDirty = true;
             if (activeIc != null) {
                 InputMethodManager imm = getImm();
-                if (target != null && imm != null) imm.restartInput(target);
-                else activeIc.resetLocal();
+                if (target != null && imm != null) {
+                    cancelDeferredRestartInput();
+                    imm.restartInput(target);
+                } else {
+                    activeIc.resetLocal();
+                }
             }
         } else {
             if (activeIc != null) activeIc.resetLocal();
@@ -565,8 +707,15 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             if (suppressBind) return;
             InputMethodManager imm = getImm();
             if (imm == null) return;
-            if (activeIc != null && activeIc.hasComposing()) {
+            if (activeIc != null && activeIc.hasSuppressedComposing()) {
+                if (host.getActiveVirtualModMask() != 0 || activeIc.isInBatchEdit()) {
+                    return;
+                }
+                activeIc.clearSuppressedComposing();
+                restartInput(target);
+            } else if (activeIc != null && activeIc.hasComposing()) {
                 activeIc.resetLocal();
+                cancelDeferredRestartInput();
                 imm.restartInput(target);
             } else {
                 imm.updateSelection(target, surr.getCursor(), surr.getAnchor(), -1, -1);

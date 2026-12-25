@@ -291,11 +291,13 @@ public final class WaylandKeyboardController {
 
     public void sendSyntheticKey(int evdev, boolean shift) {
         int wid = host.getKeyWinId();
-        if (wid <= 0) return;
+        if (wid <= 0 || evdev <= 0) return;
         int savedVirt = railLogic.getActiveVirtualModMask();
         boolean tempShift = shift && (savedVirt & ModifierRailLogic.MOD_SHIFT) == 0;
         if (tempShift) {
             WaylandServer.setVirtualModifiers(wid, savedVirt | ModifierRailLogic.MOD_SHIFT);
+        } else if (savedVirt != 0) {
+            WaylandServer.setVirtualModifiers(wid, savedVirt);
         }
         int t = (int) SystemClock.uptimeMillis();
         WaylandServer.key(wid, t, evdev, 1, -1, -1);
@@ -306,10 +308,37 @@ public final class WaylandKeyboardController {
         if (!KeybindingLogic.isModifierEvdev(evdev)) railLogic.onNonModifierKeyCompleted();
     }
 
-    public void sendIsolatedChord(int evdev, int chordMods) {
+    public void sendPlainKey(int evdev, boolean shift) {
         int wid = host.getKeyWinId();
         if (wid <= 0 || evdev <= 0) return;
+        int savedVirt = railLogic.getActiveVirtualModMask();
+        int plainMask = shift ? ModifierRailLogic.MOD_SHIFT : 0;
+        boolean needSwap = savedVirt != plainMask;
+        if (needSwap || plainMask != 0) {
+            WaylandServer.setVirtualModifiers(wid, plainMask);
+        }
+        int t = (int) SystemClock.uptimeMillis();
+        WaylandServer.key(wid, t, evdev, 1, -1, -1);
+        WaylandServer.key(wid, t, evdev, 0, -1, -1);
+        if (needSwap) {
+            WaylandServer.setVirtualModifiers(wid, savedVirt);
+        }
+    }
+
+    public void consumeVirtualModifiersAfterKey() {
         railLogic.onNonModifierKeyCompleted();
+    }
+
+    public void sendIsolatedChord(int evdev, int chordMods) {
+        sendIsolatedChord(evdev, chordMods, true);
+    }
+
+    public void sendIsolatedChord(int evdev, int chordMods, boolean consumeVirtualMods) {
+        int wid = host.getKeyWinId();
+        if (wid <= 0 || evdev <= 0) return;
+        if (consumeVirtualMods) {
+            railLogic.onNonModifierKeyCompleted();
+        }
         int savedVirt = railLogic.getActiveVirtualModMask();
         if (savedVirt != 0) WaylandServer.setVirtualModifiers(wid, 0);
         int t = (int) SystemClock.uptimeMillis();
