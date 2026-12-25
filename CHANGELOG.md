@@ -4,6 +4,30 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### 新增功能
+- **外部 Linux 桌面窗口管理器架构（`oronix-wm-v1` + `X-Oronix-Desktop-WM=true`）与参考卷轴桌面 `oronix-wm-niri`（`wl_wm_ipc.c` + `oronix_wm_proto.h` + `wlgpu_stream.c` + `wlgpu_sc.c` + `SurfaceSinkArbiter*` + `desktop/*` + `DesktopEntryLogic` + `wm/oronix-wm-niri/`）**：
+  - 将宿主 GLES2/AHB 合成器泛化为支持多图层场景提交、独立硬件光标 `SurfaceControl`、150 ms 防 ANR 有界关闭回收（`wl-sink-reaper`）及 `SurfaceSinkArbiter` 仲裁的本地桌面合成槽位，并经按实例隔离的 `/run/user/0/oronix-wm.sock` 二进制协议（`oronix-wm-v1`）连接任意外部 Linux 窗口管理器；内置零依赖参考卷轴桌面 `wm/oronix-wm-niri/`（含 `Makefile`、`flake.nix`、`.desktop` 与矢量图标）
+  - 实行「桌面即应用」极简交互：实例内任意标记 `X-Oronix-Desktop-WM=true` 的 `.desktop` 均作为带「桌面」标签的普通应用展示并支持固定到主屏快捷方式；日常点击普通应用保持默认 1:1 无根全屏，仅在打开桌面应用期间由 `DesktopHostActivity` / `DesktopSessionHost` 接管该实例新窗口（支持热切换 WM 与完整复用输入法、KeyBridge 快捷键、剪贴板、拖放、修饰键条与手柄透传），退出后无缝回到无根多窗
+  - 修复桌面/串流高刷场景下 AHB 槽位并发复用导致的窗口闪烁（保持前台槽位 `sf_busy` 直到切换新槽、合成全程持有 `stream_in_use` 互斥保护、为多图层 `EGLImage` 分配独立纹理对象并补齐 `rel_fd < 0` `glFinish` 兜底）；配套新增 `wl_desktop_proto_test`、`wl_desktop_sink_test`、`wl_wm_ipc_test`、`SurfaceSinkArbiterLogicTest`、`DesktopWmLogicTest` 与 `wm/oronix-wm-niri` 单元测试。（[a420da8](https://github.com/qrzbing/oronix/commit/a420da8)）
+
+#### 优化改进
+- **移除已废弃的 `Oronix Desktop`（`today.honkai.oronix.desktop` SPI 伴侣扩展）入口与校验逻辑（`AndroidManifest.xml` + `UpdateManifestLogic` + `ComponentHubLogic` + `UpdateHubStore` + `ComponentsActivity` + `SettingsDisplaySection` + `SettingsSearchLogic` + `MainActivity`）**：伴随外部 Linux 桌面 WM 架构上线，从 `<queries>`、扩展与核心组件中心、外接显示器设置页、全局搜索索引与双语词条中移除过时的 `Oronix Desktop` SPI 伴侣 APK 项，将 `InstallState.INCOMPATIBLE_SPI` 精简为 `INCOMPATIBLE_PROTOCOL`（服务 `Oronix KeyBridge` 协议校验），同时继续保持 `updates-v1.json` 未知字段跳过机制以确保与旧版清单向后兼容。（[34ce5cb](https://github.com/qrzbing/oronix/commit/34ce5cb)）
+
+### English
+
+#### Added
+- **External Linux Desktop Window Manager architecture (`oronix-wm-v1` + `X-Oronix-Desktop-WM=true`) & reference scrolling WM `oronix-wm-niri` (`wl_wm_ipc.c` + `oronix_wm_proto.h` + `wlgpu_stream.c` + `wlgpu_sc.c` + `SurfaceSinkArbiter*` + `desktop/*` + `DesktopEntryLogic` + `wm/oronix-wm-niri/`)**:
+  - Generalizes the host GLES2/AHB compositor into an arbitrated (`SurfaceSinkArbiter`) local desktop sink with multi-layer scene submission, dual-sibling hardware cursor `SurfaceControl`, anti-ANR 150 ms bounded close (`wl-sink-reaper`), and the per-instance `oronix-wm-v1` binary IPC bridge (`/run/user/0/oronix-wm.sock`), paired with the zero-dependency reference scrolling WM `wm/oronix-wm-niri/` (`Makefile`, `flake.nix`, `.desktop`, and SVG icon)
+  - Launches desktop WMs as normal `.desktop` apps tagged `X-Oronix-Desktop-WM=true` (shown with a Desktop badge and pinnable to the Android home screen) with zero global toggles: regular apps open 1:1 rootless fullscreen by default, while opening a desktop WM app launches `DesktopHostActivity` / `DesktopSessionHost` (hot-switchable across WMs and reusing Oronix IME, KeyBridge, clipboard, drag-and-drop, modifier rail, and gamepad passthrough) and cleanly falls back to rootless windows on exit
+  - Fixes concurrent stream/desktop AHB slot reuse flicker under high-refresh clients (keeping the front slot `sf_busy` until replaced, guarding composition with `stream_in_use`, binding per-`EGLImage` textures for multi-layer scenes, and adding a `glFinish()` fallback when `rel_fd < 0`); backed by `wl_desktop_proto_test`, `wl_desktop_sink_test`, `wl_wm_ipc_test`, `SurfaceSinkArbiterLogicTest`, `DesktopWmLogicTest`, and `wm/oronix-wm-niri` tests. ([a420da8](https://github.com/qrzbing/oronix/commit/a420da8))
+
+#### Improved
+- **Remove deprecated `Oronix Desktop` (`today.honkai.oronix.desktop` SPI companion) entries and SPI gates (`AndroidManifest.xml` + `UpdateManifestLogic` + `ComponentHubLogic` + `UpdateHubStore` + `ComponentsActivity` + `SettingsDisplaySection` + `SettingsSearchLogic` + `MainActivity`)**: retires the obsolete SPI companion APK from Manifest `<queries>`, the Extensions & Core Components hub, External Display settings, Settings Search, and EN/`zh-CN` strings now that external Linux desktop WMs run per-instance as apps; simplifies `InstallState.INCOMPATIBLE_SPI` → `INCOMPATIBLE_PROTOCOL` for `Oronix KeyBridge` while preserving forward/backward `updates-v1.json` unknown-field tolerance. ([34ce5cb](https://github.com/qrzbing/oronix/commit/34ce5cb))
+
 ## v0.5.8 (2026-12-26)
 
 ### 中文
