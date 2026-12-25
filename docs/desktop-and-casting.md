@@ -106,6 +106,7 @@ For the full list of implemented Wayland protocols, see [Architecture](./archite
 Alongside 1:1 rootless Android windows, any Linux instance can launch an external Linux desktop window manager (such as the reference scrolling WM [`wm/oronix-wm-niri/`](../wm/oronix-wm-niri/)) simply by installing a `.desktop` entry tagged with `X-Oronix-Desktop-WM=true`:
 
 - **App-like launch & zero global toggles**: Regular apps continue opening 1:1 rootless fullscreen by default. Opening a desktop WM app from the instance app list (or a pinned Android home-screen shortcut) launches `DesktopHostActivity` over the per-instance `oronix-wm-v1` binary IPC socket (`/run/user/0/oronix-wm.sock`), hosting all windows of that instance while active and cleanly falling back to rootless mode when closed.
+- **One-tap Store & Preset installation**: Install **Niri Desktop (`wm-niri`)** directly from **Package Store → Oronix Curated / Recommended** (prebuilt via `qrzbing/oronix-packages` + `honkai.cachix.org`), or pick the **Starter Desktop** (`preset-starter`, now includes Niri Desktop) or standalone **Niri Desktop Workbench** (`preset-niri`) preset when creating or configuring an instance.
 - **Full native host integration**: Shares Oronix's zero-copy GLES2/AHB compositor sink (`SurfaceSinkArbiter`), dual-sibling hardware cursor `SurfaceControl`, IME, KeyBridge shortcuts, clipboard, drag-and-drop, modifier rail, and gamepad passthrough.
 
 ---

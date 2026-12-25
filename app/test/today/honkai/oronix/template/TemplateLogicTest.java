@@ -72,13 +72,14 @@ public final class TemplateLogicTest {
 
         List<TemplateLogic.TemplateSpec> presetsEn = TemplateLogic.parseCatalogJson(catalogJson, false);
         List<TemplateLogic.TemplateSpec> presetsZh = TemplateLogic.parseCatalogJson(catalogJson, true);
-        check(presetsEn.size() == 9 && presetsZh.size() == 9, "bundled catalog parses exactly 9 official presets");
+        check(presetsEn.size() == 10 && presetsZh.size() == 10, "bundled catalog parses exactly 10 official presets");
 
         List<String> expectedIds = Arrays.asList(
-            "starter-desktop", "kde-desktop", "gpu-benchmark", "creative-suite",
+            "starter-desktop", "niri-desktop", "kde-desktop", "gpu-benchmark", "creative-suite",
             "dev-workspace", "local-vulkan-ai", "wps-office", "box64-wine", "cli-workspace");
         Map<String, String> expectedTiers = new HashMap<>();
         expectedTiers.put("starter-desktop", TemplateLogic.SIZE_TIER_LIGHT);
+        expectedTiers.put("niri-desktop", TemplateLogic.SIZE_TIER_LIGHT);
         expectedTiers.put("kde-desktop", TemplateLogic.SIZE_TIER_MEDIUM);
         expectedTiers.put("gpu-benchmark", TemplateLogic.SIZE_TIER_LIGHT);
         expectedTiers.put("creative-suite", TemplateLogic.SIZE_TIER_LARGE);
@@ -135,6 +136,18 @@ public final class TemplateLogicTest {
             && "htop".equals(starter.customApps.get(1).exec) && starter.customApps.get(1).terminal
             && "vkcube --wsi wayland".equals(starter.customApps.get(2).exec) && !starter.customApps.get(2).terminal,
             "starter-desktop preset contract");
+
+        TemplateLogic.TemplateSpec niri = byIdEn.get("niri-desktop");
+        check("Niri Desktop".equals(niri.suggestedName) && TemplateLogic.SIZE_TIER_LIGHT.equals(niri.sizeTier)
+            && dualSystems.equals(niri.systems)
+            && GuestConfigLogic.BASE_PROFILE_DESKTOP.equals(niri.baseProfile)
+            && "preset-niri".equals(niri.flakeAttr) && Boolean.TRUE.equals(niri.zink)
+            && niri.packages.size() == 1
+            && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(niri.packages.get(0).sourceId)
+            && "preset-niri".equals(niri.packages.get(0).attr)
+            && !niri.packages.get(0).allowUnfree && niri.packages.get(0).allowLocalBuild
+            && niri.customApps.isEmpty() && niri.appOverrides.isEmpty(),
+            "niri-desktop preset contract");
 
         TemplateLogic.TemplateSpec kde = byIdEn.get("kde-desktop");
         check("KDE Desktop".equals(kde.suggestedName) && dualSystems.equals(kde.systems)

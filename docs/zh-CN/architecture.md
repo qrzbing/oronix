@@ -168,7 +168,7 @@ Oronix 拉取 `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/
 | [`app/i18n/`](../../app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，以及贡献指南 [`app/i18n/README.md`](../../app/i18n/README.md)） |
 | [`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验翻译表并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验全部 7 项约束：子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界、零 AndroidX / 旧版控件约束，以及 Manifest 与无障碍卫生门禁 |
-| [`app/assets/`](../../app/assets/) | 内置离线种子资源：[`compat/app-recipes.json`](../../app/assets/compat/app-recipes.json)（应用兼容性配方）、`presets-index.json`（9 套官方预设）与 `store-featured.json`（商店精选目录） |
+| [`app/assets/`](../../app/assets/) | 内置离线种子资源：[`compat/app-recipes.json`](../../app/assets/compat/app-recipes.json)（应用兼容性配方）、`presets-index.json`（10 套官方预设）与 `store-featured.json`（商店精选目录） |
 | [`app/assets/term/`](../../app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
 | [`app/test/`](../../app/test/) | 22 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wl_log`、`wl_desktop_proto`、`wl_desktop_sink`、`wl_wm_ipc`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 43 套纯 JVM Java 单元测试 |
 | [`janux/test/`](../../janux/test/) | 面向 `janux` 的模块化 `x86_64` / `aarch64` C 回归测试与微基准套件（`janux/test/run.sh`） |

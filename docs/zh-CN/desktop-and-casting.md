@@ -106,6 +106,7 @@ Oronix 共享 Wayland 合成器将每个 Linux 顶层窗口 1:1 映射为独立�
 除默认的 1:1 无根 Android 独立窗口外，任意 Linux 实例均可通过安装带有 `X-Oronix-Desktop-WM=true` 的 `.desktop` 应用（如内置参考卷轴桌面 [`wm/oronix-wm-niri/`](../../wm/oronix-wm-niri/)）按需启动完整桌面环境：
 
 - **像普通应用一样启动，零全局开关**：日常点击任何普通应用仍默认 1:1 无根全屏；在实例应用列表（或固定到主屏的快捷方式）中点击桌面应用，即通过按实例隔离的 `oronix-wm-v1` 二进制 IPC 套接字（`/run/user/0/oronix-wm.sock`）拉起 `DesktopHostActivity`，在桌面活跃期间自动接管该实例新窗口，退出后无缝回到无根多窗。
+- **商店与预设一键秒装**：可在 **软件包商店 → 推荐 / Oronix 特色** 直接安装 **Niri 桌面（`wm-niri`）**（经 `qrzbing/oronix-packages` + `honkai.cachix.org` 零编译预编译分发），或在创建/套用预设时直接选择已内含 Niri 桌面的 **桌面入门套件（`preset-starter`）** 或独立的轻量 **Niri 卷轴桌面工作台（`preset-niri`）**。
 - **完整复用宿主原生能力**：共享 Oronix 零拷贝 GLES2/AHB 合成槽位（`SurfaceSinkArbiter`）、独立硬件光标 `SurfaceControl`、中文输入法、KeyBridge 快捷键、剪贴板、拖放、修饰键条与手柄透传。
 
 ---

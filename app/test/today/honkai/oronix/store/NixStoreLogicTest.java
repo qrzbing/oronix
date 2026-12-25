@@ -453,8 +453,10 @@ public final class NixStoreLogicTest {
             && NixStoreLogic.isTrustedOronixGlueAttr("gpu-tools")
             && NixStoreLogic.isTrustedOronixGlueAttr("ai-tools")
             && NixStoreLogic.isTrustedOronixGlueAttr("preset-kde")
+            && NixStoreLogic.isTrustedOronixGlueAttr("preset-niri")
             && NixStoreLogic.isTrustedOronixGlueAttr("packages.x86_64-linux.preset-gpu-benchmark")
             && NixStoreLogic.isTrustedOronixGlueAttr("preset-box64-wine")
+            && !NixStoreLogic.isTrustedOronixGlueAttr("wm-niri")
             && NixStoreLogic.isTrustedOronixGlueAttr("opengl-driver-turnip-standard")
             && NixStoreLogic.isTrustedOronixGlueAttr("opengl-driver-panvk-universal")
             && NixStoreLogic.isTrustedOronixGlueAttr("packages.aarch64-linux.opengl-driver-panvk-universal")
@@ -496,6 +498,8 @@ public final class NixStoreLogicTest {
                 "/nix/store/00000000000000000000000000000006-oronix-opengl-driver-turnip-standard-v27.0.0.drv",
                 "/nix/store/00000000000000000000000000000007-oronix-opengl-driver-panvk-universal-panvk-kbase-v26.3.1.drv",
                 "/nix/store/cccccccccccccccccccccccccccccccc-builder.pl.drv"))
+            && NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
+                "/nix/store/00000000000000000000000000000008-oronix-preset-niri.drv"))
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.emptyList())
             && !NixStoreLogic.isOnlyOronixGlueBuilds((List<String>) null)
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Arrays.asList(
@@ -503,6 +507,8 @@ public final class NixStoreLogicTest {
                 "/nix/store/dddddddddddddddddddddddddddddddd-wine-wow64-11.0.drv"))
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-evil-compiler.drv"))
+            && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
+                "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-wm-niri-0.1.0.drv"))
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(
                 "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-oronix-box64-evil.drv"))
             && !NixStoreLogic.isOnlyOronixGlueBuilds(Collections.singletonList(

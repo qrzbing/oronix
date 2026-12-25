@@ -29,7 +29,8 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 | 预设 | 体量 | 包含内容 |
 | :--- | :--- | :--- |
-| **桌面入门套件（`preset-starter`）** | 轻量 | 全开源入门套件：Kitty GPU 终端、PDF Arranger、GNOME 文本编辑器、`zenity` 原生 Linux 文件对话框、`htop`/`fastfetch`、Oronix 系统体检，以及一键 `vkcube` Vulkan 测试入口（默认开启 Zink）。 |
+| **桌面入门套件（`preset-starter`）** | 轻量 | 全开源入门套件：Niri 桌面（`oronix-wm-niri`）、Kitty GPU 终端、PDF Arranger、GNOME 文本编辑器、`zenity` 原生 Linux 文件对话框、`htop`/`fastfetch`、Oronix 系统体检，以及一键 `vkcube` Vulkan 测试入口（默认开启 Zink）。 |
+| **Niri 卷轴桌面工作台（`preset-niri`）** | 轻量 | 轻量横向卷轴 Linux 桌面工作台：Niri 桌面（`oronix-wm-niri`）、Foot 原生 Wayland 终端、`zenity` 文件对话框与 `wl-clipboard`（默认开启 Zink）。 |
 | **KDE 文件管理完整套件**（KDE 桌面） | 中等 | Dolphin 文件管理器、`kdialog` 原生 Linux 文件对话框、默认 MIME 应用关联、缩略图/KIO 扩展插件与 Breeze 图标。 |
 | **GPU 性能基准演示** | 轻量 | `vkmark`、`glmark2`、`mesa-demos`、`vulkan-tools` 与 Oronix 系统体检（默认开启 Zink），附带 Vulkan/EGL 信息检测与 1080p 基准测试一键启动入口。 |
 | **Blender + Krita 创意套件** | 大型 | Blender、Krita 与 Breeze 图标（默认开启 Zink），并为手写笔与触控工作流预设横屏与手动唤起软键盘。 |
@@ -137,7 +138,7 @@ Oronix 使用统一、轻量且可读的便携 JSON 格式（`schemaVersion: 1`�
 
 | 仓库 | 用途 |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 托管式 `desktop`/`cli` 运行底座（`legacyPackages.<system>.bases.*`，预置 `unzip`/`patchelf` 与 GC 固定的 `autoPatchelfHook`）、外置 `compat/app-recipes.json` 兼容配方、统一更新清单 `catalog/updates-v1.json`、官方一键实例预设（含 `preset-cli`）、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）、Flake 输出与 `mkGuestGpuDriver` 离线重打包工具、精选商店目录，以及零编译 Oronix 胶水包。 |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 托管式 `desktop`/`cli` 运行底座（`legacyPackages.<system>.bases.*`，预置 `unzip`/`patchelf` 与 GC 固定的 `autoPatchelfHook`）、外置 `compat/app-recipes.json` 兼容配方、统一更新清单 `catalog/updates-v1.json`、预编译 `wm-niri`（`oronix-wm-niri`）、官方一键实例预设（含 `preset-niri` 与 `preset-cli`）、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）、Flake 输出与 `mkGuestGpuDriver` 离线重打包工具、精选商店目录，以及零编译 Oronix 胶水包。 |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | 内置 NUR Flake 软件源（含 WPS Office 365），附带预生成轻量索引与二进制缓存。 |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 协议规范，以及按需下载、强制 SHA-256 校验的多窗口与 VR 浏览器串流 Web 客户端。 |
 

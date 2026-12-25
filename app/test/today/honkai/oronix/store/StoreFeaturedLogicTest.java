@@ -167,16 +167,32 @@ public final class StoreFeaturedLogicTest {
         check(bundled.categories.size() == 6, "bundled catalog has 6 categories, got " + bundled.categories.size());
         check(bundled.items.size() >= 20, "bundled catalog has >= 20 items, got " + bundled.items.size());
         boolean hasNixpkgs = false, hasOronix = false, hasNur = false;
+        boolean hasWmNiri = false, hasPresetNiri = false;
         for (StoreFeaturedLogic.FeaturedItem it : bundled.items) {
             check(!it.name.en.isEmpty() && !it.name.zh.isEmpty(), "bundled item " + it.attr + " has bilingual name");
             check(!it.description.en.isEmpty() && !it.description.zh.isEmpty(),
                 "bundled item " + it.attr + " has bilingual description");
             check(!it.categories.isEmpty(), "bundled item " + it.attr + " has category");
             if (NixStoreLogic.DEFAULT_SOURCE_ID.equals(it.sourceId)) hasNixpkgs = true;
-            if (NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(it.sourceId)) hasOronix = true;
+            if (NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(it.sourceId)) {
+                hasOronix = true;
+                if ("wm-niri".equals(it.attr)) {
+                    hasWmNiri = true;
+                    check("oronix-wm-niri".equals(it.pname) && !it.unfree
+                        && it.categories.contains("recommended") && it.categories.contains("oronix"),
+                        "bundled wm-niri metadata contract");
+                }
+                if ("preset-niri".equals(it.attr)) {
+                    hasPresetNiri = true;
+                    check("oronix-preset-niri".equals(it.pname) && !it.unfree
+                        && it.categories.contains("oronix"),
+                        "bundled preset-niri metadata contract");
+                }
+            }
             if (NixStoreLogic.QRZ_NUR_SOURCE_ID.equals(it.sourceId)) hasNur = true;
         }
         check(hasNixpkgs && hasOronix && hasNur, "bundled catalog includes nixos-unstable, oronix-packages, and qrzbing-nur-packages");
+        check(hasWmNiri && hasPresetNiri, "bundled catalog includes wm-niri and preset-niri");
         check(StoreFeaturedLogic.visibleCategories(bundled, "aarch64-linux").size() == 6,
             "bundled catalog has all 6 categories visible on aarch64-linux");
 

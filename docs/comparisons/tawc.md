@@ -53,7 +53,7 @@ Their fundamental split comes down to product focus:
 
 ### 1. What Linux environment do I get, and how do I install software?
 
-- **Oronix prioritizes low-friction multi-instance Nix:** All instances share a single `/nix` store, so creating a second environment takes seconds with zero duplicate downloads. Installs run with `--max-jobs 0` by default to prevent accidental on-phone C/C++ compilation, paired with 9 one-click presets (Dev, Blender+Krita, Vulkan AI, WPS, Box64+Wine), a graphical Store, mirror fallback, and per-package rollback. The trade-off is Nix's non-FHS layout (mitigated by `nix-ld` and `buildFHSEnv`) and no full-instance offline export archive yet.
+- **Oronix prioritizes low-friction multi-instance Nix:** All instances share a single `/nix` store, so creating a second environment takes seconds with zero duplicate downloads. Installs run with `--max-jobs 0` by default to prevent accidental on-phone C/C++ compilation, paired with 10 one-click presets (Starter + Niri Desktop, Dev, Blender+Krita, Vulkan AI, WPS, Box64+Wine), a graphical Store, mirror fallback, and per-package rollback. The trade-off is Nix's non-FHS layout (mitigated by `nix-ld` and `buildFHSEnv`) and no full-instance offline export archive yet.
 - **TAWC prioritizes traditional stock distros:** You get genuine Arch Linux ARM or Debian sid with `pacman` or `apt`, standard FHS paths, aggressive NAND trimming (stripping firmware, kernel modules, docs), and production-grade `.tawc.tar.zst` full-instance export/import with trailing SHA-256 verification. The trade-off is CLI-first setup, zero cross-instance storage deduplication, and no atomic package rollback.
 
 ### 2. Which GPUs work, and why do some desktop apps run on one but not the other?

@@ -29,7 +29,8 @@ Official presets are served from [`qrzbing/oronix-packages`](https://github.com/
 
 | Preset | Size | What It Includes |
 | :--- | :--- | :--- |
-| **Starter Desktop (`preset-starter`)** | Light | All-FOSS starter bundle: Kitty GPU terminal, PDF Arranger, GNOME Text Editor, `zenity` native Linux file dialogs, `htop`/`fastfetch`, Oronix Doctor diagnostics, and a one-tap `vkcube` Vulkan test (Zink enabled). |
+| **Starter Desktop (`preset-starter`)** | Light | All-FOSS starter bundle: Niri Desktop (`oronix-wm-niri`), Kitty GPU terminal, PDF Arranger, GNOME Text Editor, `zenity` native Linux file dialogs, `htop`/`fastfetch`, Oronix Doctor diagnostics, and a one-tap `vkcube` Vulkan test (Zink enabled). |
+| **Niri Desktop Workbench (`preset-niri`)** | Light | Minimal horizontal scrolling Linux desktop workbench with Niri Desktop (`oronix-wm-niri`), Foot Wayland terminal, `zenity` native Linux file dialogs, `wl-clipboard`, and Zink GPU acceleration. |
 | **KDE File Manager Suite** (KDE Desktop) | Medium | Dolphin file manager, `kdialog` native Linux file dialogs, default MIME associations, thumbnails/KIO plugins, and Breeze icons. |
 | **GPU Benchmark Demo** | Light | `vkmark`, `glmark2`, `mesa-demos`, `vulkan-tools`, and Oronix Doctor with Zink enabled plus one-tap Vulkan/EGL info and 1080p benchmark launchers. |
 | **Blender + Krita Creative Suite** | Large | Blender, Krita, and Breeze icons with Zink enabled plus landscape and manual-IME presets tailored for stylus and touch workflows. |
@@ -137,7 +138,7 @@ Oronix keeps the APK minimal (~1.4 MB) by sourcing optional presets, drivers, ex
 
 | Repository | Purpose |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Managed `desktop`/`cli` base profiles (`legacyPackages.<system>.bases.*`, pre-bundling `unzip`/`patchelf` + GC-pinned `autoPatchelfHook`), externalized `compat/app-recipes.json`, unified `catalog/updates-v1.json` update manifest, official one-click instance presets (incl. `preset-cli`), SHA-256-verified Host/Guest GPU driver catalog (Turnip & PanVK), Flake outputs & `mkGuestGpuDriver` offline repack helper, curated Store catalog, and zero-compile Oronix glue packages. |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | Managed `desktop`/`cli` base profiles (`legacyPackages.<system>.bases.*`, pre-bundling `unzip`/`patchelf` + GC-pinned `autoPatchelfHook`), externalized `compat/app-recipes.json`, unified `catalog/updates-v1.json` update manifest, prebuilt `wm-niri` (`oronix-wm-niri`), official one-click instance presets (incl. `preset-niri` & `preset-cli`), SHA-256-verified Host/Guest GPU driver catalog (Turnip & PanVK), Flake outputs & `mkGuestGpuDriver` offline repack helper, curated Store catalog, and zero-compile Oronix glue packages. |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | Built-in NUR Flake package source (including WPS Office 365) with prebuilt lightweight index and binary cache. |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 protocol specification and on-demand, SHA-256-verified Web client for multi-window and VR browser streaming. |
 
