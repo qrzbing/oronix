@@ -865,15 +865,21 @@ public final class TurnipLogicTest {
             && panvkInstallCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30"),
             "panvk flake cmd quotes panvk attr with relaxed remote timeouts");
 
-        /* Reset to Mesa command */
-        String resetCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd("nix-3");
+        /* Reset to Mesa command (targets managed oronix-packages#bases.desktop.opengl-driver) */
+        String resetCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd(
+            "nix-3", "path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source", false);
         check(resetCmd.contains("oronix-opengl-driver.drv")
             && !resetCmd.contains("--option connect-timeout 15")
             && resetCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
             && !resetCmd.contains("--option fallback true"),
-            "reset cmd allows *-oronix-opengl-driver.drv, omits remote timeouts, and uses offline buildEnv");
-        check(resetCmd.contains("path:/etc/oronix/flake#opengl-driver"), "reset cmd builds stock Mesa opengl-driver");
+            "reset cmd allows *-oronix-opengl-driver.drv, omits remote timeouts for local path, and uses offline buildEnv");
+        check(resetCmd.contains("path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source#bases.desktop.opengl-driver"),
+            "reset cmd builds managed bases.desktop.opengl-driver");
         check(resetCmd.contains("ln -sfn \"$1\" \"$GC/opengl-driver\""), "reset cmd atomically pins opengl-driver");
+        String resetDefaultCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd("nix-3");
+        check(resetDefaultCmd.contains("'github:qrzbing/oronix-packages#bases.desktop.opengl-driver'")
+            && resetDefaultCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30"),
+            "default reset cmd targets oronix-packages#bases.desktop.opengl-driver with relaxed timeouts");
 
         if (new File("/bin/sh").canExecute()) {
             check(new ProcessBuilder("/bin/sh", "-n", "-c", installCmd).start().waitFor() == 0,

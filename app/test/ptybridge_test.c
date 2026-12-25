@@ -455,6 +455,7 @@ static void test_child_env_and_builder(void) {
     assert(envp != NULL);
     assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "0") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "GTK_A11Y", &cnt), "atspi") == 0 && cnt == 1);
+    assert(strcmp(find_env_val(envp, "NO_AT_BRIDGE", &cnt), "1") == 0 && cnt == 1);
     pty_test_free_child_envp(envp);
 
     environ = saved_environ;

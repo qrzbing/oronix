@@ -20,6 +20,7 @@ import java.util.Locale;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.distro.AppCompatStore;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.store.NixStoreRepo;
@@ -260,7 +261,11 @@ public final class TemplatesActivity extends OronixActivity {
     private void refreshCatalog() {
         AsyncActionRunner.runWithProgress(this, p, I18n.t(S.tpl_refreshing_title),
             I18n.t(S.tpl_refreshing_msg), true, I18n.t(S.tpl_refresh_failed),
-            (cancel, progress) -> TemplateStore.refreshCatalog(getApplicationContext(), cancel),
+            (cancel, progress) -> {
+                TemplateStore.RefreshResult res = TemplateStore.refreshCatalog(getApplicationContext(), cancel);
+                AppCompatStore.refreshBestEffort(getApplicationContext(), cancel);
+                return res;
+            },
             res -> {
                 render();
                 Toast.makeText(this, res.notModified

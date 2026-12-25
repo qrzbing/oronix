@@ -65,6 +65,57 @@ public final class GithubFlakeFetcher {
     }
 
     /**
+     * Verifies canonically (without following symlinks) that {@code storePath} is a directory inside shared
+     * {@code /nix} containing a regular {@code flake.nix} (and optionally a regular {@code flake.lock}).
+     */
+    public static boolean isValidFlakeStoreDir(Context ctx, String storePath, boolean requireLockFile) {
+        if (ctx == null || !NixCommonLogic.isValidStorePath(storePath)) return false;
+        String sub = MirrorLogic.mapGuestNixSubpath(storePath);
+        if (sub == null || sub.isEmpty()) return false;
+        try {
+            File sharedNix = SharedNixStore.sharedNixDir(ctx);
+            String sharedNixCanon = sharedNix.getCanonicalPath();
+            String sharedNixPrefix = "/".equals(sharedNixCanon) ? "/" : (sharedNixCanon + File.separator);
+            File dir = new File(sharedNix, sub);
+            if (PosixFs.isSymlink(dir) || !dir.isDirectory()) return false;
+            String dirCanon = dir.getCanonicalPath();
+            if (!dirCanon.startsWith(sharedNixPrefix)) return false;
+            String dirPrefix = "/".equals(dirCanon) ? "/" : (dirCanon + File.separator);
+            if (!isSafeRegularFileInside(new File(dir, "flake.nix"), dirPrefix)) return false;
+            if (requireLockFile && !isSafeRegularFileInside(new File(dir, "flake.lock"), dirPrefix)) return false;
+            return true;
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    /** Reads locked {@code type="github"} inputs from {@code <storePath>/flake.lock} safely on the host side. */
+    public static List<NixCommonLogic.LockedGithubInput> readLockedGithubInputs(Context ctx, String storePath) {
+        if (ctx == null || !NixCommonLogic.isValidStorePath(storePath)) return Collections.emptyList();
+        String sub = MirrorLogic.mapGuestNixSubpath(storePath);
+        if (sub == null || sub.isEmpty()) return Collections.emptyList();
+        try {
+            File sharedNix = SharedNixStore.sharedNixDir(ctx);
+            String sharedNixCanon = sharedNix.getCanonicalPath();
+            String sharedNixPrefix = "/".equals(sharedNixCanon) ? "/" : (sharedNixCanon + File.separator);
+            File dir = new File(sharedNix, sub);
+            if (PosixFs.isSymlink(dir) || !dir.isDirectory()) return Collections.emptyList();
+            String dirCanon = dir.getCanonicalPath();
+            if (!dirCanon.startsWith(sharedNixPrefix)) return Collections.emptyList();
+            String dirPrefix = "/".equals(dirCanon) ? "/" : (dirCanon + File.separator);
+            File lockFile = new File(dir, "flake.lock");
+            if (!isSafeRegularFileInside(lockFile, dirPrefix)
+                    || lockFile.length() <= 0L || lockFile.length() > MAX_LOCK_FILE_BYTES) {
+                return Collections.emptyList();
+            }
+            String json = new String(Files.readAllBytes(lockFile.toPath()), StandardCharsets.UTF_8);
+            return NixCommonLogic.parseFlakeLockGithubInputs(json);
+        } catch (IOException ignored) {
+            return Collections.emptyList();
+        }
+    }
+
+    /**
      * Must be called while holding {@link SharedNixStore#NIX_LOCK}.
      * Opportunistically substitutes missing locked flake input store paths from binary caches.
      * Preserves guest SIGKILL (exit 137) by throwing {@link GuestCommandRunner.GuestCommandException}.
@@ -119,8 +170,18 @@ public final class GithubFlakeFetcher {
                                                       String gcRootName,
                                                       HttpClient.CancelToken cancel,
                                                       Consumer<String> onStatus) throws IOException {
+        return fetchGithubFlakeToStore(ctx, inst, flakeUrl, gcRootName, "source", true, cancel, onStatus);
+    }
+
+    public static FetchResult fetchGithubFlakeToStore(Context ctx, Instance inst, String flakeUrl,
+                                                      String gcRootName, String prefetchName,
+                                                      boolean requireFlakeNix,
+                                                      HttpClient.CancelToken cancel,
+                                                      Consumer<String> onStatus) throws IOException {
         if (cancel != null) cancel.check();
         if (ctx == null || inst == null) return null;
+        String effPrefetchName = (prefetchName != null && !prefetchName.trim().isEmpty())
+            ? prefetchName.trim() : "source";
         NixCommonLogic.GithubFlakeRef ref = NixCommonLogic.parseGithubFlakeRef(flakeUrl);
         if (ref == null) return null;
         String archiveUrl = ref.archiveUrl();
@@ -203,7 +264,7 @@ public final class GithubFlakeFetcher {
                         try {
                             if (cancel != null) cancel.check();
                             status(onStatus, I18n.t(S.repo_stage_fetch_flake_meta, repoLabel));
-                            String cmd = NixCommonLogic.buildPrefetchTarballCmd("/tmp/" + tmpTar.getName(), "source");
+                            String cmd = NixCommonLogic.buildPrefetchTarballCmd("/tmp/" + tmpTar.getName(), effPrefetchName);
                             GuestCommandRunner.CmdResult r = GuestCommandRunner.runGuestCmdFull(
                                 ctx, rootfs, "", cmd, MAX_CMD_BYTES, cancel, onStatus);
                             if (r.exitCode != 0) {
@@ -231,11 +292,15 @@ public final class GithubFlakeFetcher {
                                 throw new IOException("Unpacked flake path escapes shared /nix");
                             }
                             String unpackedPrefix = "/".equals(unpackedCanon) ? "/" : (unpackedCanon + File.separator);
-                            File flakeNix = new File(unpackedDir, "flake.nix");
-                            if (!isSafeRegularFileInside(flakeNix, unpackedPrefix)) {
-                                throw new IOException("Unpacked archive does not contain a valid flake.nix");
+                            if (requireFlakeNix) {
+                                File flakeNix = new File(unpackedDir, "flake.nix");
+                                if (!isSafeRegularFileInside(flakeNix, unpackedPrefix)) {
+                                    throw new IOException("Unpacked archive does not contain a valid flake.nix");
+                                }
+                                inputStorePaths = readFlakeLockInputStorePaths(unpackedDir, unpackedPrefix);
+                            } else {
+                                inputStorePaths = Collections.emptyList();
                             }
-                            inputStorePaths = readFlakeLockInputStorePaths(unpackedDir, unpackedPrefix);
                             if (gcRootName != null && !gcRootName.isEmpty()) {
                                 SharedNixStore.pinSharedGcRoot(ctx, gcRootName, pr.storePath);
                             }

@@ -157,6 +157,17 @@ public final class SharedNixStore {
         }
     }
 
+    /** Returns the validated {@code /nix/store/...} path of a shared GC root, or {@code ""} if absent/invalid. */
+    public static String readSharedGcRoot(Context ctx, String name) {
+        if (ctx == null || name == null || name.isEmpty()
+                || name.indexOf('/') >= 0 || ".".equals(name) || "..".equals(name)) {
+            return "";
+        }
+        File link = new File(sharedNixDir(ctx), "var/nix/gcroots/oronix/" + name);
+        String target = PosixFs.readlinkOrNull(link);
+        return NixCommonLogic.isValidStorePath(target) ? target : "";
+    }
+
     public static void unpinSharedGcRoot(Context ctx, String name) {
         if (name == null || name.isEmpty() || name.indexOf('/') >= 0) return;
         File shared = sharedNixDir(ctx);

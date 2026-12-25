@@ -45,6 +45,9 @@ public final class CreateInstanceActivity extends OronixActivity {
     private static final String STATE_LAST_SUGGESTED_NAME = "last_suggested_name";
     private static final String STATE_USER_EDITED_USER_MODE = "user_edited_user_mode";
     private static final String STATE_USER_APPLIED_FROM_TPL = "user_applied_from_tpl";
+    private static final String STATE_BASE_PROFILE = "base_profile";
+    private static final String STATE_USER_EDITED_BASE_PROFILE = "user_edited_base_profile";
+    private static final String STATE_BASE_APPLIED_FROM_TPL = "base_applied_from_tpl";
     private static final String STATE_ADVANCED_EXPANDED = "advanced_expanded";
 
     public static Intent intentWithPreset(Context ctx, String presetId) {
@@ -61,6 +64,7 @@ public final class CreateInstanceActivity extends OronixActivity {
     private UiKit.SettingsRowViews advancedHeaderRow;
     private ImageView advancedChevron;
     private LinearLayout advancedBody;
+    private LinearLayout baseProfileHost;
     private LinearLayout userModeHost;
     private LinearLayout usernameBox;
     private UiKit.InputField usernameField;
@@ -75,6 +79,9 @@ public final class CreateInstanceActivity extends OronixActivity {
     private boolean userEditedUserMode;
     private boolean programmaticUserSync;
     private boolean userAppliedFromTemplate;
+    private String baseProfile = GuestConfigLogic.BASE_PROFILE_DESKTOP;
+    private boolean userEditedBaseProfile;
+    private boolean baseAppliedFromTemplate;
     private String selectedTemplateId = TemplateLogic.BUILTIN_ID_MINIMAL;
     private List<TemplateLogic.TemplateSpec> templates = Collections.emptyList();
     private TurnipLogic.DeviceRecommendation deviceRec = TurnipLogic.DeviceRecommendation.unknown();
@@ -110,6 +117,10 @@ public final class CreateInstanceActivity extends OronixActivity {
             lastSuggestedName = savedInstanceState.getString(STATE_LAST_SUGGESTED_NAME, "");
             userEditedUserMode = savedInstanceState.getBoolean(STATE_USER_EDITED_USER_MODE, false);
             userAppliedFromTemplate = savedInstanceState.getBoolean(STATE_USER_APPLIED_FROM_TPL, false);
+            baseProfile = GuestConfigLogic.normalizeBaseProfile(
+                savedInstanceState.getString(STATE_BASE_PROFILE, GuestConfigLogic.BASE_PROFILE_DESKTOP));
+            userEditedBaseProfile = savedInstanceState.getBoolean(STATE_USER_EDITED_BASE_PROFILE, false);
+            baseAppliedFromTemplate = savedInstanceState.getBoolean(STATE_BASE_APPLIED_FROM_TPL, false);
         } else {
             Intent intent = getIntent();
             String extraTpl = intent != null ? intent.getStringExtra(EXTRA_PRESET_ID) : null;
@@ -164,6 +175,7 @@ public final class CreateInstanceActivity extends OronixActivity {
             if (initialSpec != null && !TemplateLogic.BUILTIN_ID_MINIMAL.equals(initialSpec.id)) {
                 applyTemplateNameSuggestion(initialSpec);
                 applyTemplateUserSuggestion(initialSpec, false);
+                applyTemplateBaseSuggestion(initialSpec, false);
             }
         }
         updateAdvancedSummary();
@@ -193,6 +205,9 @@ public final class CreateInstanceActivity extends OronixActivity {
         out.putString(STATE_LAST_SUGGESTED_NAME, lastSuggestedName);
         out.putBoolean(STATE_USER_EDITED_USER_MODE, userEditedUserMode);
         out.putBoolean(STATE_USER_APPLIED_FROM_TPL, userAppliedFromTemplate);
+        out.putString(STATE_BASE_PROFILE, baseProfile);
+        out.putBoolean(STATE_USER_EDITED_BASE_PROFILE, userEditedBaseProfile);
+        out.putBoolean(STATE_BASE_APPLIED_FROM_TPL, baseAppliedFromTemplate);
     }
 
     @Override
@@ -215,6 +230,17 @@ public final class CreateInstanceActivity extends OronixActivity {
         advancedBody.setOrientation(LinearLayout.VERTICAL);
         advancedBody.setVisibility(advancedExpanded ? View.VISIBLE : View.GONE);
         advancedBody.addView(UiKit.hairline(this, p, 0));
+
+        TextView baseSubHdr = UiKit.text(this, I18n.t(S.create_sec_base), 12.5f, p.textSecondary, UiKit.SANS_MED);
+        baseSubHdr.setPadding(dp(18), dp(12), dp(16), dp(4));
+        advancedBody.addView(baseSubHdr);
+
+        baseProfileHost = new LinearLayout(this);
+        baseProfileHost.setOrientation(LinearLayout.VERTICAL);
+        renderBaseProfileOptions();
+        advancedBody.addView(baseProfileHost, UiKit.lpMatchWrap(this, 0, 0));
+
+        advancedBody.addView(UiKit.hairline(this, p, 18));
 
         TextView userSubHdr = UiKit.text(this, I18n.t(S.create_sec_user), 12.5f, p.textSecondary, UiKit.SANS_MED);
         userSubHdr.setPadding(dp(18), dp(12), dp(16), dp(4));
@@ -265,6 +291,9 @@ public final class CreateInstanceActivity extends OronixActivity {
     }
 
     private String formatAdvancedSummary() {
+        String basePart = GuestConfigLogic.BASE_PROFILE_CLI.equals(baseProfile)
+            ? I18n.t(S.create_adv_summary_base_cli)
+            : I18n.t(S.create_adv_summary_base_desktop);
         String userPart;
         if (useRoot) {
             userPart = I18n.t(S.create_adv_summary_root);
@@ -276,7 +305,29 @@ public final class CreateInstanceActivity extends OronixActivity {
         String sshPart = sharedSsh
             ? I18n.t(S.create_adv_summary_ssh_on)
             : I18n.t(S.create_adv_summary_ssh_off);
-        return userPart + " · " + sshPart;
+        return basePart + " · " + userPart + " · " + sshPart;
+    }
+
+    private void renderBaseProfileOptions() {
+        if (baseProfileHost == null) return;
+        baseProfileHost.removeAllViews();
+        boolean isCli = GuestConfigLogic.BASE_PROFILE_CLI.equals(baseProfile);
+        new FormBuilder.CardBuilder(this, p, baseProfileHost)
+            .option(I18n.t(S.create_base_desktop), I18n.t(S.create_base_desktop_sub), !isCli, () -> {
+                userEditedBaseProfile = true;
+                if (isCli) {
+                    baseProfile = GuestConfigLogic.BASE_PROFILE_DESKTOP;
+                    renderBaseProfileOptions();
+                }
+            })
+            .option(I18n.t(S.create_base_cli), I18n.t(S.create_base_cli_sub), isCli, () -> {
+                userEditedBaseProfile = true;
+                if (!isCli) {
+                    baseProfile = GuestConfigLogic.BASE_PROFILE_CLI;
+                    renderBaseProfileOptions();
+                }
+            });
+        updateAdvancedSummary();
     }
 
     private void updateAdvancedSummary() {
@@ -439,6 +490,7 @@ public final class CreateInstanceActivity extends OronixActivity {
                 selectedTemplateId = spec.id;
                 applyTemplateNameSuggestion(spec);
                 applyTemplateUserSuggestion(spec, true);
+                applyTemplateBaseSuggestion(spec, true);
                 refreshTemplatesSection();
             }
         };
@@ -568,6 +620,30 @@ public final class CreateInstanceActivity extends OronixActivity {
         }
     }
 
+    private void applyTemplateBaseSuggestion(TemplateLogic.TemplateSpec spec, boolean showToast) {
+        if (userEditedBaseProfile || spec == null) return;
+        String suggested = spec.baseProfile != null ? spec.baseProfile : "";
+        if (suggested.isEmpty()) {
+            if (!baseAppliedFromTemplate) return;
+            baseProfile = GuestConfigLogic.BASE_PROFILE_DESKTOP;
+            baseAppliedFromTemplate = false;
+            renderBaseProfileOptions();
+            return;
+        }
+        String norm = GuestConfigLogic.normalizeBaseProfile(suggested);
+        boolean changed = !norm.equals(baseProfile);
+        baseProfile = norm;
+        baseAppliedFromTemplate = true;
+        renderBaseProfileOptions();
+        if (showToast && changed) {
+            Toast.makeText(this,
+                GuestConfigLogic.BASE_PROFILE_CLI.equals(norm)
+                    ? I18n.t(S.create_tpl_suggest_base_cli)
+                    : I18n.t(S.create_tpl_suggest_base_desktop),
+                Toast.LENGTH_SHORT).show();
+        }
+    }
+
     private void submitCreate() {
         if (creating) return;
         if (!validateUsernameInline(true)) {
@@ -578,6 +654,7 @@ public final class CreateInstanceActivity extends OronixActivity {
         String name = nameField.getTrimmed();
         String user = useRoot ? "" : GuestConfigLogic.sanitizeUsername(usernameField.getTrimmed());
         boolean mountSharedSsh = sharedSsh;
+        String chosenBase = GuestConfigLogic.normalizeBaseProfile(baseProfile);
         TemplateLogic.TemplateSpec chosenTemplate = TemplateStore.find(getApplicationContext(), selectedTemplateId);
 
         creating = true;
@@ -587,7 +664,7 @@ public final class CreateInstanceActivity extends OronixActivity {
         Context app = getApplicationContext();
         AsyncActionRunner.runWithProgress(this, p, I18n.t(S.create_progress_title),
             I18n.t(S.common_preparing), false, I18n.t(S.create_failed_title),
-            (cancel, progress) -> InstanceProvisioner.createInstance(app, name, user, mountSharedSsh, progress),
+            (cancel, progress) -> InstanceProvisioner.createInstance(app, name, user, mountSharedSsh, chosenBase, progress),
             created -> {
                 creating = false;
                 Runnable openDetail = () -> {

@@ -30,6 +30,10 @@ public final class GuestConfigLogic {
     public static final String HOST_GPU_MODE_SYSTEM = "system";
     public static final String HOST_GPU_MODE_CUSTOM = "custom";
     public static final String HOST_GPU_MODE_OFF = "off";
+    public static final String BASE_PROFILE_DESKTOP = "desktop";
+    public static final String BASE_PROFILE_CLI = "cli";
+    public static final String INSTANCE_ENV_PATH = "/etc/oronix/instance-env.sh";
+    public static final String USER_PROFILE_REL_PATH = ".config/oronix/profile.sh";
     static final String EGL_MESA_VENDOR = "/run/opengl-driver/share/glvnd/egl_vendor.d/50_mesa.json";
     static final String DRI_DRIVERS_DIR = "/run/opengl-driver/lib/dri";
     public static final String MANAGED_SH_MARKER = "# Managed by Oronix";
@@ -118,6 +122,17 @@ public final class GuestConfigLogic {
     private static final Pattern LANG_VALUE = Pattern.compile("^[A-Za-z][A-Za-z0-9._@-]{0,63}$");
     private static final Pattern TIMEZONE_ID = Pattern.compile("^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$");
     private static final Pattern USERNAME = Pattern.compile("^[a-z_][a-z0-9_-]{0,31}$");
+    private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+    private static final Set<String> DANGEROUS_ENV_KEYS = new HashSet<>(Arrays.asList(
+        "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG",
+        "PATH", "IFS", "SHELL", "ENV", "BASH_ENV", "PROMPT_COMMAND", "ZDOTDIR",
+        "HOME", "USER",
+        "NIX_CONF_DIR", "NIX_CONFIG", "NIX_USER_CONF_FILES",
+        "ELECTRON_RUN_AS_NODE",
+        "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+        "http_proxy", "https_proxy", "all_proxy",
+        "VK_DRIVER_FILES", "VK_ICD_FILENAMES"
+    ));
     private static final Set<String> RESERVED_USERS = new HashSet<>(Arrays.asList(
         "root", "bin", "daemon", "adm", "lp", "sync", "shutdown", "halt", "mail", "news",
         "uucp", "operator", "man", "postmaster", "cron", "ftp", "sshd", "at", "squid", "xfs",
@@ -140,6 +155,110 @@ public final class GuestConfigLogic {
         if (HOST_GPU_MODE_CUSTOM.equals(s)) return HOST_GPU_MODE_CUSTOM;
         if (HOST_GPU_MODE_OFF.equals(s)) return HOST_GPU_MODE_OFF;
         return HOST_GPU_MODE_AUTO;
+    }
+
+    /** Normalizes an instance managed base profile ({@code "cli"} or default {@code "desktop"}). */
+    public static String normalizeBaseProfile(String raw) {
+        if (raw != null && BASE_PROFILE_CLI.equals(raw.trim().toLowerCase(Locale.US))) {
+            return BASE_PROFILE_CLI;
+        }
+        return BASE_PROFILE_DESKTOP;
+    }
+
+    /** Validates a POSIX environment variable name ({@code [A-Za-z_][A-Za-z0-9_]*}). */
+    public static boolean isValidEnvKey(String key) {
+        return key != null && !key.isEmpty() && key.length() <= 128 && ENV_KEY.matcher(key).matches();
+    }
+
+    /**
+     * Returns true for security-sensitive environment variable names that must never be injected
+     * by external/remote compatibility rules, presets, or untrusted config imports.
+     */
+    public static boolean isDangerousEnvKey(String key) {
+        if (key == null || key.isEmpty()) return false;
+        String k = key.trim();
+        return DANGEROUS_ENV_KEYS.contains(k) || k.startsWith("ORONIX_");
+    }
+
+    /**
+     * Renders instance-level {@code extraEnv} text into a POSIX shell fragment ({@code /etc/oronix/instance-env.sh}).
+     * Supports {@code KEY=VALUE} ({@code export KEY='...'}), {@code !KEY} and {@code unset KEY} ({@code unset KEY}),
+     * ignoring blank lines, {@code #} comments, and invalid keys. Returns {@code ""} if no valid directives remain.
+     */
+    public static String renderInstanceEnvScript(String extraEnv) {
+        if (extraEnv == null || extraEnv.trim().isEmpty()) return "";
+        StringBuilder body = new StringBuilder();
+        for (String raw : extraEnv.split("\\r?\\n")) {
+            String s = raw.trim();
+            if (s.isEmpty() || s.startsWith("#")) continue;
+            if (s.startsWith("!")) {
+                String k = s.substring(1).trim();
+                if (isValidEnvKey(k)) body.append("unset ").append(k).append('\n');
+                continue;
+            }
+            if (s.startsWith("unset ") || s.startsWith("unset\t")) {
+                String k = s.substring(5).trim();
+                if (isValidEnvKey(k)) body.append("unset ").append(k).append('\n');
+                continue;
+            }
+            int eq = s.indexOf('=');
+            if (eq <= 0) continue;
+            String k = s.substring(0, eq).trim();
+            String v = s.substring(eq + 1);
+            if (!isValidEnvKey(k) || v.indexOf('\0') >= 0) continue;
+            body.append("export ").append(k).append('=').append(shQuote(v)).append('\n');
+        }
+        if (body.length() == 0) return "";
+        return MANAGED_SH_MARKER + "\n" + body;
+    }
+
+    /**
+     * Filters multi-line {@code extraEnv} text from external sources (e.g. remote presets), keeping only
+     * syntactically valid non-dangerous {@code KEY=VALUE}, {@code !KEY}, and {@code unset KEY} lines.
+     */
+    public static String filterSafeExtraEnv(String extraEnv) {
+        if (extraEnv == null || extraEnv.trim().isEmpty()) return "";
+        StringBuilder out = new StringBuilder();
+        for (String raw : extraEnv.split("\\r?\\n")) {
+            String s = raw.trim();
+            if (s.isEmpty() || s.startsWith("#")) continue;
+            if (s.startsWith("!")) {
+                String k = s.substring(1).trim();
+                if (isValidEnvKey(k) && !isDangerousEnvKey(k)) {
+                    if (out.length() > 0) out.append('\n');
+                    out.append('!').append(k);
+                }
+                continue;
+            }
+            if (s.startsWith("unset ") || s.startsWith("unset\t")) {
+                String k = s.substring(5).trim();
+                if (isValidEnvKey(k) && !isDangerousEnvKey(k)) {
+                    if (out.length() > 0) out.append('\n');
+                    out.append("!").append(k);
+                }
+                continue;
+            }
+            int eq = s.indexOf('=');
+            if (eq <= 0) continue;
+            String k = s.substring(0, eq).trim();
+            String v = s.substring(eq + 1);
+            if (!isValidEnvKey(k) || isDangerousEnvKey(k) || v.indexOf('\0') >= 0) continue;
+            if (out.length() > 0) out.append('\n');
+            out.append(k).append('=').append(v);
+        }
+        return out.toString();
+    }
+
+    /** Normalizes a guest home directory path, falling back to {@code "/root"} if invalid or root. */
+    public static String normalizeHomePath(String effectiveHome) {
+        String home = effectiveHome != null ? effectiveHome.trim() : "";
+        if (home.isEmpty() || !home.startsWith("/")) return "/root";
+        for (int i = 0; i < home.length(); i++) {
+            char c = home.charAt(i);
+            if (c <= 0x20 || c == 0x7f) return "/root";
+        }
+        home = stripTrailingSlash(home);
+        return "/".equals(home) ? "/root" : home;
     }
 
     public static boolean isPanvkIcdSpec(String icd) {
@@ -256,20 +375,7 @@ public final class GuestConfigLogic {
     }
 
     public static String buildSshdGpuConf(String icd, String effectiveHome) {
-        String home = effectiveHome != null ? effectiveHome.trim() : "";
-        if (home.isEmpty() || !home.startsWith("/")) {
-            home = "/root";
-        } else {
-            for (int i = 0; i < home.length(); i++) {
-                char c = home.charAt(i);
-                if (c <= 0x20 || c == 0x7f) {
-                    home = "/root";
-                    break;
-                }
-            }
-            home = stripTrailingSlash(home);
-            if ("/".equals(home)) home = "/root";
-        }
+        String home = normalizeHomePath(effectiveHome);
         StringBuilder sb = new StringBuilder();
         sb.append(MANAGED_SH_MARKER).append('\n');
         sb.append("SetEnv PATH=").append(home).append("/.nix-profile/bin:")

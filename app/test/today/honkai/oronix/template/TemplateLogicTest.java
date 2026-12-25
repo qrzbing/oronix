@@ -667,6 +667,47 @@ public final class TemplateLogicTest {
         check(!TemplateLogic.willMergeIncludeAppCustomizations(dev, 1, 1),
             "merge-desc: preset without app customizations returns false");
 
+        /* 12. Preset baseProfile & instance.extraEnv parsing, sanitization, and merging */
+        String baseAndEnvCatalog = "{\n"
+            + "  \"schemaVersion\": 1,\n"
+            + "  \"flakeRepo\": \"github:qrzbing/oronix-packages\",\n"
+            + "  \"presets\": [\n"
+            + "    {\n"
+            + "      \"id\": \"cli-tools\",\n"
+            + "      \"name\": \"CLI Tools\",\n"
+            + "      \"baseProfile\": \"cli\",\n"
+            + "      \"instance\": {\n"
+            + "        \"extraEnv\": \"EDITOR=nvim\\nLD_PRELOAD=/evil.so\\nORONIX_X=1\\n!GTK_A11Y\\n\"\n"
+            + "      },\n"
+            + "      \"packages\": []\n"
+            + "    },\n"
+            + "    {\n"
+            + "      \"id\": \"nested-base\",\n"
+            + "      \"name\": \"Nested Desktop\",\n"
+            + "      \"instance\": { \"baseProfile\": \"DESKTOP\" },\n"
+            + "      \"packages\": []\n"
+            + "    }\n"
+            + "  ]\n"
+            + "}\n";
+        List<TemplateLogic.TemplateSpec> parsedExtra = TemplateLogic.parseCatalogJson(baseAndEnvCatalog, false);
+        check(parsedExtra.size() == 2, "parsed baseProfile/extraEnv presets");
+        TemplateLogic.TemplateSpec cliTpl = parsedExtra.get(0);
+        check("cli".equals(cliTpl.baseProfile)
+            && "EDITOR=nvim\n!GTK_A11Y".equals(cliTpl.extraEnv)
+            && cliTpl.hasBaseInstanceSettings()
+            && cliTpl.hasAnythingToApply(),
+            "parses top-level baseProfile and filters dangerous keys out of instance.extraEnv");
+        TemplateLogic.TemplateSpec nestedTpl = parsedExtra.get(1);
+        check("desktop".equals(nestedTpl.baseProfile) && nestedTpl.hasBaseInstanceSettings(),
+            "parses instance.baseProfile case-insensitively");
+        check("A=1\nB=2\nC=3".equals(TemplateLogic.mergeExtraEnv("A=1\nB=2", "B=2\nC=3\n")),
+            "mergeExtraEnv appends new lines and deduplicates identical lines");
+        check("X=1".equals(TemplateLogic.mergeExtraEnv("", "X=1")),
+            "mergeExtraEnv into empty existing");
+        check("".equals(TemplateLogic.parseOptionalBaseProfile("bogus"))
+            && "cli".equals(TemplateLogic.parseOptionalBaseProfile(" CLI ")),
+            "parseOptionalBaseProfile rejects unknown values");
+
         System.out.println("TemplateLogicTest: " + passed + " checks passed");
     }
 }

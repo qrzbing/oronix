@@ -374,7 +374,7 @@
   "setsec.lang_def_sub": "US English UTF-8 using built-in glibcLocales (falls back to C.UTF-8 during bootstrap)",
   "setsec.lang_def_title": "Default (%s)",
   "setsec.lang_err_fmt": "Invalid locale format, e.g. en_US.UTF-8 or zh_CN.UTF-8 (letters, digits, ._@- only)",
-  "setsec.lang_footer": "Changes are written to /etc/profile.d/oronix-locale.sh (takes effect on next session or instance restart).\nThe default Nix graphical base already includes glibcLocales (keep it if you customize flake.nix).",
+  "setsec.lang_footer": "Changes are written to /etc/profile.d/oronix-locale.sh (takes effect on next session or instance restart).\nThe managed Nix base already includes glibcLocales.",
   "setsec.lang_preset_def": "Set to default %s",
   "setsec.lang_preset_val": "Set to %s",
   "setsec.lang_saved": "Saved LANG=%s",

@@ -6,11 +6,9 @@ import android.system.Os;
 import android.system.StructUtsname;
 import java.io.File;
 import java.io.FileInputStream;
-import java.io.FileOutputStream;
 import java.io.IOException;
 import java.net.Proxy;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.function.Consumer;
@@ -39,7 +37,6 @@ public final class InstanceProvisioner {
     static final String OPENGL_DRIVER_STATE = "/root/.local/state/oronix/opengl-driver";
     public static final String RUNTIME_STATE = "/root/.local/state/oronix/runtime";
     public static final String CONFIG_STATE = "/root/.local/state/oronix/config";
-    private static final long MAX_FLAKE_LOCK_BYTES = 8L * 1024L * 1024L;
     static final String NIX_LD_BIN = RUNTIME_STATE + "/libexec/nix-ld";
     static final String NIX_LD_DIR = RUNTIME_STATE + "/share/nix-ld";
     static final String NIX_LD_LINK = "/run/current-system/sw/share/nix-ld";
@@ -230,17 +227,104 @@ public final class InstanceProvisioner {
         }
     }
 
+    private static final class ResolvedBaseFlake {
+        final String storePath;
+        final List<String> inputStorePaths;
+
+        ResolvedBaseFlake(String storePath, List<String> inputStorePaths) {
+            this.storePath = storePath;
+            this.inputStorePaths = inputStorePaths;
+        }
+    }
+
+    /**
+     * Resolves the managed {@code oronix-packages} flake in shared {@code /nix/store} and prefetches
+     * its locked {@code github:} inputs (e.g. {@code nixpkgs}) via GitHub mirrors OUTSIDE {@code NIX_LOCK}.
+     */
+    private static ResolvedBaseFlake resolveManagedBaseFlake(Context ctx, Instance inst, boolean forceRefresh,
+                                                             HttpClient.CancelToken cancel,
+                                                             InstallListener listener) throws IOException {
+        if (cancel != null) cancel.check();
+        SharedNixStore.ensureSharedNix(ctx);
+        String storePath = "";
+        if (!forceRefresh) {
+            String pinned = SharedNixStore.readSharedGcRoot(ctx, NixCommonLogic.BASE_ORONIX_PACKAGES_GCROOT_NAME);
+            if (!pinned.isEmpty() && GithubFlakeFetcher.isValidFlakeStoreDir(ctx, pinned, true)) {
+                storePath = pinned;
+            }
+        }
+        if (storePath.isEmpty()) {
+            if (GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL)) {
+                if (listener != null) listener.onStage(I18n.t(S.turnip_stage_connect_mirror), 94);
+                Consumer<String> onMirrorStatus = listener != null ? (line -> listener.onStage(line, 95)) : null;
+                GithubFlakeFetcher.FetchResult fetched = GithubFlakeFetcher.fetchGithubFlakeToStore(
+                    ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL,
+                    NixCommonLogic.BASE_ORONIX_PACKAGES_GCROOT_NAME, cancel, onMirrorStatus);
+                if (fetched != null && GithubFlakeFetcher.isValidFlakeStoreDir(ctx, fetched.storePath, true)) {
+                    storePath = fetched.storePath;
+                }
+            }
+            if (cancel != null) cancel.check();
+        }
+        if (storePath.isEmpty()) {
+            synchronized (SharedNixStore.NIX_LOCK) {
+                SharedNixStore.enterNixLock();
+                try {
+                    if (cancel != null) cancel.check();
+                    SharedNixStore.ensureSharedNix(ctx);
+                    FlakeAssetSync.syncRuntimeConfig(ctx, inst);
+                    if (listener != null) {
+                        listener.onStage(I18n.t(S.repo_stage_fetch_flake_meta, "qrzbing/oronix-packages"), 95);
+                    }
+                    String metaCmd = NixCommonLogic.buildFlakeMetadataCmd(NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL);
+                    GuestCommandRunner.CmdResult r = runStageCmd(
+                        ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), metaCmd, cancel, listener, 95);
+                    String resolved = NixCommonLogic.parseFlakeMetadataStorePath(r.output);
+                    if (!GithubFlakeFetcher.isValidFlakeStoreDir(ctx, resolved, true)) {
+                        throw new IOException(I18n.t(S.repo_err_fetch_flake, "invalid managed base flake"));
+                    }
+                    SharedNixStore.pinSharedGcRoot(ctx, NixCommonLogic.BASE_ORONIX_PACKAGES_GCROOT_NAME, resolved);
+                    storePath = resolved;
+                } finally {
+                    SharedNixStore.exitNixLock();
+                }
+            }
+        }
+
+        /* Prefetch locked github: inputs (especially nixpkgs) via GitHub mirrors OUTSIDE NIX_LOCK. */
+        List<NixCommonLogic.LockedGithubInput> lockedInputs = GithubFlakeFetcher.readLockedGithubInputs(ctx, storePath);
+        List<String> inputStorePaths = new ArrayList<>(lockedInputs.size());
+        Consumer<String> onInputStatus = listener != null ? (line -> listener.onStage(line, 95)) : null;
+        for (NixCommonLogic.LockedGithubInput in : lockedInputs) {
+            if (!NixCommonLogic.isValidStorePath(in.storePath)) continue;
+            inputStorePaths.add(in.storePath);
+            if (GithubFlakeFetcher.isLocalStorePathPresent(ctx, in.storePath)) continue;
+            if (cancel != null) cancel.check();
+            String lockedUrl = in.lockedFlakeUrl();
+            if (!lockedUrl.isEmpty() && GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, lockedUrl)) {
+                GithubFlakeFetcher.fetchGithubFlakeToStore(
+                    ctx, inst, lockedUrl, null, in.name, false, cancel, onInputStatus);
+            }
+        }
+        return new ResolvedBaseFlake(storePath, inputStorePaths);
+    }
+
     public static void installRuntimeBase(Context ctx, Instance inst, InstallListener listener) throws IOException {
-        installRuntimeBase(ctx, inst, null, listener);
+        installRuntimeBase(ctx, inst, null, listener, false);
     }
 
     public static void installRuntimeBase(Context ctx, Instance inst, HttpClient.CancelToken cancel,
                                           InstallListener listener) throws IOException {
+        installRuntimeBase(ctx, inst, cancel, listener, false);
+    }
+
+    public static void installRuntimeBase(Context ctx, Instance inst, HttpClient.CancelToken cancel,
+                                          InstallListener listener, boolean forceRefresh) throws IOException {
+        if (inst == null) throw new IOException(I18n.t(S.common_instance_not_found));
         if (cancel != null) cancel.check();
         SharedNixStore.ensureSharedNix(ctx);
         FlakeAssetSync.syncRuntimeConfig(ctx, inst);
-        /* Prefetch locked flake.lock inputs via Nix caches / GitHub mirrors outside NIX_LOCK. */
-        prefetchLocalFlakeInputs(ctx, inst, cancel, listener, 95);
+        ResolvedBaseFlake base = resolveManagedBaseFlake(ctx, inst, forceRefresh, cancel, listener);
 
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
@@ -252,16 +336,14 @@ public final class InstanceProvisioner {
                     if (listener != null) listener.onStage(I18n.t(S.distro_stage_install_brotli), 95);
                     ensureBrotli(ctx, inst, cancel);
                 }
-                boolean allInputsPresent = areLocalFlakeLockInputsPresent(ctx, inst);
+                Consumer<String> onPrefetchLine = listener != null ? (line -> listener.onStage(line, 95)) : null;
+                boolean allInputsPresent = GithubFlakeFetcher.prefetchFlakeInputsLocked(
+                    ctx, inst, base.inputStorePaths, cancel, onPrefetchLine);
                 if (listener != null) listener.onStage(I18n.t(S.distro_stage_install_runtime), 96);
-                runStageCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx),
-                    MirrorLogic.buildRuntimeInstallCmd(SharedNixStore.safeNixId(inst.id), !allInputsPresent),
-                    cancel, listener, 96);
-                File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
-                String appliedSha = PosixFs.fileSha256(new File(flakeDir, "flake.nix"));
-                if (!appliedSha.isEmpty()) {
-                    PosixFs.writeTextIfChanged(new File(flakeDir, FlakeAssetSync.FLAKE_APPLIED_MARKER), appliedSha + "\n");
-                }
+                String cmd = MirrorLogic.buildManagedBaseInstallCmd(
+                    SharedNixStore.safeNixId(inst.id), base.storePath,
+                    inst.effectiveBaseProfile(), forceRefresh || !allInputsPresent);
+                runStageCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 96);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
             } finally {
                 SharedNixStore.exitNixLock();
@@ -269,153 +351,13 @@ public final class InstanceProvisioner {
         }
     }
 
-    /**
-     * Updates the {@code oronix-packages} input in this instance's {@code /etc/oronix/flake/flake.lock}
-     * (preferring host-side GitHub mirror prefetch outside {@code NIX_LOCK}) and rebuilds runtime/config.
-     */
-    public static void updateOronixConfigInput(Context ctx, Instance inst, HttpClient.CancelToken cancel,
-                                               InstallListener listener) throws IOException {
-        if (inst == null) throw new IOException(I18n.t(S.common_instance_not_found));
-        if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
-            throw new IOException(I18n.t(S.turnip_err_no_nix_instance));
-        }
-        if (cancel != null) cancel.check();
-        SharedNixStore.ensureSharedNix(ctx);
-        FlakeAssetSync.syncRuntimeConfig(ctx, inst);
-
-        File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
-        boolean updatedViaMirror = false;
-        String lockJson = readLocalFlakeLockJson(flakeDir);
-        if (!lockJson.isEmpty()
-                && GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL)) {
-            if (listener != null) listener.onStage(I18n.t(S.distro_stage_update_config_input), 15);
-            Consumer<String> onMirrorStatus = listener != null ? (line -> listener.onStage(line, 20)) : null;
-            GithubFlakeFetcher.FetchResult prefetched = GithubFlakeFetcher.fetchGithubFlakeToStore(
-                ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL,
-                "flake-input-oronix-packages", cancel, onMirrorStatus);
-            if (prefetched != null && NixCommonLogic.isValidRev(prefetched.rev)
-                    && NixCommonLogic.isValidNarHash(prefetched.narHash)) {
-                String updatedLock = NixCommonLogic.updateFlakeLockGithubInput(
-                    lockJson, "oronix-packages", "qrzbing", "oronix-packages",
-                    prefetched.rev, prefetched.narHash, System.currentTimeMillis() / 1000L);
-                if (updatedLock != null && writeLocalFlakeLockSafely(flakeDir, updatedLock)) {
-                    updatedViaMirror = true;
-                }
-            }
-            if (cancel != null) cancel.check();
-        }
-
-        if (!updatedViaMirror) {
-            synchronized (SharedNixStore.NIX_LOCK) {
-                SharedNixStore.enterNixLock();
-                try {
-                    if (cancel != null) cancel.check();
-                    if (listener != null) listener.onStage(I18n.t(S.distro_stage_update_config_input), 25);
-                    String cmd = NixCommonLogic.buildUpdateFlakeInputCmd(
-                        MirrorLogic.FLAKE_DIR_PATH, "oronix-packages", true);
-                    runStageCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 35);
-                } finally {
-                    SharedNixStore.exitNixLock();
-                }
-            }
-        }
-
-        installRuntimeBase(ctx, inst, cancel, listener);
-        AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "distro", "Updated oronix-packages config input");
-        if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
-    }
-
-    private static String readLocalFlakeLockJson(File flakeDir) {
-        if (flakeDir == null || !flakeDir.isDirectory() || PosixFs.isSymlink(flakeDir)) return "";
-        File lockFile = new File(flakeDir, "flake.lock");
-        if (PosixFs.isSymlink(lockFile) || !lockFile.isFile()) return "";
-        long len = lockFile.length();
-        if (len <= 0L || len > MAX_FLAKE_LOCK_BYTES) return "";
-        try {
-            String dirCanon = flakeDir.getCanonicalPath();
-            String prefix = "/".equals(dirCanon) ? "/" : (dirCanon + File.separator);
-            if (!lockFile.getCanonicalPath().startsWith(prefix)) return "";
-            return new String(Files.readAllBytes(lockFile.toPath()), StandardCharsets.UTF_8);
-        } catch (IOException e) {
-            return "";
-        }
-    }
-
-    private static boolean writeLocalFlakeLockSafely(File flakeDir, String content) {
-        if (flakeDir == null || content == null || !flakeDir.isDirectory() || PosixFs.isSymlink(flakeDir)) return false;
-        File lockFile = new File(flakeDir, "flake.lock");
-        if (PosixFs.existsLstat(lockFile) && (PosixFs.isSymlink(lockFile) || !lockFile.isFile())) return false;
-        File tmp = new File(flakeDir, ".flake.lock.oronix." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
-        try {
-            String dirCanon = flakeDir.getCanonicalPath();
-            String prefix = "/".equals(dirCanon) ? "/" : (dirCanon + File.separator);
-            if (!lockFile.getCanonicalPath().startsWith(prefix)) return false;
-            try (FileOutputStream fos = new FileOutputStream(tmp)) {
-                fos.write(content.getBytes(StandardCharsets.UTF_8));
-                fos.getFD().sync();
-            }
-            try { Os.chmod(tmp.getPath(), 0644); } catch (Throwable ignored) {}
-            return tmp.renameTo(lockFile);
-        } catch (Throwable t) {
-            return false;
-        } finally {
-            if (tmp.exists()) tmp.delete();
-        }
-    }
-
-    private static boolean areLocalFlakeLockInputsPresent(Context ctx, Instance inst) {
-        if (ctx == null || inst == null) return true;
-        File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
-        String lockJson = readLocalFlakeLockJson(flakeDir);
-        if (lockJson.isEmpty()) return false;
-        List<String> paths = NixCommonLogic.parseFlakeLockInputStorePaths(lockJson);
-        if (paths.isEmpty()) return false;
-        for (String p : paths) {
-            if (!GithubFlakeFetcher.isLocalStorePathPresent(ctx, p)) return false;
-        }
-        return true;
-    }
-
-    private static boolean prefetchLocalFlakeInputs(Context ctx, Instance inst, HttpClient.CancelToken cancel,
-                                                    InstallListener listener, int pct) throws IOException {
-        if (ctx == null || inst == null) return true;
-        File flakeDir = new File(inst.rootfsDir(), MirrorLogic.FLAKE_DIR_PATH.substring(1));
-        String lockJson = readLocalFlakeLockJson(flakeDir);
-        if (lockJson.isEmpty()) return false;
-        List<String> allPaths = NixCommonLogic.parseFlakeLockInputStorePaths(lockJson);
-        if (allPaths.isEmpty()) return false;
-        boolean anyMissing = false;
-        for (String p : allPaths) {
-            if (!GithubFlakeFetcher.isLocalStorePathPresent(ctx, p)) { anyMissing = true; break; }
-        }
-        if (!anyMissing) return true;
-
-        Consumer<String> onStatus = listener != null ? (line -> listener.onStage(line, pct)) : null;
-        synchronized (SharedNixStore.NIX_LOCK) {
-            SharedNixStore.enterNixLock();
-            try {
-                if (cancel != null) cancel.check();
-                if (GithubFlakeFetcher.prefetchFlakeInputsLocked(ctx, inst, allPaths, cancel, onStatus)) {
-                    return true;
-                }
-            } finally {
-                SharedNixStore.exitNixLock();
-            }
-        }
-
-        List<NixCommonLogic.LockedGithubInput> ghInputs = NixCommonLogic.parseFlakeLockGithubInputs(lockJson);
-        for (NixCommonLogic.LockedGithubInput in : ghInputs) {
-            if (cancel != null) cancel.check();
-            if (GithubFlakeFetcher.isLocalStorePathPresent(ctx, in.storePath)) continue;
-            if (!GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, in.flakeUrl)) continue;
-            String safeNode = SharedNixStore.safeNixId(in.nodeName);
-            String gcName = safeNode.isEmpty() ? "" : ("flake-input-" + safeNode);
-            GithubFlakeFetcher.fetchGithubFlakeToStore(ctx, inst, in.flakeUrl, gcName, cancel, onStatus);
-        }
-        for (String p : allPaths) {
-            if (!GithubFlakeFetcher.isLocalStorePathPresent(ctx, p)) return false;
-        }
-        return true;
+    /** Refreshes the shared {@code base-oronix-packages} pin, rebuilds the instance base, and refreshes compat rules. */
+    public static void updateManagedBase(Context ctx, Instance inst, HttpClient.CancelToken cancel,
+                                         InstallListener listener) throws IOException {
+        installRuntimeBase(ctx, inst, cancel, listener, true);
+        AppCompatStore.refreshBestEffort(ctx, cancel);
+        AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "distro",
+            "Managed base updated (profile=" + inst.effectiveBaseProfile() + ")");
     }
 
     static void installGuestTurnipFromFlake(Context ctx, Instance inst, String openglDriverAttr,
@@ -489,21 +431,30 @@ public final class InstanceProvisioner {
         resetGuestTurnipToMesa(ctx, inst, null, listener);
     }
 
-    /** Resets an instance's $GC/opengl-driver back to stock path:/etc/oronix/flake#opengl-driver (Mesa). */
+    /** Resets an instance's $GC/opengl-driver back to stock oronix-packages#bases.desktop.opengl-driver (Mesa). */
     public static void resetGuestTurnipToMesa(Context ctx, Instance inst, HttpClient.CancelToken cancel,
                                        InstallListener listener) throws IOException {
         if (inst == null) throw new IOException(I18n.t(S.common_instance_not_found));
         if (!new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
             throw new IOException(I18n.t(S.turnip_err_no_nix_instance));
         }
+        if (cancel != null) cancel.check();
+        SharedNixStore.ensureSharedNix(ctx);
+        FlakeAssetSync.syncRuntimeConfig(ctx, inst);
+        ResolvedBaseFlake base = resolveManagedBaseFlake(ctx, inst, false, cancel, listener);
+
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
             try {
                 if (cancel != null) cancel.check();
                 SharedNixStore.ensureSharedNix(ctx);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
+                Consumer<String> onPrefetchLine = listener != null ? (line -> listener.onStage(line, 25)) : null;
+                boolean allInputsPresent = GithubFlakeFetcher.prefetchFlakeInputsLocked(
+                    ctx, inst, base.inputStorePaths, cancel, onPrefetchLine);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_reset_mesa), 35);
-                String cmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd(SharedNixStore.safeNixId(inst.id));
+                String cmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd(
+                    SharedNixStore.safeNixId(inst.id), "path:" + base.storePath, !allInputsPresent);
                 runStageCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 70);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);
@@ -548,11 +499,17 @@ public final class InstanceProvisioner {
     }
 
     static Instance createInstance(Context ctx, String customName, String customUsername, InstallListener listener) throws IOException {
-        return createInstance(ctx, customName, customUsername, false, listener);
+        return createInstance(ctx, customName, customUsername, false, GuestConfigLogic.BASE_PROFILE_DESKTOP, listener);
     }
 
     public static Instance createInstance(Context ctx, String customName, String customUsername,
-                                   boolean sharedSsh, InstallListener listener) throws IOException {
+                                          boolean sharedSsh, InstallListener listener) throws IOException {
+        return createInstance(ctx, customName, customUsername, sharedSsh, GuestConfigLogic.BASE_PROFILE_DESKTOP, listener);
+    }
+
+    public static Instance createInstance(Context ctx, String customName, String customUsername,
+                                          boolean sharedSsh, String baseProfile,
+                                          InstallListener listener) throws IOException {
         ensureSupportedRuntimeAbi(ctx);
         SharedNixStore.ensureSharedNix(ctx);
         File tar = ensureBootstrapTar(ctx, false, listener);
@@ -573,6 +530,7 @@ public final class InstanceProvisioner {
         inst.username = user;
         inst.fakeRoot = user.isEmpty();
         inst.sharedSsh = sharedSsh;
+        inst.baseProfile = GuestConfigLogic.normalizeBaseProfile(baseProfile);
 
         try {
             extractInto(ctx, tar, inst, listener);
@@ -601,19 +559,21 @@ public final class InstanceProvisioner {
             throw new IOException(I18n.t(S.distro_err_runtime_after_create, e.getMessage()), e);
         }
         AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "distro",
-            "Instance created (abi=" + runtimeAbiStatus(ctx).effectiveAbi + ")");
+            "Instance created (abi=" + runtimeAbiStatus(ctx).effectiveAbi
+                + ", base=" + inst.effectiveBaseProfile() + ")");
         listener.onStage(I18n.t(S.distro_stage_create_done), 100);
         return inst;
     }
 
     public static void reinstallInstance(Context ctx, Instance inst, InstallListener listener) throws IOException {
         ensureSupportedRuntimeAbi(ctx);
+        SharedNixStore.ensureSharedNix(ctx);
+        File tar = ensureBootstrapTar(ctx, false, listener);
         try {
-            SharedNixStore.ensureSharedNix(ctx);
-            File tar = ensureBootstrapTar(ctx, false, listener);
             synchronized (SharedNixStore.NIX_LOCK) {
                 SharedNixStore.enterNixLock();
                 try {
+                    SharedNixStore.ensureSharedNix(ctx);
                     File rootfs = inst.rootfsDir();
                     listener.onStage(I18n.t(S.distro_stage_clean_old), 60);
                     SharedNixStore.removeInstanceNixRoots(ctx, inst.id);

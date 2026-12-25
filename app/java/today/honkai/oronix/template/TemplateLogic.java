@@ -138,6 +138,8 @@ public final class TemplateLogic {
         final List<TemplatePkg> packages = new ArrayList<>();
 
         /* Optional portable instance settings. */
+        public String baseProfile = "";
+        public String extraEnv = "";
         public String username = "";
         public Boolean fakeRoot;
         String lang = "";
@@ -155,7 +157,9 @@ public final class TemplateLogic {
         }
 
         public boolean hasBaseInstanceSettings() {
-            return (lang != null && !lang.isEmpty())
+            return (baseProfile != null && !baseProfile.isEmpty())
+                || (extraEnv != null && !extraEnv.trim().isEmpty())
+                || (lang != null && !lang.isEmpty())
                 || zink != null || compatGlycin != null || compatSandbox != null
                 || (shell != null && !shell.isEmpty())
                 || scale120 > 0;
@@ -272,6 +276,39 @@ public final class TemplateLogic {
             return s;
         }
         return "";
+    }
+
+    /** Parses an optional preset baseProfile field ({@code "desktop"} / {@code "cli"}), or {@code ""} if absent/invalid. */
+    public static String parseOptionalBaseProfile(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.ROOT);
+        if (GuestConfigLogic.BASE_PROFILE_DESKTOP.equals(s)) return GuestConfigLogic.BASE_PROFILE_DESKTOP;
+        if (GuestConfigLogic.BASE_PROFILE_CLI.equals(s)) return GuestConfigLogic.BASE_PROFILE_CLI;
+        return "";
+    }
+
+    /** Incrementally merges safe {@code extraEnv} lines into an instance's existing {@code extraEnv} text. */
+    public static String mergeExtraEnv(String existing, String incoming) {
+        String inc = incoming != null ? incoming.trim() : "";
+        String cur = existing != null ? existing : "";
+        if (inc.isEmpty()) return cur;
+        if (cur.trim().isEmpty()) return inc;
+        Set<String> seenLines = new HashSet<>();
+        StringBuilder out = new StringBuilder();
+        for (String line : cur.split("\\r?\\n")) {
+            String t = line.trim();
+            if (!t.isEmpty()) seenLines.add(t);
+            if (out.length() > 0) out.append('\n');
+            out.append(line);
+        }
+        for (String line : inc.split("\\r?\\n")) {
+            String t = line.trim();
+            if (t.isEmpty() || seenLines.contains(t)) continue;
+            seenLines.add(t);
+            if (out.length() > 0) out.append('\n');
+            out.append(t);
+        }
+        return out.toString();
     }
 
     public static String formatSizeTierLabel(String sizeTier) {
@@ -646,6 +683,9 @@ public final class TemplateLogic {
                 spec.suggestedName = sanitizeShortText(js.readString(), 64);
             } else if ("sizeTier".equals(k) && js.peekNonWs() == '"') {
                 spec.sizeTier = normalizeSizeTier(js.readString());
+            } else if ("baseProfile".equals(k) && js.peekNonWs() == '"') {
+                String bp = parseOptionalBaseProfile(js.readString());
+                if (!bp.isEmpty()) spec.baseProfile = bp;
             } else if ("systems".equals(k) && js.peekNonWs() == '[') {
                 spec.systems.clear();
                 spec.systems.addAll(readSystemsArray(js));
@@ -741,6 +781,11 @@ public final class TemplateLogic {
             js.expect(':');
             if ("username".equals(k) && js.peekNonWs() == '"') {
                 spec.username = GuestConfigLogic.sanitizeUsername(js.readString());
+            } else if ("baseProfile".equals(k) && js.peekNonWs() == '"') {
+                String bp = parseOptionalBaseProfile(js.readString());
+                if (!bp.isEmpty()) spec.baseProfile = bp;
+            } else if ("extraEnv".equals(k) && js.peekNonWs() == '"') {
+                spec.extraEnv = GuestConfigLogic.filterSafeExtraEnv(js.readString());
             } else if ("fakeRoot".equals(k)) {
                 spec.fakeRoot = readNullableBool(js);
             } else if ("lang".equals(k) && js.peekNonWs() == '"') {

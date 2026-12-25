@@ -12,6 +12,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 
 /** Standalone host unit test for NixStoreLogic (no Android/JUnit dependencies). */
 public final class NixStoreLogicTest {
@@ -24,13 +25,17 @@ public final class NixStoreLogicTest {
     }
 
     public static void main(String[] args) throws Exception {
-        /* 1. Default rev/narHash match bundled app/assets/nix/flake.lock */
-        Path lockPath = Path.of("app/assets/nix/flake.lock");
-        if (Files.isRegularFile(lockPath)) {
-            String lock = Files.readString(lockPath, StandardCharsets.UTF_8);
-            check(lock.contains("\"" + NixStoreLogic.DEFAULT_REV + "\""), "DEFAULT_REV matches flake.lock");
-            check(lock.contains("\"" + NixStoreLogic.DEFAULT_NAR_HASH + "\""), "DEFAULT_NAR_HASH matches flake.lock");
-        }
+        /* 1. Default rev/narHash/storePath consistency & removal of legacy bundled per-instance flake assets */
+        check(!Files.exists(Path.of("app/assets/nix/flake.nix"))
+            && !Files.exists(Path.of("app/assets/nix/flake.lock")),
+            "legacy app/assets/nix/flake.{nix,lock} removed");
+        check("39b5f66b5e5b20ccd09f8bb68dfb44126068fe94".equals(NixStoreLogic.DEFAULT_REV),
+            "DEFAULT_REV matches pinned oronix-packages nixpkgs");
+        check("sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=".equals(NixStoreLogic.DEFAULT_NAR_HASH),
+            "DEFAULT_NAR_HASH matches pinned oronix-packages nixpkgs");
+        check(NixCommonLogic.fixedOutputSourceStorePath(NixStoreLogic.DEFAULT_NAR_HASH, "source")
+                .equals(NixStoreLogic.DEFAULT_STORE_PATH),
+            "DEFAULT_STORE_PATH matches fixedOutputSourceStorePath(DEFAULT_NAR_HASH, source)");
 
         /* 2. Validation & SourceState flakeRef encoding */
         check(NixStoreLogic.isValidSourceId("nixos-unstable"), "valid sourceId");
@@ -604,9 +609,11 @@ public final class NixStoreLogicTest {
             && metaCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30")
             && metaCmd.contains("'github:qrzbing/nur-packages'"),
             "buildFlakeMetadataCmd passes --refresh and relaxed 15s/30s timeouts");
-        String offMetaCmd = NixStoreLogic.buildOfflineFlakeMetadataCmd("path:" + MirrorLogic.FLAKE_DIR_PATH);
+        String offMetaCmd = NixStoreLogic.buildOfflineFlakeMetadataCmd(
+            "path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source");
         check(offMetaCmd.contains("nix flake metadata --offline --json ")
-            && offMetaCmd.contains("'path:/etc/oronix/flake'"), "buildOfflineFlakeMetadataCmd passes --offline");
+            && offMetaCmd.contains("'path:/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source'"),
+            "buildOfflineFlakeMetadataCmd passes --offline");
         NixStoreLogic.SourceSpec oronixSpec = NixStoreLogic.SourceSpec.oronixPackages();
         NixStoreLogic.SourceState oronixState = new NixStoreLogic.SourceState(
             NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "1234567890abcdef1234567890abcdef12345678",

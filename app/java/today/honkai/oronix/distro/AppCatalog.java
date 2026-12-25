@@ -424,6 +424,7 @@ public final class AppCatalog {
     }
 
     public static String buildLaunchScript(Context ctx, Instance inst, LinuxApp app) {
+        AppCompatStore.ensureLoaded(ctx);
         Instance.AppOverride ov = inst.appOverrides.get(app.key);
         boolean glycin = inst.effectiveAppGlycin(ctx, app.key);
         boolean sandbox = inst.effectiveAppSandbox(ctx, app.key);

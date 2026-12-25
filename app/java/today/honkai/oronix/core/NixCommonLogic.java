@@ -26,6 +26,7 @@ public final class NixCommonLogic {
         "https://raw.githubusercontent.com/qrzbing/oronix-packages/master";
     public static final String NIXPKGS_GCROOT_PREFIX = "nixpkgs-";
     public static final String GPU_ORONIX_PACKAGES_GCROOT_NAME = "gpu-oronix-packages";
+    public static final String BASE_ORONIX_PACKAGES_GCROOT_NAME = "base-oronix-packages";
     public static final String NIX_ENV_PREFIX =
         "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
         + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt";
@@ -34,27 +35,6 @@ public final class NixCommonLogic {
     public static final int FLAKE_FETCH_STALLED_TIMEOUT_SEC = 30;
 
     private static final String NIX32_ALPHABET = "0123456789abcdfghijklmnpqrsvwxyz";
-
-    public static final class LockedGithubInput {
-        public final String nodeName;
-        public final String owner;
-        public final String repo;
-        public final String rev;
-        public final String narHash;
-        public final String storePath;
-        public final String flakeUrl;
-
-        public LockedGithubInput(String nodeName, String owner, String repo, String rev,
-                                 String narHash, String storePath, String flakeUrl) {
-            this.nodeName = nodeName != null ? nodeName : "";
-            this.owner = owner != null ? owner : "";
-            this.repo = repo != null ? repo : "";
-            this.rev = rev != null ? rev : "";
-            this.narHash = narHash != null ? narHash : "";
-            this.storePath = storePath != null ? storePath : "";
-            this.flakeUrl = flakeUrl != null ? flakeUrl : "";
-        }
-    }
 
     public static final class PrefetchResult {
         public final String storePath;
@@ -96,6 +76,36 @@ public final class NixCommonLogic {
                 return base + "?narHash=" + encodeQueryValue(narHash);
             }
             return base;
+        }
+    }
+
+    /** A locked {@code type="github"} node parsed from a {@code flake.lock} file. */
+    public static final class LockedGithubInput {
+        public final String nodeName;
+        public final String owner;
+        public final String repo;
+        public final String rev;
+        public final String narHash;
+        public final String name;
+        public final String storePath;
+
+        public LockedGithubInput(String nodeName, String owner, String repo, String rev,
+                                 String narHash, String name, String storePath) {
+            this.nodeName = nodeName != null ? nodeName : "";
+            this.owner = owner != null ? owner : "";
+            this.repo = repo != null ? repo : "";
+            this.rev = rev != null ? rev : "";
+            this.narHash = narHash != null ? narHash : "";
+            this.name = (name != null && !name.isEmpty()) ? name : "source";
+            this.storePath = storePath != null ? storePath : "";
+        }
+
+        public String lockedFlakeUrl() {
+            if (!isValidGithubOwner(owner) || !isValidGithubRepo(repo)
+                    || !isValidRev(rev) || !isValidNarHash(narHash)) {
+                return "";
+            }
+            return "github:" + owner + "/" + repo + "/" + rev + "?narHash=" + encodeQueryValue(narHash);
         }
     }
 
@@ -441,6 +451,114 @@ public final class NixCommonLogic {
         return isValidStorePath(sp) ? sp : "";
     }
 
+    /** Builds a direct {@code nix flake metadata --refresh --json} command for fallback resolution. */
+    public static String buildFlakeMetadataCmd(String flakeUrl) {
+        String norm = normalizeFlakeUrl(flakeUrl);
+        if (norm.isEmpty()) throw new IllegalArgumentException("invalid flakeUrl");
+        return "set -eu\n"
+            + NIX_ENV_PREFIX + "\n"
+            + "nix flake metadata --refresh --json --option flake-registry ''"
+            + " --option connect-timeout " + FLAKE_FETCH_CONNECT_TIMEOUT_SEC
+            + " --option stalled-download-timeout " + FLAKE_FETCH_STALLED_TIMEOUT_SEC
+            + " " + GuestConfigLogic.shQuote(norm) + "\n";
+    }
+
+    /** Extracts a validated {@code /nix/store/...} {@code path} from {@code nix flake metadata --json} output. */
+    public static String parseFlakeMetadataStorePath(String rawOutput) {
+        String clean = stripAnsi(rawOutput);
+        int start = clean.indexOf('{');
+        int end = clean.lastIndexOf('}');
+        if (start < 0 || end <= start) return "";
+        String body = clean.substring(start, end + 1);
+        try {
+            JsonStream js = new JsonStream(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+            js.expect('{');
+            String path = "";
+            while (!js.tryConsume('}')) {
+                String k = js.readString();
+                js.expect(':');
+                if ("path".equals(k) && js.peekNonWs() == '"') path = js.readString();
+                else js.skipValue(0);
+                if (!js.tryConsume(',')) {
+                    js.expect('}');
+                    break;
+                }
+            }
+            return isValidStorePath(path) ? path : "";
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
+    /** Extracts locked {@code type="github"} inputs (deduplicated by store path) from a {@code flake.lock} JSON document. */
+    public static List<LockedGithubInput> parseFlakeLockGithubInputs(String json) {
+        if (json == null || json.trim().isEmpty()) return Collections.emptyList();
+        try {
+            return parseLockGithubInputs(new JsonStream(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8))));
+        } catch (IOException e) {
+            return Collections.emptyList();
+        }
+    }
+
+    public static List<LockedGithubInput> parseLockGithubInputs(JsonStream js) throws IOException {
+        Map<String, LockedGithubInput> byStorePath = new LinkedHashMap<>();
+        js.expect('{');
+        while (!js.tryConsume('}')) {
+            String k = js.readString();
+            js.expect(':');
+            if ("nodes".equals(k) && js.peekNonWs() == '{') {
+                js.expect('{');
+                while (!js.tryConsume('}')) {
+                    String nodeName = js.readString();
+                    js.expect(':');
+                    if (js.peekNonWs() == '{') {
+                        js.expect('{');
+                        while (!js.tryConsume('}')) {
+                            String nk = js.readString();
+                            js.expect(':');
+                            if ("locked".equals(nk) && js.peekNonWs() == '{') {
+                                js.expect('{');
+                                String type = "", owner = "", repo = "", rev = "", nh = "", name = "";
+                                while (!js.tryConsume('}')) {
+                                    String lk = js.readString();
+                                    js.expect(':');
+                                    if ("type".equals(lk) && js.peekNonWs() == '"') type = js.readString();
+                                    else if ("owner".equals(lk) && js.peekNonWs() == '"') owner = js.readString();
+                                    else if ("repo".equals(lk) && js.peekNonWs() == '"') repo = js.readString();
+                                    else if ("rev".equals(lk) && js.peekNonWs() == '"') rev = js.readString();
+                                    else if ("narHash".equals(lk) && js.peekNonWs() == '"') nh = js.readString();
+                                    else if ("name".equals(lk) && js.peekNonWs() == '"') name = js.readString();
+                                    else js.skipValue(0);
+                                    if (!js.tryConsume(',')) { js.expect('}'); break; }
+                                }
+                                String lowerRev = rev.trim().toLowerCase(Locale.ROOT);
+                                if ("github".equals(type) && isValidGithubOwner(owner) && isValidGithubRepo(repo)
+                                        && isValidRev(lowerRev) && isValidNarHash(nh)) {
+                                    String effName = name.isEmpty() ? "source" : name;
+                                    String sp = fixedOutputSourceStorePath(nh, effName);
+                                    if (!sp.isEmpty() && !byStorePath.containsKey(sp)) {
+                                        byStorePath.put(sp, new LockedGithubInput(
+                                            nodeName, owner, repo, lowerRev, nh, effName, sp));
+                                    }
+                                }
+                            } else {
+                                js.skipValue(0);
+                            }
+                            if (!js.tryConsume(',')) { js.expect('}'); break; }
+                        }
+                    } else {
+                        js.skipValue(0);
+                    }
+                    if (!js.tryConsume(',')) { js.expect('}'); break; }
+                }
+            } else {
+                js.skipValue(0);
+            }
+            if (!js.tryConsume(',')) { js.expect('}'); break; }
+        }
+        return new ArrayList<>(byStorePath.values());
+    }
+
     public static List<String> parseFlakeLockInputStorePaths(String json) {
         if (json == null || json.trim().isEmpty()) return Collections.emptyList();
         try {
@@ -498,260 +616,6 @@ public final class NixCommonLogic {
             if (!js.tryConsume(',')) { js.expect('}'); break; }
         }
         return new ArrayList<>(out);
-    }
-
-    /** Extracts locked {@code type = "github"} inputs from a flake.lock JSON document (deduplicated by storePath). */
-    public static List<LockedGithubInput> parseFlakeLockGithubInputs(String json) {
-        if (json == null || json.trim().isEmpty()) return Collections.emptyList();
-        try {
-            JsonStream js = new JsonStream(new ByteArrayInputStream(json.getBytes(StandardCharsets.UTF_8)));
-            List<LockedGithubInput> out = new ArrayList<>();
-            LinkedHashSet<String> seenStorePaths = new LinkedHashSet<>();
-            js.expect('{');
-            while (!js.tryConsume('}')) {
-                String k = js.readString();
-                js.expect(':');
-                if ("nodes".equals(k) && js.peekNonWs() == '{') {
-                    js.expect('{');
-                    while (!js.tryConsume('}')) {
-                        String nodeName = js.readString();
-                        js.expect(':');
-                        if (js.peekNonWs() == '{') {
-                            js.expect('{');
-                            while (!js.tryConsume('}')) {
-                                String nk = js.readString();
-                                js.expect(':');
-                                if ("locked".equals(nk) && js.peekNonWs() == '{') {
-                                    js.expect('{');
-                                    String type = "", owner = "", repo = "", rev = "", nh = "", name = "";
-                                    while (!js.tryConsume('}')) {
-                                        String lk = js.readString();
-                                        js.expect(':');
-                                        if ("type".equals(lk) && js.peekNonWs() == '"') type = js.readString();
-                                        else if ("owner".equals(lk) && js.peekNonWs() == '"') owner = js.readString();
-                                        else if ("repo".equals(lk) && js.peekNonWs() == '"') repo = js.readString();
-                                        else if ("rev".equals(lk) && js.peekNonWs() == '"') rev = js.readString();
-                                        else if ("narHash".equals(lk) && js.peekNonWs() == '"') nh = js.readString();
-                                        else if ("name".equals(lk) && js.peekNonWs() == '"') name = js.readString();
-                                        else js.skipValue(0);
-                                        if (!js.tryConsume(',')) { js.expect('}'); break; }
-                                    }
-                                    String revLower = rev.trim().toLowerCase(Locale.ROOT);
-                                    if ("github".equals(type) && isValidGithubOwner(owner) && isValidGithubRepo(repo)
-                                            && isValidRev(revLower) && isValidNarHash(nh)) {
-                                        String sp = fixedOutputSourceStorePath(nh, name);
-                                        String url = new GithubFlakeRef(owner, repo, "", "").lockedFlakeUrl(revLower, nh);
-                                        if (!sp.isEmpty() && !url.isEmpty() && seenStorePaths.add(sp)) {
-                                            out.add(new LockedGithubInput(nodeName, owner, repo, revLower, nh, sp, url));
-                                        }
-                                    }
-                                } else {
-                                    js.skipValue(0);
-                                }
-                                if (!js.tryConsume(',')) { js.expect('}'); break; }
-                            }
-                        } else {
-                            js.skipValue(0);
-                        }
-                        if (!js.tryConsume(',')) { js.expect('}'); break; }
-                    }
-                } else {
-                    js.skipValue(0);
-                }
-                if (!js.tryConsume(',')) { js.expect('}'); break; }
-            }
-            return out;
-        } catch (IOException e) {
-            return Collections.emptyList();
-        }
-    }
-
-    /**
-     * Updates {@code nodes.<nodeName>.locked} ({@code rev}, {@code narHash}, {@code lastModified}) in a
-     * {@code flake.lock} JSON document for a matching {@code type = "github"} owner/repo node.
-     * Preserves all other nodes, follows, and fields. Returns {@code null} if {@code lockJson} is invalid
-     * or {@code nodeName} does not match the expected GitHub repository.
-     */
-    @SuppressWarnings("unchecked")
-    public static String updateFlakeLockGithubInput(String lockJson, String nodeName, String owner, String repo,
-                                                    String newRev, String newNarHash, long newLastModified) {
-        if (lockJson == null || lockJson.trim().isEmpty()
-                || nodeName == null || nodeName.trim().isEmpty()
-                || !isValidGithubOwner(owner) || !isValidGithubRepo(repo)
-                || !isValidNarHash(newNarHash) || newLastModified < 0L) {
-            return null;
-        }
-        String revLower = newRev != null ? newRev.trim().toLowerCase(Locale.ROOT) : "";
-        if (!isValidRev(revLower)) return null;
-        try {
-            JsonStream js = new JsonStream(new ByteArrayInputStream(lockJson.getBytes(StandardCharsets.UTF_8)));
-            Object rootObj = readJsonValue(js, 0);
-            if (!(rootObj instanceof Map)) return null;
-            Map<String, Object> root = (Map<String, Object>) rootObj;
-            Object nodesObj = root.get("nodes");
-            if (!(nodesObj instanceof Map)) return null;
-            Map<String, Object> nodes = (Map<String, Object>) nodesObj;
-            Object nodeObj = nodes.get(nodeName);
-            if (!(nodeObj instanceof Map)) return null;
-            Map<String, Object> node = (Map<String, Object>) nodeObj;
-            Object lockedObj = node.get("locked");
-            if (!(lockedObj instanceof Map)) return null;
-            Map<String, Object> locked = (Map<String, Object>) lockedObj;
-            if (!"github".equals(locked.get("type"))) return null;
-            Object curOwner = locked.get("owner");
-            Object curRepo = locked.get("repo");
-            if (!(curOwner instanceof String) || !(curRepo instanceof String)) return null;
-            if (!owner.equalsIgnoreCase((String) curOwner) || !repo.equalsIgnoreCase((String) curRepo)) return null;
-            if (revLower.equals(locked.get("rev")) && newNarHash.equals(locked.get("narHash"))) {
-                return lockJson;
-            }
-            locked.put("rev", revLower);
-            locked.put("narHash", newNarHash);
-            locked.put("lastModified", new JsonNumberRaw(Long.toString(newLastModified)));
-            locked.remove("revCount");
-            StringBuilder out = new StringBuilder(lockJson.length() + 64);
-            writeJsonValue(out, root, 0);
-            out.append('\n');
-            return out.toString();
-        } catch (IOException e) {
-            return null;
-        }
-    }
-
-    /** Builds a {@code nix flake update} command targeting a single input inside {@code flakeDirPath}. */
-    public static String buildUpdateFlakeInputCmd(String flakeDirPath, String inputName, boolean forceRelaxTimeouts) {
-        if (flakeDirPath == null || !flakeDirPath.startsWith("/")
-                || flakeDirPath.indexOf('\0') >= 0 || flakeDirPath.indexOf('\n') >= 0 || flakeDirPath.indexOf('\r') >= 0) {
-            throw new IllegalArgumentException("invalid flakeDirPath");
-        }
-        if (!isValidFlakeInputName(inputName)) {
-            throw new IllegalArgumentException("invalid inputName");
-        }
-        String timeoutOpts = forceRelaxTimeouts
-            ? (" --option connect-timeout " + FLAKE_FETCH_CONNECT_TIMEOUT_SEC
-                + " --option stalled-download-timeout " + FLAKE_FETCH_STALLED_TIMEOUT_SEC)
-            : "";
-        return "set -eu\n"
-            + NIX_ENV_PREFIX + "\n"
-            + "nix flake update --option flake-registry ''" + timeoutOpts
-            + " --flake " + GuestConfigLogic.shQuote("path:" + flakeDirPath)
-            + " " + GuestConfigLogic.shQuote(inputName) + "\n";
-    }
-
-    public static boolean isValidFlakeInputName(String name) {
-        if (name == null || name.isEmpty() || name.length() > 64) return false;
-        if (".".equals(name) || "..".equals(name)) return false;
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            boolean ok = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
-                || (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
-            if (!ok) return false;
-        }
-        return true;
-    }
-
-    private static final class JsonNumberRaw {
-        final String raw;
-        JsonNumberRaw(String raw) { this.raw = raw; }
-    }
-
-    private static final Object JSON_NULL = new Object();
-
-    private static Object readJsonValue(JsonStream js, int depth) throws IOException {
-        if (depth > 32) throw new IOException("JSON nesting too deep");
-        int b = js.peekNonWs();
-        if (b < 0) throw new IOException("unexpected EOF");
-        if (b == '"') return js.readString();
-        if (b == '{') {
-            js.expect('{');
-            LinkedHashMap<String, Object> m = new LinkedHashMap<>();
-            while (!js.tryConsume('}')) {
-                String k = js.readString();
-                js.expect(':');
-                m.put(k, readJsonValue(js, depth + 1));
-                if (!js.tryConsume(',')) { js.expect('}'); break; }
-            }
-            return m;
-        }
-        if (b == '[') {
-            js.expect('[');
-            ArrayList<Object> arr = new ArrayList<>();
-            while (!js.tryConsume(']')) {
-                arr.add(readJsonValue(js, depth + 1));
-                if (!js.tryConsume(',')) { js.expect(']'); break; }
-            }
-            return arr;
-        }
-        if (b == 't' || b == 'f') return js.readBooleanOrSkip();
-        if (b == 'n') {
-            js.skipValue(depth);
-            return JSON_NULL;
-        }
-        if (b == '-' || (b >= '0' && b <= '9')) {
-            return new JsonNumberRaw(js.readNumberRaw());
-        }
-        throw new IOException("unexpected JSON token: " + (char) b);
-    }
-
-    @SuppressWarnings("unchecked")
-    private static void writeJsonValue(StringBuilder sb, Object val, int indent) {
-        if (val == null || val == JSON_NULL) {
-            sb.append("null");
-        } else if (val instanceof String) {
-            appendJsonString(sb, (String) val);
-        } else if (val instanceof Boolean) {
-            sb.append(((Boolean) val) ? "true" : "false");
-        } else if (val instanceof JsonNumberRaw) {
-            sb.append(((JsonNumberRaw) val).raw);
-        } else if (val instanceof Map) {
-            Map<String, Object> m = (Map<String, Object>) val;
-            if (m.isEmpty()) { sb.append("{}"); return; }
-            sb.append("{\n");
-            int i = 0, n = m.size();
-            for (Map.Entry<String, Object> e : m.entrySet()) {
-                appendIndent(sb, indent + 2);
-                appendJsonString(sb, e.getKey());
-                sb.append(": ");
-                writeJsonValue(sb, e.getValue(), indent + 2);
-                if (++i < n) sb.append(',');
-                sb.append('\n');
-            }
-            appendIndent(sb, indent);
-            sb.append('}');
-        } else if (val instanceof List) {
-            List<Object> l = (List<Object>) val;
-            if (l.isEmpty()) { sb.append("[]"); return; }
-            sb.append("[\n");
-            for (int i = 0; i < l.size(); i++) {
-                appendIndent(sb, indent + 2);
-                writeJsonValue(sb, l.get(i), indent + 2);
-                if (i + 1 < l.size()) sb.append(',');
-                sb.append('\n');
-            }
-            appendIndent(sb, indent);
-            sb.append(']');
-        }
-    }
-
-    private static void appendIndent(StringBuilder sb, int n) {
-        for (int i = 0; i < n; i++) sb.append(' ');
-    }
-
-    private static void appendJsonString(StringBuilder sb, String s) {
-        sb.append('"');
-        for (int i = 0; i < s.length(); i++) {
-            char c = s.charAt(i);
-            if (c == '"') sb.append("\\\"");
-            else if (c == '\\') sb.append("\\\\");
-            else if (c == '\b') sb.append("\\b");
-            else if (c == '\f') sb.append("\\f");
-            else if (c == '\n') sb.append("\\n");
-            else if (c == '\r') sb.append("\\r");
-            else if (c == '\t') sb.append("\\t");
-            else if (c < 0x20) sb.append(String.format(Locale.ROOT, "\\u%04x", (int) c));
-            else sb.append(c);
-        }
-        sb.append('"');
     }
 
     public static String stripAnsi(String raw) {

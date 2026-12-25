@@ -2,6 +2,7 @@ package today.honkai.oronix;
 
 import android.app.Application;
 import android.content.res.Configuration;
+import today.honkai.oronix.distro.AppCompatStore;
 import today.honkai.oronix.distro.SharedNixStore;
 import today.honkai.oronix.platform.ReliabilityMonitor;
 
@@ -12,6 +13,7 @@ public final class OronixApp extends Application {
         I18nAndroid.init(this);
         ReliabilityMonitor.init(this);
         SharedNixStore.sharedNixDir(this);
+        AppCompatStore.ensureLoaded(this);
     }
 
     @Override

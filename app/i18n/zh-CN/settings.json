@@ -374,7 +374,7 @@
   "setsec.lang_def_sub": "美式英语 UTF-8 环境，使用内置图形底座中的 glibcLocales（引导阶段自动回退 C.UTF-8）",
   "setsec.lang_def_title": "默认 (%s)",
   "setsec.lang_err_fmt": "语言环境格式无效，例如 en_US.UTF-8 或 zh_CN.UTF-8（仅支持字母、数字及 ._@-）",
-  "setsec.lang_footer": "修改将同步写入实例的 /etc/profile.d/oronix-locale.sh（重启实例或新开会话生效）。\n内置 Nix 图形底座已默认包含 glibcLocales（如自行精简过 flake.nix 请保留）。",
+  "setsec.lang_footer": "修改将同步写入实例的 /etc/profile.d/oronix-locale.sh（重启实例或新开会话生效）。\n托管 Nix 底座已默认包含 glibcLocales。",
   "setsec.lang_preset_def": "已设为默认 %s",
   "setsec.lang_preset_val": "已设为 %s",
   "setsec.lang_saved": "已保存 LANG=%s",

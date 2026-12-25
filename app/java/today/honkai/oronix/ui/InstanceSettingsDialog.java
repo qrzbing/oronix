@@ -32,7 +32,7 @@ final class InstanceSettingsDialog {
         void openInstanceTurnip(Instance inst);
         void showApplyTemplateDialog(Instance inst);
         void openStoragePermissionSettings();
-        void onSaved(boolean userChanged);
+        void onSaved(boolean userChanged, boolean baseProfileChanged);
     }
 
     private InstanceSettingsDialog() {}
@@ -75,6 +75,20 @@ final class InstanceSettingsDialog {
             mirrorIds.toArray(new String[0]), mirrorLabels.toArray(new String[0]),
             inst.mirrorId != null ? inst.mirrorId : "");
         box.addView(mirrorField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+        InstanceAppDialogs.ChoiceField<String> baseProfileField = InstanceAppDialogs.singleChoiceField(
+            act, p, I18n.t(S.inst_set_base_profile_label),
+            new String[] { GuestConfigLogic.BASE_PROFILE_DESKTOP, GuestConfigLogic.BASE_PROFILE_CLI },
+            new String[] { I18n.t(S.inst_base_desktop_opt), I18n.t(S.inst_base_cli_opt) },
+            inst.effectiveBaseProfile());
+        box.addView(baseProfileField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+        UiKit.InputField extraEnvField = UiKit.inputField(act, p, I18n.t(S.inst_set_extra_env_label),
+            I18n.t(S.inst_set_extra_env_hint), inst.extraEnv, true);
+        extraEnvField.setMonospace();
+        extraEnvField.edit.setMinLines(2);
+        extraEnvField.edit.setMaxLines(6);
+        box.addView(extraEnvField.root, UiKit.lpMatchWrap(act, 12, 0));
 
         UiKit.StyledDialog[] dlgRef = new UiKit.StyledDialog[1];
         box.addView(actionButton(act, p, I18n.t(S.inst_set_edit_nix_btn), 13.5f, () -> {
@@ -190,6 +204,12 @@ final class InstanceSettingsDialog {
             if (!langInvalid) inst.lang = lg.isEmpty() ? null : lg;
             String selMirror = mirrorField.get();
             inst.mirrorId = selMirror.isEmpty() ? null : selMirror;
+            String oldBase = inst.effectiveBaseProfile();
+            String newBase = GuestConfigLogic.normalizeBaseProfile(baseProfileField.get());
+            boolean baseProfileChanged = !oldBase.equals(newBase);
+            inst.baseProfile = newBase;
+            String rawExtraEnv = extraEnvField.getText();
+            inst.extraEnv = rawExtraEnv.trim().isEmpty() ? "" : rawExtraEnv;
             String bd = bindsField.getText();
             inst.binds = bd.trim().isEmpty() ? null : bd;
             String vk = vkField.getTrimmed();
@@ -226,7 +246,7 @@ final class InstanceSettingsDialog {
             if (nameChanged || userChanged) OronixDocumentsProvider.notifyRootsChanged(act);
             WaylandServer.refreshAppOverrides(inst);
             sd.dismiss();
-            if (cb != null) cb.onSaved(userChanged);
+            if (cb != null) cb.onSaved(userChanged, baseProfileChanged);
 
             if (userErr != null) {
                 Toast.makeText(act, I18n.t(S.inst_set_saved_with_warn, userErr), Toast.LENGTH_LONG).show();

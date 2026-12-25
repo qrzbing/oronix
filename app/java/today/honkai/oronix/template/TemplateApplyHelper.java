@@ -23,6 +23,7 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.GuestCommandRunner;
+import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
@@ -254,7 +255,21 @@ public final class TemplateApplyHelper {
         if (inst == null || template == null || (!applyBase && !applyApps)) return false;
         boolean baseChanged = false;
         boolean appsChanged = false;
+        boolean upgradedToDesktop = false;
         if (applyBase) {
+            if (GuestConfigLogic.BASE_PROFILE_DESKTOP.equals(template.baseProfile)
+                    && GuestConfigLogic.BASE_PROFILE_CLI.equals(inst.effectiveBaseProfile())) {
+                inst.baseProfile = GuestConfigLogic.BASE_PROFILE_DESKTOP;
+                baseChanged = true;
+                upgradedToDesktop = true;
+            }
+            if (template.extraEnv != null && !template.extraEnv.trim().isEmpty()) {
+                String merged = TemplateLogic.mergeExtraEnv(inst.extraEnv, template.extraEnv);
+                if (!merged.equals(inst.extraEnv != null ? inst.extraEnv : "")) {
+                    inst.extraEnv = merged;
+                    baseChanged = true;
+                }
+            }
             if (template.lang != null && !template.lang.isEmpty()) { inst.lang = template.lang; baseChanged = true; }
             if (template.zink != null) { inst.zink = template.zink; baseChanged = true; }
             if (template.compatGlycin != null) { inst.compatGlycin = template.compatGlycin; baseChanged = true; }
@@ -292,6 +307,9 @@ public final class TemplateApplyHelper {
         }
         if (baseChanged || appsChanged) {
             persistAndSyncSettings(app, inst, baseChanged);
+            if (upgradedToDesktop && Looper.myLooper() == Looper.getMainLooper()) {
+                Toast.makeText(app, I18n.t(S.tapply_base_upgraded_desktop), Toast.LENGTH_LONG).show();
+            }
             return true;
         }
         return false;
@@ -318,6 +336,12 @@ public final class TemplateApplyHelper {
                                            boolean includeBase, boolean includeApps) {
         List<String> parts = new ArrayList<>();
         if (includeBase) {
+            if (t.baseProfile != null && !t.baseProfile.isEmpty()) {
+                String bpLabel = GuestConfigLogic.BASE_PROFILE_CLI.equals(t.baseProfile)
+                    ? I18n.t(S.inst_base_cli_short) : I18n.t(S.inst_base_desktop_short);
+                parts.add(I18n.t(S.tapply_desc_base_profile, bpLabel));
+            }
+            if (t.extraEnv != null && !t.extraEnv.trim().isEmpty()) parts.add(I18n.t(S.tapply_desc_extra_env));
             if (t.lang != null && !t.lang.isEmpty()) parts.add("LANG=" + t.lang);
             if (t.scale120 > 0) parts.add(I18n.t(S.tapply_desc_scale, ViewportLayoutLogic.formatScale(t.scale120)));
             String on = I18n.t(S.tapply_desc_on), off = I18n.t(S.tapply_desc_off);

@@ -153,101 +153,6 @@ public final class NixCommonLogicTest {
         if (new File("/bin/sh").canExecute()) {
             verifyPrefetchStorePathsExitCodes(prePathsCmd);
         }
-
-        /* Locked GitHub inputs parsing, flake.lock single-input update, and nix flake update builder */
-        String sampleLock = "{\n"
-            + "  \"nodes\": {\n"
-            + "    \"nixpkgs\": {\n"
-            + "      \"locked\": {\n"
-            + "        \"lastModified\": 1797189117,\n"
-            + "        \"narHash\": \"sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=\",\n"
-            + "        \"owner\": \"NixOS\",\n"
-            + "        \"repo\": \"nixpkgs\",\n"
-            + "        \"rev\": \"39b5f66b5e5b20ccd09f8bb68dfb44126068fe94\",\n"
-            + "        \"type\": \"github\"\n"
-            + "      },\n"
-            + "      \"original\": {\"owner\": \"NixOS\", \"ref\": \"nixos-unstable\", \"repo\": \"nixpkgs\", \"type\": \"github\"}\n"
-            + "    },\n"
-            + "    \"oronix-packages\": {\n"
-            + "      \"inputs\": {\"nixpkgs\": [\"nixpkgs\"]},\n"
-            + "      \"locked\": {\n"
-            + "        \"lastModified\": 1798187717,\n"
-            + "        \"narHash\": \"sha256-IIEnn+ukuvIbAHcJCV1NrnxZFHunxNYjD76F04M3WbI=\",\n"
-            + "        \"owner\": \"qrzbing\",\n"
-            + "        \"repo\": \"oronix-packages\",\n"
-            + "        \"rev\": \"aa98c4a4dcfa3b47daa5f778e2a8b28e8fcf5196\",\n"
-            + "        \"type\": \"github\"\n"
-            + "      },\n"
-            + "      \"original\": {\"owner\": \"qrzbing\", \"repo\": \"oronix-packages\", \"type\": \"github\"}\n"
-            + "    },\n"
-            + "    \"local\": {\"locked\": {\"type\": \"path\", \"path\": \"/tmp/local\"}},\n"
-            + "    \"root\": {\"inputs\": {\"nixpkgs\": \"nixpkgs\", \"oronix-packages\": \"oronix-packages\"}}\n"
-            + "  },\n"
-            + "  \"root\": \"root\",\n"
-            + "  \"version\": 7\n"
-            + "}\n";
-        List<NixCommonLogic.LockedGithubInput> ghInputs = NixCommonLogic.parseFlakeLockGithubInputs(sampleLock);
-        check(ghInputs.size() == 2
-            && "nixpkgs".equals(ghInputs.get(0).nodeName)
-            && "/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source".equals(ghInputs.get(0).storePath)
-            && "oronix-packages".equals(ghInputs.get(1).nodeName)
-            && "qrzbing".equals(ghInputs.get(1).owner)
-            && "oronix-packages".equals(ghInputs.get(1).repo)
-            && "aa98c4a4dcfa3b47daa5f778e2a8b28e8fcf5196".equals(ghInputs.get(1).rev)
-            && "/nix/store/h02cww25b2g20hqjghna2ixci2jxyxy1-source".equals(ghInputs.get(1).storePath)
-            && ghInputs.get(1).flakeUrl.startsWith("github:qrzbing/oronix-packages/aa98c4a4dcfa3b47daa5f778e2a8b28e8fcf5196?narHash="),
-            "parseFlakeLockGithubInputs parses locked github inputs and skips path inputs");
-
-        /* No-op when rev and narHash already match */
-        String noopLock = NixCommonLogic.updateFlakeLockGithubInput(
-            sampleLock, "oronix-packages", "qrzbing", "oronix-packages",
-            "aa98c4a4dcfa3b47daa5f778e2a8b28e8fcf5196",
-            "sha256-IIEnn+ukuvIbAHcJCV1NrnxZFHunxNYjD76F04M3WbI=", 1800000000L);
-        check(sampleLock.equals(noopLock), "updateFlakeLockGithubInput is a no-op when rev & narHash unchanged");
-
-        /* Updating rev & narHash preserves nixpkgs, follows, original, and version */
-        String newRev = "1111111111111111111111111111111111111111";
-        String newHash = "sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=";
-        String updatedLock = NixCommonLogic.updateFlakeLockGithubInput(
-            sampleLock, "oronix-packages", "qrzbing", "oronix-packages", newRev, newHash, 1799999999L);
-        check(updatedLock != null
-            && updatedLock.contains(newRev)
-            && updatedLock.contains(newHash)
-            && updatedLock.contains("1799999999")
-            && updatedLock.contains("\"39b5f66b5e5b20ccd09f8bb68dfb44126068fe94\"")
-            && updatedLock.contains("\"version\": 7"),
-            "updateFlakeLockGithubInput updates target node while preserving other nodes");
-        List<NixCommonLogic.LockedGithubInput> reParsed = NixCommonLogic.parseFlakeLockGithubInputs(updatedLock);
-        check(reParsed.size() == 2
-            && newRev.equals(reParsed.get(1).rev)
-            && newHash.equals(reParsed.get(1).narHash)
-            && "39b5f66b5e5b20ccd09f8bb68dfb44126068fe94".equals(reParsed.get(0).rev),
-            "updated flake.lock round-trips cleanly through parseFlakeLockGithubInputs");
-
-        /* Rejects mismatched owner/repo (user forks), missing node, invalid rev/hash, invalid JSON */
-        check(NixCommonLogic.updateFlakeLockGithubInput(
-                sampleLock, "oronix-packages", "other-user", "oronix-packages", newRev, newHash, 1799999999L) == null
-            && NixCommonLogic.updateFlakeLockGithubInput(
-                sampleLock, "missing", "qrzbing", "oronix-packages", newRev, newHash, 1799999999L) == null
-            && NixCommonLogic.updateFlakeLockGithubInput(
-                sampleLock, "oronix-packages", "qrzbing", "oronix-packages", "badrev", newHash, 1799999999L) == null
-            && NixCommonLogic.updateFlakeLockGithubInput(
-                "{not-json", "oronix-packages", "qrzbing", "oronix-packages", newRev, newHash, 1799999999L) == null,
-            "updateFlakeLockGithubInput fails closed on mismatches and malformed inputs");
-
-        /* buildUpdateFlakeInputCmd */
-        String updCmd = NixCommonLogic.buildUpdateFlakeInputCmd("/etc/oronix/flake", "oronix-packages", true);
-        check(updCmd.contains("nix flake update --option flake-registry ''")
-            && updCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30")
-            && updCmd.contains("--flake 'path:/etc/oronix/flake' 'oronix-packages'"),
-            "buildUpdateFlakeInputCmd builds safe single-input update command");
-        check(!NixCommonLogic.buildUpdateFlakeInputCmd("/etc/oronix/flake", "oronix-packages", false)
-            .contains("connect-timeout"), "buildUpdateFlakeInputCmd omits relaxed timeouts when false");
-        check(NixCommonLogic.isValidFlakeInputName("oronix-packages")
-            && !NixCommonLogic.isValidFlakeInputName("../bad")
-            && !NixCommonLogic.isValidFlakeInputName("bad;id")
-            && !NixCommonLogic.isValidFlakeInputName(""),
-            "isValidFlakeInputName validates input names");
     }
 
     private static void verifyPrefetchStorePathsExitCodes(String cmd) throws Exception {
@@ -526,6 +431,62 @@ public final class NixCommonLogicTest {
         boolean depthErr = false;
         try { stream(deep.toString()).skipValue(0); } catch (IOException e) { depthErr = true; }
         check(depthErr, "rejects excessive nesting");
+
+        /* JsonStream.quoteJson escaping & round-trip */
+        check("\"\"".equals(JsonStream.quoteJson(null)) && "\"\"".equals(JsonStream.quoteJson("")),
+            "quoteJson handles null and empty");
+        String tricky = "quote\"slash\\bs\bff\fnl\ncr\rtab\tctrl\u0001\u001f中文🚀";
+        String quoted = JsonStream.quoteJson(tricky);
+        check(quoted.contains("\\\"") && quoted.contains("\\\\") && quoted.contains("\\b")
+            && quoted.contains("\\f") && quoted.contains("\\n") && quoted.contains("\\r")
+            && quoted.contains("\\t") && quoted.contains("\\u0001") && quoted.contains("\\u001f"),
+            "quoteJson escapes all RFC 8259 control/special chars: " + quoted);
+        check(tricky.equals(stream(quoted).readString()),
+            "quoteJson round-trips identically through JsonStream.readString()");
+
+        /* parseFlakeLockGithubInputs, buildFlakeMetadataCmd, parseFlakeMetadataStorePath */
+        String sampleLock = "{\n"
+            + "  \"nodes\": {\n"
+            + "    \"nixpkgs\": {\n"
+            + "      \"locked\": {\n"
+            + "        \"owner\": \"NixOS\",\n"
+            + "        \"repo\": \"nixpkgs\",\n"
+            + "        \"rev\": \"39b5f66b5e5b20ccd09f8bb68dfb44126068fe94\",\n"
+            + "        \"narHash\": \"sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=\",\n"
+            + "        \"type\": \"github\"\n"
+            + "      }\n"
+            + "    },\n"
+            + "    \"localPath\": {\n"
+            + "      \"locked\": {\n"
+            + "        \"path\": \"/tmp/local\",\n"
+            + "        \"narHash\": \"sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=\",\n"
+            + "        \"type\": \"path\"\n"
+            + "      }\n"
+            + "    }\n"
+            + "  }\n"
+            + "}\n";
+        List<NixCommonLogic.LockedGithubInput> ghInputs = NixCommonLogic.parseFlakeLockGithubInputs(sampleLock);
+        check(ghInputs.size() == 1
+            && "nixpkgs".equals(ghInputs.get(0).nodeName)
+            && "NixOS".equals(ghInputs.get(0).owner)
+            && "nixpkgs".equals(ghInputs.get(0).repo)
+            && "39b5f66b5e5b20ccd09f8bb68dfb44126068fe94".equals(ghInputs.get(0).rev)
+            && "/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source".equals(ghInputs.get(0).storePath)
+            && ghInputs.get(0).lockedFlakeUrl().equals(
+                "github:NixOS/nixpkgs/39b5f66b5e5b20ccd09f8bb68dfb44126068fe94?narHash=sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A%3D"),
+            "parseFlakeLockGithubInputs extracts locked github input and skips non-github nodes");
+
+        String fmCmd = NixCommonLogic.buildFlakeMetadataCmd(NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL);
+        check(fmCmd.contains("nix flake metadata --refresh --json")
+            && fmCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30")
+            && fmCmd.contains("'github:qrzbing/oronix-packages'"),
+            "NixCommonLogic.buildFlakeMetadataCmd emits refresh + relaxed timeouts");
+        String parsedPath = NixCommonLogic.parseFlakeMetadataStorePath(
+            "warning: ignoring untrusted\n{\"path\":\"/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source\",\"locked\":{}}\n");
+        check("/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source".equals(parsedPath),
+            "parseFlakeMetadataStorePath extracts valid store path ignoring stderr preamble");
+        check(NixCommonLogic.parseFlakeMetadataStorePath("{\"path\":\"/etc/passwd\"}").isEmpty(),
+            "parseFlakeMetadataStorePath rejects non-store paths");
     }
 
     public static void main(String[] args) throws Exception {

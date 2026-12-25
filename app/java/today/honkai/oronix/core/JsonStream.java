@@ -192,27 +192,18 @@ public class JsonStream {
     public long readLongOrSkip() throws IOException {
         int b = peekNonWs();
         if ((b >= '0' && b <= '9') || b == '-') {
-            String raw = readNumberRaw();
-            try { return Long.parseLong(raw); } catch (NumberFormatException e) { return 0L; }
+            StringBuilder sb = new StringBuilder(20);
+            while (true) {
+                int c = peekNonWsRaw();
+                if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
+                    sb.append((char) c);
+                    pos++;
+                } else break;
+            }
+            try { return Long.parseLong(sb.toString()); } catch (NumberFormatException e) { return 0L; }
         }
         skipValue(0);
         return 0L;
-    }
-
-    public String readNumberRaw() throws IOException {
-        int b = peekNonWs();
-        if (!((b >= '0' && b <= '9') || b == '-')) {
-            throw new IOException("expected number got " + (b < 0 ? "EOF" : ("'" + (char) b + "'")));
-        }
-        StringBuilder sb = new StringBuilder(24);
-        while (true) {
-            int c = peekNonWsRaw();
-            if ((c >= '0' && c <= '9') || c == '-' || c == '+' || c == '.' || c == 'e' || c == 'E') {
-                sb.append((char) c);
-                pos++;
-            } else break;
-        }
-        return sb.toString();
     }
 
     public double readDoubleOrSkip() throws IOException {
@@ -304,5 +295,41 @@ public class JsonStream {
         } else {
             throw new IOException("unexpected JSON byte: " + (char) b);
         }
+    }
+
+    private static final char[] HEX_DIGITS = "0123456789abcdef".toCharArray();
+
+    /**
+     * Escapes and wraps {@code s} as a RFC 8259 JSON string literal (returns {@code "\"\""} for {@code null}).
+     * Escapes {@code "}, {@code \}, {@code \b}, {@code \f}, {@code \n}, {@code \r}, {@code \t},
+     * and all other control characters below {@code 0x20}.
+     */
+    public static String quoteJson(String s) {
+        if (s == null || s.isEmpty()) return "\"\"";
+        StringBuilder sb = new StringBuilder(s.length() + 8);
+        sb.append('"');
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\b': sb.append("\\b"); break;
+                case '\f': sb.append("\\f"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) {
+                        sb.append("\\u00")
+                            .append(HEX_DIGITS[(c >> 4) & 0xf])
+                            .append(HEX_DIGITS[c & 0xf]);
+                    } else {
+                        sb.append(c);
+                    }
+                    break;
+            }
+        }
+        sb.append('"');
+        return sb.toString();
     }
 }

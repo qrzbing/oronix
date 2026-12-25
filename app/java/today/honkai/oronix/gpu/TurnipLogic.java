@@ -1703,8 +1703,15 @@ public final class TurnipLogic {
     }
 
     public static String buildResetOpenGlDriverToMesaCmd(String safeId) {
+        return buildResetOpenGlDriverToMesaCmd(safeId, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, false);
+    }
+
+    public static String buildResetOpenGlDriverToMesaCmd(String safeId, String flakeRef, boolean forceRelaxTimeouts) {
         if (safeId == null || safeId.trim().isEmpty()) throw new IllegalArgumentException("invalid safeId");
-        return buildOpenGlDriverGcCmd(safeId, "path:" + MirrorLogic.FLAKE_DIR_PATH + "#opengl-driver", false);
+        String cleanRef = NixCommonLogic.normalizeFlakeUrl(flakeRef);
+        if (cleanRef.isEmpty()) throw new IllegalArgumentException("invalid flakeRef");
+        return buildOpenGlDriverGcCmd(safeId,
+            GuestConfigLogic.shQuote(cleanRef + "#bases.desktop.opengl-driver"), forceRelaxTimeouts);
     }
 
     /**

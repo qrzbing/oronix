@@ -130,6 +130,8 @@ public final class Instance {
     public boolean fakeRoot = true;
     public String username = ""; /* empty = root; kept empty on legacy JSON load so /root stays intact */
     public boolean sharedSsh;
+    public String baseProfile = GuestConfigLogic.BASE_PROFILE_DESKTOP;
+    public String extraEnv = "";
 
     public volatile long cachedSizeBytes = -1L;
     public int cachedAppCount = -1;
@@ -246,6 +248,10 @@ public final class Instance {
         return u.isEmpty() ? "/root" : ("/home/" + u);
     }
 
+    public String effectiveBaseProfile() {
+        return GuestConfigLogic.normalizeBaseProfile(baseProfile);
+    }
+
     JSONObject toJson() throws JSONException {
         JSONObject o = new JSONObject();
         o.put("id", id);
@@ -266,6 +272,8 @@ public final class Instance {
         o.put("fakeRoot", fakeRoot);
         if (username != null && !username.isEmpty()) o.put("username", username);
         if (sharedSsh) o.put("sharedSsh", true);
+        o.put("baseProfile", effectiveBaseProfile());
+        if (extraEnv != null && !extraEnv.isEmpty()) o.put("extraEnv", extraEnv);
         if (cachedSizeBytes >= 0) o.put("cachedSizeBytes", cachedSizeBytes);
         if (cachedAppCount >= 0) o.put("cachedAppCount", cachedAppCount);
 
@@ -312,6 +320,9 @@ public final class Instance {
             inst.username = GuestConfigLogic.sanitizeUsername(o.optString("username", ""));
         }
         inst.sharedSsh = o.optBoolean("sharedSsh", false);
+        inst.baseProfile = GuestConfigLogic.normalizeBaseProfile(
+            o.optString("baseProfile", GuestConfigLogic.BASE_PROFILE_DESKTOP));
+        if (o.has("extraEnv") && !o.isNull("extraEnv")) inst.extraEnv = o.optString("extraEnv", "");
         inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);
         inst.cachedAppCount = o.optInt("cachedAppCount", -1);
 

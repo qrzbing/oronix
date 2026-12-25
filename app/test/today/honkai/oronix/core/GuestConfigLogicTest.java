@@ -669,6 +669,73 @@ public final class GuestConfigLogicTest {
             }
         }
 
+        /* 11. Base profile normalization, dangerous env denylist, and instance-env.sh rendering */
+        check(GuestConfigLogic.BASE_PROFILE_DESKTOP.equals(GuestConfigLogic.normalizeBaseProfile(null))
+            && GuestConfigLogic.BASE_PROFILE_DESKTOP.equals(GuestConfigLogic.normalizeBaseProfile(""))
+            && GuestConfigLogic.BASE_PROFILE_DESKTOP.equals(GuestConfigLogic.normalizeBaseProfile("DESKTOP"))
+            && GuestConfigLogic.BASE_PROFILE_DESKTOP.equals(GuestConfigLogic.normalizeBaseProfile("unknown"))
+            && GuestConfigLogic.BASE_PROFILE_CLI.equals(GuestConfigLogic.normalizeBaseProfile("cli"))
+            && GuestConfigLogic.BASE_PROFILE_CLI.equals(GuestConfigLogic.normalizeBaseProfile(" CLI ")),
+            "normalizeBaseProfile handles cli/desktop/case/fallback");
+
+        String[] dangerous = {
+            "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG",
+            "PATH", "IFS", "SHELL", "ENV", "BASH_ENV", "PROMPT_COMMAND", "ZDOTDIR",
+            "HOME", "USER", "NIX_CONF_DIR", "NIX_CONFIG", "NIX_USER_CONF_FILES",
+            "ELECTRON_RUN_AS_NODE", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY",
+            "http_proxy", "https_proxy", "all_proxy", "VK_DRIVER_FILES", "VK_ICD_FILENAMES",
+            "ORONIX_", "ORONIX_DISABLE_VGBM"
+        };
+        for (String dk : dangerous) {
+            check(GuestConfigLogic.isDangerousEnvKey(dk), "isDangerousEnvKey blocks " + dk);
+        }
+        check(!GuestConfigLogic.isDangerousEnvKey("EDITOR")
+            && !GuestConfigLogic.isDangerousEnvKey("GTK_A11Y")
+            && !GuestConfigLogic.isDangerousEnvKey("MU_QT_QPA_PLATFORM")
+            && !GuestConfigLogic.isDangerousEnvKey(null)
+            && !GuestConfigLogic.isDangerousEnvKey(""),
+            "isDangerousEnvKey allows safe env keys");
+
+        check(GuestConfigLogic.renderInstanceEnvScript(null).isEmpty()
+            && GuestConfigLogic.renderInstanceEnvScript("   \n# comment only\n1BAD=x\n!2BAD\nunset 3BAD\n").isEmpty(),
+            "renderInstanceEnvScript returns empty for empty/comment/invalid input");
+        String renderedEnv = GuestConfigLogic.renderInstanceEnvScript(
+            "# comment\n"
+            + "EDITOR=nvim\n"
+            + "MSG=it's a=b\n"
+            + "!GTK_A11Y\n"
+            + "unset NO_AT_BRIDGE\n"
+            + "1INVALID=nope\n"
+            + "BAD-KEY=nope\n");
+        check(renderedEnv.startsWith(GuestConfigLogic.MANAGED_SH_MARKER + "\n")
+            && renderedEnv.contains("export EDITOR='nvim'\n")
+            && renderedEnv.contains("export MSG='it'\\''s a=b'\n")
+            && renderedEnv.contains("unset GTK_A11Y\n")
+            && renderedEnv.contains("unset NO_AT_BRIDGE\n")
+            && !renderedEnv.contains("1INVALID")
+            && !renderedEnv.contains("BAD-KEY"),
+            "renderInstanceEnvScript renders exports, unsets, quotes safely, and drops invalid keys");
+        if (new File("/bin/sh").canExecute()) {
+            ProcessBuilder pbEnv = new ProcessBuilder("/bin/sh", "-c",
+                renderedEnv + "printf 'E=%s|M=%s|G=%s|N=%s' \"$EDITOR\" \"$MSG\" \"${GTK_A11Y-UNSET}\" \"${NO_AT_BRIDGE-UNSET}\"");
+            pbEnv.environment().put("GTK_A11Y", "none");
+            pbEnv.environment().put("NO_AT_BRIDGE", "1");
+            Process pEnv = pbEnv.start();
+            String outEnv = new String(pEnv.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            check(pEnv.waitFor() == 0 && "E=nvim|M=it's a=b|G=UNSET|N=UNSET".equals(outEnv),
+                "renderInstanceEnvScript executes cleanly under /bin/sh: " + outEnv);
+        }
+
+        String filteredEnv = GuestConfigLogic.filterSafeExtraEnv(
+            "EDITOR=nvim\nLD_PRELOAD=/evil.so\nORONIX_X=1\n!GTK_A11Y\n!PATH\nunset FOO\n");
+        check("EDITOR=nvim\n!GTK_A11Y\n!FOO".equals(filteredEnv),
+            "filterSafeExtraEnv strips dangerous keys while keeping safe exports and unsets: " + filteredEnv);
+        check("/root".equals(GuestConfigLogic.normalizeHomePath(null))
+            && "/root".equals(GuestConfigLogic.normalizeHomePath("/"))
+            && "/root".equals(GuestConfigLogic.normalizeHomePath("relative"))
+            && "/home/dev".equals(GuestConfigLogic.normalizeHomePath("/home/dev/")),
+            "normalizeHomePath normalizes guest home paths");
+
         System.out.println("GuestConfigLogicTest: " + passed + " checks passed");
     }
 

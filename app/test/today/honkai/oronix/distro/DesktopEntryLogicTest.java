@@ -47,9 +47,7 @@ public final class DesktopEntryLogicTest {
         check(!mpvScript.contains("MOZ_DISABLE"), "mpv has no moz flags");
         check(mpvScript.contains("export FOO='a'\\''b'"), "quoted env: " + mpvScript);
         check(!mpvScript.contains("1BAD"), "invalid env key ignored");
-        check(mpvScript.endsWith("exec mpv --player-operation-mode=pseudo-gui \"$@\" --fs --"), "arg before --: " + mpvScript);
-        check("mpv --player-operation-mode=pseudo-gui --fs --".equals(DesktopEntryLogic.extractExecLine(mpvScript, "")),
-            "extractExecLine strips \"$@\" cleanly for mpv");
+        check(mpvScript.endsWith("exec mpv --player-operation-mode=pseudo-gui --fs --"), "arg before --: " + mpvScript);
         check(mpvScript.contains("export SDL_JOYSTICK_DISABLE_UDEV=\"${SDL_JOYSTICK_DISABLE_UDEV:-1}\""),
             "launch script exports SDL_JOYSTICK_DISABLE_UDEV=1");
         check(mpvScript.contains("export SDL_HINT_HIDAPI_LIBUSB=\"${SDL_HINT_HIDAPI_LIBUSB:-0}\""),
@@ -280,8 +278,7 @@ public final class DesktopEntryLogicTest {
             "wine recipe preserves Zink/LD_PRELOAD and injects no Electron/X11 flags");
         check(wineScript.indexOf("export BOX64_LOG=\"${BOX64_LOG:-0}\"") < wineScript.indexOf("export BOX64_LOG='1'"),
             "wine recipe allows extraEnv to override default BOX64_LOG");
-        check("oronix-wine winecfg".equals(DesktopEntryLogic.extractExecLine(wineScript, "")),
-            "wine recipe preserves exact exec line via extractExecLine");
+        check(wineScript.endsWith("exec oronix-wine winecfg"), "wine recipe preserves exact exec line");
 
         /* 7. APPIMAGE_EXTRACT_AND_RUN default and override ordering (inherited env & per-app extraEnv) */
         String appImgDefault = DesktopEntryLogic.buildLaunchScript(
@@ -388,115 +385,7 @@ public final class DesktopEntryLogicTest {
         check(DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:starter-vkcube", null) == null,
             "null exec returns null");
 
-        /* 10. sanitizeAppHookId contract, extraEnv !KEY/unset KEY, and Nix apps/overrides/*.sh integration */
-        check("firefox".equals(DesktopEntryLogic.sanitizeAppHookId("  Firefox "))
-            && "org.kde.krita.desktop".equals(DesktopEntryLogic.sanitizeAppHookId("org.kde.Krita.desktop"))
-            && "builtin_c_starter-vkcube".equals(DesktopEntryLogic.sanitizeAppHookId("builtin:starter-vkcube"))
-            && "my__app".equals(DesktopEntryLogic.sanitizeAppHookId("my_app"))
-            && "a__c__b".equals(DesktopEntryLogic.sanitizeAppHookId("a_c_b"))
-            && "a_c_b".equals(DesktopEntryLogic.sanitizeAppHookId("a:b"))
-            && !DesktopEntryLogic.sanitizeAppHookId("a_c_b").equals(DesktopEntryLogic.sanitizeAppHookId("a:b")),
-            "sanitizeAppHookId matches mkInstance contract and is collision-free");
-        for (String badId : new String[] { null, "", "  ", ".", "..", "../evil", "a/b", "a b", "foo;id", "a".repeat(129) }) {
-            check(DesktopEntryLogic.sanitizeAppHookId(badId).isEmpty(), "sanitizeAppHookId rejects: " + badId);
-        }
-
-        String unsetScript = DesktopEntryLogic.buildLaunchScript(
-            "/usr/bin/app", "app", "App", "app.desktop", "", false, true, true, "",
-            "FOO=bar\n!GSK_RENDERER\n! NO_AT_BRIDGE\nunset QT_SCALE_FACTOR\nunset_var=ok\n!1BAD\n!A=B\nunset A;id\n");
-        check(unsetScript.contains("export FOO='bar'\n")
-            && unsetScript.contains("unset GSK_RENDERER\n")
-            && unsetScript.contains("unset NO_AT_BRIDGE\n")
-            && unsetScript.contains("unset QT_SCALE_FACTOR\n")
-            && unsetScript.contains("export unset_var='ok'\n")
-            && !unsetScript.contains("1BAD")
-            && !unsetScript.contains("unset A;id"),
-            "extraEnv supports !KEY and unset KEY while rejecting malformed keys");
-
-        String unsetX11 = DesktopEntryLogic.buildLaunchScript(
-            "/usr/bin/app", "app", "App", "app.desktop", "", false, true, true, "",
-            "GDK_BACKEND=x11\n!GDK_BACKEND\n");
-        check(!unsetX11.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"),
-            "!GDK_BACKEND cancels earlier GDK_BACKEND=x11 forced-X11 detection");
-
-        if (new File("/bin/sh").canExecute()) {
-            try {
-                testNixAppHooksInShell();
-            } catch (Exception ex) {
-                throw new AssertionError("Nix app hook shell test failed: " + ex.getMessage(), ex);
-            }
-        }
-
         System.out.println("DesktopEntryLogicTest: " + passed + " checks passed");
-    }
-
-    private static void testNixAppHooksInShell() throws Exception {
-        File tmp = java.nio.file.Files.createTempDirectory("oronix-app-hooks-").toFile();
-        try {
-            File cfgDir = new File(tmp, "cfg");
-            File ovDir = new File(cfgDir, "apps/overrides");
-            File dirBase = new File(tmp, "work-base");
-            File dirKey = new File(tmp, "work-key");
-            File dirDesktop = new File(tmp, "work-desktop");
-            ovDir.mkdirs();
-            dirBase.mkdirs();
-            dirKey.mkdirs();
-            dirDesktop.mkdirs();
-
-            File preMarker = new File(tmp, "pre-ran.txt");
-            java.nio.file.Files.write(new File(ovDir, "my__app.sh").toPath(), (
-                "if [ \"${_oronix_hook_phase:-env}\" = env ]; then\n"
-                + "  export MY_VAR='from-base'\n"
-                + "  export BASE_ONLY='1'\n"
-                + "  export KEEP_NIX='yes'\n"
-                + "  unset INHERITED_DROP\n"
-                + "  ORONIX_APP_WORKDIR=" + GuestConfigLogic.shQuote(dirBase.getAbsolutePath()) + "\n"
-                + "  ORONIX_APP_EXTRA_ARGS=\"${ORONIX_APP_EXTRA_ARGS:+${ORONIX_APP_EXTRA_ARGS} }'--nix-a' 'hello world'\"\n"
-                + "elif [ \"${_oronix_hook_phase:-}\" = pre ]; then\n"
-                + "  printf 'base:%s:%s\\n' \"$PWD\" \"$MY_VAR\" >> " + GuestConfigLogic.shQuote(preMarker.getAbsolutePath()) + "\n"
-                + "fi\n").getBytes(StandardCharsets.UTF_8));
-            java.nio.file.Files.write(new File(ovDir, "builtin_c_my__app.sh").toPath(), (
-                "if [ \"${_oronix_hook_phase:-env}\" = env ]; then\n"
-                + "  export MY_VAR='from-key'\n"
-                + "  export KEY_ONLY='2'\n"
-                + "  ORONIX_APP_WORKDIR=" + GuestConfigLogic.shQuote(dirKey.getAbsolutePath()) + "\n"
-                + "  ORONIX_APP_EXTRA_ARGS=\"${ORONIX_APP_EXTRA_ARGS:+${ORONIX_APP_EXTRA_ARGS} }'--key-arg'\"\n"
-                + "elif [ \"${_oronix_hook_phase:-}\" = pre ]; then\n"
-                + "  printf 'key:%s\\n' \"$PWD\" >> " + GuestConfigLogic.shQuote(preMarker.getAbsolutePath()) + "\n"
-                + "fi\n").getBytes(StandardCharsets.UTF_8));
-
-            File probeBin = new File(tmp, "my_app");
-            java.nio.file.Files.write(probeBin.toPath(), (
-                "#!/bin/sh\n"
-                + "printf 'PWD=%s|MY=%s|BASE=%s|KEEP=%s|KEY=%s|DROP=%s|LEAK=%s%s%s%s|ARGS=' "
-                + "\"$PWD\" \"${MY_VAR-U}\" \"${BASE_ONLY-U}\" \"${KEEP_NIX-U}\" \"${KEY_ONLY-U}\" \"${INHERITED_DROP-U}\" "
-                + "\"${ORONIX_APP_WORKDIR-}\" \"${ORONIX_APP_EXTRA_ARGS-}\" \"${_oronix_cfg_dir-}\" \"${_oronix_hook_phase-}\"\n"
-                + "for a in \"$@\"; do printf '[%s]' \"$a\"; done\n").getBytes(StandardCharsets.UTF_8));
-            probeBin.setExecutable(true);
-
-            String script = DesktopEntryLogic.buildLaunchScript(
-                probeBin.getAbsolutePath() + " --base-flag --",
-                "my_app", "", "builtin:my_app", dirDesktop.getAbsolutePath(),
-                false, false, false, "--ui-last", "MY_VAR=from-ui\n!BASE_ONLY\n");
-
-            ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
-            pb.environment().put("ORONIX_CONFIG_DIR", cfgDir.getAbsolutePath());
-            pb.environment().put("INHERITED_DROP", "stale");
-            pb.redirectErrorStream(true);
-            Process p = pb.start();
-            String out = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
-            int rc = p.waitFor();
-            check(rc == 0, "Nix app hook launch script exited " + rc + ": " + out);
-            String expect = "PWD=" + dirKey.getCanonicalPath()
-                + "|MY=from-ui|BASE=U|KEEP=yes|KEY=2|DROP=U|LEAK="
-                + "|ARGS=[--base-flag][--nix-a][hello world][--key-arg][--ui-last][--]";
-            check(expect.equals(out), "Nix app hooks + UI override precedence + arg quoting:\n  got:  " + out + "\n  want: " + expect);
-            String preLog = new String(java.nio.file.Files.readAllBytes(preMarker.toPath()), StandardCharsets.UTF_8);
-            check(preLog.equals("base:" + dirKey.getCanonicalPath() + ":from-ui\nkey:" + dirKey.getCanonicalPath() + "\n"),
-                "preExec hooks ran in effective workDir with final env: " + preLog);
-        } finally {
-            deleteRec(tmp);
-        }
     }
 
     private static void testVgbmLaunchScriptsInShell() throws Exception {
@@ -616,6 +505,57 @@ public final class DesktopEntryLogicTest {
                 "missing wl-dmabuf-heap marker keeps vGBM atomically inert: " + rNoHeap);
         } finally {
             deleteRec(tmp);
+        }
+
+        /* 9. !KEY / unset KEY in AppOverride.extraEnv & appEnvDefaults precedence over generics, under user extraEnv */
+        String unsetScript = DesktopEntryLogic.buildLaunchScript(
+            "demo", "demo", "", "demo.desktop", DesktopEntryLogic.RECIPE_NONE,
+            "", true, true, true, "", "GDK_BACKEND=x11\n!GDK_BACKEND\nunset QT_QPA_PLATFORM\nFOO=bar\n!1BAD\n");
+        check(unsetScript.contains("export GDK_BACKEND='x11'\n")
+            && unsetScript.contains("unset GDK_BACKEND\n")
+            && unsetScript.contains("unset QT_QPA_PLATFORM\n")
+            && unsetScript.contains("export FOO='bar'\n")
+            && !unsetScript.contains("1BAD")
+            && !unsetScript.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"),
+            "!KEY and unset KEY emit unset and clear earlier forced-X11 line in extraEnv");
+
+        try {
+            AppCompatLogic.Rules customRules = AppCompatLogic.parseJson(
+                "{\"schemaVersion\":1,\"recipes\":{},\"appEnvDefaults\":{"
+                + "\"demoapp\":{\"DEMO_DEFAULT\":\"from-recipe\",\"QT_QPA_PLATFORM\":\"xcb\"}}}");
+            DesktopEntryLogic.setActiveRules(customRules);
+
+            String defScript = DesktopEntryLogic.buildLaunchScript(
+                "demoapp", "demoapp", "", "demoapp.desktop", DesktopEntryLogic.RECIPE_NONE,
+                "", false, true, true, "", "");
+            check(defScript.contains("[ -n \"${DEMO_DEFAULT+x}\" ] || export DEMO_DEFAULT='from-recipe'\n")
+                && defScript.contains("[ -n \"${QT_QPA_PLATFORM+x}\" ] || export QT_QPA_PLATFORM='xcb'\n")
+                && defScript.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"),
+                "appEnvDefaults injects safe defaults and triggers X11 Zink strip when QT_QPA_PLATFORM=xcb");
+
+            String ovScript = DesktopEntryLogic.buildLaunchScript(
+                "demoapp", "demoapp", "", "demoapp.desktop", DesktopEntryLogic.RECIPE_NONE,
+                "", false, true, true, "", "DEMO_DEFAULT=user-win\n!QT_QPA_PLATFORM\n");
+            int idxDef = ovScript.indexOf("DEMO_DEFAULT='from-recipe'");
+            int idxUsr = ovScript.indexOf("export DEMO_DEFAULT='user-win'");
+            check(idxDef >= 0 && idxUsr > idxDef
+                && ovScript.contains("unset QT_QPA_PLATFORM\n")
+                && !ovScript.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER"),
+                "user extraEnv runs AFTER appEnvDefaults and !QT_QPA_PLATFORM clears appEnvDefaults X11 trigger");
+
+            if (new File("/bin/sh").canExecute()) {
+                String probe = ovScript.replace("exec demoapp",
+                    "printf 'D=%s|Q=%s' \"${DEMO_DEFAULT-UNSET}\" \"${QT_QPA_PLATFORM-UNSET}\"");
+                ProcessBuilder pbOv = new ProcessBuilder("/bin/sh", "-c", probe);
+                pbOv.environment().remove("DEMO_DEFAULT");
+                pbOv.environment().remove("QT_QPA_PLATFORM");
+                Process pOv = pbOv.start();
+                String outOv = new String(pOv.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                check(pOv.waitFor() == 0 && "D=user-win|Q=UNSET".equals(outOv),
+                    "user extraEnv export and !KEY override appEnvDefaults at runtime: " + outOv);
+            }
+        } finally {
+            DesktopEntryLogic.setActiveRules(null);
         }
     }
 

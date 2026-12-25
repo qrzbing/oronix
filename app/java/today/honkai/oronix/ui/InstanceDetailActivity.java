@@ -20,7 +20,6 @@ import android.widget.PopupMenu;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -32,7 +31,7 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.ShortcutLaunchActivity;
 import today.honkai.oronix.WaylandServer;
-import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.display.ViewportLayoutLogic;
@@ -328,30 +327,6 @@ public final class InstanceDetailActivity extends OronixActivity {
             return;
         }
 
-        int flakeSt = FlakeAssetSync.checkFlakeTemplateStatus(this, inst);
-        if (flakeSt != MirrorLogic.FLAKE_OK) {
-            boolean custom = flakeSt == MirrorLogic.FLAKE_CUSTOM_AVAILABLE;
-            LinearLayout banner = new LinearLayout(this);
-            banner.setOrientation(LinearLayout.VERTICAL);
-            banner.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 16f));
-            banner.setPadding(dp(16), dp(12), dp(16), dp(12));
-            banner.setClickable(true);
-            banner.setFocusable(true);
-            banner.addView(UiKit.text(this,
-                custom ? I18n.t(S.inst_flake_custom_title) : I18n.t(S.inst_flake_updated_title),
-                14f, p.accentText, UiKit.SANS_BOLD));
-            TextView sub = UiKit.text(this,
-                custom ? I18n.t(S.inst_flake_custom_sub) : I18n.t(S.inst_flake_updated_sub),
-                12.5f, p.textSecondary, UiKit.SANS);
-            sub.setPadding(0, dp(2), 0, 0);
-            banner.addView(sub);
-            banner.setOnClickListener(v -> {
-                if (custom) showCustomFlakeUpdateDialog(inst);
-                else installRuntimeBase(inst);
-            });
-            heroHost.addView(banner, UiKit.lpMatchWrap(this, 10, 0));
-        }
-
         if (gpuVariantMismatch != null && gpuVariantMismatch.hasMismatch()) {
             LinearLayout banner = new LinearLayout(this);
             banner.setOrientation(LinearLayout.VERTICAL);
@@ -399,32 +374,6 @@ public final class InstanceDetailActivity extends OronixActivity {
                 refreshHero();
             }
         }, null);
-    }
-
-    private void showCustomFlakeUpdateDialog(Instance inst) {
-        TextView msg = UiKit.text(this, I18n.t(S.inst_flake_dlg_msg), 14f, p.textSecondary, UiKit.SANS);
-        msg.setLineSpacing(dp(3), 1f);
-        msg.setPadding(dp(2), 0, dp(2), 0);
-        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, I18n.t(S.inst_flake_dlg_title), msg);
-        sd.addSecondaryAction(p, I18n.t(S.inst_flake_dlg_ignore), () -> {
-            sd.dismiss();
-            FlakeAssetSync.dismissFlakeTemplateUpdate(this, inst);
-            refreshHero();
-        });
-        sd.addSecondaryAction(p, I18n.t(S.inst_flake_dlg_edit), () -> {
-            sd.dismiss();
-            ConfigEditorActivity.open(this, inst.id, MirrorLogic.FLAKE_NIX_PATH);
-        });
-        sd.addPrimaryAction(p, I18n.t(S.inst_flake_dlg_replace), () -> {
-            sd.dismiss();
-            try {
-                FlakeAssetSync.applyBundledFlakeTemplate(this, inst);
-                installRuntimeBase(inst);
-            } catch (IOException e) {
-                Toast.makeText(this, I18n.t(S.inst_flake_update_failed, e.getMessage()), Toast.LENGTH_LONG).show();
-            }
-        });
-        sd.show();
     }
 
     private void scanApps(boolean force) {
@@ -606,20 +555,19 @@ public final class InstanceDetailActivity extends OronixActivity {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.tasks_open_terminal));
         pm.getMenu().add(0, 13, 1, I18n.t(S.inst_menu_open_files));
-        boolean hasNix = new File(inst.rootfsDir(), "usr/bin/nix").exists();
-        if (hasNix) {
+        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
             pm.getMenu().add(0, 6, 2, I18n.t(S.inst_cd_store));
             pm.getMenu().add(0, 10, 3, I18n.t(S.inst_menu_apply_tpl));
         }
-        pm.getMenu().add(0, 9, 4, I18n.t(S.inst_menu_update_runtime));
-        if (hasNix) {
-            pm.getMenu().add(0, 14, 5, I18n.t(S.inst_menu_update_config_pkg));
+        pm.getMenu().add(0, 9, 5, I18n.t(S.inst_menu_update_runtime));
+        if (new File(inst.rootfsDir(), "usr/bin/nix").exists()) {
+            pm.getMenu().add(0, 14, 6, I18n.t(S.inst_menu_update_managed_base));
         }
-        pm.getMenu().add(0, 8, 6, I18n.t(S.inst_menu_edit_config));
-        pm.getMenu().add(0, 2, 7, I18n.t(S.tasks_menu_logs));
-        pm.getMenu().add(0, 3, 8, I18n.t(S.inst_menu_shortcut_perm));
-        pm.getMenu().add(0, 4, 9, I18n.t(S.inst_menu_reset));
-        pm.getMenu().add(0, 5, 10, I18n.t(S.inst_menu_delete));
+        pm.getMenu().add(0, 8, 7, I18n.t(S.inst_menu_edit_config));
+        pm.getMenu().add(0, 2, 8, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 3, 9, I18n.t(S.inst_menu_shortcut_perm));
+        pm.getMenu().add(0, 4, 10, I18n.t(S.inst_menu_reset));
+        pm.getMenu().add(0, 5, 11, I18n.t(S.inst_menu_delete));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
@@ -627,7 +575,7 @@ public final class InstanceDetailActivity extends OronixActivity {
             else if (id == 6) StoreActivity.open(this, inst.id);
             else if (id == 10) showApplyTemplateDialog(inst);
             else if (id == 9) installRuntimeBase(inst);
-            else if (id == 14) updateOronixConfigInput(inst);
+            else if (id == 14) updateManagedBase(inst);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
             else if (id == 2) {
                 Intent i = new Intent(this, LogActivity.class);
@@ -706,39 +654,47 @@ public final class InstanceDetailActivity extends OronixActivity {
             @Override public void openInstanceTurnip(Instance i) { InstanceDetailActivity.this.openInstanceTurnip(i); }
             @Override public void showApplyTemplateDialog(Instance i) { InstanceDetailActivity.this.showApplyTemplateDialog(i); }
             @Override public void openStoragePermissionSettings() { InstanceDetailActivity.this.openStoragePermissionSettings(); }
-            @Override public void onSaved(boolean userChanged) {
+            @Override public void onSaved(boolean userChanged, boolean baseProfileChanged) {
                 if (userChanged) scanApps(true);
                 refreshHero();
                 refreshGpuMismatchAsync();
+                if (baseProfileChanged && isAlive()) {
+                    Instance updated = InstanceStore.find(InstanceDetailActivity.this, instanceId);
+                    if (updated != null) {
+                        String bpName = GuestConfigLogic.BASE_PROFILE_CLI.equals(updated.effectiveBaseProfile())
+                            ? I18n.t(S.inst_base_cli_short) : I18n.t(S.inst_base_desktop_short);
+                        UiKit.styledConfirmDialog(InstanceDetailActivity.this, p,
+                            I18n.t(S.inst_base_rebuild_title),
+                            I18n.t(S.inst_base_rebuild_msg, bpName),
+                            I18n.t(S.inst_base_rebuild_btn), false,
+                            () -> installRuntimeBase(updated));
+                    }
+                }
             }
         });
     }
 
     private void installRuntimeBase(Instance inst) {
-        Context appCtx = getApplicationContext();
-        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.inst_runtime_updating),
-            I18n.t(S.common_preparing), true, I18n.t(S.inst_op_failed_short),
-            (cancel, l) -> InstanceProvisioner.installRuntimeBase(appCtx, inst, cancel, l),
-            () -> {
-                AppCatalog.invalidate(inst.id);
-                iconMap.clear();
-                refreshHero();
-                scanApps(true);
-                Toast.makeText(this, I18n.t(S.inst_runtime_updated), Toast.LENGTH_SHORT).show();
-            }, null, null);
+        runProgress(I18n.t(S.inst_runtime_updating),
+            (cancel, l) -> InstanceProvisioner.installRuntimeBase(getApplicationContext(), inst, cancel, l), () -> {
+            AppCatalog.invalidate(inst.id);
+            iconMap.clear();
+            refreshHero();
+            scanApps(true);
+            Toast.makeText(this, I18n.t(S.inst_runtime_updated), Toast.LENGTH_SHORT).show();
+        });
     }
 
-    private void updateOronixConfigInput(Instance inst) {
-        Context appCtx = getApplicationContext();
-        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.inst_config_pkg_updating),
-            I18n.t(S.common_preparing), true, I18n.t(S.inst_op_failed_short),
-            (cancel, l) -> InstanceProvisioner.updateOronixConfigInput(appCtx, inst, cancel, l),
+    private void updateManagedBase(Instance inst) {
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.inst_base_updating), I18n.t(S.common_preparing), true,
+            I18n.t(S.inst_op_failed_short),
+            (cancel, l) -> InstanceProvisioner.updateManagedBase(getApplicationContext(), inst, cancel, l),
             () -> {
                 AppCatalog.invalidate(inst.id);
                 iconMap.clear();
                 refreshHero();
                 scanApps(true);
-                Toast.makeText(this, I18n.t(S.inst_config_pkg_updated), Toast.LENGTH_LONG).show();
+                Toast.makeText(this, I18n.t(S.inst_base_updated), Toast.LENGTH_SHORT).show();
             }, null, null);
     }
 
