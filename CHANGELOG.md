@@ -11,10 +11,30 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 #### 新增功能
 - 新增：默认关闭的 PulseAudio 麦克风采集桥接（`oronix-source`，基于 Android AAudio）— 支持 3 档 Android HAL 采集模式（语音通话 / 标准录音 / 原始未处理）、PulseAudio 实时热插拔事件、单路共享 AAudio 采集中心多流无锁扇出、增量式 `peak_detect` 电平表、抗混叠重采样、API 29–35 最小权限前台服务（`specialUse|microphone`）以及通知栏「麦克风就绪 / 正在录音」状态与一键「关闭麦克风」熔断。感谢 [@yzqzss](https://github.com/yzqzss) 的贡献！（[#1](https://github.com/qrzbing/oronix/pull/1) / [2060329](https://github.com/qrzbing/oronix/commit/2060329)，后续加固 [6f5276e](https://github.com/qrzbing/oronix/commit/6f5276e)）
 
+#### 优化改进
+- **GPU 推荐驱动置顶与 Host / Guest 变体错配防护（`TurnipLogic` + `TurnipActivity` + `InstanceDetailActivity`）**：按设备自动将推荐 Guest 变体置顶；当宿主与客体驱动变体不一致或偏离推荐项时，在驱动管理页、安装确认弹窗与实例详情页展示针对性告警并支持一键跳转修复（自动豁免自定义本地驱动、原厂 Mesa、`off`/`system` 宿主模式及不支持的 GPU，避免误报）
+- **可观测性与诊断报告增强（`wl_log.c` + `DiagnosticsCollector` + `TerminalSessionManager` + `PortalOpenUri`）**：
+  - `libwlbridge.so` 新增 32 KiB 静态 BSS 进程内 `OronixWL` 日志环（纯叶子锁 `g_wl_log_lock`、Modified-UTF-8 清洗防 JNI 异常、保持惰性加载），在荣耀 MagicOS 等默认屏蔽 `logcat`/`logd` 的 OEM ROM 上自动补齐原生合成器诊断日志
+  - 独立 CLI 终端的启动/失败/退出（含截断去 ANSI 的非零退出尾部输出）纳入 `AppLogStore` 与诊断统计；`OpenURI` 日志仅对回环地址保留 `:port`（其余仍剥离敏感信息）；诊断报告接入 `GPU Variant Warning:` / `variantWarn=` 告警与 `[isolated]` 进程标记
+- **新增 Oronix vs TAWC 中英双语对比指南**：补充基于 OPD2413 的 ARM64 / x86_64 实测基准与架构对比文档（`docs/comparisons/tawc.md`、`docs/zh-CN/comparisons/tawc.md`）
+
+#### Bug 修复
+- **修复 WebView 隔离进程退出误报及荣耀 MagicOS / 华为 EMUI `iAwareF` 后台强杀归类（`ReliabilityLogic` + `ReliabilityMonitor` + `ReliabilityUi`）**：事后退出分析自动过滤 `[ISOLATED NOT NEEDED]` / `:sandboxed_process*` 隔离进程退出记录（避免覆盖主进程退出时间戳），将 `iAwareF[SystemManager]` 后台强杀与 `SystemManagerSwipeUp`/`OneKeyClean` 多任务上滑清理从普通 `clear data` 中区分识别并给出对应保活指引，同时修复 `wasSignaled` 状态上报
+
 ### English
 
 #### Added
 - Added: Opt-in PulseAudio microphone capture (`oronix-source`, backed by Android AAudio) — disabled by default, with 3 Android HAL input presets (Voice Communication / Standard Recording / Unprocessed), live PulseAudio hot-plug events, a single shared AAudio capture hub fanning out lock-free across concurrent recorders, incremental `peak_detect` metering, anti-aliased downsampling, least-privilege API 29–35 foreground service typing (`specialUse|microphone`), and a foreground notification status badge with a one-tap **Disable Mic** kill-switch. Thanks to [@yzqzss](https://github.com/yzqzss) for the contribution! ([#1](https://github.com/qrzbing/oronix/pull/1) / [2060329](https://github.com/qrzbing/oronix/commit/2060329), follow-up hardening [6f5276e](https://github.com/qrzbing/oronix/commit/6f5276e))
+
+#### Improved
+- **Pinned recommended GPU Guest variant & Host/Guest mismatch guardrails (`TurnipLogic` + `TurnipActivity` + `InstanceDetailActivity`)**: pins each device's recommended Guest variant first and surfaces actionable mismatch warnings / install confirmations across GPU settings and instance details (avoiding false positives for custom local imports, stock Mesa, `off`/`system` host modes, and unsupported GPUs)
+- **Observability & diagnostics report fallback (`wl_log.c` + `DiagnosticsCollector` + `TerminalSessionManager` + `PortalOpenUri`)**:
+  - Added a 32 KiB static BSS in-process `OronixWL` log ring inside `libwlbridge.so` (pure leaf `g_wl_log_lock`, Modified-UTF-8 JNI sanitization, zero eager `.so` loading) so diagnostics stay populated on OEM ROMs (e.g. Honor MagicOS) that suppress `logcat`/`logd` by default
+  - Logged dedicated CLI terminal open/fail/exit events (including bounded ANSI-stripped non-zero exit tails) and included them in terminal counts; retained `:port` only for loopback `OpenURI` log labels while stripping sensitive parts; wired `GPU Variant Warning:` / `variantWarn=` and `[isolated]` exit process tags into diagnostics reports
+- **Bilingual Oronix vs TAWC comparison guide**: added `docs/comparisons/tawc.md` and `docs/zh-CN/comparisons/tawc.md` with OPD2413 ARM64 & x86_64 benchmarks
+
+#### Fixed
+- **WebView isolated-process exit false positives & Honor MagicOS / Huawei EMUI `iAwareF` classification (`ReliabilityLogic` + `ReliabilityMonitor` + `ReliabilityUi`)**: filters out `[ISOLATED NOT NEEDED]` / `:sandboxed_process*` exits before advancing `KEY_LAST_SEEN_APP_EXIT_TS`, distinguishes `iAwareF[SystemManager]` background kills and `SystemManagerSwipeUp`/`OneKeyClean` recents swipe-ups from benign `clear data` with targeted guidance, and fixes `wasSignaled` reporting
 
 ## v0.5.4 (2026-12-25)
 
