@@ -504,12 +504,14 @@ public final class PortalFileChooserLogicTest {
             checkEq(nrKOk.kind, PortalFileChooserLogic.ResultKind.SELECTED, "kdialog fallback SELECTED");
             checkEq(nrKOk.paths, Collections.singletonList("/home/alice/from-kdialog.rs"), "kdialog output captured");
 
-            /* 3. Neither zenity nor kdialog present -> both exit 127 */
+            /* 3. Neither zenity nor kdialog present -> both exit 127 (use empty PATH so host /usr/bin/zenity is never invoked) */
             Files.deleteIfExists(mockZenity);
             Files.deleteIfExists(shadowZenity);
             Files.deleteIfExists(mockKdialog);
-            ProcRes rZMiss = runSh(zRunnable, "/usr/bin:/bin", null);
-            ProcRes rKMiss = runSh(kRunnable, "/usr/bin:/bin", null);
+            Path emptyBin = tmp.resolve("empty-bin");
+            Files.createDirectories(emptyBin);
+            ProcRes rZMiss = runSh(zRunnable, emptyBin.toString(), null);
+            ProcRes rKMiss = runSh(kRunnable, emptyBin.toString(), null);
             checkEq(rZMiss.exitCode, 127, "missing zenity -> exit 127");
             checkEq(rKMiss.exitCode, 127, "missing kdialog -> exit 127");
             checkEq(PortalFileChooserLogic.classifyResult(rZMiss.exitCode, "", rZMiss.stderr, true).kind,
@@ -530,6 +532,9 @@ public final class PortalFileChooserLogicTest {
     private static ProcRes runSh(String script, String pathEnv, String homeEnv) throws Exception {
         ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
         pb.environment().put("PATH", pathEnv);
+        pb.environment().remove("DISPLAY");
+        pb.environment().remove("WAYLAND_DISPLAY");
+        pb.environment().remove("XDG_RUNTIME_DIR");
         if (homeEnv == null) pb.environment().remove("HOME");
         else pb.environment().put("HOME", homeEnv);
         pb.environment().put("GTK_USE_PORTAL", "1");
