@@ -710,6 +710,7 @@ int main(void) {
     assert_zero_leaks();
 
     /* 12. Linux < 6.0 kernel release parser & wlgpu_needs_guest_present_sync() capability flag */
+    assert(wlgpu_kernel_release_is_pre6("1.0") == 1);
     assert(wlgpu_kernel_release_is_pre6("4.14.186") == 1);
     assert(wlgpu_kernel_release_is_pre6("4.19.157") == 1);
     assert(wlgpu_kernel_release_is_pre6("5.4.210-android11") == 1);
@@ -722,6 +723,9 @@ int main(void) {
     assert(wlgpu_kernel_release_is_pre6("10.0.1") == 0);
     assert(wlgpu_kernel_release_is_pre6(NULL) == 0);
     assert(wlgpu_kernel_release_is_pre6("") == 0);
+    assert(wlgpu_kernel_release_is_pre6(" 5.10") == 0);
+    assert(wlgpu_kernel_release_is_pre6("5a") == 0);
+    assert(wlgpu_kernel_release_is_pre6("6a") == 0);
     assert(wlgpu_kernel_release_is_pre6("invalid") == 0);
     assert(wlgpu_kernel_release_is_pre6("-5.10") == 0);
     assert(wlgpu_kernel_release_is_pre6("5") == 0);
@@ -735,6 +739,10 @@ int main(void) {
     g_vk_test_needs_guest_sync = 0;
     assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
     assert(wlgpu_needs_guest_present_sync() == 0);
+    wlgpu_present_set_sync_state(1);
+    assert(wlgpu_has_sync_fd() == (WLGPU_SYNC_FD_CAP | WLGPU_SYNC_EXPORT_OK));
+    wlgpu_present_set_sync_state(-1);
+    assert(wlgpu_has_sync_fd() == (WLGPU_SYNC_FD_CAP | WLGPU_SYNC_POLL_FALLBK));
     wlgpu_shutdown();
     assert(wlgpu_needs_guest_present_sync() == 0);
 

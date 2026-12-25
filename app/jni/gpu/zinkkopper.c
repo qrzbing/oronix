@@ -115,6 +115,7 @@ static int32_t (*g_real_icd_qwi)(void *);
 static int32_t (*g_real_icd_qpresent)(void *, const void *);
 static int32_t (*g_real_icd_enum_exts)(const char *, uint32_t *, VkExtensionProperties *);
 static int g_rebind_lock;
+static int g_icd_lock;
 
 static int streq(const char *a, const char *b) {
     while (*a && *a == *b) { a++; b++; }
@@ -291,8 +292,16 @@ static void *(*get_next_dlsym(void))(void *, const char *) {
         void *next = NULL;
         if (dlvsym) {
             next = libc_fn(RTLD_NEXT, "dlsym");
+            if (next) {
+                Dl_info self_di = {0}, next_di = {0};
+                if (dladdr((void *)resolve_libc_dlsym, &self_di) &&
+                    dladdr(next, &next_di) &&
+                    self_di.dli_fbase == next_di.dli_fbase) {
+                    next = NULL;
+                }
+            }
         }
-        if (!next || next == (void *)dlsym) next = (void *)libc_fn;
+        if (!next) next = (void *)libc_fn;
         fn = (void *(*)(void *, const char *))next;
         __atomic_store_n(&g_next_dlsym, fn, __ATOMIC_RELEASE);
     }
@@ -668,14 +677,18 @@ static void *dlsym_intercept(void *handle, const char *symbol) {
         if (streq(symbol, "vk_icdGetInstanceProcAddr") && p != (void *)my_icd_gipa) {
             Dl_info di = {0};
             if (dladdr(p, &di) && is_android_non_drm_icd(di.dli_fname)) {
+                while (__atomic_exchange_n(&g_icd_lock, 1, __ATOMIC_ACQUIRE)) {}
                 void *(*prev)(void *, const char *) = __atomic_load_n(&g_real_icd_gipa, __ATOMIC_ACQUIRE);
                 if (prev != (void *(*)(void *, const char *))p) {
-                    __atomic_store_n(&g_real_icd_enum_exts, NULL, __ATOMIC_RELEASE);
-                    __atomic_store_n(&g_real_icd_gdpa, NULL, __ATOMIC_RELEASE);
-                    __atomic_store_n(&g_real_icd_qpresent, NULL, __ATOMIC_RELEASE);
-                    __atomic_store_n(&g_real_icd_qwi, NULL, __ATOMIC_RELEASE);
+                    if (prev != NULL) {
+                        __atomic_store_n(&g_real_icd_enum_exts, NULL, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_real_icd_gdpa, NULL, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_real_icd_qpresent, NULL, __ATOMIC_RELEASE);
+                        __atomic_store_n(&g_real_icd_qwi, NULL, __ATOMIC_RELEASE);
+                    }
                     __atomic_store_n(&g_real_icd_gipa, (void *(*)(void *, const char *))p, __ATOMIC_RELEASE);
                 }
+                __atomic_store_n(&g_icd_lock, 0, __ATOMIC_RELEASE);
                 return (void *)my_icd_gipa;
             }
         }
@@ -703,7 +716,17 @@ __attribute__((visibility("default")))
 void *dlsym(void *handle, const char *symbol) {
     void *(*libc_fn)(void *, const char *) = get_libc_dlsym();
     if (!libc_fn) return NULL;
-    if (!dlvsym || handle == RTLD_NEXT || !symbol) return libc_fn(handle, symbol);
+    if (!dlvsym || handle == RTLD_NEXT || !symbol) {
+#if defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(musttail)
+        __attribute__((musttail)) return libc_fn(handle, symbol);
+#else
+        return libc_fn(handle, symbol);
+#endif
+#else
+        return libc_fn(handle, symbol);
+#endif
+    }
     return dlsym_intercept(handle, symbol);
 }
 

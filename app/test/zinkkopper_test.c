@@ -139,14 +139,48 @@ static int mock_downstream_sentinel(void) {
     return 0x5A6B;
 }
 
+static void *(*g_mock_libc_dlsym)(void *, const char *);
+static void *(*g_mock_next_dlsym)(void *, const char *);
+
+__attribute__((noinline))
 static void *(*resolve_real_dlsym(void))(void *, const char *) {
-    void *(*fn)(void *, const char *) = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.34");
+    void *(*fn)(void *, const char *) = __atomic_load_n(&g_mock_libc_dlsym, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.34");
 #if defined(__aarch64__)
-    if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.17");
+        if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.17");
 #elif defined(__x86_64__)
-    if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
+        if (!fn) fn = (void *(*)(void *, const char *))dlvsym(RTLD_NEXT, "dlsym", "GLIBC_2.2.5");
 #endif
+        if (fn) __atomic_store_n(&g_mock_libc_dlsym, fn, __ATOMIC_RELEASE);
+    }
     return fn;
+}
+
+static void *(*resolve_next_dlsym(void))(void *, const char *) {
+    void *(*fn)(void *, const char *) = __atomic_load_n(&g_mock_next_dlsym, __ATOMIC_ACQUIRE);
+    if (!fn) {
+        void *(*libc_fn)(void *, const char *) = resolve_real_dlsym();
+        if (!libc_fn) return NULL;
+        void *next = libc_fn(RTLD_NEXT, "dlsym");
+        if (next) {
+            Dl_info self_di = {0}, next_di = {0};
+            if (dladdr((void *)resolve_real_dlsym, &self_di) &&
+                dladdr(next, &next_di) &&
+                self_di.dli_fbase == next_di.dli_fbase) {
+                next = NULL;
+            }
+        }
+        if (!next) next = (void *)libc_fn;
+        fn = (void *(*)(void *, const char *))next;
+        __atomic_store_n(&g_mock_next_dlsym, fn, __ATOMIC_RELEASE);
+    }
+    return fn;
+}
+
+__attribute__((visibility("default")))
+int mock_downstream_self_sym(void) {
+    return 0x1357;
 }
 
 __attribute__((visibility("default")))
@@ -155,22 +189,49 @@ void *mock_downstream_expected_sentinel(void) {
 }
 
 __attribute__((visibility("default")))
-void *mock_downstream_probe_rtld_next_getenv(void) {
-    /* Calls exported dlsym(RTLD_NEXT, "getenv") -> hits libzinkkopper_host.so:dlsym first;
-     * tail-call passthrough must preserve this caller's return address so glibc finds libc getenv,
-     * NOT libzinkkopper_host.so's getenv. Barrier prevents tail-call inside this probe itself. */
-    void *p = dlsym(RTLD_NEXT, "getenv");
+void *mock_downstream_probe_rtld_next_self(void) {
+    /* Non-tautological RTLD_NEXT anchor test: mock_downstream_self_sym is defined ONLY in this
+     * library. If an upstream dlsym wrapper fails to tail-call, glibc sees the upstream wrapper
+     * as caller, searches AFTER the upstream wrapper, finds THIS library's mock_downstream_self_sym,
+     * and returns non-NULL (causing infinite recursion in real shims). Valid tail-call returns NULL. */
+    void *p = dlsym(RTLD_NEXT, "mock_downstream_self_sym");
     __asm__ volatile("" : "+r"(p));
     return p;
 }
 
 __attribute__((visibility("default")))
-void *dlsym(void *handle, const char *symbol) {
-    if (handle != RTLD_NEXT && strcmp(symbol, "mock_downstream_target") == 0) {
+void *mock_downstream_probe_rtld_next_getenv(void) {
+    void *p = dlsym(RTLD_NEXT, "getenv");
+    __asm__ volatile("" : "+r"(p));
+    return p;
+}
+
+__attribute__((noinline))
+static void *mock_dlsym_intercept(void *handle, const char *symbol) {
+    if (strcmp(symbol, "mock_downstream_target") == 0) {
         return (void *)mock_downstream_sentinel;
     }
-    void *(*real_fn)(void *, const char *) = resolve_real_dlsym();
-    return real_fn ? real_fn(handle, symbol) : NULL;
+    void *(*next_fn)(void *, const char *) = resolve_next_dlsym();
+    return next_fn ? next_fn(handle, symbol) : NULL;
+}
+
+__attribute__((visibility("default")))
+void *dlsym(void *handle, const char *symbol) {
+    void *(*libc_fn)(void *, const char *) = resolve_real_dlsym();
+    if (!libc_fn) return NULL;
+    const char *volatile sym_chk = symbol;
+    if (handle == RTLD_NEXT || !sym_chk) {
+#if defined(__clang__) && defined(__has_attribute)
+#if __has_attribute(musttail)
+        __attribute__((musttail)) return libc_fn(handle, symbol);
+#else
+        return libc_fn(handle, symbol);
+#endif
+#else
+        return libc_fn(handle, symbol);
+#endif
+    }
+    return mock_dlsym_intercept(handle, symbol);
 }
 
 #else /* Test driver */
@@ -368,40 +429,63 @@ static void check_present_unwrapped(const char *so_path) {
     dlclose(m.h);
 }
 
-static void run_dual_preload_checks(const char *so_freedreno) {
-    /* Verify non-RTLD_NEXT dlsym chains to downstream LD_PRELOAD shim */
-    void *(*expected_fn)(void) = (void *(*)(void))dlsym(RTLD_DEFAULT, "mock_downstream_expected_sentinel");
-    assert(expected_fn != NULL);
-    void *expected_sentinel = expected_fn();
+static void run_dual_preload_checks(const char *so_freedreno, int zink_first) {
+    void *(*get_expected)(void) =
+        (void *(*)(void))dlsym(RTLD_DEFAULT, "mock_downstream_expected_sentinel");
+    assert(get_expected != NULL);
+    void *expected_sentinel = get_expected();
     assert(expected_sentinel != NULL);
 
+    /* Verify RTLD_DEFAULT lookup chains across both shims regardless of LD_PRELOAD order */
     void *got_def = dlsym(RTLD_DEFAULT, "mock_downstream_target");
     assert(got_def == expected_sentinel);
     int (*sentinel_call)(void) = (int (*)(void))got_def;
     assert(sentinel_call() == 0x5A6B);
 
-    /* Verify dlopen-handle lookup also chains to downstream when zinkkopper does not intercept */
+    /* Verify dlopen-handle lookup also chains across both shims */
     g_fake_kgsl = 1; g_fake_mali = 0; g_fake_dmabuf = 1; g_fake_nosync = 1;
     void *h = dlopen(so_freedreno, RTLD_NOW | RTLD_LOCAL);
     assert(h != NULL);
     assert(dlsym(h, "mock_downstream_target") == expected_sentinel);
     dlclose(h);
 
-    /* Verify zinkkopper's own VK_KHR_display filter + present sync still work in dual-LD_PRELOAD */
+    /* Verify zinkkopper's own VK_KHR_display filter + present sync still work in both orders */
     check_icd_filter(so_freedreno, 1);
     check_present_wrapped(so_freedreno);
 
-    /* Verify RTLD_NEXT from downstream shim tail-calls glibc dlsym preserving caller anchor */
+    /* Non-tautological RTLD_NEXT tail-call anchor test:
+     * mock_downstream_self_sym is defined ONLY in libmock_downstream_dlsym.so.
+     * In zinkkopper:mock_downstream order, broken tail-call in zinkkopper:dlsym would shift the
+     * caller anchor from [2] back to [1] and return [2]'s own mock_downstream_self_sym != NULL. */
+    void *(*probe_next_self)(void) =
+        (void *(*)(void))dlsym(RTLD_DEFAULT, "mock_downstream_probe_rtld_next_self");
+    assert(probe_next_self != NULL);
+    assert(probe_next_self() == NULL);
+
+    /* Verify RTLD_NEXT("getenv") from main [0] resolves to libzinkkopper_host.so:getenv
+     * (same as RTLD_DEFAULT) in both orders; broken tail-call in zink_first order would skip [1]
+     * and return libc:getenv instead! */
+    void *main_next_ge = dlsym(RTLD_NEXT, "getenv");
+    void *zink_ge = dlsym(RTLD_DEFAULT, "getenv");
+    assert(main_next_ge != NULL && zink_ge != NULL);
+    assert(main_next_ge == zink_ge);
+
+    /* Verify RTLD_NEXT("getenv") from libmock_downstream_dlsym.so:
+     * - When zinkkopper is [1] and mock is [2]: searches [3+], finds libc:getenv (!= zink_ge).
+     * - When mock is [1] and zinkkopper is [2]: searches [2+], finds [2] zinkkopper:getenv (== zink_ge). */
     void *(*probe_next_getenv)(void) =
         (void *(*)(void))dlsym(RTLD_DEFAULT, "mock_downstream_probe_rtld_next_getenv");
     assert(probe_next_getenv != NULL);
-    void *downstream_next_ge = probe_next_getenv();
-    void *zink_ge = dlsym(RTLD_DEFAULT, "getenv");
-    assert(downstream_next_ge != NULL && zink_ge != NULL);
-    assert(downstream_next_ge != zink_ge);
-    Dl_info di = {0};
-    assert(dladdr(downstream_next_ge, &di) != 0 && di.dli_fname != NULL);
-    assert(strstr(di.dli_fname, "zinkkopper") == NULL);
+    void *mock_next_ge = probe_next_getenv();
+    assert(mock_next_ge != NULL);
+    if (zink_first) {
+        assert(mock_next_ge != zink_ge);
+        Dl_info di = {0};
+        assert(dladdr(mock_next_ge, &di) != 0 && di.dli_fname != NULL);
+        assert(strstr(di.dli_fname, "zinkkopper") == NULL);
+    } else {
+        assert(mock_next_ge == zink_ge);
+    }
 
     /* Verify RTLD_NEXT from main binary works cleanly */
     size_t (*next_strlen)(const char *) = (size_t (*)(const char *))dlsym(RTLD_NEXT, "strlen");
@@ -418,10 +502,11 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    if (getenv("ZINKKOPPER_TEST_DUAL")) {
+    const char *dual_mode = getenv("ZINKKOPPER_TEST_DUAL");
+    if (dual_mode) {
         const char *dual_so = getenv("ZINKKOPPER_TEST_DUAL_SO");
         assert(dual_so != NULL && dual_so[0] != '\0');
-        run_dual_preload_checks(dual_so);
+        run_dual_preload_checks(dual_so, strcmp(dual_mode, "1") == 0);
         return 0;
     }
 
@@ -571,15 +656,17 @@ int main(int argc, char **argv) {
         dlclose(m.h);
     }
 
-    /* Case 10: Dual-LD_PRELOAD dlsym chaining in child process */
-    {
+    /* Case 10: Dual-LD_PRELOAD dlsym chaining in BOTH stacking orders (A:B and B:A) */
+    for (int order = 0; order < 2; order++) {
         pid_t pid = fork();
         assert(pid >= 0);
         if (pid == 0) {
-            assert(setenv("ZINKKOPPER_TEST_DUAL", "1", 1) == 0);
+            assert(setenv("ZINKKOPPER_TEST_DUAL", order == 0 ? "1" : "2", 1) == 0);
             assert(setenv("ZINKKOPPER_TEST_DUAL_SO", so_freedreno, 1) == 0);
             assert(setenv("LD_PRELOAD",
-                          "./build/host/libzinkkopper_host.so:./build/host/libmock_downstream_dlsym.so",
+                          order == 0
+                              ? "./build/host/libzinkkopper_host.so:./build/host/libmock_downstream_dlsym.so"
+                              : "./build/host/libmock_downstream_dlsym.so:./build/host/libzinkkopper_host.so",
                           1) == 0);
             execv(argv[0], argv);
             perror("execv dual");

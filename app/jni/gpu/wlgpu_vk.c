@@ -294,6 +294,7 @@ struct wlgpu_dma_heap_alloc {
 #define WLGPU_DMA_HEAP_IOCTL_ALLOC _IOWR('H', 0x0, struct wlgpu_dma_heap_alloc)
 
 static int vk_probe_needs_guest_present_sync(void) {
+    const char *fallback_reason = "dma_heap unavailable";
     int heap_fd;
     do {
         heap_fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
@@ -339,6 +340,7 @@ static int vk_probe_needs_guest_present_sync(void) {
                      saved_errno);
                 return 1;
             }
+            fallback_reason = "export_sync_file inconclusive";
         } else {
             close(heap_fd);
         }
@@ -347,8 +349,8 @@ static int vk_probe_needs_guest_present_sync(void) {
     struct utsname uts;
     memset(&uts, 0, sizeof(uts));
     if (uname(&uts) == 0 && wlgpu_kernel_release_is_pre6(uts.release)) {
-        LOGI("dmabuf sync startup probe: dma_heap unavailable, kernel=%s (<6.0); guest present sync enabled",
-             uts.release);
+        LOGI("dmabuf sync startup probe: %s, kernel=%s (<6.0); guest present sync enabled",
+             fallback_reason, uts.release);
         return 1;
     }
     return 0;
