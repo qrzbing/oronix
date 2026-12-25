@@ -171,6 +171,7 @@ public final class ConfigTransferHelper {
         d.extDockPos = PrefsStore.getExtDockPos(app);
         d.extHwKbdMode = PrefsStore.getExtHwKbdMode(app);
         d.localHwKbdMode = PrefsStore.getLocalHwKbdMode(app);
+        d.localHwKbdImeWindow = PrefsStore.getLocalHwKbdImeWindowMode(app);
         d.fileDialogMode = PrefsStore.getFileDialogMode(app);
         d.castCodec = PrefsStore.getCastCodec(app);
         d.castResCap = PrefsStore.getCastResCap(app);
@@ -988,6 +989,7 @@ public final class ConfigTransferHelper {
             if (d.extDockPos != null) PrefsStore.setExtDockPos(app, d.extDockPos);
             if (d.extHwKbdMode != null) PrefsStore.setExtHwKbdMode(app, d.extHwKbdMode);
             if (d.localHwKbdMode != null) PrefsStore.setLocalHwKbdMode(app, d.localHwKbdMode);
+            if (d.localHwKbdImeWindow != null) PrefsStore.setLocalHwKbdImeWindowMode(app, d.localHwKbdImeWindow);
             if (d.fileDialogMode != null) PrefsStore.setFileDialogMode(app, d.fileDialogMode);
             if (d.castCodec != null) PrefsStore.setCastCodec(app, d.castCodec);
             if (d.castResCap != null) PrefsStore.setCastResCap(app, d.castResCap);

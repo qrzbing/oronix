@@ -149,6 +149,8 @@ public final class SettingsSearchLogicTest {
         /* 9. Bilingual search verification across BOTH zh-CN and en locales */
         String[][] expectedQueries = {
             { "实体键盘", SettingsSearchLogic.TARGET_KEYBINDINGS },
+            { "候选条", SettingsSearchLogic.TARGET_KEYBINDINGS },
+            { "candidate bar", SettingsSearchLogic.TARGET_KEYBINDINGS },
             { "keyboard", SettingsSearchLogic.TARGET_KEYBINDINGS },
             { "shortcuts", SettingsSearchLogic.TARGET_KEYBINDINGS },
             { "热键", SettingsSearchLogic.TARGET_KEYBINDINGS },

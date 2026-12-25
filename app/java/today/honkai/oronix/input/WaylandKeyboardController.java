@@ -681,6 +681,12 @@ public final class WaylandKeyboardController {
                 }
                 return true;
             }
+            if (res.action == KeybindingLogic.Action.TOGGLE_IME) {
+                if (host.onToggleIme() && res.consumeVirtualOneShot) {
+                    railLogic.onNonModifierKeyCompleted();
+                }
+                return true;
+            }
             return true;
         }
         if (res.kind == KeybindingLogic.EvalResult.Kind.SWALLOW) {

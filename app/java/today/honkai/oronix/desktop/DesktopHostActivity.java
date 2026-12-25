@@ -75,6 +75,7 @@ import today.honkai.oronix.display.WaylandWindowRegistry;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.input.WaylandImeController;
 import today.honkai.oronix.input.WaylandImeHost;
 import today.honkai.oronix.input.WaylandInputController;
@@ -1104,6 +1105,7 @@ public final class DesktopHostActivity extends Activity implements
         if (!isHostAlive()) return;
         applyWindowChrome(getResources().getConfiguration(), true);
         if (root != null) root.requestApplyInsets();
+        ime.syncHardwareKeyboardPolicy();
         input.syncInputSettings();
     }
 
@@ -1137,6 +1139,11 @@ public final class DesktopHostActivity extends Activity implements
         Display d = resolveActivityDisplay();
         return (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
             ? PrefsStore.getExtHwKbdMode(this) : ExternalDisplayLogic.HW_KBD_ANDROID_IME;
+    }
+    @Override public String getHwKbdImeWindowMode() {
+        Display d = resolveActivityDisplay();
+        return (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
+            ? ImePolicyLogic.HW_KBD_IME_WIN_OFF : PrefsStore.getLocalHwKbdImeWindowMode(this);
     }
 
     @Override public Context getHostContext() { return this; }

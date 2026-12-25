@@ -171,6 +171,12 @@ public final class WaylandInputController {
             if (host.isStartMenuOpen()) flags |= KeybindingLogic.CTX_START_MENU_OPEN;
             return flags;
         }
+        @Override public boolean onToggleIme() {
+            WaylandImeController ime = host.getImeController();
+            if (ime == null || ime.getWinId() <= 0) return false;
+            ime.toggleManualIme();
+            return true;
+        }
         @Override public boolean isKeyHostActive() {
             return host.isKeyBridgeActive();
         }

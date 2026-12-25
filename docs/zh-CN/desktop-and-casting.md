@@ -56,8 +56,8 @@ Oronix 共享 Wayland 合成器将每个 Linux 顶层窗口 1:1 映射为独立�
 
 - **Wayland 中文 / Unicode 输入法**：可在 **设置 → 窗口软键盘** 中选择**压缩窗口（默认）**（确保编辑器与终端的输入框不被遮挡）或**悬浮覆盖**（键盘浮在画面上方，不触发游戏或全屏应用重排），并支持按应用单独控制是否自动弹出。
 - **实体键盘与快捷键**（**设置 → 实体键盘与快捷键**，零额外权限）：
-  - 配置本机 **实体键盘输入（单屏 / 桌面 / XR）** 模式（**安卓输入法桥接（默认）** 或 **实体键盘直通（桌面 / XR）**）。
-  - 即时自定义 **解锁指针**（默认 `Ctrl+Alt+G`）、**切换外屏窗口**（默认 `Alt+Tab`，支持 `Shift` 反向切换及 ``Alt+` `` / `Ctrl+Alt+Tab` 免拦截预设）与 **开关开始菜单**（默认 `Ctrl+Alt+Space`），修改立即可用于全部已开窗口与外接屏。
+  - 配置本机 **实体键盘输入（单屏 / 桌面 / XR）** 模式（**安卓输入法桥接（默认）** 或 **实体键盘直通（桌面 / XR）**）；选择 **安卓输入法桥接** 时，可按需开启单屏 **实体键盘安卓输入法窗口**（**隐藏（默认）** / **保留悬浮按钮（按需手动唤起）** / **自动跟随输入框（候选条）**），适配 Xime、Gboard 等精简实体键盘候选条输入法。
+  - 即时自定义 **解锁指针**（默认 `Ctrl+Alt+G`）、**切换外屏窗口**（默认 `Alt+Tab`，支持 `Shift` 反向切换及 ``Alt+` `` / `Ctrl+Alt+Tab` 免拦截预设）、**开关开始菜单**（默认 `Ctrl+Alt+Space`）与 **开关安卓输入法**（默认禁用，预设 `Ctrl+Alt+K` / `I` / `O`），修改立即可用于全部已开窗口与外接屏。
   - 支持 5 槽位实体键→Linux evdev 重映射（`CapsLock` → `Esc`/`Left Ctrl`/`Left Super`/禁用、`Right Alt` → `Left Super`/`Right Ctrl`/`Esc`、`Right Ctrl` → `Left Super`/`Right Alt`、`Esc` → `CapsLock`/`` ` ``、`` ` `` → `Esc`），重映射优先于宿主快捷键生效，自动处理大写锁定标志位并分离左右修饰键。
   - 内置组合键录制器可实时探测 OEM 系统抢键并引导一键点选安全预设；同时通过 `onKeyPreIme()` 在不干扰中文拼音组字的前提下，免权限抢回被 Android 输入法误吞的组合键与改键。
   - **可选 Oronix KeyBridge 伴生插件（`today.honkai.oronix.keybridge`）**：独立约 `50 KB`（Release）、零权限（无 `INTERNET`、`canRetrieveWindowContent="false"`）伴生 APK，在不给 Oronix 主包引入无障碍权限的前提下，按需从系统层抢回 `Super/Win`、`Alt+Tab`、`Alt+F4` 以及可选的裸 `Esc`/`Ctrl+Space`。

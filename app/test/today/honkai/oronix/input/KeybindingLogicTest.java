@@ -48,6 +48,7 @@ public final class KeybindingLogicTest {
         check(Action.byId("unlock_pointer") == Action.UNLOCK_POINTER, "byId unlock_pointer");
         check(Action.byId("ext_cycle_win") == Action.EXT_CYCLE_WINDOW, "byId ext_cycle_win");
         check(Action.byId("ext_start_menu") == Action.EXT_START_MENU, "byId ext_start_menu");
+        check(Action.byId("toggle_ime") == Action.TOGGLE_IME, "byId toggle_ime");
         check(Action.byId("missing") == null && Action.byId(null) == null, "byId unknown/null");
 
         check(Action.UNLOCK_POINTER.defaultChord.equals(KeyChord.of(
@@ -83,6 +84,16 @@ public final class KeybindingLogicTest {
         check(menuPresets.get(0).format().equals("Ctrl+Alt+Space"), "menu preset 0");
         check(menuPresets.get(1).format().equals("Ctrl+Alt+M"), "menu preset 1");
         check(menuPresets.get(2).format().equals("Alt+Space"), "menu preset 2");
+
+        check(Action.TOGGLE_IME.scope == Scope.GLOBAL_WAYLAND, "TOGGLE_IME scope GLOBAL_WAYLAND");
+        check(Action.TOGGLE_IME.defaultChord.isDisabled(), "TOGGLE_IME default disabled");
+        check(!Action.TOGGLE_IME.supportsShiftReverse && !Action.TOGGLE_IME.allowVirtualMods
+            && !Action.TOGGLE_IME.activeWhenStartMenuOpen, "TOGGLE_IME flags");
+        List<KeyChord> imePresets = Action.TOGGLE_IME.presets();
+        check(imePresets.size() == 3, "TOGGLE_IME has 3 presets");
+        check(imePresets.get(0).format().equals("Ctrl+Alt+K"), "ime preset 0 Ctrl+Alt+K");
+        check(imePresets.get(1).format().equals("Ctrl+Alt+I"), "ime preset 1 Ctrl+Alt+I");
+        check(imePresets.get(2).format().equals("Ctrl+Alt+O"), "ime preset 2 Ctrl+Alt+O");
 
         boolean threw = false;
         try {
@@ -888,6 +899,34 @@ public final class KeybindingLogicTest {
             rAltToEsc, KeybindingLogic.EVDEV_TAB, true, 0, KeybindingLogic.RAW_ALT_R, 0, 0, 0);
         check(racedEscTab.kind == EvalResult.Kind.FORWARD && racedEscTab.depressedMods == 0,
             "raced RightAlt(->Esc)+Tab suppresses MOD_ALT");
+
+        /* TOGGLE_IME global shortcut: default disabled (no delta/custom rule), active locally & externally when bound */
+        check("".equals(Config.DEFAULT.encode()), "Config.DEFAULT still encodes empty with TOGGLE_IME disabled");
+        check(KeybindingLogic.packCustomRules(Config.DEFAULT).length == 3,
+            "packCustomRules(DEFAULT) skips disabled TOGGLE_IME");
+        Config imeCfg = Config.DEFAULT.withAction(
+            Action.TOGGLE_IME, KeyChord.of(KeybindingLogic.MOD_CTRL | KeybindingLogic.MOD_ALT, 37 /* K */));
+        check(!imeCfg.isDefault() && imeCfg.customCount() == 1, "TOGGLE_IME increments customCount");
+        String encodedIme = imeCfg.encode();
+        check("v1;h:toggle_ime=C+A+37".equals(encodedIme), "TOGGLE_IME delta encode: " + encodedIme);
+        check(Config.decode(encodedIme).equals(imeCfg), "TOGGLE_IME delta round-trip");
+        check(KeybindingLogic.packCustomRules(imeCfg).length == 4, "TOGGLE_IME packed into customRules");
+
+        RuntimeState imeRt = new RuntimeState();
+        int ctrlAltRaw = KeybindingLogic.RAW_CTRL_L | KeybindingLogic.RAW_ALT_L;
+        check(imeRt.shouldForcePreIme(imeCfg, 37, ctrlAltRaw, 0, 0), "TOGGLE_IME forces pre-IME on local");
+        EvalResult imeLocal = imeRt.evaluate(imeCfg, 37, true, 0, ctrlAltRaw, 0, 0, 0);
+        check(imeLocal.kind == EvalResult.Kind.HOST_ACTION && imeLocal.action == Action.TOGGLE_IME
+            && !imeLocal.consumeVirtualOneShot, "TOGGLE_IME fires on local Wayland window");
+        EvalResult imeLocalUp = imeRt.evaluate(imeCfg, 37, false, 0, ctrlAltRaw, 0, 0, 0);
+        check(imeLocalUp.kind == EvalResult.Kind.SWALLOW, "TOGGLE_IME UP swallowed");
+        EvalResult imeExt = imeRt.evaluate(imeCfg, 37, true, 0, ctrlAltRaw, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        check(imeExt.kind == EvalResult.Kind.HOST_ACTION && imeExt.action == Action.TOGGLE_IME,
+            "TOGGLE_IME fires on external display");
+        imeRt.evaluate(imeCfg, 37, false, 0, ctrlAltRaw, 0, 0, KeybindingLogic.CTX_EXTERNAL_DISPLAY);
+        EvalResult imeInMenu = imeRt.evaluate(imeCfg, 37, true, 0, ctrlAltRaw, 0, 0,
+            KeybindingLogic.CTX_EXTERNAL_DISPLAY | KeybindingLogic.CTX_START_MENU_OPEN);
+        check(imeInMenu.kind == EvalResult.Kind.FORWARD, "TOGGLE_IME suppressed while Start Menu is open");
     }
 
     public static void main(String[] args) {

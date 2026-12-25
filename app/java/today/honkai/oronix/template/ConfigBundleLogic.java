@@ -225,6 +225,7 @@ public final class ConfigBundleLogic {
         public String extDockPos;
         public String extHwKbdMode;
         public String localHwKbdMode;
+        public String localHwKbdImeWindow;
         public String fileDialogMode;
         public String castCodec;
         public String castResCap;
@@ -256,7 +257,8 @@ public final class ConfigBundleLogic {
                 && imeMode == null && backMode == null && hudEnabled == null && hudPosition == null
                 && extDisplayMode == null && extAutoProject == null && extResolution == null
                 && extOledDim == null && extModBarRight == null && extDockPos == null
-                && extHwKbdMode == null && localHwKbdMode == null && fileDialogMode == null
+                && extHwKbdMode == null && localHwKbdMode == null && localHwKbdImeWindow == null
+                && fileDialogMode == null
                 && castCodec == null && castResCap == null && touchMode == null
                 && trackpadSensitivity == null && trackpadNaturalScroll == null && trackpadTapClick == null
                 && modRailEnabled == null && modRailRight == null && modRailY == null
@@ -586,6 +588,7 @@ public final class ConfigBundleLogic {
         if (d.extDockPos != null) w.fieldStr("extDockPos", ExternalDisplayLogic.normalizeDockPos(d.extDockPos));
         if (d.extHwKbdMode != null) w.fieldStr("extHwKbdMode", ExternalDisplayLogic.normalizeHwKbdMode(d.extHwKbdMode));
         if (d.localHwKbdMode != null) w.fieldStr("localHwKbdMode", ExternalDisplayLogic.normalizeHwKbdMode(d.localHwKbdMode));
+        if (d.localHwKbdImeWindow != null) w.fieldStr("localHwKbdImeWindow", ImePolicyLogic.normalizeHwKbdImeWindowMode(d.localHwKbdImeWindow));
         if (d.fileDialogMode != null) w.fieldStr("fileDialogMode", ExternalDisplayLogic.normalizeFileDialogMode(d.fileDialogMode));
         if (d.castCodec != null) w.fieldStr("castCodec", CastProtocolLogic.normalizeCodecPref(d.castCodec));
         if (d.castResCap != null) w.fieldStr("castResCap", CastAtlasLogic.normalizeResCap(d.castResCap));
@@ -1136,6 +1139,7 @@ public final class ConfigBundleLogic {
             else if ("extDockPos".equals(k) && js.peekNonWs() == '"') d.extDockPos = ExternalDisplayLogic.normalizeDockPos(js.readString());
             else if ("extHwKbdMode".equals(k) && js.peekNonWs() == '"') d.extHwKbdMode = ExternalDisplayLogic.normalizeHwKbdMode(js.readString());
             else if ("localHwKbdMode".equals(k) && js.peekNonWs() == '"') d.localHwKbdMode = ExternalDisplayLogic.normalizeHwKbdMode(js.readString());
+            else if ("localHwKbdImeWindow".equals(k) && js.peekNonWs() == '"') d.localHwKbdImeWindow = ImePolicyLogic.normalizeHwKbdImeWindowMode(js.readString());
             else if ("fileDialogMode".equals(k) && js.peekNonWs() == '"') d.fileDialogMode = ExternalDisplayLogic.normalizeFileDialogMode(js.readString());
             else if ("castCodec".equals(k) && js.peekNonWs() == '"') d.castCodec = CastProtocolLogic.normalizeCodecPref(js.readString());
             else if ("castResCap".equals(k) && js.peekNonWs() == '"') d.castResCap = CastAtlasLogic.normalizeResCap(js.readString());

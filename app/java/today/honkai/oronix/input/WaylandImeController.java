@@ -38,6 +38,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private boolean imeEnabled, imeManual, imeHwX11, imeSuppressAuto;
     private boolean imeWantShow, imeWasVisible, imeInputDirty, imeDisablePending, imeManualOverride;
     private boolean imeDeferredRestartPending, imeDeferredRestartDelayed;
+    private String lastHwKbdImeWinMode = ImePolicyLogic.HW_KBD_IME_WIN_OFF;
     private long imeLastManualShowMs;
     private int imeHint, imePurpose;
     private boolean hasImeCursor;
@@ -201,12 +202,19 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private boolean isAutoImeDisabled() { int wid = winId(); return wid > 0 && WaylandServer.isWindowAutoImeDisabled(wid); }
     private boolean isHardKeyboardActive(Configuration cfg) { return hwKbdObserver.isHardKeyboardActive(cfg); }
     private boolean isEditorBindingSuppressed(boolean hwKbd) { return hwKbdObserver.isEditorBindingSuppressed(hwKbd, imeManualOverride); }
+    private boolean canTapReshowIme() {
+        boolean hwKbd = isHardKeyboardActive(hostConfig());
+        return ImePolicyLogic.shouldAllowAutoImeWindow(
+            hwKbd, isEditorBindingSuppressed(hwKbd),
+            host.getHwKbdMode(), host.getHwKbdImeWindowMode());
+    }
 
     public void initViewConfiguration(int kbdDragSlopSq, long longPressTimeoutMs) {
         this.kbdDragSlopSq = kbdDragSlopSq;
         this.longPressTimeoutMs = longPressTimeoutMs;
         if (kbdBtn != null) kbdBtn.setDragSlopSq(kbdDragSlopSq);
         hwKbdObserver.initBaseline(hostConfig());
+        lastHwKbdImeWinMode = ImePolicyLogic.normalizeHwKbdImeWindowMode(host.getHwKbdImeWindowMode());
     }
 
     public int getImeSeq() { return imeSeq; }
@@ -294,7 +302,11 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void onWindowFocusGainedPost() {
         Configuration cfg = hostConfig();
         syncHardwareKeyboardPolicy(cfg);
-        if ((imeEnabled || imeManual) && imeWantShow && (!isHardKeyboardActive(cfg) || imeManualOverride)) {
+        boolean hwKbd = isHardKeyboardActive(cfg);
+        boolean suppressBind = isEditorBindingSuppressed(hwKbd);
+        if ((imeEnabled || imeManual) && imeWantShow
+                && (imeManualOverride || ImePolicyLogic.shouldAllowAutoImeWindow(
+                    hwKbd, suppressBind, host.getHwKbdMode(), host.getHwKbdImeWindowMode()))) {
             showIme(imeManualOverride);
         }
     }
@@ -312,12 +324,18 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     void syncHardwareKeyboardPolicy(Configuration cfg) {
         boolean hwKbd = isHardKeyboardActive(cfg);
-        if (hwKbdObserver.consumeNewlyConnected(hwKbd)) {
+        boolean newlyConnected = hwKbdObserver.consumeNewlyConnected(hwKbd);
+        if (newlyConnected) {
             imeManualOverride = false;
             if (imeWantShow || imeWasVisible) { imeWantShow = false; hideIme(); }
         }
         HardwareKeyboardObserver.BindTransition bind =
             hwKbdObserver.evaluateBindTransition(hwKbd, imeManualOverride);
+        String curHwKbdMode = host.getHwKbdMode();
+        String curImeWinMode = ImePolicyLogic.normalizeHwKbdImeWindowMode(host.getHwKbdImeWindowMode());
+        boolean newlyEnabledAutoWin = !ImePolicyLogic.HW_KBD_IME_WIN_AUTO.equals(lastHwKbdImeWinMode)
+            && ImePolicyLogic.HW_KBD_IME_WIN_AUTO.equals(curImeWinMode);
+        lastHwKbdImeWinMode = curImeWinMode;
 
         View target = targetView();
         if (bind.suppressBind) {
@@ -329,14 +347,29 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                 /* Do not call activeIc.resetLocal() so closeConnection() flushes/clears preedit. */
                 if (target != null && target.getWindowToken() != null) restartInput(target);
             }
-        } else if (!imeEnabled || (!imeInputDirty && activeIc != null)) {
-            hwKbdObserver.clearPendingUnsuppressFlush();
-        } else if (!imeSuppressAuto && (hwKbd || hwKbdObserver.isPendingUnsuppressFlush())
-                && target != null && target.getWindowToken() != null && hasWindowFocus()) {
-            if (!target.hasFocus()) target.requestFocus();
-            imeInputDirty = false;
-            hwKbdObserver.clearPendingUnsuppressFlush();
-            restartInput(target);
+        } else {
+            if (hwKbd && !imeManualOverride && (imeWantShow || imeWasVisible)
+                    && !ImePolicyLogic.shouldAllowAutoImeWindow(true, false, curHwKbdMode, curImeWinMode)) {
+                imeWantShow = false;
+                hideIme();
+            }
+            if (!imeEnabled || (!imeInputDirty && activeIc != null)) {
+                hwKbdObserver.clearPendingUnsuppressFlush();
+            } else if (!imeSuppressAuto && (hwKbd || hwKbdObserver.isPendingUnsuppressFlush())
+                    && target != null && target.getWindowToken() != null && hasWindowFocus()) {
+                if (!target.hasFocus()) target.requestFocus();
+                imeInputDirty = false;
+                hwKbdObserver.clearPendingUnsuppressFlush();
+                restartInput(target);
+            }
+            if ((newlyEnabledAutoWin || bind.newlyUnsuppressed) && !newlyConnected && hwKbd && imeEnabled
+                    && !imeWantShow && !imeWasVisible
+                    && ImePolicyLogic.shouldAutoShowSoftIme(
+                        isAutoImeDisabled(), imeSuppressAuto, true, false,
+                        curHwKbdMode, curImeWinMode)) {
+                imeWantShow = true;
+                if (hasWindowFocus()) showIme(false);
+            }
         }
         syncHwX11Ime(cfg);
         syncManualImeButton(cfg);
@@ -388,10 +421,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         boolean hwKbd = isHardKeyboardActive(cfg);
         boolean suppressBind = isEditorBindingSuppressed(hwKbd);
         hwKbdObserver.recordPolicy(hwKbd, suppressBind);
+        lastHwKbdImeWinMode = ImePolicyLogic.normalizeHwKbdImeWindowMode(host.getHwKbdImeWindowMode());
 
         if (newWinId > 0 && cachedState != 0) {
             boolean willAutoShow = ImePolicyLogic.shouldAutoShowSoftIme(
-                WaylandServer.isWindowAutoImeDisabled(newWinId), cachedSuppressAuto, hwKbd, suppressBind);
+                WaylandServer.isWindowAutoImeDisabled(newWinId), cachedSuppressAuto, hwKbd, suppressBind,
+                host.getHwKbdMode(), host.getHwKbdImeWindowMode());
             if (!willAutoShow && wasActive) hideIme();
             onImeState(cachedState, cachedHint, cachedPurpose, cachedSuppressAuto);
         } else {
@@ -429,7 +464,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         View target = targetView();
         if (target == null || (!imeEnabled && !imeManual) || !isHostAlive()) return false;
         boolean hwKbd = isHardKeyboardActive(hostConfig());
-        if ((!userInitiated && hwKbd) || isEditorBindingSuppressed(hwKbd)) return false;
+        boolean suppressBind = isEditorBindingSuppressed(hwKbd);
+        if (suppressBind
+                || (!userInitiated && !ImePolicyLogic.shouldAllowAutoImeWindow(
+                    hwKbd, false, host.getHwKbdMode(), host.getHwKbdImeWindowMode()))) {
+            return false;
+        }
         if (!target.hasFocus()) target.requestFocus();
         InputMethodManager imm = getImm();
         if (imm != null && (imeInputDirty || activeIc == null)) {
@@ -457,15 +497,19 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         imeWasVisible = vis;
         if (!vis && imeWantShow) {
             imeWantShow = false;
-            if (!(imeManualOverride && isHardKeyboardActive(hostConfig()))) {
+            Configuration cfg = hostConfig();
+            boolean hwKbd = isHardKeyboardActive(cfg);
+            if (!(imeManualOverride
+                    && ImePolicyLogic.shouldKeepManualOverrideWhenImeHidden(hwKbd, host.getHwKbdMode()))) {
                 imeManualOverride = false;
                 if (imeManual && !imeEnabled) {
                     imeManual = false;
                     if (!imeHwX11 && activeIc != null) activeIc.resetLocal();
                     restartInput(targetView());
+                    syncHwX11Ime(cfg);
                 }
             }
-            syncManualImeButton();
+            syncManualImeButton(cfg);
         }
     }
 
@@ -506,9 +550,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     void syncManualImeButton(Configuration cfg) {
         int wid = winId();
         boolean hwKbd = isHardKeyboardActive(cfg);
+        boolean suppressBind = isEditorBindingSuppressed(hwKbd);
         boolean autoDisabled = isAutoImeDisabled();
-        boolean show = wid > 0 && !hwKbd
-            && (autoDisabled || (!imeEnabled && (imeManual || !WaylandServer.hasTextInput(wid))));
+        boolean hasTextInput = wid > 0 && WaylandServer.hasTextInput(wid);
+        boolean show = ImePolicyLogic.shouldShowFloatingImeButton(
+            wid > 0, hwKbd, suppressBind, host.getHwKbdMode(), host.getHwKbdImeWindowMode(),
+            autoDisabled, imeEnabled, imeManual, hasTextInput, imeHwX11);
         boolean active = wid > 0 && (imeEnabled ? (imeWasVisible || imeWantShow || imeManualOverride) : imeManual);
         host.onImeButtonStateChanged(show, active, imeEnabled, autoDisabled);
         if (kbdBtn != null) kbdBtn.syncState(show, active, autoDisabled);
@@ -532,7 +579,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                 hwKbdObserver.recordSuppressBind(false);
                 if (!showIme(true)) {
                     imeWantShow = false;
-                    if (!isHardKeyboardActive(hostConfig())) imeManualOverride = false;
+                    if (!ImePolicyLogic.shouldKeepManualOverrideWhenImeHidden(
+                            isHardKeyboardActive(hostConfig()), host.getHwKbdMode())) {
+                        imeManualOverride = false;
+                    }
                 }
             }
             syncManualImeButton();
@@ -563,13 +613,16 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         }
         if (on) {
             if (!showIme(true)) {
-                if (imeManualOverride && hwKbd) {
+                if (imeManualOverride
+                        && ImePolicyLogic.shouldKeepManualOverrideWhenImeHidden(hwKbd, host.getHwKbdMode())) {
                     imeWantShow = false;
                 } else {
                     imeManual = false;
                     imeWantShow = false;
                     imeManualOverride = false;
                     hwKbdObserver.recordSuppressBind(isEditorBindingSuppressed(hwKbd));
+                    restartInput(target);
+                    syncHwX11Ime(cfg);
                 }
             }
         } else {
@@ -636,7 +689,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         boolean restart = !wasEnabled || wasManual || wasHwX11 || fromDebounce
             || state == 2 || imeHint != hint || imePurpose != purpose;
         boolean autoShow = ImePolicyLogic.shouldAutoShowSoftIme(
-            isAutoImeDisabled(), suppressAuto, hwKbd, suppressBind);
+            isAutoImeDisabled(), suppressAuto, hwKbd, suppressBind,
+            host.getHwKbdMode(), host.getHwKbdImeWindowMode());
         imeSeq++;
         imeEnabled = true;
         imeManual = false;
@@ -691,7 +745,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         if (imeSuppressAuto && imeEnabled) {
             imeSuppressAuto = false;
             boolean autoShow = ImePolicyLogic.shouldAutoShowSoftIme(
-                isAutoImeDisabled(), false, hwKbd, suppressBind);
+                isAutoImeDisabled(), false, hwKbd, suppressBind,
+                host.getHwKbdMode(), host.getHwKbdImeWindowMode());
             if (autoShow && hasWindowFocus() && !imeWantShow) {
                 imeWantShow = true;
                 showIme(false);
@@ -742,7 +797,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         View target = targetView();
         if (popupId != 0 || tapMoved || tapWasPopupOpen || target == null
             || (tapUpTime - tapDownTime) >= longPressTimeoutMs
-            || isHardKeyboardActive(hostConfig())) {
+            || !canTapReshowIme()) {
             return;
         }
         boolean autoDisabled = isAutoImeDisabled();
@@ -759,7 +814,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         target.postDelayed(() -> {
             if (tok != imeReshowToken || !imeEnabled || imeDisablePending || imeSuppressAuto
                 || !hasWindowFocus() || host.hasOpenPopups()
-                || isHardKeyboardActive(hostConfig())) return;
+                || !canTapReshowIme()) return;
             boolean near = hasImeCursor && ImePolicyLogic.isTapNearImeCursor(
                 tx, ty, imeCurX, imeCurY, imeCurW, imeCurH, host.getImeCursorDensity());
             if (autoDisabled ? near : (imeSeq != seq || near)) tryAutoReshowIme();

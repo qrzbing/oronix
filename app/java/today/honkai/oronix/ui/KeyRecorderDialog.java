@@ -255,11 +255,18 @@ final class KeyRecorderDialog implements KeyBridgeHost {
 
         /* 4. Utility Chips: Default & Disable */
         FlowChipLayout utilFlow = new FlowChipLayout(act, 8, 8);
-        defaultChip = buildChip(I18n.t(S.setsec_kbd_btn_default) + " (" + action.defaultChord.format() + ")",
-            false, () -> selectDraftChord(action.defaultChord));
-        disableChip = buildChip(I18n.t(S.setsec_kbd_btn_disable),
-            false, () -> selectDraftChord(KeybindingLogic.KeyChord.DISABLED));
-        utilFlow.addView(defaultChip);
+        if (!action.defaultChord.isDisabled()) {
+            defaultChip = buildChip(I18n.t(S.setsec_kbd_btn_default) + " (" + action.defaultChord.format() + ")",
+                false, () -> selectDraftChord(action.defaultChord));
+            utilFlow.addView(defaultChip);
+            disableChip = buildChip(I18n.t(S.setsec_kbd_btn_disable),
+                false, () -> selectDraftChord(KeybindingLogic.KeyChord.DISABLED));
+        } else {
+            defaultChip = null;
+            disableChip = buildChip(
+                I18n.t(S.setsec_kbd_btn_disable) + " (" + I18n.t(S.setsec_kbd_btn_default) + ")",
+                false, () -> selectDraftChord(KeybindingLogic.KeyChord.DISABLED));
+        }
         utilFlow.addView(disableChip);
         content.addView(utilFlow, UiKit.lpMatchWrap(act, 10, 2));
 

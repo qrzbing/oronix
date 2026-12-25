@@ -315,6 +315,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             case UNLOCK_POINTER:   return I18n.t(S.setsec_kbd_act_unlock_title);
             case EXT_CYCLE_WINDOW: return I18n.t(S.setsec_kbd_act_cycle_title);
             case EXT_START_MENU:   return I18n.t(S.setsec_kbd_act_menu_title);
+            case TOGGLE_IME:       return I18n.t(S.setsec_kbd_act_ime_title);
             default:               return a.id;
         }
     }
@@ -324,6 +325,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             case UNLOCK_POINTER:   return I18n.t(S.setsec_kbd_act_unlock_sub);
             case EXT_CYCLE_WINDOW: return I18n.t(S.setsec_kbd_act_cycle_sub);
             case EXT_START_MENU:   return I18n.t(S.setsec_kbd_act_menu_sub);
+            case TOGGLE_IME:       return I18n.t(S.setsec_kbd_act_ime_sub);
             default:               return "";
         }
     }
@@ -543,17 +545,35 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         form.banner(I18n.t(S.setsec_kbd_info_banner), p.accentSoft, p.accentText, 6, 4);
 
         /* 1. Local Physical Keyboard Input Mode */
+        String localHwKbdMode = PrefsStore.getLocalHwKbdMode(act);
         List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(
             FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_ANDROID_IME,
                 I18n.t(S.setsec_ime_hw_kbd_android_title), I18n.t(S.setsec_ime_hw_kbd_android_sub)),
             FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_DIRECT,
                 I18n.t(S.setsec_ime_hw_kbd_direct_title), I18n.t(S.setsec_ime_hw_kbd_direct_sub))
         );
-        form.radioSection(I18n.t(S.setsec_ime_sec_hw_kbd), hwKbdOpts, PrefsStore.getLocalHwKbdMode(act), key -> {
+        form.radioSection(I18n.t(S.setsec_ime_sec_hw_kbd), hwKbdOpts, localHwKbdMode, key -> {
             PrefsStore.setLocalHwKbdMode(act, key);
             WaylandServer.refreshDisplaySettings();
             host.render();
         });
+
+        if (PrefsStore.EXT_HW_KBD_ANDROID_IME.equals(localHwKbdMode)) {
+            List<FormBuilder.RadioOption> imeWinOpts = Arrays.asList(
+                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_OFF,
+                    I18n.t(S.setsec_ime_hw_win_off_title), I18n.t(S.setsec_ime_hw_win_off_sub)),
+                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_MANUAL,
+                    I18n.t(S.setsec_ime_hw_win_manual_title), I18n.t(S.setsec_ime_hw_win_manual_sub)),
+                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_AUTO,
+                    I18n.t(S.setsec_ime_hw_win_auto_title), I18n.t(S.setsec_ime_hw_win_auto_sub))
+            );
+            form.radioSection(I18n.t(S.setsec_ime_sec_hw_win), imeWinOpts,
+                PrefsStore.getLocalHwKbdImeWindowMode(act), key -> {
+                    PrefsStore.setLocalHwKbdImeWindowMode(act, key);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                });
+        }
 
         /* 2. Host Shortcuts */
         form.section(I18n.t(S.setsec_kbd_sec_shortcuts), card -> {

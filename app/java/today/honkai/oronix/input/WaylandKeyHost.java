@@ -23,6 +23,7 @@ public interface WaylandKeyHost {
     default KeybindingLogic.Config getKeybindingConfig() { return KeybindingLogic.Config.DEFAULT; }
     default int getKeyContextFlags() { return 0; }
     default boolean onToggleStartMenu() { return false; }
+    default boolean onToggleIme() { return false; }
     default boolean isKeyHostActive() { return true; }
 
     int KEY_DOWN = 0;

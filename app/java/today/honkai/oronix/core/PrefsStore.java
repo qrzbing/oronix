@@ -93,6 +93,7 @@ public final class PrefsStore {
     public static final String EXT_HW_KBD_ANDROID_IME = ExternalDisplayLogic.HW_KBD_ANDROID_IME;
     static final String KEY_EXT_HW_KBD_MODE = "ext_display_hw_kbd_mode";
     static final String KEY_LOCAL_HW_KBD_MODE = "wayland_local_hw_kbd_mode";
+    static final String KEY_LOCAL_HW_KBD_IME_WINDOW = "wayland_local_hw_kbd_ime_window";
     public static final String FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
     public static final String FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
     static final String KEY_FILE_DIALOG_MODE = "file_dialog_mode";
@@ -564,6 +565,14 @@ public final class PrefsStore {
     }
     public static void setLocalHwKbdMode(Context ctx, String mode) {
         prefs(ctx).edit().putString(KEY_LOCAL_HW_KBD_MODE, normalizeExtHwKbdMode(mode)).apply();
+    }
+    public static String getLocalHwKbdImeWindowMode(Context ctx) {
+        return ImePolicyLogic.normalizeHwKbdImeWindowMode(
+            prefs(ctx).getString(KEY_LOCAL_HW_KBD_IME_WINDOW, ImePolicyLogic.DEFAULT_HW_KBD_IME_WIN));
+    }
+    public static void setLocalHwKbdImeWindowMode(Context ctx, String mode) {
+        prefs(ctx).edit().putString(
+            KEY_LOCAL_HW_KBD_IME_WINDOW, ImePolicyLogic.normalizeHwKbdImeWindowMode(mode)).apply();
     }
     public static String getFileDialogMode(Context ctx) {
         if (ctx == null) return ExternalDisplayLogic.DEFAULT_FILE_DIALOG_MODE;
