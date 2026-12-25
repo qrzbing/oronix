@@ -499,14 +499,14 @@ int main(void) {
         drain_client_out(cidx, peer);
         assert(g_last_present_hz == 90.0f);
 
-        /* Subsurface dmabuf */
+        /* Subsurface dmabuf (non-blocking mailbox present_try path) */
         Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 165.0f);
         g_last_present_hz = 0.0f;
-        int pr_before = g_cnt_present_rect;
+        int pt_before = g_cnt_present_try;
         attach_and_commit(cidx, 40, 200); /* cached on synced subsurface 40 */
         send_req(cidx, 10, 6, NULL);      /* parent commit flushes subsurface dmabuf */
         drain_client_out(cidx, peer);
-        assert(g_cnt_present_rect == pr_before + 1);
+        assert(g_cnt_present_try == pt_before + 1);
         assert(g_last_present_hz == 165.0f);
 
         /* Out-of-range / NaN / Inf values reset win->refresh_hz to 0 and fall back to g_disp_refresh_mhz */

@@ -47,6 +47,9 @@ int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeW
                          int32_t sx, int32_t sy, int32_t sw, int32_t sh);
 
 /* wl_subsurface.c */
+extern int g_nsub_mbs;
+void sub_mailbox_discard(struct wl_client *c, struct wl_sub *sub, int send_release);
+void drain_sub_mailboxes(void);
 void slist_remove(struct wl_sub_list *l, uint32_t id);
 int slist_find(const struct wl_sub_list *l, uint32_t id);
 int slist_insert(struct wl_sub_list *l, int pos, uint32_t id);

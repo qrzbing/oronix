@@ -305,6 +305,10 @@ struct wl_sub {
     int has_cached_input;
     int ch_input_empty;
     int32_t z_order;
+    struct shm_buf *mb_buf;
+    uint32_t mb_buf_id;
+    int32_t mb_sx, mb_sy, mb_sw, mb_sh;
+    uint32_t mb_ts_ms;
 };
 
 struct wl_surf {

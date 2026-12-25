@@ -202,7 +202,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                 .dx = dx, .dy = dy, .dw = dw, .dh = dh,
                                 .z_order = DMABUF_BASE_Z, .hz = win_target_refresh_hz(w),
                                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
-                                .nonblock = 1, .max_busy = has_frame_cb ? 4 : 2,
+                                .nonblock = 1, .max_busy = has_frame_cb ? 3 : 2,
                                 .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
                                 .stream_culled = (w->stream_active && w->stream_culled) ? 1 : 0,
                                 .flush_on_release = 0, .skip_release_on_busy = 1,

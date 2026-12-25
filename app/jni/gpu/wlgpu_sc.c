@@ -234,11 +234,18 @@ int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int
     }
     int chosen = scan_free_slot_locked(gw, prefer_reuse, 1);
     if (chosen < 0) {
-        /* Wait up to 40 ms (> 30 Hz VSync) so 50/60 Hz callbacks aren't invalidated by premature slot stealing. */
+        /* Wait long enough for heavy GPU CLIENT composition to complete an in-flight
+         * SurfaceFlinger transaction rather than prematurely stealing slot 0 and causing
+         * out-of-order / backwards-in-time frames. */
+#ifdef WLGPU_SC_HOST_TEST
+        const long wait_ns = 40000000L;  /* 40 ms in host unit tests */
+#else
+        const long wait_ns = 250000000L; /* 250 ms on Android */
+#endif
         struct timespec ts;
         clock_gettime(CLOCK_MONOTONIC, &ts);
-        ts.tv_nsec += 40000000L;
-        if (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
+        ts.tv_nsec += wait_ns;
+        while (ts.tv_nsec >= 1000000000L) { ts.tv_sec++; ts.tv_nsec -= 1000000000L; }
         while (chosen < 0 && !win_aborted(gw, expected_gen)) {
             int rc = pthread_cond_timedwait(&gw->cond, &gw->lock, &ts);
             if (win_aborted(gw, expected_gen)) break;
