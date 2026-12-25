@@ -371,6 +371,7 @@ PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance inst, const char *name) 
 
 extern const char *g_wlgpu_test_sysvk_path;
 extern int g_vk_test_needs_guest_sync;
+extern int g_vk_test_dmaheap_import;
 
 struct mock_vk_cfg g_mock_vk_cfg;
 static int g_live_ahbs = 0;
@@ -758,6 +759,33 @@ int main(void) {
     wlgpu_shutdown();
     assert(wlgpu_needs_guest_present_sync() == 0);
     g_vk_test_needs_guest_sync = 0;
+    assert_zero_leaks();
+
+    /* 13. Non-fatal dma_heap linear dmabuf import capability flag (WLGPU_CAP_DMAHEAP_IMPORT) */
+    assert(wlgpu_has_dmaheap_import() == 0);
+    reset_cfg("Turnip Adreno 750", 0x5143U);
+    g_vk_test_dmaheap_import = 0;
+    assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+    assert(wlgpu_available() == 1);
+    assert(wlgpu_has_dmaheap_import() == 0);
+    wlgpu_shutdown();
+    assert(wlgpu_has_dmaheap_import() == 0);
+
+    g_vk_test_dmaheap_import = 1;
+    assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+    assert(wlgpu_available() == 1);
+    assert(wlgpu_has_dmaheap_import() == 1);
+    wlgpu_shutdown();
+    assert(wlgpu_has_dmaheap_import() == 0);
+
+    reset_cfg("Mali-G1-Ultra", 0x13B5U);
+    g_vk_test_dmaheap_import = 1;
+    assert(wlgpu_init_target(NULL, WLGPU_TARGET_SYSVK) == 1);
+    assert(wlgpu_available() == 1);
+    assert(wlgpu_has_dmaheap_import() == 1);
+    wlgpu_shutdown();
+    assert(wlgpu_has_dmaheap_import() == 0);
+    g_vk_test_dmaheap_import = 0;
     assert_zero_leaks();
 
     unlink(elf4k); unlink(elf16k); unlink(elf2k); unlink(elf_mis);

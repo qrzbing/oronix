@@ -34,6 +34,7 @@ ZIPALIGN_FLAGS := -f -p 4
 endif
 
 JNI_FLAGS = -O2 -Wall -Wextra -shared -fPIC -Wl,-z,max-page-size=16384
+GUEST_SHIM_ANDROID_FLAGS = $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -fno-sanitize=shadow-call-stack -mbranch-protection=none -Wl,--pack-dyn-relocs=none -Wl,--allow-shlib-undefined
 
 WL_INC = -Iapp/jni/wayland -Iapp/jni/gpu
 PA_INC = -Iapp/jni/audio
@@ -65,6 +66,7 @@ HOST_PA_CFLAGS = -O2 -Wall -Wextra -DPABRIDGE_HOST_TEST -MMD -MP -Iapp/test/stub
 HOST_PTY_CFLAGS = -O2 -Wall -Wextra -DPTYBRIDGE_HOST_TEST -MMD -MP
 HOST_GP_CFLAGS = -O2 -Wall -Wextra -DGPBRIDGE_HOST_TEST -MMD -MP $(GP_INC)
 HOST_ZINK_CFLAGS = -O2 -Wall -Wextra -shared -fPIC -nostdlib -fno-stack-protector $(HOST_ZINK_ARCH_FLAGS) -Wl,--allow-shlib-undefined
+HOST_VGBM_CFLAGS = $(HOST_ZINK_CFLAGS) -DVGBM_HOST_TEST -fno-builtin -Wl,-Bsymbolic-functions
 
 WL_CORE_OBJS := $(patsubst app/jni/wayland/%.c,build/obj/host/wl/%.o,$(WLBRIDGE_CORE_SRCS))
 WL_HARNESS_OBJ := build/obj/host/wl_test_harness.o
@@ -91,15 +93,19 @@ PA_HOST_OBJS := $(patsubst app/jni/audio/%.c,build/obj/host/pa/%.o,$(PA_HOST_SRC
 PTY_HOST_OBJS := build/obj/host/pty/ptybridge.o build/obj/host/pty/ptybridge_test.o
 GP_HOST_OBJS := build/obj/host/gp/gpbridge.o build/obj/host/gp/gpbridge_test.o
 ZINK_TEST_OBJ := build/obj/host/gpu/zinkkopper_test.o
+VGBM_TEST_OBJ := build/obj/host/gpu/vgbm_test.o
 
-JNI_TEST_BINS := $(WL_TEST_BINS) build/wlgpu_sc_test build/wlgpu_vk_mode_test build/zinkkopper_test build/pabridge_latency_test build/ptybridge_test build/gpbridge_test
+JNI_TEST_BINS := $(WL_TEST_BINS) build/wlgpu_sc_test build/wlgpu_vk_mode_test build/zinkkopper_test build/vgbm_test build/pabridge_latency_test build/ptybridge_test build/gpbridge_test
 HOST_ZINK_SO := build/host/libzinkkopper_host.so
+HOST_VGBM_SO := build/host/libvgbm_host.so
 HOST_MOCK_VK_SO := build/host/libmock_vk_test.so
 HOST_MOCK_ICD_SO := build/host/libmock_icd_test.so
 HOST_MOCK_DOWNSTREAM_SO := build/host/libmock_downstream_dlsym.so
-HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(WLGPU_VK_HOST_OBJS:.o=.d) $(ZINK_TEST_OBJ:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
+HOST_MOCK_GBM_SO := build/host/libgbm_mock.so
+HOST_MOCK_DRM_SO := build/host/libdrm_mock.so
+HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(WLGPU_VK_HOST_OBJS:.o=.d) $(ZINK_TEST_OBJ:.o=.d) $(VGBM_TEST_OBJ:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
-.SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(WLGPU_VK_HOST_OBJS) $(ZINK_TEST_OBJ) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
+.SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(WLGPU_VK_HOST_OBJS) $(ZINK_TEST_OBJ) $(VGBM_TEST_OBJ) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
 .PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk clean
 
 all: janux
@@ -187,6 +193,22 @@ build/zinkkopper_test: $(ZINK_TEST_OBJ) $(HOST_ZINK_SO) $(HOST_MOCK_ICD_SO) $(HO
 	@mkdir -p $(dir $@)
 	$(CC) $(ZINK_TEST_OBJ) -rdynamic -ldl -o $@
 
+build/obj/host/gpu/vgbm_test.o: app/test/vgbm_test.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -MMD -MP -c $< -o $@
+
+$(HOST_MOCK_GBM_SO): app/test/vgbm_test.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -DMOCK_GBM_SO -shared -fPIC -Wl,-Bsymbolic-functions $< -o $@
+
+$(HOST_MOCK_DRM_SO): app/test/vgbm_test.c
+	@mkdir -p $(dir $@)
+	$(CC) -O2 -Wall -Wextra -DMOCK_DRM_SO -shared -fPIC $< -o $@
+
+build/vgbm_test: $(VGBM_TEST_OBJ) $(HOST_VGBM_SO) $(HOST_ZINK_SO) $(HOST_MOCK_ICD_SO) $(HOST_MOCK_GBM_SO) $(HOST_MOCK_DRM_SO)
+	@mkdir -p $(dir $@)
+	$(CC) $(VGBM_TEST_OBJ) -rdynamic -ldl -o $@
+
 build/obj/host/pa/%.o: app/jni/audio/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_PA_CFLAGS) -c $< -o $@
@@ -234,6 +256,21 @@ $(HOST_ZINK_SO): app/jni/gpu/zinkkopper.c
 		echo "ERROR: unsupported Android/RELR dynamic relocations in $@"; readelf -d -S $@; exit 1; \
 	fi
 
+$(HOST_VGBM_SO): app/jni/gpu/vgbm.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_VGBM_CFLAGS) $< -o $@
+	@if readelf -d $@ | grep -q '(NEEDED)'; then \
+		echo "ERROR: DT_NEEDED in $@"; readelf -d $@; exit 1; \
+	fi
+	@if readelf -d $@ | grep -qiE 'ANDROID_REL|\(RELR(SZ|ENT)?\)|0x0*6fffe00[0-3]|0x0*600000(0f|10|11|12)\b' || \
+	    readelf -S $@ | grep -qE '\b(ANDROID_REL|ANDROID_RELR|RELR)\b|\.relr\.'; then \
+		echo "ERROR: unsupported Android/RELR dynamic relocations in $@"; readelf -d -S $@; exit 1; \
+	fi
+	@python3 -c 'import subprocess, sys; p = sys.argv[1]; \
+		syms = {w[7].split("@")[0]: w[6] for l in subprocess.check_output(["readelf", "--dyn-syms", "-W", p], text=True).splitlines() for w in [l.split()] if len(w) >= 8 and w[0].endswith(":")}; \
+		bad = [(w[2], w[4].split("@")[0], syms.get(w[4].split("@")[0], "UND")) for l in subprocess.check_output(["readelf", "-r", "-W", p], text=True).splitlines() if ("JUMP_SLOT" in l or "GLOB_DAT" in l) for w in [l.split()] if len(w) >= 5 and syms.get(w[4].split("@")[0], "UND") != "UND"]; \
+		assert not bad, f"internal JUMP_SLOT/GLOB_DAT in {p}: {bad}"' $@
+
 -include $(HOST_DEPS)
 
 test-janux: janux
@@ -242,7 +279,7 @@ test-janux: janux
 bench-janux: janux
 	CC="$(CC)" JANUX_BIN=./build/janux ./janux/test/run.sh --bench
 
-test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO) $(HOST_MOCK_VK_SO) $(HOST_MOCK_ICD_SO) $(HOST_MOCK_DOWNSTREAM_SO)
+test-jni: $(JNI_TEST_BINS) $(HOST_ZINK_SO) $(HOST_VGBM_SO) $(HOST_MOCK_VK_SO) $(HOST_MOCK_ICD_SO) $(HOST_MOCK_DOWNSTREAM_SO) $(HOST_MOCK_GBM_SO) $(HOST_MOCK_DRM_SO)
 	@set -e; for t in $(JNI_TEST_BINS); do \
 		echo "=== $$t ==="; \
 		./"$$t"; \
@@ -381,7 +418,7 @@ test:
 	$(MAKE) test-jni
 	$(MAKE) test-java
 
-android-bins: $(JANUX_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/gpu/hwstub.c app/jni/gpu/zinkkopper.c
+android-bins: $(JANUX_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/gpu/hwstub.c app/jni/gpu/zinkkopper.c app/jni/gpu/vgbm.c
 	@rm -rf build/jni/x86_64
 	@mkdir -p build/jni/arm64-v8a
 	@rm -f build/jni/arm64-v8a/*.so
@@ -391,7 +428,8 @@ android-bins: $(JANUX_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(PA_INC) $(PABRIDGE_SRCS) -laaudio -llog -ldl -o build/jni/arm64-v8a/libpabridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(WL_INC) $(WLBRIDGE_SRCS) -landroid -llog -ldl -o build/jni/arm64-v8a/libwlbridge.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) $(GP_INC) $(GPBRIDGE_SRCS) -llog -o build/jni/arm64-v8a/libgpbridge.so
-	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -nostdlib -fno-stack-protector -mno-outline-atomics -fno-sanitize=shadow-call-stack -mbranch-protection=none -Wl,--pack-dyn-relocs=none -Wl,--allow-shlib-undefined -Wl,-soname,libzinkkopper.so app/jni/gpu/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(GUEST_SHIM_ANDROID_FLAGS) -Wl,-soname,libzinkkopper.so app/jni/gpu/zinkkopper.c -o build/jni/arm64-v8a/libzinkkopper.so
+	"$(NDK_BIN)/aarch64-linux-android29-clang" $(GUEST_SHIM_ANDROID_FLAGS) -fno-builtin -Wl,-Bsymbolic-functions -Wl,-soname,libvgbm.so app/jni/gpu/vgbm.c -o build/jni/arm64-v8a/libvgbm.so
 	@rm -f build/jni/arm64-v8a/libhardware.so build/jni/arm64-v8a/libvulkan_freedreno.so
 	"$(NDK_BIN)/aarch64-linux-android29-clang" $(JNI_FLAGS) -Wl,-soname,libhardware.so app/jni/gpu/hwstub.c -o build/jni/arm64-v8a/libhardware.so
 ifeq ($(BUILD_TYPE),release)
@@ -402,15 +440,25 @@ ifeq ($(BUILD_TYPE),release)
 		build/jni/arm64-v8a/libwlbridge.so \
 		build/jni/arm64-v8a/libgpbridge.so \
 		build/jni/arm64-v8a/libzinkkopper.so \
+		build/jni/arm64-v8a/libvgbm.so \
 		build/jni/arm64-v8a/libhardware.so
 endif
 	@if readelf -r build/jni/arm64-v8a/libjanux.so | grep -q 'R_AARCH64_'; then echo "ERROR: arm64 relocs"; exit 1; fi
 	@if readelf -l build/jni/arm64-v8a/libjanux.so | grep -q 'INTERP'; then echo "ERROR: arm64 INTERP"; exit 1; fi
-	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -q '(NEEDED)'; then echo "ERROR: DT_NEEDED in libzinkkopper.so"; readelf -d build/jni/arm64-v8a/libzinkkopper.so; exit 1; fi
-	@if readelf -d build/jni/arm64-v8a/libzinkkopper.so | grep -qiE 'ANDROID_REL|\(RELR(SZ|ENT)?\)|0x0*6fffe00[0-3]|0x0*600000(0f|10|11|12)\b' || \
-	    readelf -S build/jni/arm64-v8a/libzinkkopper.so | grep -qE '\b(ANDROID_REL|ANDROID_RELR|RELR)\b|\.relr\.'; then \
-		echo "ERROR: unsupported Android/RELR dynamic relocations in libzinkkopper.so"; readelf -d -S build/jni/arm64-v8a/libzinkkopper.so; exit 1; \
-	fi
+	@for so in build/jni/arm64-v8a/libzinkkopper.so build/jni/arm64-v8a/libvgbm.so; do \
+		if readelf -d "$$so" | grep -q '(NEEDED)'; then echo "ERROR: DT_NEEDED in $$so"; readelf -d "$$so"; exit 1; fi; \
+		if readelf -d "$$so" | grep -qiE 'ANDROID_REL|\(RELR(SZ|ENT)?\)|0x0*6fffe00[0-3]|0x0*600000(0f|10|11|12)\b' || \
+		   readelf -S "$$so" | grep -qE '\b(ANDROID_REL|ANDROID_RELR|RELR)\b|\.relr\.'; then \
+			echo "ERROR: unsupported Android/RELR dynamic relocations in $$so"; readelf -d -S "$$so"; exit 1; \
+		fi; \
+		python3 -c 'import subprocess, sys; p = sys.argv[1]; \
+			loads = [l.split()[-1] for l in subprocess.check_output(["readelf", "-l", "-W", p], text=True).splitlines() if l.lstrip().startswith("LOAD")]; \
+			assert loads and all(int(a, 16) >= 0x4000 for a in loads), f"PT_LOAD not 16KB aligned in {p}: {loads}"' "$$so"; \
+	done
+	@python3 -c 'import subprocess, sys; p = sys.argv[1]; \
+		syms = {w[7].split("@")[0]: w[6] for l in subprocess.check_output(["readelf", "--dyn-syms", "-W", p], text=True).splitlines() for w in [l.split()] if len(w) >= 8 and w[0].endswith(":")}; \
+		bad = [(w[2], w[4].split("@")[0], syms.get(w[4].split("@")[0], "UND")) for l in subprocess.check_output(["readelf", "-r", "-W", p], text=True).splitlines() if ("JUMP_SLOT" in l or "GLOB_DAT" in l) for w in [l.split()] if len(w) >= 5 and syms.get(w[4].split("@")[0], "UND") != "UND"]; \
+		assert not bad, f"internal JUMP_SLOT/GLOB_DAT in {p}: {bad}"' build/jni/arm64-v8a/libvgbm.so
 	@if readelf -d build/jni/arm64-v8a/libwlbridge.so | grep -qiE 'libEGL|libGLES|libvulkan'; then echo "ERROR: static EGL/GLES/Vulkan DT_NEEDED in libwlbridge.so"; readelf -d build/jni/arm64-v8a/libwlbridge.so; exit 1; fi
 	@ls -lh build/jni/arm64-v8a/*.so
 

@@ -23,6 +23,7 @@
 #ifdef WLGPU_VK_HOST_TEST
 const char *g_wlgpu_test_sysvk_path = NULL;
 int g_vk_test_needs_guest_sync = 0;
+int g_vk_test_dmaheap_import = 0;
 #endif
 
 static char g_vk_err[256];
@@ -36,6 +37,7 @@ static pthread_mutex_t g_vk_err_lock = PTHREAD_MUTEX_INITIALIZER;
 #define WLGPU_CAP_SYNC_FD          (1U << 3)
 #define WLGPU_CAP_MODE_SHIFT       4
 #define WLGPU_CAP_NEEDS_GUEST_SYNC (1U << 7)
+#define WLGPU_CAP_DMAHEAP_IMPORT   (1U << 8)
 static uint32_t g_vk_caps;
 
 struct wlgpu_vk_state g_vk;
@@ -354,6 +356,65 @@ static int vk_probe_needs_guest_present_sync(void) {
         return 1;
     }
     return 0;
+}
+#endif
+
+static struct wlgpu_buf *vk_import_dmabuf_internal(int fd, uint32_t w, uint32_t h,
+                                                   uint32_t offset, uint32_t stride,
+                                                   uint32_t drm_format, uint64_t modifier,
+                                                   uint32_t caps, int require_ready);
+static void vk_free_dmabuf_internal(struct wlgpu_buf *b, int require_ready);
+
+#ifdef WLGPU_VK_HOST_TEST
+static int vk_self_test_dmaheap_linear_import(int driver_mode) {
+    (void)driver_mode;
+    return g_vk_test_dmaheap_import ? 1 : 0;
+}
+#else
+static int vk_self_test_dmaheap_linear_import(int driver_mode) {
+    int heap_fd;
+    do {
+        heap_fd = open("/dev/dma_heap/system", O_RDONLY | O_CLOEXEC);
+    } while (heap_fd < 0 && errno == EINTR);
+    if (heap_fd < 0) {
+        clear_vk_err();
+        LOGI("Host Vulkan %s: dma_heap linear dmabuf self-test skipped/unsupported (vGBM gated off)",
+             mode_label(driver_mode));
+        return 0;
+    }
+
+    struct wlgpu_dma_heap_alloc alloc = {
+        .len = 16384ULL,
+        .fd = 0U,
+        .fd_flags = (uint32_t)(O_RDWR | O_CLOEXEC),
+        .heap_flags = 0ULL,
+    };
+    int arc;
+    do {
+        arc = ioctl(heap_fd, WLGPU_DMA_HEAP_IOCTL_ALLOC, &alloc);
+    } while (arc < 0 && errno == EINTR);
+    close(heap_fd);
+
+    if (arc != 0 || (int)alloc.fd < 0) {
+        clear_vk_err();
+        LOGI("Host Vulkan %s: dma_heap linear dmabuf self-test skipped/unsupported (vGBM gated off)",
+             mode_label(driver_mode));
+        return 0;
+    }
+
+    int buf_fd = (int)alloc.fd;
+    struct wlgpu_buf *b = vk_import_dmabuf_internal(
+        buf_fd, 64U, 64U, 0U, 256U, DRM_FORMAT_ARGB8888, WLGPU_MOD_LINEAR, 0U, 0);
+    if (!b) {
+        clear_vk_err();
+        LOGI("Host Vulkan %s: dma_heap linear dmabuf self-test skipped/unsupported (vGBM gated off)",
+             mode_label(driver_mode));
+        return 0;
+    }
+    vk_free_dmabuf_internal(b, 0);
+    LOGI("Host Vulkan %s: dma_heap linear dmabuf self-test passed (64x64 stride=256)",
+         mode_label(driver_mode));
+    return 1;
 }
 #endif
 
@@ -813,20 +874,22 @@ static int vk_init_driver(const char *path, int target_mode) {
     }
 
     int needs_guest_sync = vk_probe_needs_guest_present_sync();
+    int has_dmaheap_import = vk_self_test_dmaheap_linear_import(driver_mode);
 
-    LOGI("GPU presenter ready [%s]: %s (Vulkan %u.%u.%u, qfam=%u, ubwc=%d, drm_mod=%d, sync_fd=%d, guest_sync=%d, linear_blit=%d/%d)",
+    LOGI("GPU presenter ready [%s]: %s (Vulkan %u.%u.%u, qfam=%u, ubwc=%d, drm_mod=%d, sync_fd=%d, guest_sync=%d, dmaheap_import=%d, linear_blit=%d/%d)",
          mode_label(driver_mode), props.deviceName,
          VK_API_VERSION_MAJOR(props.apiVersion),
          VK_API_VERSION_MINOR(props.apiVersion),
          VK_API_VERSION_PATCH(props.apiVersion),
          g_vk.queue_family, g_vk.has_ubwc, g_vk.has_drm_mod, g_vk.has_sync_fd,
-         needs_guest_sync, g_vk.linear_blit_lin, g_vk.linear_blit_ubwc);
+         needs_guest_sync, has_dmaheap_import, g_vk.linear_blit_lin, g_vk.linear_blit_ubwc);
     uint32_t caps = WLGPU_CAP_READY
                   | (g_vk.has_ubwc ? WLGPU_CAP_UBWC : 0U)
                   | (g_vk.has_drm_mod ? WLGPU_CAP_DRM_MOD : 0U)
                   | (g_vk.has_sync_fd ? WLGPU_CAP_SYNC_FD : 0U)
                   | (((uint32_t)driver_mode & 7U) << WLGPU_CAP_MODE_SHIFT)
-                  | (needs_guest_sync ? WLGPU_CAP_NEEDS_GUEST_SYNC : 0U);
+                  | (needs_guest_sync ? WLGPU_CAP_NEEDS_GUEST_SYNC : 0U)
+                  | (has_dmaheap_import ? WLGPU_CAP_DMAHEAP_IMPORT : 0U);
     clear_vk_err();
     __atomic_store_n(&g_vk.ready, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&g_vk_caps, caps, __ATOMIC_RELEASE);
@@ -889,6 +952,11 @@ int wlgpu_needs_guest_present_sync(void) {
     return (c & (WLGPU_CAP_READY | WLGPU_CAP_NEEDS_GUEST_SYNC))
         == (WLGPU_CAP_READY | WLGPU_CAP_NEEDS_GUEST_SYNC);
 }
+int wlgpu_has_dmaheap_import(void) {
+    uint32_t c = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
+    return (c & (WLGPU_CAP_READY | WLGPU_CAP_DMAHEAP_IMPORT))
+        == (WLGPU_CAP_READY | WLGPU_CAP_DMAHEAP_IMPORT);
+}
 const char *wlgpu_last_error(void) { return g_vk_err; }
 void wlgpu_copy_last_error(char *out, size_t cap) {
     if (!out || cap == 0) return;
@@ -910,13 +978,14 @@ void wlgpu_shutdown(void) {
     clear_vk_err();
 }
 
-struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
-                                      uint32_t offset, uint32_t stride,
-                                      uint32_t drm_format, uint64_t modifier) {
-    uint32_t caps = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
+static struct wlgpu_buf *vk_import_dmabuf_internal(int fd, uint32_t w, uint32_t h,
+                                                   uint32_t offset, uint32_t stride,
+                                                   uint32_t drm_format, uint64_t modifier,
+                                                   uint32_t caps, int require_ready) {
     int mod_ok = (modifier == WLGPU_MOD_LINEAR) ||
                  ((caps & WLGPU_CAP_UBWC) && modifier == WLGPU_MOD_QCOM_COMPRESSED);
-    if (!(caps & WLGPU_CAP_READY) || fd < 0 || w == 0 || h == 0 || stride < w * 4 || !mod_ok) {
+    if ((require_ready && !(caps & WLGPU_CAP_READY)) ||
+        fd < 0 || w == 0 || h == 0 || stride < w * 4 || !mod_ok) {
         if (fd >= 0) close(fd);
         return NULL;
     }
@@ -960,7 +1029,7 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
     int log_ubwc = 0;
 
     wlgpu_vk_lock();
-    if (!g_vk.ready) {
+    if (!g_vk.dev || (require_ready && !g_vk.ready)) {
         wlgpu_vk_unlock();
         if (dup_fd >= 0) close(dup_fd);
         close(fd);
@@ -1034,7 +1103,7 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
     struct wlgpu_buf *b = calloc(1, sizeof(*b));
     if (!b) {
         wlgpu_vk_lock();
-        if (g_vk.ready) {
+        if (g_vk.dev && (!require_ready || g_vk.ready)) {
             g_vk.destroyImage(g_vk.dev, img, NULL);
             g_vk.freeMemory(g_vk.dev, mem, NULL);
         }
@@ -1051,11 +1120,18 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
     return b;
 }
 
-void wlgpu_free_dmabuf(struct wlgpu_buf *b) {
+struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
+                                      uint32_t offset, uint32_t stride,
+                                      uint32_t drm_format, uint64_t modifier) {
+    uint32_t caps = __atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE);
+    return vk_import_dmabuf_internal(fd, w, h, offset, stride, drm_format, modifier, caps, 1);
+}
+
+static void vk_free_dmabuf_internal(struct wlgpu_buf *b, int require_ready) {
     if (!b) return;
     if (b->img || b->mem) {
         wlgpu_vk_lock();
-        if (g_vk.ready) {
+        if (g_vk.dev && (!require_ready || g_vk.ready)) {
             if (b->img) g_vk.destroyImage(g_vk.dev, b->img, NULL);
             if (b->mem) g_vk.freeMemory(g_vk.dev, b->mem, NULL);
         }
@@ -1063,6 +1139,10 @@ void wlgpu_free_dmabuf(struct wlgpu_buf *b) {
     }
     close_fd_p(&b->dmabuf_fd);
     free(b);
+}
+
+void wlgpu_free_dmabuf(struct wlgpu_buf *b) {
+    vk_free_dmabuf_internal(b, 1);
 }
 
 void slot_free_ahb(struct gpu_slot *s) {
