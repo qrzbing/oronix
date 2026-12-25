@@ -73,8 +73,8 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 
 ### 后台保活
 
-- `LinuxService` 声明 `foregroundServiceType="specialUse|microphone"`（遵循最小权限动态类型：仅在显式启用且已授权麦克风时附加 `MICROPHONE`，其余情况保持 `SPECIAL_USE` / `NONE`），但 OEM 电池优化 / Doze、厂商系统管家（如荣耀 MagicOS / 华为 EMUI 的 `iAware`）与 `lmkd` 仍可能在后台终止会话。
-- 建议将 `today.honkai.oronix` 加入电池优化白名单（通过 **设置 → 电池优化白名单** 或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`），并在长时运行场景下配合 **设置 → Android 12+ 子进程限制**（**后台防杀与进程限制**）进行排查与配置。在荣耀 MagicOS / 华为 EMUI 上还需进入「应用启动管理」关闭自动管理并开启手动三项（允许自启动、关联启动、后台活动），并在多任务界面下拉锁定任务卡片；Oronix 事后诊断已自动过滤 WebView 隔离进程退出记录（`[ISOLATED NOT NEEDED]`）并识别 `iAwareF` 后台强杀与上滑清理。Android 12+ 幽灵进程限制处理请参阅 [快速上手](./getting-started.md)。
+- `LinuxService` 声明 `foregroundServiceType="specialUse|microphone"`（遵循最小权限动态类型：仅在显式启用且已授权麦克风时附加 `MICROPHONE`，其余情况保持 `SPECIAL_USE` / `NONE`），但 OEM 电池优化 / Doze、厂商系统管家与资源监控（如荣耀 MagicOS / 华为 EMUI 的 `iAware`、小米 HyperOS / MIUI 的 `MiResMonitor` / `Millet`）与 `lmkd` 仍可能在后台终止会话。
+- 建议将 `today.honkai.oronix` 加入电池优化白名单（通过 **设置 → 电池优化白名单** 或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`），并在长时运行场景下配合 **设置 → Android 12+ 子进程限制**（**后台防杀与进程限制**）进行排查与配置。在荣耀 MagicOS / 华为 EMUI 上还需进入「应用启动管理」关闭自动管理并开启手动三项（允许自启动、关联启动、后台活动）并在多任务界面下拉锁定任务卡片；在小米 HyperOS / MIUI 上需开启「自启动」、省电策略设为「无限制」、锁定多任务卡片，若无息屏后台任务也可关闭「保持 CPU 唤醒」以减少触发 `MiResMonitor:wakelock`。Oronix 事后诊断已自动过滤 WebView 隔离进程退出记录（`[ISOLATED NOT NEEDED]`）并识别荣耀/华为 `iAwareF` 及小米 `MiResMonitor` / `PowerKeeper` / `Millet` 的 WakeLock 与后台强杀，给出对应修复建议。Android 12+ 幽灵进程限制处理请参阅 [快速上手](./getting-started.md)。
 
 ### janux 运行时
 

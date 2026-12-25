@@ -87,7 +87,7 @@ For the full list of implemented Wayland protocols, see [Architecture](./archite
 
 ### Virtual Gamepad Bridge
 
-- Exposes up to **16 connected USB or Bluetooth Android gamepads** into Linux guests as standard `/dev/input/event*` devices with live hotplug events.
+- Exposes up to **16 connected USB, Bluetooth, or built-in handheld Android gamepads** into Linux guests as standard `/dev/input/event*` devices with live hotplug events, automatically filtering out OEM kernel `/dev/uinput` virtual injectors (such as `uinput-xiaomi`), touchscreen/alphabetic omni-injectors, and BLE HID keyboards while preserving non-rumble controllers and DualSense touchpads.
 - Supports **Android 12+ dual-motor haptic rumble feedback** (single-motor fallback on Android 10–11), with deadzone, layout, and controller test controls under **Settings → Gamepad**.
 
 ### Portals & Android File Access

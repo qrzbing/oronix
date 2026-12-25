@@ -87,7 +87,7 @@ Oronix 共享 Wayland 合成器将每个 Linux 顶层窗口 1:1 映射为独立�
 
 ### 虚拟手柄桥接
 
-- 最多可将 **16 个已连接的 USB 或蓝牙 Android 手柄**以标准 `/dev/input/event*` 设备透传给 Linux 客体，支持实时热插拔事件。
+- 最多可将 **16 个已连接的 USB、蓝牙或内置掌机 Android 手柄**以标准 `/dev/input/event*` 设备透传给 Linux 客体并支持实时热插拔；自动过滤 OEM 内核 `/dev/uinput` 虚拟注入器（如 `uinput-xiaomi`）、触控/字母全能注入器与蓝牙键盘，同时完整保留无震动手柄与 DualSense 触控板。
 - 支持 **Android 12+ 双马达力反馈震动**（Android 10–11 自动回退单马达），可在 **设置 → 游戏手柄** 中配置死区、键位布局并测试手柄震动。
 
 ### 桌面 Portal 与 Android 文件访问
