@@ -525,6 +525,124 @@ int main(int argc, char **argv) {
     }
     TEST_ASSERT(fp > 0 && waitpid(fp, &st_w, 0) == fp && WIFEXITED(st_w) && WEXITSTATUS(st_w) == 0);
 
+    /* 9. Hidraw ('H' nr != 0) traps & dispatches properly while DMA_HEAP_IOCTL_ALLOC ('H' nr == 0) bypasses SIGSYS */
+    {
+        struct test_hidraw_devinfo {
+            uint32_t bustype;
+            int16_t  vendor;
+            int16_t  product;
+        };
+        struct test_dma_heap_alloc {
+            uint64_t len;
+            uint32_t fd;
+            uint32_t fd_flags;
+            uint64_t heap_flags;
+        };
+        _Static_assert(sizeof(struct test_hidraw_devinfo) == 8, "hidraw_devinfo size");
+        _Static_assert(sizeof(struct test_dma_heap_alloc) == 24, "dma_heap_allocation_data size");
+        _Static_assert((uint32_t)_IOWR('H', 0x0, struct test_dma_heap_alloc) == 0xc0184800U,
+                       "DMA_HEAP_IOCTL_ALLOC encoding mismatch");
+
+        TEST_ASSERT(stat("/dev/hidraw0", &st) == 0 && S_ISCHR(st.st_mode) &&
+                    major(st.st_rdev) == GP_HIDRAW_MAJOR && minor(st.st_rdev) == GP_HIDRAW_MINOR_BASE);
+        int hfd = open("/dev/hidraw0", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        TEST_ASSERT(hfd >= 0);
+        TEST_ASSERT(fstat(hfd, &st) == 0 && S_ISCHR(st.st_mode) &&
+                    major(st.st_rdev) == GP_HIDRAW_MAJOR && minor(st.st_rdev) == GP_HIDRAW_MINOR_BASE);
+
+        /* Verify hidraw ioctls ('H' nr != 0) still trap and dispatch through vinput */
+        int rdesc_sz = 0;
+        TEST_ASSERT(ioctl(hfd, GP_HIDIOCGRDESCSIZE, &rdesc_sz) == 0 && rdesc_sz == 42);
+        struct test_hidraw_devinfo hinfo;
+        memset(&hinfo, 0, sizeof(hinfo));
+        TEST_ASSERT(ioctl(hfd, GP_HIDIOCGRAWINFO, &hinfo) == 0);
+        TEST_ASSERT(hinfo.bustype == GP_BUS_VIRTUAL &&
+                    hinfo.vendor == (int16_t)GP_VIRTUAL_VENDOR &&
+                    hinfo.product == (int16_t)GP_VIRTUAL_PRODUCT);
+        char hname[64] = {0};
+        long hnr = ioctl(hfd, GP_IOC(GP_IOC_READ, 'H', 0x04U, sizeof(hname)), hname);
+        TEST_ASSERT(hnr == (long)(strlen("Oronix Virtual HID") + 1) &&
+                    strcmp(hname, "Oronix Virtual HID") == 0);
+        TEST_ASSERT(ioctl(hfd, GP_HIDIOCREVOKE, (void *)(uintptr_t)0) == 0);
+
+        /* Verify via 32 KiB sigaltstack 0xAA canary that 'H' nr == 0 (including DMA_HEAP_IOCTL_ALLOC)
+         * is NOT trapped by SIGSYS when vinput is active, while 'H' nr != 0 and 'E' ioctls DO trap. */
+        int non_vinput_fd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(non_vinput_fd >= 0);
+        unsigned char *canary_stk = mmap(NULL, 32768, PROT_READ | PROT_WRITE,
+                                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        TEST_ASSERT(canary_stk != MAP_FAILED);
+        stack_t cnss = { .ss_sp = canary_stk, .ss_flags = 0, .ss_size = 32768 };
+        TEST_ASSERT(sigaltstack(&cnss, NULL) == 0);
+
+        struct test_dma_heap_alloc dma_req;
+        memset(&dma_req, 0, sizeof(dma_req));
+        dma_req.len = 4096;
+
+        /* Untrapped batch: DMA_HEAP_IOCTL_ALLOC (unsigned & sign-extended), generic 'H' nr=0,
+         * DMA_HEAP_IOCTL_ALLOC on virtual hidraw fd, and TCGETS -> zero SIGSYS frames written. */
+        memset(canary_stk, 0xAA, 32768);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, 0xc0184800UL, &dma_req), ENOTTY);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, (long)(int32_t)0xc0184800U, &dma_req), ENOTTY);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, 0x00004800UL, 0), ENOTTY);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, 0x80044800UL, &rdesc_sz), ENOTTY);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, hfd, 0xc0184800UL, &dma_req), ENOTTY);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, 0x00005401UL /* TCGETS */, &dma_req), ENOTTY);
+        size_t touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (canary_stk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched == 0);
+
+        /* Positive controls: 'H' nr != 0 (virtual hidraw & non-vinput fd) and 'E' ioctls MUST trap. */
+        memset(canary_stk, 0xAA, 32768);
+        rdesc_sz = 0;
+        TEST_ASSERT(syscall(SYS_ioctl, hfd, GP_HIDIOCGRDESCSIZE, &rdesc_sz) == 0 && rdesc_sz == 42);
+        touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (canary_stk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched > 0);
+
+        memset(canary_stk, 0xAA, 32768);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, GP_HIDIOCGRDESCSIZE, &rdesc_sz), ENOTTY);
+        touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (canary_stk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched > 0);
+
+        memset(canary_stk, 0xAA, 32768);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, 0x800448FFUL /* 'H' nr=0xFF */, &rdesc_sz), ENOTTY);
+        touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (canary_stk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched > 0);
+
+        memset(canary_stk, 0xAA, 32768);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, GP_EVIOCGVERSION, &ver), ENOTTY);
+        touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (canary_stk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched > 0);
+
+        memset(canary_stk, 0xAA, 32768);
+        TEST_ASSERT_ERRNO(syscall(SYS_ioctl, non_vinput_fd, 0x00004500UL /* 'E' nr=0x00 */, 0), ENOTTY);
+        touched = 0;
+        for (size_t i = 0; i < 32768; i++) {
+            if (canary_stk[i] != 0xAA) touched++;
+        }
+        TEST_ASSERT(touched > 0);
+
+        stack_t cdss = { .ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0 };
+        TEST_ASSERT(sigaltstack(&cdss, NULL) == 0);
+        TEST_ASSERT(munmap(canary_stk, 32768) == 0);
+        close(non_vinput_fd);
+        close(hfd);
+    }
+
     close(fd0);
     printf("VINPUT_ALL_OK\n");
     return 0;

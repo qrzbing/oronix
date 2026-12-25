@@ -188,6 +188,7 @@ public final class WaylandActivity extends Activity
         sv.setFocusable(true);
         sv.setFocusableInTouchMode(true);
         sv.requestFocus();
+        viewport.onSurfaceViewCreated(sv);
         sv.getHolder().addCallback(this);
         sv.setOnTouchListener((v, ev) -> input.handleTouchOrMouse(0, ev));
         sv.setOnGenericMotionListener((v, ev) -> input.handleGenericMotion(0, ev));

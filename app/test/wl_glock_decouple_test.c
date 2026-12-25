@@ -262,17 +262,21 @@ int main(void) {
     drain_client_out(cidx, peer);
     clear_evs();
     g_stub_present_try_rc = 1;
+    g_wl_gpu.last_max_busy = 0;
     attach_and_commit(cidx, 10, 200);
     drain_client_out(cidx, peer);
     assert(g_cnt_present_try == 1);
+    assert(g_wl_gpu.last_max_busy == 3); /* Uncapped root dmabuf (has_frame_cb==0) must allow max_busy=3 */
     assert(find_ev(200, 0) >= 0); /* wl_buffer.release */
 
     /* Return BUSY on frame 201 -> queued into 1-slot mailbox */
     clear_evs();
     g_stub_present_try_rc = WLGPU_PRESENT_BUSY;
+    g_wl_gpu.last_max_busy = 0;
     attach_and_commit(cidx, 10, 201);
     drain_client_out(cidx, peer);
     assert(g_cnt_present_try == 2);
+    assert(g_wl_gpu.last_max_busy == 3);
     assert(win->mb_buf != NULL && win->mb_buf_id == 201);
     assert(find_ev(201, 0) < 0);
 
@@ -284,12 +288,14 @@ int main(void) {
     assert(find_ev(201, 0) >= 0);   /* Replaced frame 201 released immediately */
     assert(win->mb_buf != NULL && win->mb_buf_id == 202);
 
-    /* Drain mailbox -> presents frame 202 unlocked */
+    /* Drain mailbox -> presents frame 202 unlocked with max_busy=3 even without frame callback */
     clear_evs();
     g_stub_present_try_rc = 1;
+    g_wl_gpu.last_max_busy = 0;
     run_server_pending_ops();
     drain_client_out(cidx, peer);
     assert(g_cnt_present_try == 3);
+    assert(g_wl_gpu.last_max_busy == 3);
     assert(win->mb_buf == NULL);
     assert(find_ev(202, 0) >= 0);
 

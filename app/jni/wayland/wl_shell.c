@@ -335,7 +335,6 @@ void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release
     w->mb_buf = NULL;
     w->mb_buf_id = 0;
     w->mb_sx = w->mb_sy = w->mb_sw = w->mb_sh = 0;
-    w->mb_has_frame_cb = 0;
     w->mb_ts_ms = 0;
 }
 

@@ -26,7 +26,7 @@ static inline void vinput_disable(void) { g_vinput_enabled = 0; }
 
 static inline int vinput_is_ioctl_cmd(uint32_t cmd) {
     uint32_t t = GP_IOC_TYPE(cmd);
-    return t == (uint32_t)'E' || t == (uint32_t)'H';
+    return t == (uint32_t)'E' || (t == (uint32_t)'H' && GP_IOC_NR(cmd) != 0U);
 }
 
 static int vinput_is_sys_dev_char_entry(const char *s) {
@@ -479,7 +479,7 @@ static int __attribute__((noinline)) vinput_try_ioctl(int fd, uint32_t cmd, unsi
 
     uint32_t ioc_type = GP_IOC_TYPE(cmd);
     if ((kind == GP_KIND_EVDEV && ioc_type != (uint32_t)'E') ||
-        (kind == GP_KIND_HIDRAW && ioc_type != (uint32_t)'H')) {
+        (kind == GP_KIND_HIDRAW && (ioc_type != (uint32_t)'H' || GP_IOC_NR(cmd) == 0U))) {
         *ret_out = -ENOTTY;
         return 1;
     }

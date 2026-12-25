@@ -87,7 +87,7 @@ WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
 WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
 
 WLGPU_SC_HOST_OBJS := build/obj/host/gpu/wlgpu_sc.o build/obj/host/gpu/wlgpu_sc_test.o
-WLGPU_VK_HOST_OBJS := build/obj/host/gpu/wlgpu_vk.o build/obj/host/gpu/wlgpu_probe.o build/obj/host/gpu/wlgpu_vk_mode_test.o
+WLGPU_VK_HOST_OBJS := build/obj/host/gpu/wlgpu_vk.o build/obj/host/gpu/wlgpu_probe.o build/obj/host/gpu/wlgpu_present.o build/obj/host/gpu/wlgpu_vk_mode_test.o
 PA_HOST_SRCS := app/jni/audio/pa_aaudio.c app/jni/audio/pa_dsp.c app/jni/audio/pa_cmd.c app/jni/audio/pa_proto.c
 PA_HOST_OBJS := $(patsubst app/jni/audio/%.c,build/obj/host/pa/%.o,$(PA_HOST_SRCS)) build/obj/host/pa/pabridge_latency_test.o
 PTY_HOST_OBJS := build/obj/host/pty/ptybridge.o build/obj/host/pty/ptybridge_test.o
@@ -163,6 +163,10 @@ build/obj/host/gpu/wlgpu_vk.o: app/jni/gpu/wlgpu_vk.c
 	$(CC) $(HOST_WLGPU_VK_CFLAGS) -c $< -o $@
 
 build/obj/host/gpu/wlgpu_probe.o: app/jni/gpu/wlgpu_probe.c
+	@mkdir -p $(dir $@)
+	$(CC) $(HOST_WLGPU_VK_CFLAGS) -c $< -o $@
+
+build/obj/host/gpu/wlgpu_present.o: app/jni/gpu/wlgpu_present.c
 	@mkdir -p $(dir $@)
 	$(CC) $(HOST_WLGPU_VK_CFLAGS) -c $< -o $@
 

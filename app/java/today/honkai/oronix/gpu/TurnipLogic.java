@@ -167,6 +167,39 @@ public final class TurnipLogic {
         return rec != null && rec.isSupported() && !FAMILY_TURNIP.equals(rec.family);
     }
 
+    /**
+     * Detects whether an installed custom Host Vulkan driver belongs to the Mali/PanVK family
+     * from persisted metadata (family, variant, or managed/imported filename).
+     */
+    public static boolean isPanvkHostDriver(String hostFamily, String hostVariant, String hostFileName) {
+        String fam = nn(hostFamily).trim().toLowerCase(Locale.US);
+        if (FAMILY_PANVK.equals(fam) || "mali".equals(fam)) return true;
+        String var = nn(hostVariant).trim().toLowerCase(Locale.US);
+        if (var.contains("panvk") || var.contains("panfrost") || var.contains("mali")) return true;
+        String base = MirrorLogic.baseName(nn(hostFileName).replace('\\', '/')).trim().toLowerCase(Locale.US);
+        return base.contains("panfrost") || base.contains("panvk") || base.contains("mali");
+    }
+
+    /**
+     * Pure-JVM policy deciding whether {@code host_gpu_mode="auto"} should try Android System Vulkan
+     * (Mode 2A) before an installed custom Host Vulkan ICD.
+     *
+     * <p>Returns {@code true} only in {@code auto} mode when the device is auto-SysVk eligible
+     * AND the installed custom Host driver is PanVK/Mali, so OEM System Vulkan takes precedence
+     * over Host PanVK (with fallback to Host PanVK if SysVk fails or its circuit breaker is tripped).
+     * Adreno Turnip retains Custom-first ordering; {@code custom}, {@code system}, and {@code off}
+     * modes never reorder.
+     */
+    public static boolean shouldPreferSysVkBeforeCustomHost(String hostGpuMode,
+                                                            boolean autoSysVkEligible,
+                                                            String hostFamily,
+                                                            String hostVariant,
+                                                            String hostFileName) {
+        if (!GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostGpuMode)) return false;
+        if (!autoSysVkEligible) return false;
+        return isPanvkHostDriver(hostFamily, hostVariant, hostFileName);
+    }
+
     /** Decodes 3-bit {@code WLGPU_MODE_*} from {@code nativeGpuStatus()} bits 4..6 (compat: avail&&mode==0 -> Turnip). */
     public static String hostGpuBackendName(int gpuStatusFlags) {
         if ((gpuStatusFlags & 1) == 0) return "";

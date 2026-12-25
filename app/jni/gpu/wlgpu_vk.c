@@ -9,8 +9,9 @@
  * AHardwareBuffer using async sync_fd fences when supported, and submits via ASurfaceControl.
  *
  * shortcut: single-plane DRM_FORMAT_{X,A}{RGB,BGR}8888; requests CPU_READ_OFTEN on the
- * destination AHardwareBuffer so Qualcomm gralloc and stubbed-gralloc Turnip both agree
- * on linear layout without private gralloc perform() calls (guest buffers still use UBWC).
+ * destination AHardwareBuffer for stubbed-gralloc custom ICDs (Turnip/PanVK) or SysVk fallback
+ * so gralloc and stubbed ICDs agree on linear layout without private gralloc perform() calls;
+ * Mode 2A SysVk probes pure GPU usage first to preserve native AFBC compression.
  */
 #include "wlgpu_priv.h"
 #include <ctype.h>
@@ -418,15 +419,20 @@ static int vk_self_test_dmaheap_linear_import(int driver_mode) {
 }
 #endif
 
-static int vk_self_test_ahb_import(void) {
+static uint64_t wlgpu_ahb_gpu_usage(int need_cpu_read) {
+    uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
+                     AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
+                     AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY;
+    if (need_cpu_read) usage |= AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN;
+    return usage;
+}
+
+static int vk_self_test_ahb_import_with_usage(uint64_t usage) {
     AHardwareBuffer *ahb = NULL;
     AHardwareBuffer_Desc desc = {
         .width = 1, .height = 1, .layers = 1,
         .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-        .usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT |
-                 AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-                 AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY |
-                 AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
+        .usage = usage,
     };
     if (AHardwareBuffer_allocate(&desc, &ahb) != 0 || !ahb) {
         set_vk_err("1x1 AHB self-test allocate failed");
@@ -501,6 +507,23 @@ out:
     if (mem) g_vk.freeMemory(g_vk.dev, mem, NULL);
     AHardwareBuffer_release(ahb);
     return ok;
+}
+
+static int vk_self_test_ahb_import(void) {
+    if (g_vk.driver_mode == WLGPU_MODE_SYSVK) {
+        if (vk_self_test_ahb_import_with_usage(wlgpu_ahb_gpu_usage(0))) {
+            g_vk.ahb_need_cpu_read = 0;
+            return 1;
+        }
+        char err_copy[256];
+        wlgpu_copy_last_error(err_copy, sizeof(err_copy));
+        LOGW("SysVk 1x1 GPU-only AHB self-test failed (%s); falling back to CPU_READ_OFTEN", err_copy);
+    }
+    if (vk_self_test_ahb_import_with_usage(wlgpu_ahb_gpu_usage(1))) {
+        g_vk.ahb_need_cpu_read = 1;
+        return 1;
+    }
+    return 0;
 }
 
 static VkPhysicalDevice select_physical_device(PFN_vkGetPhysicalDeviceProperties gpdp,
@@ -688,6 +711,10 @@ static int vk_init_driver(const char *path, int target_mode) {
     int driver_mode = is_sysvk ? WLGPU_MODE_SYSVK
                                : wlgpu_classify_custom_icd_mode(path, props.deviceName, props.vendorID);
     g_vk.driver_mode = driver_mode;
+    /* Upstream panvk-kbase leaks a sync_file fd + waiter and CPU-polls inside vkQueueSubmit
+     * on vkImportSemaphoreFdKHR(SYNC_FD); shield Host PanVK by waiting outside g_vk_lock instead. */
+    g_vk.avoid_sync_sem_import = (driver_mode == WLGPU_MODE_PANVK) ? 1 : 0;
+    g_vk.ahb_need_cpu_read = 1;
 
     int has_mem_fd = 0, has_dmabuf = 0, has_drm_mod = 0, has_ahb = 0;
     int has_fence_fd = 0, has_sem_fd = 0, has_img_fmt_list = 0, has_queue_foreign = 0;
@@ -876,12 +903,13 @@ static int vk_init_driver(const char *path, int target_mode) {
     int needs_guest_sync = vk_probe_needs_guest_present_sync();
     int has_dmaheap_import = vk_self_test_dmaheap_linear_import(driver_mode);
 
-    LOGI("GPU presenter ready [%s]: %s (Vulkan %u.%u.%u, qfam=%u, ubwc=%d, drm_mod=%d, sync_fd=%d, guest_sync=%d, dmaheap_import=%d, linear_blit=%d/%d)",
+    LOGI("GPU presenter ready [%s]: %s (Vulkan %u.%u.%u, qfam=%u, ubwc=%d, drm_mod=%d, sync_fd=%d, avoid_sem_imp=%d, ahb_cpu_read=%d, guest_sync=%d, dmaheap_import=%d, linear_blit=%d/%d)",
          mode_label(driver_mode), props.deviceName,
          VK_API_VERSION_MAJOR(props.apiVersion),
          VK_API_VERSION_MINOR(props.apiVersion),
          VK_API_VERSION_PATCH(props.apiVersion),
          g_vk.queue_family, g_vk.has_ubwc, g_vk.has_drm_mod, g_vk.has_sync_fd,
+         g_vk.avoid_sync_sem_import, g_vk.ahb_need_cpu_read,
          needs_guest_sync, has_dmaheap_import, g_vk.linear_blit_lin, g_vk.linear_blit_ubwc);
     uint32_t caps = WLGPU_CAP_READY
                   | (g_vk.has_ubwc ? WLGPU_CAP_UBWC : 0U)
@@ -1193,7 +1221,8 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
         if (!s->vk) return 0;
     }
     struct gpu_slot_vk *vk = s->vk;
-    int want_sync_sem = (__atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE) & WLGPU_CAP_SYNC_FD) != 0U;
+    int want_sync_sem = (__atomic_load_n(&g_vk_caps, __ATOMIC_ACQUIRE) & WLGPU_CAP_SYNC_FD) != 0U &&
+                        !__atomic_load_n(&g_vk.avoid_sync_sem_import, __ATOMIC_ACQUIRE);
     if (!vk->cmd || !vk->fence || (want_sync_sem && (!vk->wait_src || !vk->wait_sf))) {
         wlgpu_vk_lock();
         if (!g_vk.ready) { wlgpu_vk_unlock(); return 0; }
@@ -1221,7 +1250,7 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
                 return 0;
             }
         }
-        if (g_vk.has_sync_fd) {
+        if (g_vk.has_sync_fd && !g_vk.avoid_sync_sem_import) {
             VkSemaphoreCreateInfo sci = { .sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO };
             if (!vk->wait_src && g_vk.createSemaphore(g_vk.dev, &sci, NULL, &vk->wait_src) != VK_SUCCESS) {
                 wlgpu_vk_unlock();
@@ -1236,11 +1265,11 @@ int slot_ensure(struct gpu_slot *s, uint32_t w, uint32_t h) {
     }
     if (s->ahb && !s->is_shm && s->w == w && s->h == h) return 1;
     slot_free_ahb(s);
+    int need_cpu_read = __atomic_load_n(&g_vk.ahb_need_cpu_read, __ATOMIC_ACQUIRE);
     AHardwareBuffer_Desc desc = {
         .width = w, .height = h, .layers = 1,
         .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
-        .usage = AHARDWAREBUFFER_USAGE_GPU_COLOR_OUTPUT | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE |
-                 AHARDWAREBUFFER_USAGE_COMPOSER_OVERLAY | AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN,
+        .usage = wlgpu_ahb_gpu_usage(need_cpu_read),
     };
     if (AHardwareBuffer_allocate(&desc, &s->ahb) != 0 || !s->ahb) return 0;
 
@@ -1317,7 +1346,11 @@ int slot_ensure_shm(struct gpu_slot *s, uint32_t w, uint32_t h) {
     return 1;
 }
 
-int import_temp_sync_sem(VkSemaphore sem, int fd) {
+int import_temp_sync_sem(VkSemaphore sem, int fd, VkResult *out_res) {
+    if (!sem || !g_vk.importSemaphoreFd) {
+        if (out_res) *out_res = VK_ERROR_INITIALIZATION_FAILED;
+        return 0;
+    }
     VkImportSemaphoreFdInfoKHR isf = {
         .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
         .semaphore = sem,
@@ -1325,5 +1358,7 @@ int import_temp_sync_sem(VkSemaphore sem, int fd) {
         .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_SYNC_FD_BIT,
         .fd = fd,
     };
-    return g_vk.importSemaphoreFd(g_vk.dev, &isf) == VK_SUCCESS;
+    VkResult r = g_vk.importSemaphoreFd(g_vk.dev, &isf);
+    if (out_res) *out_res = r;
+    return r == VK_SUCCESS;
 }

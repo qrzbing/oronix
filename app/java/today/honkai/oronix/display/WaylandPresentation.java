@@ -54,6 +54,7 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
     private long attachedSurfaceGen = 0L;
     private float targetRefreshHz = ViewportLayoutLogic.DEFAULT_REFRESH_HZ;
     private float appliedSurfaceHz = 0f;
+    private float appliedViewFrameRate = 0f;
     private boolean dismissing = false;
 
     WaylandPresentation(Context outerContext, Display display, ExternalDisplayController host) {
@@ -86,6 +87,8 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
         sv.setZOrderOnTop(false);
         sv.setFocusable(false);
         sv.setClickable(false);
+        appliedViewFrameRate = WaylandViewportController.applyViewRequestedFrameRate(
+            sv, targetRefreshHz, appliedViewFrameRate, true);
         sv.getHolder().addCallback(this);
         root.addView(sv, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -215,6 +218,9 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
                 lp.preferredRefreshRate = choice.refreshHz;
                 changed = true;
             }
+            if (WaylandViewportController.disableWindowFrameRatePowerSavings(lp)) {
+                changed = true;
+            }
             if (changed) {
                 try { win.setAttributes(lp); } catch (Throwable ignored) {}
             }
@@ -224,7 +230,8 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
 
     private void applySurfaceFrameRate(Surface s, float hz, boolean force) {
         if (s == null || !s.isValid() || hz <= 0f) return;
-        if (!force && Math.abs(appliedSurfaceHz - hz) <= 0.5f) return;
+        if (!ViewportLayoutLogic.shouldUpdateFrameRate(appliedSurfaceHz, hz, force)) return;
+        /* Keep COMPATIBILITY_DEFAULT + ONLY_IF_SEAMLESS to prevent HDMI/DP mode-switch black flashes. */
         try {
             if (Build.VERSION.SDK_INT >= 31) {
                 s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
@@ -239,6 +246,8 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
 
     float refreshDisplayRate() {
         float hz = applyPreferredDisplayMode(getWindow());
+        appliedViewFrameRate = WaylandViewportController.applyViewRequestedFrameRate(
+            sv, hz, appliedViewFrameRate, false);
         if (currentSurface != null && currentSurface.isValid()) {
             applySurfaceFrameRate(currentSurface, hz, false);
         }
@@ -347,6 +356,8 @@ final class WaylandPresentation extends Presentation implements SurfaceHolder.Ca
         surfaceWidth = width;
         surfaceHeight = height;
         applyPreferredDisplayMode(getWindow());
+        appliedViewFrameRate = WaylandViewportController.applyViewRequestedFrameRate(
+            sv, targetRefreshHz, appliedViewFrameRate, true);
         applySurfaceFrameRate(s, targetRefreshHz, true);
         if (host != null) {
             host.onPresentationSurfaceChanged(this, s, width, height);
