@@ -644,8 +644,8 @@ public final class WaylandServer {
         }
     }
 
-    public static void onVsync(int winId, int timeMs) {
-        if (started) nativeVsync(winId, timeMs);
+    public static void onVsync(int winId, long frameTimeNanos) {
+        if (started) nativeVsync(winId, frameTimeNanos);
     }
 
     public static void pointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg) {
@@ -962,7 +962,7 @@ public final class WaylandServer {
     private static native void nativeSetFocus(int winId, boolean focused);
     private static native void nativeSetWindowRefreshRate(int winId, float refreshHz);
     private static native void nativeRequestClose(int winId);
-    private static native void nativeVsync(int winId, int timeMs);
+    private static native void nativeVsync(int winId, long frameTimeNanos);
     private static native void nativePointer(int winId, int popupId, int kind, int timeMs, float x, float y, int arg);
     private static native void nativePointerRelative(int winId, float dx, float dy, long timeUs);
     private static native void nativePointerUnlock(int winId);

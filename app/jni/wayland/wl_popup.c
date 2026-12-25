@@ -150,6 +150,10 @@ void place_popup(struct wl_popup *p, const struct xdg_pos *pos) {
 }
 
 void popup_release_held(struct wl_client *c, struct wl_popup *p) {
+    if (!p) return;
+    if (p->held_pres_n > 0) {
+        pres_discard_list(c, p->held_pres_fb, &p->held_pres_n);
+    }
     if (!p->has_held) return;
     release_buf_if_live(c, p->held_buf_id, p->held_buf);
     buf_unref(p->held_buf);
@@ -189,7 +193,10 @@ void dismiss_popup_tree_collect(int pidx, struct gw_list *det) {
         ptr_gesture_cancel_for_root(c, p->surf_id, now_ms());
         ptr_clear_saved_for_root(c, p->surf_id);
         struct wl_surf *s = surf_get(c, p->surf_id);
-        if (s) collect_detach_sub_tree(c, s, det, 0);
+        if (s) {
+            pres_discard_tree(c, s, 1, 0);
+            collect_detach_sub_tree(c, s, det, 0);
+        }
         if (c->focused_ptr_surf && surf_in_root(c, c->focused_ptr_surf, p->surf_id)) {
             send_pointer_leave(c, c->focused_ptr_surf);
             c->focused_ptr_surf = 0;
@@ -322,6 +329,7 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
         tablet_leave_root(c, p->surf_id, !c->dead);
         struct wl_surf *s = surf_get(c, p->surf_id);
         if (s) {
+            pres_discard_tree(c, s, 1, 0);
             detach_sub_tree(c, s, 0);
             s->popup_idx = -1;
             s->has_role = 0;
@@ -340,11 +348,11 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
     }
 }
 
-void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
-                       struct shm_buf *buf, uint32_t buf_id,
-                       int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
+int present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
+                      struct shm_buf *buf, uint32_t buf_id,
+                      int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
     int deferred = 0;
-    if (!c || !c->in_use || c->dead) return;
+    if (!c || !c->in_use || c->dead) return 0;
     ANativeWindow *host_nw = (p && p->in_use && !p->done_sent) ? popup_host_nw(p) : NULL;
     if (buf && host_nw) {
         int pidx = (int)(p - g_popups);
@@ -388,20 +396,25 @@ void present_popup_buf(struct wl_client *c, int cidx, struct wl_popup *p,
         }
         p = &g_popups[pidx];
         int live = (c->in_use && !c->dead && p->in_use && p->popup_id == snap_pid && !p->done_sent);
+        int ok = 0;
         if (rc == 1 && live) {
             if (p->geom_gen != snap_geom) p->needs_resync = 1;
             if (!had_gpu && p->gpu) {
                 ps = surf_get(c, snap_sid);
                 if (ps) restack_and_sync_tree(c, ps, 0);
+                p = &g_popups[pidx];
+                live = (c->in_use && !c->dead && p->in_use && p->popup_id == snap_pid && !p->done_sent);
             }
+            if (live && popup_host_nw(p)) ok = 1;
         } else if (rc == WLGPU_PRESENT_ABORTED && live && p->geom_gen != snap_geom && popup_host_nw(p)) {
             p->needs_resync = 1;
         }
         if (!deferred && c->in_use && !c->dead) release_buf_if_live(c, buf_id, buf);
         buf_unref(buf);
-        return;
+        return ok;
     }
     if (!deferred) release_buf_if_live(c, buf_id, buf);
+    return 0;
 }
 
 void sync_win_popups_scale(struct wl_client *c, struct wl_win *w, int send_scale) {

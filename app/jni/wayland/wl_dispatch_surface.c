@@ -16,6 +16,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 restack_parent_id = ps->id;
             }
             sub_mailbox_discard(c, sub, !c->dead);
+            pres_discard_list(c, sub->cached_pres_fb, &sub->cached_pres_n);
             sub->surf_id = 0;
             sub->parent_id = 0;
             s->sub = NULL;
@@ -27,6 +28,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             if (cs && cs->sub) {
                 cs->sub->parent_id = 0;
                 sub_mailbox_discard(c, cs->sub, !c->dead);
+                pres_discard_tree(c, cs, 0, 0);
                 detach_sub_tree(c, cs, 0);
                 defer_detach_gpu_win(cs->sub_layer);
             }
@@ -37,6 +39,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             if (cs && cs->sub) {
                 cs->sub->parent_id = 0;
                 sub_mailbox_discard(c, cs->sub, !c->dead);
+                pres_discard_tree(c, cs, 0, 0);
                 detach_sub_tree(c, cs, 0);
                 defer_detach_gpu_win(cs->sub_layer);
             }
@@ -117,6 +120,8 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             if (s->has_pending_input) {
                 sub->ch_input_empty = s->p_input_empty; sub->has_cached_input = 1; s->has_pending_input = 0;
             }
+            int had_buf = s->has_pending_buf;
+            struct shm_buf *pbuf = s->pending_buf;
             if (s->has_pending_buf) {
                 if (sub->has_cached_buf) {
                     release_buf_if_live(c, sub->cached_buf_id, sub->cached_buf);
@@ -132,7 +137,16 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 sub->cached_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
             }
-            if (s->p_pres_n > 0) {
+            if (had_buf) {
+                if (pbuf == NULL) {
+                    pres_discard_list(c, sub->cached_pres_fb, &sub->cached_pres_n);
+                    pres_discard_list(c, s->p_pres_fb, &s->p_pres_n);
+                } else if (s->p_pres_n > 0) {
+                    pres_move_list(c, sub->cached_pres_fb, &sub->cached_pres_n, s->p_pres_fb, &s->p_pres_n);
+                } else {
+                    pres_discard_list(c, sub->cached_pres_fb, &sub->cached_pres_n);
+                }
+            } else if (s->p_pres_n > 0) {
                 pres_move_list(c, sub->cached_pres_fb, &sub->cached_pres_n, s->p_pres_fb, &s->p_pres_n);
             }
             sub->has_cached = 1;
@@ -181,7 +195,11 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                     queue_cb_ints(CB_MODAL, w->win_id, win_effective_modal(c, w), 0, 0, 0, 0);
                 }
             }
+            uint32_t pfb[MAX_PRES_FBS];
+            int pn = 0;
+            pres_take_list(pfb, &pn, s->p_pres_fb, &s->p_pres_n);
             int presented = 0;
+            int need_pres_vsync = 0;
             if (s->has_pending_buf) {
                 struct shm_buf *pbuf = s->pending_buf;
                 uint32_t pbuf_id = s->pending_buf_id;
@@ -191,10 +209,11 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
 
                 int deferred = 0;
                 if (pbuf) { s->c_bw = pbuf->w; s->c_bh = pbuf->h; }
+                else { s->c_bw = s->c_bh = 0; }
                 if (pbuf && w->nw) {
                     if (pbuf->is_dmabuf) {
                         int has_frame_cb = (s->pending_frame_cb != 0 || s->committed_frame_cb != 0 ||
-                                            s->p_pres_n > 0 || s->c_pres_n > 0);
+                                            pn > 0 || s->c_pres_n > 0);
                         if (w->mb_buf) {
                             /* 1-slot Mailbox coalescing hot path: 100% inside g_lock, zero unlock overhead. */
                             uint32_t ts = w->mb_ts_ms;
@@ -206,10 +225,18 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                             w->mb_sw = s->c_sw; w->mb_sh = s->c_sh;
                             w->mb_has_frame_cb = has_frame_cb;
                             w->mb_ts_ms = ts;
+                            if (pn > 0) {
+                                if (win_can_present_vsync(w)) {
+                                    pres_move_list(c, w->mb_pres_fb, &w->mb_pres_n, pfb, &pn);
+                                } else {
+                                    pres_discard_list(c, pfb, &pn);
+                                }
+                            }
                             deferred = 1;
                         } else {
                             int had_gpu = (w->gpu != NULL);
                             uint32_t snap_geom = w->geom_gen;
+                            uint32_t snap_attach_seq = w->attach_seq;
                             int32_t dx, dy, dw, dh;
                             win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
                             int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
@@ -230,20 +257,37 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
 
                             w = &g_wins[snap_wi];
                             int win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
+                            int same_attach = (win_live && w->attach_seq == snap_attach_seq);
                             if (rc == 1) {
                                 s = win_live ? surf_get(c, snap_sid) : NULL;
-                                if (win_live && s) {
+                                if (win_live && s && w->nw && same_attach) {
                                     wl_hud_record_frame(w, 0, WL_HUD_MODE_DMABUF);
                                     presented = 1;
+                                    if (win_can_present_vsync(w)) {
+                                        if (pn > 0) {
+                                            pres_move_list(c, s->c_pres_fb, &s->c_pres_n, pfb, &pn);
+                                        } else {
+                                            pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                                        }
+                                        if (s->c_pres_n > 0) need_pres_vsync = 1;
+                                    } else {
+                                        pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                                        pres_discard_list(c, pfb, &pn);
+                                    }
                                     if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
                                         s->stack_dirty = 1;
                                     }
                                     if (w->geom_gen != snap_geom) {
                                         w->needs_resync = 1;
                                     }
+                                } else {
+                                    pres_discard_list(c, pfb, &pn);
+                                    if (win_live && w->geom_gen != snap_geom && w->nw) {
+                                        w->needs_resync = 1;
+                                    }
                                 }
                             } else if (rc == WLGPU_PRESENT_BUSY) {
-                                if (win_live && w->nw) {
+                                if (win_live && w->nw && same_attach) {
                                     win_mailbox_discard(c, w, 1);
                                     w->mb_buf = pbuf;
                                     w->mb_buf->refs++;
@@ -252,16 +296,29 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                     w->mb_sw = sw; w->mb_sh = sh;
                                     w->mb_has_frame_cb = has_frame_cb;
                                     w->mb_ts_ms = now_ms();
+                                    if (pn > 0) {
+                                        if (win_can_present_vsync(w)) {
+                                            pres_move_list(c, w->mb_pres_fb, &w->mb_pres_n, pfb, &pn);
+                                        } else {
+                                            pres_discard_list(c, pfb, &pn);
+                                        }
+                                    }
                                     deferred = 1;
+                                } else {
+                                    pres_discard_list(c, pfb, &pn);
                                 }
-                            } else if (rc == WLGPU_PRESENT_ABORTED && win_live && w->geom_gen != snap_geom && w->nw) {
-                                w->needs_resync = 1;
+                            } else {
+                                pres_discard_list(c, pfb, &pn);
+                                if (rc == WLGPU_PRESENT_ABORTED && win_live && w->geom_gen != snap_geom && w->nw) {
+                                    w->needs_resync = 1;
+                                }
                             }
                         }
                     } else {
                         win_mailbox_discard(c, w, 1);
                         int had_gpu = (w->gpu != NULL);
                         uint32_t snap_geom = w->geom_gen;
+                        uint32_t snap_attach_seq = w->attach_seq;
                         int32_t dx, dy, dw, dh;
                         win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
                         float hz = win_target_refresh_hz(w);
@@ -276,25 +333,53 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                                       pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh);
                         w = &g_wins[snap_wi];
                         int win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
+                        int same_attach = (win_live && w->attach_seq == snap_attach_seq);
                         s = win_live ? surf_get(c, snap_sid) : NULL;
-                        if (rc == 1 && win_live && s) {
+                        if (rc == 1 && win_live && s && w->nw && same_attach) {
                             wl_hud_record_frame(w, 0, WL_HUD_MODE_SC_SHM);
                             presented = 1;
+                            if (win_can_present_vsync(w)) {
+                                if (pn > 0) {
+                                    pres_move_list(c, s->c_pres_fb, &s->c_pres_n, pfb, &pn);
+                                } else {
+                                    pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                                }
+                                if (s->c_pres_n > 0) need_pres_vsync = 1;
+                            } else {
+                                pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                                pres_discard_list(c, pfb, &pn);
+                            }
                             if (!had_gpu && w->gpu && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
                                 s->stack_dirty = 1;
                             }
                             if (w->geom_gen != snap_geom) {
                                 w->needs_resync = 1;
                             }
-                        } else if (rc == WLGPU_PRESENT_ABORTED && win_live && w->geom_gen != snap_geom && w->nw) {
-                            w->needs_resync = 1;
+                        } else {
+                            pres_discard_list(c, pfb, &pn);
+                            if ((rc == 1 || rc == WLGPU_PRESENT_ABORTED) && win_live && w->geom_gen != snap_geom && w->nw) {
+                                w->needs_resync = 1;
+                            }
                         }
                     }
                 } else {
                     win_mailbox_discard(c, w, 1);
+                    pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                    pres_discard_list(c, pfb, &pn);
                 }
                 if (!deferred && c->in_use && !c->dead) release_buf_if_live(c, pbuf_id, pbuf);
                 buf_unref(pbuf);
+            } else if (pn > 0) {
+                if (win_can_present_vsync(w) && s->c_bw > 0 && s->c_bh > 0) {
+                    if (w->mb_buf) {
+                        pres_move_list(c, w->mb_pres_fb, &w->mb_pres_n, pfb, &pn);
+                    } else {
+                        pres_move_list(c, s->c_pres_fb, &s->c_pres_n, pfb, &pn);
+                        need_pres_vsync = 1;
+                    }
+                } else {
+                    pres_discard_list(c, pfb, &pn);
+                }
             }
             if (!c->in_use || c->dead) return;
             w = &g_wins[snap_wi];
@@ -333,15 +418,11 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 s = surf_get(c, snap_sid);
                 if (!s) return;
             }
-            int need_vsync = 0;
+            int need_vsync = (need_pres_vsync && s->c_pres_n > 0) ? 1 : 0;
             if (s->pending_frame_cb) {
                 if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
-                need_vsync = 1;
-            }
-            if (s->p_pres_n > 0) {
-                pres_move_list(c, s->c_pres_fb, &s->c_pres_n, s->p_pres_fb, &s->p_pres_n);
                 need_vsync = 1;
             }
             if (need_vsync && w->nw) win_request_vsync_locked(w);
@@ -364,7 +445,11 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                   p->phys_x, p->phys_y, p->phys_w, p->phys_h);
                 }
             }
+            uint32_t pfb[MAX_PRES_FBS];
+            int pn = 0;
+            pres_take_list(pfb, &pn, s->p_pres_fb, &s->p_pres_n);
             int presented = 0;
+            int need_pres_vsync = 0;
             if (s->has_pending_buf) {
                 struct shm_buf *pbuf = s->pending_buf;
                 uint32_t pbuf_id = s->pending_buf_id;
@@ -372,23 +457,75 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 if (pbuf && !p->done_sent) {
                     s->c_bw = pbuf->w; s->c_bh = pbuf->h;
                     if (popup_host_nw(p)) {
-                        present_popup_buf(c, cidx, p, pbuf, pbuf_id,
-                                          s->c_sx, s->c_sy, s->c_sw, s->c_sh);
-                        presented = 1;
+                        popup_release_held(c, p);
+                        int snap_pwi = p->win_idx;
+                        struct wl_win *pw = (snap_pwi >= 0 && snap_pwi < MAX_WINS && g_wins[snap_pwi].in_use)
+                                            ? &g_wins[snap_pwi] : NULL;
+                        int snap_pwid = pw ? pw->win_id : 0;
+                        uint32_t snap_attach_seq = pw ? pw->attach_seq : 0;
+                        int rc = present_popup_buf(c, cidx, p, pbuf, pbuf_id,
+                                                   s->c_sx, s->c_sy, s->c_sw, s->c_sh);
+                        p = &g_popups[snap_pi];
+                        int live = (c->in_use && !c->dead && p->in_use &&
+                                    p->popup_id == snap_pid && !p->done_sent);
+                        s = live ? surf_get(c, snap_sid) : NULL;
+                        struct wl_win *pw2 = (live && p->win_idx == snap_pwi &&
+                                              snap_pwi >= 0 && snap_pwi < MAX_WINS &&
+                                              g_wins[snap_pwi].in_use && g_wins[snap_pwi].win_id == snap_pwid)
+                                             ? &g_wins[snap_pwi] : NULL;
+                        int same_attach = (pw2 && pw2->attach_seq == snap_attach_seq);
+                        if (rc == 1 && live && s && popup_host_nw(p) && same_attach) {
+                            presented = 1;
+                            if (win_can_present_vsync(pw2)) {
+                                if (pn > 0) {
+                                    pres_move_list(c, s->c_pres_fb, &s->c_pres_n, pfb, &pn);
+                                } else {
+                                    pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                                }
+                                if (s->c_pres_n > 0) need_pres_vsync = 1;
+                            } else {
+                                pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                                pres_discard_list(c, pfb, &pn);
+                            }
+                        } else {
+                            pres_discard_list(c, pfb, &pn);
+                        }
                     } else {
                         /* Hold initial popup frame until parent window ANativeWindow attaches */
                         popup_release_held(c, p);
+                        pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
                         p->held_buf = pbuf;
                         p->held_buf->refs++;
                         p->held_buf_id = pbuf_id;
                         p->held_sx = s->c_sx; p->held_sy = s->c_sy;
                         p->held_sw = s->c_sw; p->held_sh = s->c_sh;
                         p->has_held = 1;
+                        if (pn > 0) pres_move_list(c, p->held_pres_fb, &p->held_pres_n, pfb, &pn);
                     }
                 } else {
+                    if (!pbuf) { s->c_bw = s->c_bh = 0; }
+                    popup_release_held(c, p);
+                    pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                    pres_discard_list(c, pfb, &pn);
                     release_buf_if_live(c, pbuf_id, pbuf);
                 }
                 buf_unref(pbuf);
+            } else if (p->done_sent) {
+                pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                pres_discard_list(c, pfb, &pn);
+            } else if (pn > 0) {
+                struct wl_win *pw = (p->win_idx >= 0 && p->win_idx < MAX_WINS && g_wins[p->win_idx].in_use)
+                                    ? &g_wins[p->win_idx] : NULL;
+                int host_culled = (pw && pw->stream_active && pw->stream_culled);
+                if (!p->done_sent && p->mapped && p->has_held && !host_culled) {
+                    pres_move_list(c, p->held_pres_fb, &p->held_pres_n, pfb, &pn);
+                } else if (!p->done_sent && p->mapped && popup_host_nw(p) &&
+                           win_can_present_vsync(pw) && s->c_bw > 0 && s->c_bh > 0) {
+                    pres_move_list(c, s->c_pres_fb, &s->c_pres_n, pfb, &pn);
+                    need_pres_vsync = 1;
+                } else {
+                    pres_discard_list(c, pfb, &pn);
+                }
             }
             if (!c->in_use || c->dead) return;
             p = &g_popups[snap_pi];
@@ -409,49 +546,54 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 s = surf_get(c, snap_sid);
                 if (!s) return;
             }
-            int need_vsync = 0;
+            int need_vsync = (need_pres_vsync && s->c_pres_n > 0) ? 1 : 0;
             if (s->pending_frame_cb) {
                 if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
                 need_vsync = 1;
             }
-            if (s->p_pres_n > 0) {
-                pres_move_list(c, s->c_pres_fb, &s->c_pres_n, s->p_pres_fb, &s->p_pres_n);
-                need_vsync = 1;
-            }
-            if (need_vsync && popup_host_nw(p) && g_wins[p->win_idx].in_use) {
+            if (need_vsync && !p->done_sent && popup_host_nw(p) && g_wins[p->win_idx].in_use) {
                 win_request_vsync_locked(&g_wins[p->win_idx]);
             }
         } else if (s->sub) {
             /* Desynchronized subsurface: apply immediately */
             uint32_t snap_sid = s->id;
-            if (s->has_pending_buf) {
+            uint32_t pfb[MAX_PRES_FBS];
+            int pn = 0;
+            pres_take_list(pfb, &pn, s->p_pres_fb, &s->p_pres_n);
+            int had_buf = s->has_pending_buf;
+            enum sub_pres_rc prc = SUB_PRES_FAILED;
+            if (had_buf) {
                 struct shm_buf *pbuf = s->pending_buf;
                 uint32_t pbuf_id = s->pending_buf_id;
                 s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
-                present_sub_buffer(c, cidx, s, pbuf, pbuf_id);
+                prc = present_sub_buffer(c, cidx, s, pbuf, pbuf_id);
                 buf_unref(pbuf);
             } else if (dst_changed) {
                 struct surf_host h;
                 if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
             }
-            if (!c->in_use || c->dead) return;
+            if (!c->in_use || c->dead) {
+                pres_discard_list(c, pfb, &pn);
+                return;
+            }
             s = surf_get(c, snap_sid);
-            if (!s) return;
+            if (!s) {
+                pres_discard_list(c, pfb, &pn);
+                return;
+            }
+            int need_pres_vsync = 0;
+            sub_finish_pres_commit(c, s, had_buf, prc, pfb, &pn, &need_pres_vsync);
             commit_child_subsurfaces(c, cidx, s, 0);
             if (!c->in_use || c->dead) return;
             s = surf_get(c, snap_sid);
             if (!s) return;
-            int need_vsync = 0;
+            int need_vsync = (need_pres_vsync && s->c_pres_n > 0) ? 1 : 0;
             if (s->pending_frame_cb) {
                 if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
                 s->committed_frame_cb = s->pending_frame_cb;
                 s->pending_frame_cb = 0;
-                need_vsync = 1;
-            }
-            if (s->p_pres_n > 0) {
-                pres_move_list(c, s->c_pres_fb, &s->c_pres_n, s->p_pres_fb, &s->p_pres_n);
                 need_vsync = 1;
             }
             if (need_vsync) {

@@ -99,7 +99,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 }
             } else if (name == G_OUTPUT) {
                 uint8_t ov = v > 4 ? 4 : v;
-                if (obj_set(c, nid, OBJ_OUTPUT, ov, NULL, 0)) send_output_info(c, nid, ov);
+                if (obj_set(c, nid, OBJ_OUTPUT, ov, NULL, 0)) {
+                    if (c->primary_output_id == 0) c->primary_output_id = nid;
+                    send_output_info(c, nid, ov);
+                }
             } else if (name == G_DECO_MGR) {
                 obj_set(c, nid, OBJ_DECO_MGR, v, NULL, 0);
             } else if (name == G_SUBCOMP) {
@@ -356,7 +359,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         if (op == 0) obj_del(c, oid, 1);
         break;
     case OBJ_OUTPUT:
-        if (op == 0) obj_del(c, oid, 1);
+        if (op == 0) {
+            if (oid == c->primary_output_id) c->primary_output_id = 0;
+            obj_del(c, oid, 1);
+        }
         break;
 
     case OBJ_SUBCOMP:
@@ -550,12 +556,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
                 send_pres_discarded(c, fbid);
                 break;
             }
-            if (s->p_pres_n >= MAX_PRES_FBS) {
-                send_pres_discarded(c, s->p_pres_fb[0]);
-                for (int i = 1; i < MAX_PRES_FBS; i++) s->p_pres_fb[i - 1] = s->p_pres_fb[i];
-                s->p_pres_n = MAX_PRES_FBS - 1;
-            }
-            s->p_pres_fb[s->p_pres_n++] = fbid;
+            pres_push_fb(c, s->p_pres_fb, &s->p_pres_n, fbid);
         }
         break;
 

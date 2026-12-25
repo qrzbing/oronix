@@ -323,7 +323,11 @@ void send_win_configure(struct wl_win *w) {
 }
 
 void win_mailbox_discard(struct wl_client *c, struct wl_win *w, int send_release) {
-    if (!w || !w->mb_buf) return;
+    if (!w) return;
+    if (w->mb_pres_n > 0) {
+        pres_discard_list(c, w->mb_pres_fb, &w->mb_pres_n);
+    }
+    if (!w->mb_buf) return;
     if (send_release && c && c->in_use && !c->dead) {
         release_buf_if_live(c, w->mb_buf_id, w->mb_buf);
     }
@@ -387,6 +391,7 @@ void destroy_win(struct wl_win *w, int notify_java) {
         tablet_leave_root(c, w->surf_id, !c->dead);
         struct wl_surf *s = surf_get(c, w->surf_id);
         if (s) {
+            pres_discard_tree(c, s, 1, 0);
             detach_sub_tree(c, s, 0);
             s->win_idx = -1;
             s->has_role = 0;

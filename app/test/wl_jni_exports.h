@@ -51,7 +51,7 @@ JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeSetWindowRef
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeRequestClose(
     JNIEnv *env, jclass cls, jint winId);
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeVsync(
-    JNIEnv *env, jclass cls, jint winId, jint timeMs);
+    JNIEnv *env, jclass cls, jint winId, jlong frameTimeNanos);
 JNIEXPORT jint JNICALL Java_today_honkai_oronix_WaylandServer_nativeClientPid(
     JNIEnv *env, jclass cls, jint winId);
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeSetHudEnabled(

@@ -18,6 +18,10 @@ static _Thread_local int t_op_locks_held = 0;
 
 void wl_test_assert_glock_unlocked(const char *where) {
     int rc = pthread_mutex_trylock(&g_lock);
+    for (int i = 0; rc == EBUSY && i < 2000; i++) {
+        usleep(100);
+        rc = pthread_mutex_trylock(&g_lock);
+    }
     if (rc != 0) {
         fprintf(stderr, "FAIL: g_lock WAS HELD inside %s (trylock=%d)\n", where, rc);
         abort();

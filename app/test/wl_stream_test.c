@@ -131,6 +131,7 @@ int main(void) {
     wl_test_send_bind(cidx, 2, G_SUBCOMP,    "wl_subcompositor", 1, 6);
     wl_test_send_bind(cidx, 2, G_DMABUF,     "zwp_linux_dmabuf_v1", 3, 7);
     wl_test_send_bind(cidx, 2, G_FRAC_SCALE, "wp_fractional_scale_manager_v1", 1, 8);
+    wl_test_send_bind(cidx, 2, G_PRESENTATION, "wp_presentation", 1, 9);
 
     struct wl_win *win1 = NULL, *win2 = NULL, *win3 = NULL, *win4 = NULL;
     int wid1 = create_mapped_win(cidx, 10, 11, 12, 13, &win1);
@@ -652,6 +653,7 @@ int main(void) {
     wl_test_clear_evs();
     jlong sub_before = Java_today_honkai_oronix_WaylandServer_nativeStreamSubmittedCount(&g_wl_jni_env, g_cls);
     wl_test_send_u32_1(cidx, 80, 3, 700); /* win5 wl_surface.frame(700) */
+    wl_test_send_u32_2(cidx, 9, 1, 80, 751); /* feedback on culled win5 -> must discard immediately! */
     wl_test_attach_commit(cidx, 80, 200, 0, 0, 1); /* dmabuf on culled win5 */
     assert(win5->gpu->has_slot == 1);
     assert(win5->ext_vsync_armed == 0 && win5->gpu->ext_wake == 0);
@@ -660,11 +662,15 @@ int main(void) {
     assert(wl_stream_maybe_composite_at(t_now + 50 * MS) == 0);
 
     wl_test_send_u32_1(cidx, 90, 3, 701); /* win6 wl_surface.frame(701) */
+    wl_test_send_u32_2(cidx, 9, 1, 90, 752); /* feedback on culled win6 -> must discard immediately! */
     wl_test_attach_commit(cidx, 90, 301, 0, 0, 1); /* SHM on culled win6 */
     assert(win6->gpu->has_slot == 1);
     assert(win6->ext_vsync_armed == 0 && win6->gpu->ext_wake == 0);
     assert(g_wl_gpu.sink_dirty == 0);
     assert(wlgpu_stream_sink_poll_timeout_ms(t_now + 60 * MS) == -1);
+    wl_test_drain_client_out(cidx, peer);
+    assert(wl_test_find_ev(751, 2, 0) >= 0 && wl_test_find_ev(752, 2, 0) >= 0);
+    assert(g_clients[cidx].pres_fb_inflight == 0);
 
     /* Subsurface commit + restack on culled win5 MUST also avoid marking sink dirty */
     wl_test_send_u32_1(cidx, 3, 0, 120);
@@ -686,7 +692,11 @@ int main(void) {
     assert(wl_test_find_ev(701, 0, 0) < 0);
 
     /* Scroll win1 (visible -> culled) and win5 (culled -> visible) with SAME logical size 1248x688@120:
-     * ZERO xdg_toplevel.configure emitted, win5 pending frame_cb wakes & staged last_slot composites! */
+     * ZERO xdg_toplevel.configure emitted, win1's active feedback 750 discarded, win5 pending frame_cb wakes & staged last_slot composites! */
+    wl_test_send_u32_2(cidx, 9, 1, 10, 750); /* active feedback on visible win1 right before culling */
+    wl_test_attach_commit(cidx, 10, 200, 0, 0, 1);
+    assert(g_clients[cidx].pres_fb_inflight == 1);
+    wl_test_drain_client_out(cidx, peer);
     wl_test_clear_evs();
     {
         jint w[6] = { wid1, wid3, wid4, wid5, wid6, wid7 };
@@ -703,6 +713,7 @@ int main(void) {
         assert(call_set_layout(21, 6, w, t, l, s) == JNI_TRUE);
     }
     wl_test_drain_client_out(cidx, peer);
+    assert(wl_test_find_ev(750, 2, 0) >= 0 && g_clients[cidx].pres_fb_inflight == 0); /* win1 culled -> 750 discarded! */
     assert(wl_test_count_ev(12, 0) == 0);  /* win1 visible -> culled: ZERO configure! */
     assert(wl_test_count_ev(82, 0) == 0);  /* win5 culled -> visible (same size): ZERO configure! */
     assert(wl_test_count_ev(32, 0) == 0);
@@ -738,6 +749,7 @@ int main(void) {
     wl_test_drain_client_out(cidx, peer);
     assert(wl_test_find_ev(700, 0, 0) >= 0);
     assert(wl_test_find_ev(701, 0, 0) < 0);
+    assert(wl_test_find_ev(751, 1, 0) < 0 && wl_test_find_ev(750, 1, 0) < 0); /* NO stale presented after uncull! */
 
     /* Scroll win1 back culled -> visible (same 1248x688@120): STILL ZERO configure! */
     wl_test_clear_evs();

@@ -137,7 +137,7 @@ public final class WaylandActivity extends Activity
 
     private final Choreographer.FrameCallback frameCb = frameTimeNanos -> {
         vsyncScheduled = false;
-        if (winId > 0) WaylandServer.onVsync(winId, (int) (frameTimeNanos / 1_000_000L));
+        if (winId > 0) WaylandServer.onVsync(winId, frameTimeNanos);
     };
 
     @Override

@@ -302,6 +302,7 @@ static void drain_win_mailboxes(void) {
         int snap_win_id = w->win_id;
         uint32_t snap_surf_id = w->surf_id;
         uint32_t snap_geom = w->geom_gen;
+        uint32_t snap_attach_seq = w->attach_seq;
         struct wl_surf *s = surf_get(c, w->surf_id);
         int had_gpu = (w->gpu != NULL);
         int32_t dx, dy, dw, dh;
@@ -310,12 +311,15 @@ static void drain_win_mailboxes(void) {
         uint32_t ts_ms = w->mb_ts_ms;
         uint32_t age = (uint32_t)(now_ms() - ts_ms);
         int has_fcb = w->mb_has_frame_cb;
-        int max_busy = (has_fcb || (s && (s->committed_frame_cb != 0 || s->c_pres_n > 0))) ? 3 : 2;
+        int max_busy = (has_fcb || (s && (s->committed_frame_cb != 0 || s->c_pres_n > 0)) || w->mb_pres_n > 0) ? 3 : 2;
 
         /* Pop mailbox entry under g_lock so concurrent nativeDetachSurface cannot double-release it. */
         struct shm_buf *mb = w->mb_buf;
         uint32_t mb_id = w->mb_buf_id;
         int32_t sx = w->mb_sx, sy = w->mb_sy, sw = w->mb_sw, sh = w->mb_sh;
+        uint32_t mb_pfb[MAX_PRES_FBS];
+        int mb_pn = 0;
+        pres_take_list(mb_pfb, &mb_pn, w->mb_pres_fb, &w->mb_pres_n);
         w->mb_buf = NULL;
         w->mb_buf_id = 0;
         w->mb_sx = w->mb_sy = w->mb_sw = w->mb_sh = 0;
@@ -339,15 +343,25 @@ static void drain_win_mailboxes(void) {
         w = &g_wins[i];
         c = &g_clients[cidx];
         int win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_win_id);
+        int same_attach = (win_live && w->attach_seq == snap_attach_seq);
         if (rc == WLGPU_PRESENT_BUSY) {
-            if (win_live && w->nw && !w->mb_buf) {
+            if (win_live && w->nw && same_attach && !w->mb_buf) {
                 w->mb_buf = mb;
                 w->mb_buf_id = mb_id;
                 w->mb_sx = sx; w->mb_sy = sy; w->mb_sw = sw; w->mb_sh = sh;
                 w->mb_has_frame_cb = has_fcb;
                 w->mb_ts_ms = ts_ms;
+                if (mb_pn > 0) {
+                    if (win_can_present_vsync(w)) {
+                        pres_move_list(c, w->mb_pres_fb, &w->mb_pres_n, mb_pfb, &mb_pn);
+                    } else {
+                        pres_discard_list(c, mb_pfb, &mb_pn);
+                        client_flush(c);
+                    }
+                }
                 continue;
             }
+            pres_discard_list(c, mb_pfb, &mb_pn);
             if (c->in_use && !c->dead) {
                 release_buf_if_live(c, mb_id, mb);
                 client_flush(c);
@@ -356,9 +370,24 @@ static void drain_win_mailboxes(void) {
             continue;
         }
 
-        if (rc == 1 && win_live) {
+        if (rc == 1 && win_live && same_attach) {
             wl_hud_record_frame(w, 0, WL_HUD_MODE_DMABUF);
             s = surf_get(c, snap_surf_id);
+            if (s && win_can_present_vsync(w)) {
+                int prev_pres = s->c_pres_n;
+                if (mb_pn > 0) {
+                    pres_move_list(c, s->c_pres_fb, &s->c_pres_n, mb_pfb, &mb_pn);
+                } else {
+                    pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                }
+                if (s->c_pres_n > 0) win_request_vsync_locked(w);
+                if (prev_pres > 0) client_flush(c);
+            } else {
+                int had_pres = (mb_pn > 0) || (s && s->c_pres_n > 0);
+                if (s) pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+                pres_discard_list(c, mb_pfb, &mb_pn);
+                if (had_pres && c->in_use && !c->dead) client_flush(c);
+            }
             if (!had_gpu && w->gpu && s && (s->c_stack.n > 0 || s->p_stack.n > 0)) {
                 s->stack_dirty = 1;
                 w->needs_resync = 1;
@@ -366,8 +395,13 @@ static void drain_win_mailboxes(void) {
             if (w->geom_gen != snap_geom) {
                 w->needs_resync = 1;
             }
-        } else if (rc == WLGPU_PRESENT_ABORTED && win_live && w->geom_gen != snap_geom && w->nw) {
-            w->needs_resync = 1;
+        } else {
+            int had_mb_pres = (mb_pn > 0);
+            pres_discard_list(c, mb_pfb, &mb_pn);
+            if (had_mb_pres && c->in_use && !c->dead) client_flush(c);
+            if ((rc == 1 || rc == WLGPU_PRESENT_ABORTED) && win_live && w->geom_gen != snap_geom && w->nw) {
+                w->needs_resync = 1;
+            }
         }
         buf_unref(mb);
     }
@@ -393,11 +427,40 @@ void drain_pending_surface_ops(void) {
                 struct shm_buf *hb = p->held_buf;
                 uint32_t hbid = p->held_buf_id;
                 int32_t sx = p->held_sx, sy = p->held_sy, sw = p->held_sw, sh = p->held_sh;
+                uint32_t held_pfb[MAX_PRES_FBS];
+                int held_pn = 0;
+                pres_take_list(held_pfb, &held_pn, p->held_pres_fb, &p->held_pres_n);
+                uint32_t snap_psid = p->surf_id;
+                int snap_pwi = p->win_idx;
+                struct wl_win *pw = (snap_pwi >= 0 && snap_pwi < MAX_WINS && g_wins[snap_pwi].in_use)
+                                    ? &g_wins[snap_pwi] : NULL;
+                int snap_pwid = pw ? pw->win_id : 0;
+                uint32_t snap_attach_seq = pw ? pw->attach_seq : 0;
                 p->held_buf = NULL; p->held_buf_id = 0; p->has_held = 0;
-                present_popup_buf(c, cidx, p, hb, hbid, sx, sy, sw, sh);
+                int rc = present_popup_buf(c, cidx, p, hb, hbid, sx, sy, sw, sh);
                 buf_unref(hb);
                 p = &g_popups[i];
-                if (!c->in_use || c->dead || !p->in_use || p->popup_id != snap_pid || p->done_sent) continue;
+                int live = (c->in_use && !c->dead && p->in_use && p->popup_id == snap_pid && !p->done_sent);
+                struct wl_surf *ps = live ? surf_get(c, snap_psid) : NULL;
+                struct wl_win *pw2 = (live && p->win_idx == snap_pwi &&
+                                      snap_pwi >= 0 && snap_pwi < MAX_WINS &&
+                                      g_wins[snap_pwi].in_use && g_wins[snap_pwi].win_id == snap_pwid)
+                                     ? &g_wins[snap_pwi] : NULL;
+                int same_attach = (pw2 && pw2->attach_seq == snap_attach_seq);
+                if (rc == 1 && live && ps && popup_host_nw(p) && same_attach && win_can_present_vsync(pw2)) {
+                    if (held_pn > 0) {
+                        pres_move_list(c, ps->c_pres_fb, &ps->c_pres_n, held_pfb, &held_pn);
+                    } else {
+                        pres_discard_list(c, ps->c_pres_fb, &ps->c_pres_n);
+                    }
+                    if (ps->c_pres_n > 0) {
+                        win_request_vsync_locked(pw2);
+                    }
+                } else {
+                    pres_discard_list(c, held_pfb, &held_pn);
+                    if (c->in_use && !c->dead) client_flush(c);
+                }
+                if (!live) continue;
             }
             if (popup_host_nw(p)) {
                 struct wl_surf *root = surf_get(c, p->surf_id);

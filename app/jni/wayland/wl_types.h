@@ -329,6 +329,8 @@ struct wl_sub {
     uint32_t mb_buf_id;
     int32_t mb_sx, mb_sy, mb_sw, mb_sh;
     uint32_t mb_ts_ms;
+    uint32_t mb_pres_fb[MAX_PRES_FBS];
+    int mb_pres_n;
 };
 
 struct wl_surf {
@@ -425,11 +427,12 @@ struct wl_win {
     int32_t mb_sx, mb_sy, mb_sw, mb_sh;
     int mb_has_frame_cb;
     uint32_t mb_ts_ms;
+    uint32_t mb_pres_fb[MAX_PRES_FBS];
+    int mb_pres_n;
     int32_t phys_w, phys_h;
     int32_t disp_w, disp_h;
     int32_t scale120; /* 120 = 1.0x (wp_fractional_scale_v1 units) */
     float refresh_hz; /* per-window target refresh rate; <=0 falls back to g_disp_refresh_mhz */
-    uint64_t pres_seq; /* monotonic wp_presentation_feedback sequence counter */
     int external_vsync;
     int ext_vsync_armed;
     uint64_t ext_vsync_last_us;
@@ -486,6 +489,8 @@ struct wl_popup {
     struct shm_buf *held_buf;
     uint32_t held_buf_id;
     int32_t held_sx, held_sy, held_sw, held_sh;
+    uint32_t held_pres_fb[MAX_PRES_FBS];
+    int held_pres_n;
 };
 
 struct wl_data_src {
@@ -689,6 +694,8 @@ struct wl_client {
     uint32_t last_prim_sel_gen;
     int prim_sel_sent_focused;
     int32_t last_output_scale;
+    uint32_t primary_output_id;
+    int pres_fb_inflight;
     uint8_t has_xdg_dialog_mgr;
     uint8_t is_box64; /* Box64 0.4.4 omits zwlr/ext data-control, primary-selection & wl_data_source listeners */
 };

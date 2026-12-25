@@ -308,7 +308,7 @@ static void test_suite2_zero_cb_vsync_all_9_sites(void) {
     /* nativeVsync on external window is strict no-op */
     drain_client_out(0, fd);
     clear_evs();
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, w_ext, 7777);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, w_ext, 7777LL * 1000000LL);
     drain_client_out(0, fd);
     assert(find_ev(501, 0) < 0);
     we->ext_vsync_armed = 0;
@@ -427,7 +427,7 @@ static void test_suite2_zero_cb_vsync_all_9_sites(void) {
 
     drain_client_out(0, fd);
     clear_evs();
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, w_d0, 2222);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, w_d0, 2222LL * 1000000LL);
     drain_client_out(0, fd);
     assert(find_ev(510, 0) >= 0); /* Display-0 window fired */
     assert(find_ev(509, 0) < 0);  /* External cursor callback NOT stolen by Display-0! */
@@ -724,7 +724,7 @@ static void test_suite5_phone_3x_4k_1080p_fit_roundtrip(void) {
     drain_cbs(&g_mock_env);
     assert(g_cb_vsync_cnt == 1 && g_cb_vsync_last_wid == wid);
     clear_evs();
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 8888);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 8888LL * 1000000LL);
     drain_client_out(0, fd);
     assert(find_ev(702, 0) >= 0 && g_evs[find_ev(702, 0)].args[0] == 8888U);
 
@@ -930,12 +930,16 @@ static void test_suite7_real_eventfd_wakeup_and_lock_order(void) {
 }
 
 /* ============================================================================
- * Suite 8: wp_presentation v1 (clock_id, feedback, supersede discard, 144Hz refresh_ns)
+ * Suite 8: wp_presentation v1 (clock_id, exact ns, flags, seq=0, output recovery,
+ *          external display latch vs Aquicast stream flags=0)
  * ============================================================================ */
 static void test_suite8_wp_presentation_v1(void) {
     reset_server_state();
-    ANativeWindow nw = {88};
+    ANativeWindow nw = {88}, nw_ext = {89}, enc_nw = {90};
     int fd = setup_base_client(0, 4); /* binds wl_output on oid 9 */
+    assert(g_clients[0].primary_output_id == 9U);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
     int wid = create_toplevel_win(0, 20, 21, 22, 23);
     assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
         &g_mock_env, g_cls, wid, (jobject)&nw, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
@@ -948,29 +952,1065 @@ static void test_suite8_wp_presentation_v1(void) {
     int clk_ev = find_ev(61, 0);
     assert(clk_ev >= 0 && g_evs[clk_ev].args[0] == (uint32_t)CLOCK_MONOTONIC);
 
-    /* Commit feedback 70, supersede with 71 before vsync -> 70 gets discarded(op 2),
-     * then nativeVsync delivers sync_output(op 0, out_id=9) + presented(op 1, refresh=6944444ns, VSYNC). */
+    /* 0. Bufferless commit on unmapped toplevel BEFORE any buffer attach -> discarded (never bogus presented!) */
     clear_evs();
+    send_u32_2(0, 61, 1, 20, 68);
+    send_req(0, 20, 6, NULL);
+    drain_client_out(0, fd);
+    assert(find_ev(68, 2) >= 0 && find_ev(68, 1) < 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    /* Attach an initial SHM buffer so surface 20 is mapped with c_bw/c_bh > 0 for bufferless commits below */
+    create_shm_buf(0, 200, 201, 64, 64, 0, 0xFF112233U);
+    send_attach_commit(0, 20, 201);
+    run_pending();
+    drain_client_out(0, fd);
+
+    /* 1. Exact nanosecond passthrough (including >32-bit sec), 144Hz refresh_ns, seq==0, flags==VSYNC only (NO HW_CLOCK) */
+    clear_evs();
+    send_u32_1(0, 20, 3, 69);     /* wl_surface.frame(69) */
     send_u32_2(0, 61, 1, 20, 70); /* wp_presentation.feedback(surf=20, cb=70) */
     send_req(0, 20, 6, NULL);     /* commit */
+    assert(g_clients[0].pres_fb_inflight == 1);
     send_u32_2(0, 61, 1, 20, 71); /* wp_presentation.feedback(surf=20, cb=71) */
     send_req(0, 20, 6, NULL);     /* supersede commit */
+    assert(g_clients[0].pres_fb_inflight == 1);
     drain_client_out(0, fd);
     assert(find_ev(70, 2) >= 0);  /* 70 discarded */
 
     clear_evs();
-    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 12352);
+    const uint64_t ts_sec = 0x10000002AULL; /* >32-bit sec: hi=1, lo=0x2A */
+    const uint32_t ts_nsec = 987654321U;
+    const jlong ts_ns = (jlong)(ts_sec * 1000000000ULL + ts_nsec);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, ts_ns);
     drain_client_out(0, fd);
+    assert(g_clients[0].pres_fb_inflight == 0);
+    int fcb_ev = find_ev(69, 0);
+    assert(fcb_ev >= 0 && g_evs[fcb_ev].args[0] == (uint32_t)((uint64_t)ts_ns / 1000000ULL));
     int so_ev = find_ev(71, 0);
     int pr_ev = find_ev(71, 1);
     assert(so_ev >= 0 && g_evs[so_ev].args[0] == 9U);        /* sync_output(wl_output=9) */
-    assert(pr_ev >= 0 && g_evs[pr_ev].args[3] == 6944444U);  /* 144Hz refresh_ns */
-    assert((g_evs[pr_ev].args[6] & 0x1U) != 0);              /* VSYNC flag */
+    assert(pr_ev >= 0);
+    assert(g_evs[pr_ev].args[0] == 1U);                      /* tv_sec_hi */
+    assert(g_evs[pr_ev].args[1] == 0x2AU);                   /* tv_sec_lo */
+    assert(g_evs[pr_ev].args[2] == ts_nsec);                 /* tv_nsec exact */
+    assert(g_evs[pr_ev].args[3] == 6944444U);                /* 144Hz refresh_ns */
+    assert(g_evs[pr_ev].args[4] == 0U && g_evs[pr_ev].args[5] == 0U); /* seq == 0 (never fabricated!) */
+    assert(g_evs[pr_ev].args[6] == 0x1U);                    /* VSYNC only, NO HW_CLOCK (0x2U)! */
+
+    /* 2. Overflow > MAX_PRES_FBS in pending list drops oldest with discarded & keeps inflight exact */
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 72);
+    send_u32_2(0, 61, 1, 20, 73);
+    send_u32_2(0, 61, 1, 20, 74);
+    send_u32_2(0, 61, 1, 20, 75);
+    assert(g_clients[0].pres_fb_inflight == 4);
+    send_u32_2(0, 61, 1, 20, 76); /* 5th drops 72 */
+    assert(g_clients[0].pres_fb_inflight == 4);
+    drain_client_out(0, fd);
+    assert(find_ev(72, 2) >= 0);
+    send_req(0, 20, 6, NULL);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 5000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(73, 1) >= 0 && find_ev(74, 1) >= 0 && find_ev(75, 1) >= 0 && find_ev(76, 1) >= 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    /* 3. primary_output_id recovery when first wl_output(9) is released while second wl_output(62) stays bound */
+    send_bind(0, 2, G_OUTPUT, "wl_output", 4, 62);
+    assert(g_clients[0].primary_output_id == 9U); /* first remains cached */
+    send_req(0, 9, 0, NULL); /* wl_output(9).release */
+    assert(g_clients[0].primary_output_id == 0U);
+    send_u32_2(0, 61, 1, 20, 77);
+    send_req(0, 20, 6, NULL);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 6000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(g_clients[0].primary_output_id == 62U); /* lazily recovered and cached */
+    assert(find_ev(77, 0) >= 0 && g_evs[find_ev(77, 0)].args[0] == 62U);
+    assert(find_ev(77, 1) >= 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    /* Release last wl_output(62) -> sync_output omitted, presented still emitted */
+    send_req(0, 62, 0, NULL);
+    assert(g_clients[0].primary_output_id == 0U);
+    send_u32_2(0, 61, 1, 20, 78);
+    send_req(0, 20, 6, NULL);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 7000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(78, 0) < 0 && find_ev(78, 1) >= 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    /* Rebind wl_output(63) -> cached immediately */
+    send_bind(0, 2, G_OUTPUT, "wl_output", 4, 63);
+    assert(g_clients[0].primary_output_id == 63U);
+
+    /* 4. External display (WIN_FLAG_EXTERNAL_VSYNC): uses hardware latch timestamp, flags == 0x1U (NO HW_CLOCK), seq == 0 */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw_ext, 1920, 1080, 1920, 1080, 120,
+        WIN_FLAG_EXTERNAL_VSYNC) == JNI_TRUE);
+    Java_today_honkai_oronix_WaylandServer_nativeSetWindowRefreshRate(&g_mock_env, g_cls, wid, 120.0f);
+    send_u32_2(0, 61, 1, 20, 79);
+    send_attach_commit(0, 20, 201);
+    run_pending();
+    struct wl_win *w = find_win(wid);
+    assert(w && w->gpu && w->external_vsync == 1 && w->ext_vsync_armed == 1 && w->stream_active == 0);
+    drain_client_out(0, fd);
+    clear_evs();
+    const uint64_t ext_latch_us = 123456789ULL; /* 123s + 456789000ns */
+    stub_simulate_tx_complete(w->gpu, ext_latch_us);
+    pthread_mutex_lock(&g_lock);
+    drain_external_vsyncs_locked(ext_latch_us);
+    pthread_mutex_unlock(&g_lock);
+    drain_client_out(0, fd);
+    pr_ev = find_ev(79, 1);
+    assert(pr_ev >= 0);
+    assert(g_evs[pr_ev].args[0] == 0U && g_evs[pr_ev].args[1] == 123U);
+    assert(g_evs[pr_ev].args[2] == 456789000U);
+    assert(g_evs[pr_ev].args[3] == 8333333U);  /* 120Hz refresh_ns */
+    assert(g_evs[pr_ev].args[4] == 0U && g_evs[pr_ev].args[5] == 0U);
+    assert(g_evs[pr_ev].args[6] == 0x1U);      /* VSYNC ONLY, NO HW_CLOCK */
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    /* 5. Aquicast stream (stream_active == 1): flags == 0U (NO VSYNC, NO HW_CLOCK), seq == 0 */
+    Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, wid);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_mock_env, g_cls, (jobject)&enc_nw, 1920, 1080, 60) == JNI_TRUE);
+    {
+        struct wl_test_int_array a_w = { .len = 1, .data = { wid } };
+        struct wl_test_int_array a_t = { .len = 4, .data = { 0, 0, 1920, 1080 } };
+        struct wl_test_int_array a_l = { .len = 2, .data = { 1920, 1080 } };
+        struct wl_test_int_array a_s = { .len = 1, .data = { 120 } };
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
+            &g_mock_env, g_cls, 1, (jintArray)&a_w, (jintArray)&a_t,
+            (jintArray)&a_l, (jintArray)&a_s) == JNI_TRUE);
+    }
+    assert(w->stream_active == 1 && w->external_vsync == 1);
+    send_u32_2(0, 61, 1, 20, 80);
+    send_attach_commit(0, 20, 201);
+    run_pending();
+    assert(w->ext_vsync_armed == 1);
+    drain_client_out(0, fd);
+    clear_evs();
+    uint64_t stream_fire_us = w->ext_vsync_next_us;
+    pthread_mutex_lock(&g_lock);
+    drain_external_vsyncs_locked(stream_fire_us);
+    pthread_mutex_unlock(&g_lock);
+    drain_client_out(0, fd);
+    pr_ev = find_ev(80, 1);
+    assert(pr_ev >= 0);
+    assert(g_evs[pr_ev].args[3] == 16666667U); /* 60Hz sink refresh_ns */
+    assert(g_evs[pr_ev].args[4] == 0U && g_evs[pr_ev].args[5] == 0U);
+    assert(g_evs[pr_ev].args[6] == 0U);        /* stream_active -> flags == 0U (neither VSYNC nor HW_CLOCK!) */
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_mock_env, g_cls);
+    close(fd);
+    reset_server_state();
+    assert(g_live_gws == 0 && g_live_gbufs == 0 && g_nsub_mbs == 0);
+    printf("  [PASS] Suite 8: wp_presentation v1 exact ns, flags, seq=0, output recovery & stream flags=0\n");
+}
+
+/* ============================================================================
+ * Suite 9: wp_presentation discard coverage, unmapped protection & Mailbox synergy
+ * ============================================================================ */
+static void test_suite9_wp_presentation_discards_and_mailbox(void) {
+    reset_server_state();
+    ANativeWindow nw = {91};
+    int fd = setup_base_client(0, 4);
+    send_bind(0, 2, G_PRESENTATION, "wp_presentation", 1, 61);
+    int wid = create_toplevel_win(0, 20, 21, 22, 23);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    create_shm_buf(0, 200, 201, 64, 64, 0, 0xFF112233U);
+    create_dmabuf_buf(0, 15, 210, 211, 64, 64);
+    create_dmabuf_buf(0, 15, 212, 213, 64, 64);
+    create_dmabuf_buf(0, 15, 214, 215, 64, 64);
+    drain_client_out(0, fd);
+
+    /* --- 1. New buffer commit WITHOUT new feedback discards previous c_pres_fb --- */
+    /* 1a. Toplevel (SHM & dmabuf) */
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 301);
+    send_attach_commit(0, 20, 201);
+    assert(g_clients[0].pres_fb_inflight == 1);
+    send_attach_commit(0, 20, 201); /* new buffer, NO new feedback -> 301 discarded! */
+    drain_client_out(0, fd);
+    assert(find_ev(301, 2) >= 0 && find_ev(301, 1) < 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 302);
+    send_attach_commit(0, 20, 211); /* dmabuf */
+    assert(g_clients[0].pres_fb_inflight == 1);
+    send_attach_commit(0, 20, 213); /* new dmabuf, NO feedback -> 302 discarded! */
+    drain_client_out(0, fd);
+    assert(find_ev(302, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* 1b. Popup (attached) */
+    (void)create_popup_on(0, 21, 30, 31, 32, 33, 200, 120);
+    clear_evs();
+    send_u32_2(0, 61, 1, 31, 303);
+    send_attach_commit(0, 31, 201);
+    assert(g_clients[0].pres_fb_inflight == 1);
+    send_attach_commit(0, 31, 201); /* new buffer, NO feedback -> 303 discarded! */
+    drain_client_out(0, fd);
+    assert(find_ev(303, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* 1c. Desync subsurface */
+    send_u32_1(0, 3, 0, 40);
+    send_u32_3(0, 6, 1, 41, 40, 20);
+    send_req(0, 41, 5, NULL); /* set_desync */
+    send_req(0, 20, 6, NULL); /* parent commit puts 40 in c_stack */
+    clear_evs();
+    send_u32_2(0, 61, 1, 40, 304);
+    send_attach_commit(0, 40, 201);
+    assert(g_clients[0].pres_fb_inflight == 1);
+    send_attach_commit(0, 40, 201); /* new buffer, NO feedback -> 304 discarded! */
+    drain_client_out(0, fd);
+    assert(find_ev(304, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* 1d. Sync subsurface: cached_pres_fb discarded on buffer replace without feedback,
+     *     and c_pres_fb discarded when parent applies new buffer without feedback */
+    send_u32_1(0, 3, 0, 42);
+    send_u32_3(0, 6, 1, 43, 42, 20); /* sync=1 */
+    send_req(0, 20, 6, NULL);
+    clear_evs();
+    send_u32_2(0, 61, 1, 42, 305);
+    send_attach_commit(0, 42, 201); /* cached_pres_fb = [305] */
+    assert(g_clients[0].pres_fb_inflight == 1);
+    send_attach_commit(0, 42, 201); /* new buffer, NO feedback -> 305 discarded! */
+    drain_client_out(0, fd);
+    assert(find_ev(305, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    clear_evs();
+    send_u32_2(0, 61, 1, 42, 306);
+    send_attach_commit(0, 42, 201);
+    send_req(0, 20, 6, NULL); /* parent applies -> 306 in c_pres_fb */
+    assert(g_clients[0].pres_fb_inflight == 1);
+    send_attach_commit(0, 42, 201); /* sync commit with NO feedback */
+    send_req(0, 20, 6, NULL); /* parent applies -> supersedes 306 with discard! */
+    drain_client_out(0, fd);
+    assert(find_ev(306, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* --- 2. attach(NULL) + commit discards feedback & unmapped subsurface never gets presented --- */
+    /* 2a. Toplevel attach(NULL) */
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 310);
+    send_attach_commit(0, 20, 201);
+    send_u32_2(0, 61, 1, 20, 311);
+    send_attach_commit(0, 20, 0); /* NULL buffer -> both 310 and 311 discarded */
+    drain_client_out(0, fd);
+    assert(find_ev(310, 2) >= 0 && find_ev(311, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* 2b. Popup attach(NULL) discards c_pres_fb and p_pres_fb */
+    clear_evs();
+    send_u32_2(0, 61, 1, 31, 309);
+    send_attach_commit(0, 31, 201);
+    send_u32_2(0, 61, 1, 31, 308);
+    send_attach_commit(0, 31, 0);
+    drain_client_out(0, fd);
+    assert(find_ev(309, 2) >= 0 && find_ev(308, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* 2c. Desync subsurface attach(NULL) + unmapped protection */
+    clear_evs();
+    send_u32_2(0, 61, 1, 40, 312);
+    send_attach_commit(0, 40, 201);
+    send_u32_2(0, 61, 1, 40, 313);
+    send_attach_commit(0, 40, 0); /* unmaps 40 -> discards both 312 and 313 */
+    drain_client_out(0, fd);
+    assert(find_ev(312, 2) >= 0 && find_ev(313, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Bufferless commit with feedback on unmapped desync subsurface -> immediately discarded */
+    clear_evs();
+    send_u32_2(0, 61, 1, 40, 314);
+    send_req(0, 40, 6, NULL);
+    drain_client_out(0, fd);
+    assert(find_ev(314, 2) >= 0 && find_ev(314, 1) < 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Even if a subsurface with c_pres_fb becomes unmapped before VSync, fire_tree_frames discards (never presents) */
+    clear_evs();
+    send_u32_2(0, 61, 1, 40, 315);
+    send_attach_commit(0, 40, 201);
+    pthread_mutex_lock(&g_lock);
+    surf_get(&g_clients[0], 40)->sub_mapped = 0;
+    pthread_mutex_unlock(&g_lock);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 9000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(315, 2) >= 0 && find_ev(315, 1) < 0 && g_clients[0].pres_fb_inflight == 0);
+    send_attach_commit(0, 40, 201); /* remap 40 */
+
+    /* 2c. Sync subsurface attach(NULL) discards cached_pres_fb + p_pres_fb */
+    clear_evs();
+    send_u32_2(0, 61, 1, 42, 316);
+    send_attach_commit(0, 42, 201);
+    send_u32_2(0, 61, 1, 42, 317);
+    send_attach_commit(0, 42, 0);
+    drain_client_out(0, fd);
+    assert(find_ev(316, 2) >= 0 && find_ev(317, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+    send_req(0, 20, 6, NULL); /* flush NULL to unmap 42 */
+
+    /* 2d. Cursor surface commit discards both p_pres_fb and c_pres_fb */
+    clear_evs();
+    send_u32_1(0, 3, 0, 49);
+    send_u32_2(0, 61, 1, 49, 318);
+    send_attach_commit(0, 49, 201);
+    drain_client_out(0, fd);
+    assert(find_ev(318, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+    send_req(0, 49, 0, NULL);
+
+    /* --- 3. All 5 destroy / dismiss / detach lifecycle paths --- */
+    /* 3a. nativeDetachSurface discards committed c_pres_fb/cached_pres_fb/popup c_pres_fb
+     *     WHILE PRESERVING uncommitted p_pres_fb! */
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 320);
+    send_attach_commit(0, 20, 201);     /* root c_pres_fb = [320] */
+    send_u32_2(0, 61, 1, 31, 321);
+    send_attach_commit(0, 31, 201);     /* popup c_pres_fb = [321] */
+    send_u32_2(0, 61, 1, 40, 322);
+    send_attach_commit(0, 40, 201);     /* desync sub c_pres_fb = [322] */
+    send_u32_2(0, 61, 1, 42, 323);
+    send_attach_commit(0, 42, 201);     /* sync sub cached_pres_fb = [323] */
+    send_u32_2(0, 61, 1, 20, 324);      /* UNCOMMITTED root p_pres_fb = [324] */
+    assert(g_clients[0].pres_fb_inflight == 5);
+    Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, wid);
+    drain_client_out(0, fd);
+    assert(find_ev(320, 2) >= 0 && find_ev(321, 2) >= 0 && find_ev(322, 2) >= 0 && find_ev(323, 2) >= 0);
+    assert(find_ev(324, 2) < 0);        /* uncommitted p_pres_fb PRESERVED across detach! */
+    assert(g_clients[0].pres_fb_inflight == 1);
+
+    /* Popup held-buffer feedback while parent detached -> promoted on attach drain, fires on VSync */
+    send_u32_2(0, 61, 1, 31, 325);
+    send_attach_commit(0, 31, 201);     /* held in p->held_pres_fb */
+    assert(g_clients[0].pres_fb_inflight == 2);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    run_pending();                      /* drains popup held_buf -> promotes 325 to c_pres_fb */
+    send_attach_commit(0, 20, 201);     /* commits preserved 324 into root c_pres_fb */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 10000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(324, 1) >= 0 && find_ev(325, 1) >= 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    /* 3b. dismiss_popup & destroy_popup emit discarded */
+    send_u32_2(0, 33, 1, 7, 1); /* grab popup 33 so nativeDismissPopups dismisses it */
+    clear_evs();
+    send_u32_2(0, 61, 1, 31, 326);
+    send_attach_commit(0, 31, 201);
+    send_u32_2(0, 61, 1, 31, 327); /* pending on popup */
+    assert(g_clients[0].pres_fb_inflight == 2);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(&g_mock_env, g_cls, wid) == JNI_TRUE);
+    drain_client_out(0, fd);
+    assert(find_ev(326, 2) >= 0 && find_ev(327, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+    /* Commit on dismissed popup immediately discards */
+    clear_evs();
+    send_u32_2(0, 61, 1, 31, 328);
+    send_attach_commit(0, 31, 201);
+    drain_client_out(0, fd);
+    assert(find_ev(328, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+    send_req(0, 33, 0, NULL); send_req(0, 32, 0, NULL); send_req(0, 31, 0, NULL); send_req(0, 30, 0, NULL);
+
+    /* Second popup destroyed via xdg_popup.destroy */
+    (void)create_popup_on(0, 21, 30, 31, 32, 33, 200, 120);
+    clear_evs();
+    send_u32_2(0, 61, 1, 31, 329);
+    send_attach_commit(0, 31, 201);
+    send_req(0, 33, 0, NULL); /* destroy_popup */
+    drain_client_out(0, fd);
+    assert(find_ev(329, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+    send_req(0, 32, 0, NULL); send_req(0, 31, 0, NULL); send_req(0, 30, 0, NULL);
+
+    /* 3c. sub_detach_and_free (wl_subsurface.destroy) discards p_pres_fb + c_pres_fb + cached_pres_fb */
+    clear_evs();
+    send_u32_2(0, 61, 1, 40, 330);
+    send_attach_commit(0, 40, 201); /* c_pres_fb = [330] */
+    send_u32_2(0, 61, 1, 40, 331);  /* p_pres_fb = [331] */
+    assert(g_clients[0].pres_fb_inflight == 2);
+    send_req(0, 41, 0, NULL);       /* wl_subsurface.destroy(41) -> sub_detach_and_free */
+    drain_client_out(0, fd);
+    assert(find_ev(330, 2) >= 0 && find_ev(331, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+    send_req(0, 40, 0, NULL);
+
+    /* 3d. wl_surface.destroy with sync cached_pres_fb */
+    clear_evs();
+    send_u32_2(0, 61, 1, 42, 332);
+    send_attach_commit(0, 42, 201); /* sync cached_pres_fb = [332] */
+    send_u32_2(0, 61, 1, 42, 333);  /* p_pres_fb = [333] */
+    assert(g_clients[0].pres_fb_inflight == 2);
+    send_req(0, 42, 0, NULL);       /* wl_surface.destroy BEFORE wl_subsurface.destroy! */
+    drain_client_out(0, fd);
+    assert(find_ev(332, 2) >= 0 && find_ev(333, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+    send_req(0, 43, 0, NULL);
+
+    /* --- 4. Mailbox x wp_presentation synergy: Root Window (w->mb_buf) --- */
+    /* 4a. Frame A succeeds -> c_pres_fb=[401]; Frame B hits BUSY -> mb_pres_fb=[402] (NOT c_pres_fb!) */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 20, 401);
+    send_attach_commit(0, 20, 211);
+    drain_cbs(&g_mock_env);
+    assert(g_clients[0].pres_fb_inflight == 1);
+
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    int vsync_before_mb = g_cb_vsync_cnt;
+    send_u32_2(0, 61, 1, 20, 402);
+    send_attach_commit(0, 20, 213); /* enters mailbox */
+    drain_cbs(&g_mock_env);
+    assert(g_cb_vsync_cnt == vsync_before_mb); /* NO VSync requested solely for mailbox frame! */
+    assert(g_clients[0].pres_fb_inflight == 2);
+    struct wl_win *w = find_win(wid);
+    assert(w->mb_buf != NULL && w->mb_pres_n == 1 && w->mb_pres_fb[0] == 402U);
+
+    /* Intervening VSync presents 401 (on-screen frame), MUST NOT present 402 (still in mailbox)! */
+    drain_client_out(0, fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 11000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(401, 1) >= 0);
+    assert(find_ev(402, 1) < 0 && find_ev(402, 2) < 0);
+    assert(g_clients[0].pres_fb_inflight == 1);
+
+    /* Frame C coalesces into mailbox -> 402 IMMEDIATELY discarded & buf 213 released; 403 enters mb_pres_fb */
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 403);
+    send_attach_commit(0, 20, 215);
+    drain_client_out(0, fd);
+    assert(find_ev(402, 2) >= 0 && find_ev(213, 0) >= 0);
+    assert(find_ev(403, 1) < 0 && find_ev(403, 2) < 0);
+    assert(w->mb_pres_n == 1 && w->mb_pres_fb[0] == 403U && g_clients[0].pres_fb_inflight == 1);
+
+    /* Mailbox drain succeeds -> 403 promoted to c_pres_fb + CB_VSYNC requested -> VSync emits presented */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    int vsync_before_drain = g_cb_vsync_cnt;
+    run_pending();
+    assert(w->mb_buf == NULL && w->mb_pres_n == 0);
+    assert(g_cb_vsync_cnt == vsync_before_drain + 1);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 12000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(403, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Mailbox drain WITHOUT feedback supersedes existing c_pres_fb with discarded */
+    send_u32_2(0, 61, 1, 20, 404);
+    send_attach_commit(0, 20, 211); /* c_pres_fb = [404] */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_attach_commit(0, 20, 213); /* mailbox frame with NO feedback */
+    drain_client_out(0, fd);
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    run_pending(); /* drains 213 -> supersedes 404! */
+    drain_client_out(0, fd);
+    assert(find_ev(404, 2) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Mailbox frame on root detached via nativeDetachSurface -> discarded */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 20, 405);
+    send_attach_commit(0, 20, 215);
+    assert(w->mb_pres_n == 1 && g_clients[0].pres_fb_inflight == 1);
+    drain_client_out(0, fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, wid);
+    drain_client_out(0, fd);
+    assert(find_ev(405, 2) >= 0 && w->mb_buf == NULL && w->mb_pres_n == 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Re-attach for subsurface mailbox synergy */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    run_pending();
+
+    /* --- 5. Mailbox x wp_presentation synergy: Subsurface (sub->mb_buf) --- */
+    send_u32_1(0, 3, 0, 50);
+    send_u32_3(0, 6, 1, 51, 50, 20);
+    send_req(0, 51, 5, NULL); /* set_desync */
+    send_req(0, 20, 6, NULL); /* parent commit puts 50 in c_stack */
+
+    /* Sub frame A succeeds -> c_pres_fb=[501]; Sub frame B BUSY -> sub->mb_pres_fb=[502] */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 50, 501);
+    send_attach_commit(0, 50, 211);
+    drain_cbs(&g_mock_env);
+    assert(g_clients[0].pres_fb_inflight == 1 && g_nsub_mbs == 0);
+
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    vsync_before_mb = g_cb_vsync_cnt;
+    send_u32_2(0, 61, 1, 50, 502);
+    send_attach_commit(0, 50, 213);
+    drain_cbs(&g_mock_env);
+    assert(g_cb_vsync_cnt == vsync_before_mb); /* NO VSync for subsurface mailbox! */
+    assert(g_nsub_mbs == 1 && g_clients[0].pres_fb_inflight == 2);
+
+    /* Intervening VSync presents 501, MUST NOT present 502! */
+    drain_client_out(0, fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 13000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(501, 1) >= 0);
+    assert(find_ev(502, 1) < 0 && find_ev(502, 2) < 0);
+    assert(g_clients[0].pres_fb_inflight == 1);
+
+    /* Sub frame C coalesces into mailbox -> 502 discarded & buf 213 released; 503 enters sub->mb_pres_fb */
+    clear_evs();
+    send_u32_2(0, 61, 1, 50, 503);
+    send_attach_commit(0, 50, 215);
+    drain_client_out(0, fd);
+    assert(find_ev(502, 2) >= 0 && find_ev(213, 0) >= 0);
+    assert(find_ev(503, 1) < 0 && find_ev(503, 2) < 0);
+    assert(g_nsub_mbs == 1 && g_clients[0].pres_fb_inflight == 1);
+
+    /* Sub mailbox drain succeeds -> 503 promoted to c_pres_fb + CB_VSYNC requested -> VSync emits presented */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    vsync_before_drain = g_cb_vsync_cnt;
+    run_pending();
+    assert(g_nsub_mbs == 0);
+    assert(g_cb_vsync_cnt == vsync_before_drain + 1);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 14000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(503, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Sub mailbox drain WITHOUT feedback supersedes existing sub c_pres_fb with discarded */
+    send_u32_2(0, 61, 1, 50, 506);
+    send_attach_commit(0, 50, 211); /* sub c_pres_fb = [506] */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_attach_commit(0, 50, 213); /* sub mailbox with NO feedback */
+    drain_client_out(0, fd);
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    run_pending(); /* drains 213 -> supersedes 506! */
+    drain_client_out(0, fd);
+    assert(find_ev(506, 2) >= 0 && g_nsub_mbs == 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Sub mailbox frame detached via nativeDetachSurface -> discarded */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 50, 507);
+    send_attach_commit(0, 50, 215);
+    assert(g_nsub_mbs == 1 && g_clients[0].pres_fb_inflight == 1);
+    drain_client_out(0, fd);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, wid);
+    drain_client_out(0, fd);
+    assert(find_ev(507, 2) >= 0 && g_nsub_mbs == 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Re-attach & verify nativeStreamSetLayout Phase A discards c_pres_fb while preserving uncommitted p_pres_fb */
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    run_pending();
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 20, 508);
+    send_attach_commit(0, 20, 211); /* root c_pres_fb = [508] */
+    send_u32_2(0, 61, 1, 20, 509); /* uncommitted p_pres_fb = [509] */
+    drain_client_out(0, fd);
+    clear_evs();
+    ANativeWindow enc_nw2 = {92};
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_mock_env, g_cls, (jobject)&enc_nw2, 1920, 1080, 60) == JNI_TRUE);
+    {
+        struct wl_test_int_array a_w = { .len = 1, .data = { wid } };
+        struct wl_test_int_array a_t = { .len = 4, .data = { 0, 0, 1920, 1080 } };
+        struct wl_test_int_array a_l = { .len = 2, .data = { 1920, 1080 } };
+        struct wl_test_int_array a_s = { .len = 1, .data = { 120 } };
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
+            &g_mock_env, g_cls, 1, (jintArray)&a_w, (jintArray)&a_t,
+            (jintArray)&a_l, (jintArray)&a_s) == JNI_TRUE);
+    }
+    drain_client_out(0, fd);
+    assert(find_ev(508, 2) >= 0 && find_ev(509, 2) < 0 && g_clients[0].pres_fb_inflight == 1);
+    /* Close stream sink (detach_stream_win_locked) -> still preserves uncommitted 509, re-attach & commit -> presented */
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_mock_env, g_cls);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    run_pending();
+    send_attach_commit(0, 20, 211);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 15000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(509, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* 3e. destroy_win discards root mailbox + subsurface mailbox + root c_pres_fb */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 20, 504);
+    send_attach_commit(0, 20, 211); /* root mb_pres_fb = [504] */
+    send_u32_2(0, 61, 1, 50, 505);
+    send_attach_commit(0, 50, 213); /* sub mb_pres_fb = [505] */
+    assert(g_nsub_mbs == 1 && g_clients[0].pres_fb_inflight == 2);
+    drain_client_out(0, fd);
+    clear_evs();
+    send_req(0, 22, 0, NULL); /* xdg_toplevel.destroy -> destroy_win */
+    drain_client_out(0, fd);
+    assert(find_ev(504, 2) >= 0 && find_ev(505, 2) >= 0);
+    assert(g_clients[0].pres_fb_inflight == 0 && g_nsub_mbs == 0);
+
+    send_req(0, 51, 0, NULL); send_req(0, 50, 0, NULL);
+    send_req(0, 21, 0, NULL); send_req(0, 20, 0, NULL);
+    send_req(0, 211, 0, NULL); send_req(0, 213, 0, NULL); send_req(0, 215, 0, NULL);
+    send_req(0, 201, 0, NULL); send_req(0, 200, 0, NULL);
+    drain_deferred_gpu_work();
+    assert(g_nsub_mbs == 0 && g_live_gbufs == 0 && g_clients[0].pres_fb_inflight == 0);
 
     close(fd);
     reset_server_state();
-    assert(g_live_gws == 0 && g_live_gbufs == 0);
-    printf("  [PASS] Suite 8: wp_presentation v1 clock_id, supersede discard & 144Hz presented\n");
+    assert(g_live_gws == 0 && g_live_gbufs == 0 && g_nsub_mbs == 0);
+    printf("  [PASS] Suite 9: wp_presentation discard coverage, unmapped guard & Mailbox synergy\n");
+}
+
+/* ============================================================================
+ * Suite 10: Red-team audit regressions (direct nw swap + ABA attach_seq,
+ *           culled stream, bufferless-vs-mailbox/held ordering, p_stack-only
+ *           desync subsurface, unmapped toplevel/popup bufferless guard)
+ * ============================================================================ */
+static int g_aba_wid = 0;
+static ANativeWindow *g_aba_new_nw = NULL;
+static int g_aba_ret_rc = 1;
+static int g_aba_fired = 0;
+static pthread_t g_aba_th;
+static int g_aba_spawned = 0;
+
+static void *aba_attach_thread(void *arg) {
+    (void)arg;
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, g_aba_wid, (jobject)g_aba_new_nw,
+        1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    return NULL;
+}
+
+static int aba_concurrent_swap_hook(struct wlgpu_win *gw, uint32_t expected_gen, int *out_done_fd) {
+    (void)out_done_fd;
+    wl_test_assert_glock_unlocked("aba_concurrent_swap_hook");
+    g_wl_gpu.ops.on_present_rect_try = NULL;
+    assert(pthread_create(&g_aba_th, NULL, aba_attach_thread, NULL) == 0);
+    g_aba_spawned = 1;
+    for (int i = 0; i < 5000; i++) {
+        if (__atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen) break;
+        usleep(100);
+    }
+    assert(__atomic_load_n(&gw->detach_gen, __ATOMIC_ACQUIRE) != expected_gen);
+    g_aba_fired++;
+    return g_aba_ret_rc;
+}
+
+static int aba_seq_bump_hook(struct wlgpu_win *gw, uint32_t expected_gen, int *out_done_fd) {
+    (void)gw; (void)expected_gen; (void)out_done_fd;
+    wl_test_assert_glock_unlocked("aba_seq_bump_hook");
+    g_wl_gpu.ops.on_present_rect_try = NULL;
+    /* Simulate a completed old_nw -> new_nw ABA swap where w->nw is non-NULL again but attach_seq advanced. */
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *w = find_win(g_aba_wid);
+    assert(w && w->nw != NULL);
+    w->attach_seq++;
+    pthread_mutex_unlock(&g_lock);
+    g_aba_fired++;
+    return g_aba_ret_rc;
+}
+
+static void test_suite10_wp_presentation_audit_hardening(void) {
+    reset_server_state();
+    ANativeWindow nw_d0 = {101}, nw_ext = {102}, enc_nw = {103}, nw_alt1 = {104}, nw_alt2 = {105};
+    int fd = setup_base_client(0, 4);
+    send_bind(0, 2, G_PRESENTATION, "wp_presentation", 1, 61);
+    int wid = create_toplevel_win(0, 20, 21, 22, 23);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw_d0, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    create_shm_buf(0, 200, 201, 64, 64, 0, 0xFF112233U);
+    create_dmabuf_buf(0, 15, 210, 211, 64, 64);
+    create_dmabuf_buf(0, 15, 212, 213, 64, 64);
+    create_dmabuf_buf(0, 15, 214, 215, 64, 64);
+
+    /* Create mapped popup (31) and committed desync subsurface (40) on root 20 */
+    (void)create_popup_on(0, 21, 30, 31, 32, 33, 200, 120);
+    send_u32_1(0, 3, 0, 40);
+    send_u32_3(0, 6, 1, 41, 40, 20);
+    send_req(0, 41, 5, NULL); /* set_desync */
+    send_req(0, 20, 6, NULL); /* parent commit puts 40 into c_stack */
+    drain_client_out(0, fd);
+    struct wl_win *w = find_win(wid);
+    assert(w != NULL);
+
+    /* --- Finding 1a: Direct Display-0 (nw_d0) -> External Display (nw_ext) surface swap --- */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 20, 601);
+    send_attach_commit(0, 20, 211); /* root c_pres_fb = [601] */
+    send_u32_2(0, 61, 1, 31, 602);
+    send_attach_commit(0, 31, 201); /* popup c_pres_fb = [602] */
+    send_u32_2(0, 61, 1, 40, 603);
+    send_attach_commit(0, 40, 201); /* desync sub c_pres_fb = [603] */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 20, 604);
+    send_attach_commit(0, 20, 213); /* root w->mb_pres_fb = [604] */
+    send_u32_2(0, 61, 1, 20, 605);  /* UNCOMMITTED root p_pres_fb = [605] */
+    assert(w->mb_buf != NULL && w->mb_pres_n == 1 && g_clients[0].pres_fb_inflight == 5);
+    drain_client_out(0, fd);
+    clear_evs();
+
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw_ext, 1920, 1080, 1920, 1080, 120,
+        WIN_FLAG_EXTERNAL_VSYNC) == JNI_TRUE);
+    drain_client_out(0, fd);
+    assert(find_ev(601, 2) >= 0 && find_ev(602, 2) >= 0 && find_ev(603, 2) >= 0 && find_ev(604, 2) >= 0);
+    assert(find_ev(605, 2) < 0); /* uncommitted p_pres_fb preserved across direct swap! */
+    assert(w->mb_buf == NULL && w->mb_pres_n == 0 && g_clients[0].pres_fb_inflight == 1);
+
+    /* Commit preserved 605 on external display -> presented on external latch */
+    g_wl_gpu.present_try_rc = 1;
+    send_attach_commit(0, 20, 211);
+    run_pending();
+    drain_client_out(0, fd);
+    clear_evs();
+    pthread_mutex_lock(&g_lock);
+    drain_external_vsyncs_locked(w->ext_vsync_next_us);
+    pthread_mutex_unlock(&g_lock);
+    drain_client_out(0, fd);
+    assert(find_ev(605, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* --- Finding 1b: Direct Aquicast stream (enc_nw) -> Display-0 (nw_d0) surface swap --- */
+    Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, wid);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpen(
+        &g_mock_env, g_cls, (jobject)&enc_nw, 1920, 1080, 60) == JNI_TRUE);
+    {
+        struct wl_test_int_array a_w = { .len = 1, .data = { wid } };
+        struct wl_test_int_array a_t = { .len = 4, .data = { 0, 0, 1920, 1080 } };
+        struct wl_test_int_array a_l = { .len = 2, .data = { 1920, 1080 } };
+        struct wl_test_int_array a_s = { .len = 1, .data = { 120 } };
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
+            &g_mock_env, g_cls, 1, (jintArray)&a_w, (jintArray)&a_t,
+            (jintArray)&a_l, (jintArray)&a_s) == JNI_TRUE);
+    }
+    assert(w->stream_active == 1 && w->nw == &enc_nw);
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 20, 606);
+    send_attach_commit(0, 20, 211); /* c_pres_fb = [606] */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 20, 607);
+    send_attach_commit(0, 20, 213); /* w->mb_pres_fb = [607] */
+    send_u32_2(0, 61, 1, 20, 608);  /* uncommitted p_pres_fb = [608] */
+    assert(w->mb_buf != NULL && g_clients[0].pres_fb_inflight == 3);
+    drain_client_out(0, fd);
+    clear_evs();
+
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw_d0, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    drain_client_out(0, fd);
+    assert(w->stream_active == 0 && w->nw == &nw_d0);
+    assert(find_ev(606, 2) >= 0 && find_ev(607, 2) >= 0 && find_ev(608, 2) < 0);
+    assert(w->mb_buf == NULL && w->mb_pres_n == 0 && g_clients[0].pres_fb_inflight == 1);
+    g_wl_gpu.present_try_rc = 1;
+    send_attach_commit(0, 20, 211);
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 20000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(608, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* --- Finding 1c: Mid-blit ABA attach_seq guard (concurrent swap + deterministic non-NULL nw ABA for rc==1 & BUSY) --- */
+    clear_evs();
+    g_aba_wid = wid;
+    g_aba_new_nw = &nw_alt1;
+    g_aba_ret_rc = 1;
+    g_aba_fired = 0;
+    g_aba_spawned = 0;
+    g_wl_gpu.ops.on_present_rect_try = aba_concurrent_swap_hook;
+    send_u32_2(0, 61, 1, 20, 609);
+    send_attach_commit(0, 20, 211);
+    assert(g_aba_spawned == 1);
+    pthread_join(g_aba_th, NULL);
+    drain_client_out(0, fd);
+    assert(g_aba_fired == 1 && w->nw == &nw_alt1);
+    assert(find_ev(609, 2) >= 0 && find_ev(609, 1) < 0 && g_clients[0].pres_fb_inflight == 0);
+
+    clear_evs();
+    g_aba_ret_rc = 1;
+    g_aba_fired = 0;
+    g_wl_gpu.ops.on_present_rect_try = aba_seq_bump_hook;
+    send_u32_2(0, 61, 1, 20, 611);
+    send_attach_commit(0, 20, 211);
+    drain_client_out(0, fd);
+    assert(g_aba_fired == 1 && w->nw == &nw_alt1);
+    assert(find_ev(611, 2) >= 0 && find_ev(611, 1) < 0 && g_clients[0].pres_fb_inflight == 0);
+
+    clear_evs();
+    g_aba_new_nw = &nw_alt2;
+    g_aba_ret_rc = WLGPU_PRESENT_BUSY;
+    g_aba_fired = 0;
+    g_wl_gpu.ops.on_present_rect_try = aba_seq_bump_hook;
+    send_u32_2(0, 61, 1, 20, 610);
+    send_attach_commit(0, 20, 213);
+    drain_client_out(0, fd);
+    assert(g_aba_fired == 1 && w->nw == &nw_alt1 && w->mb_buf == NULL);
+    assert(find_ev(610, 2) >= 0 && find_ev(610, 1) < 0 && g_clients[0].pres_fb_inflight == 0);
+    (void)nw_alt2;
+
+    /* --- Finding 2: Aquicast culled window (tw == 0 && th == 0) --- */
+    {
+        struct wl_test_int_array a_w = { .len = 1, .data = { wid } };
+        struct wl_test_int_array a_t = { .len = 4, .data = { 0, 0, 1920, 1080 } };
+        struct wl_test_int_array a_l = { .len = 2, .data = { 1920, 1080 } };
+        struct wl_test_int_array a_s = { .len = 1, .data = { 120 } };
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
+            &g_mock_env, g_cls, 2, (jintArray)&a_w, (jintArray)&a_t,
+            (jintArray)&a_l, (jintArray)&a_s) == JNI_TRUE);
+    }
+    assert(w->stream_active == 1 && w->stream_culled == 0);
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 20, 620);
+    send_attach_commit(0, 20, 211); /* visible root c_pres_fb = [620] */
+    send_u32_2(0, 61, 1, 31, 621);
+    send_attach_commit(0, 31, 201); /* visible popup c_pres_fb = [621] */
+    send_u32_2(0, 61, 1, 40, 622);
+    send_attach_commit(0, 40, 201); /* visible desync sub c_pres_fb = [622] */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 20, 623);
+    send_attach_commit(0, 20, 213); /* visible root mb_pres_fb = [623] */
+    send_u32_2(0, 61, 1, 20, 624);  /* uncommitted root p_pres_fb = [624] */
+    assert(g_clients[0].pres_fb_inflight == 5);
+    drain_client_out(0, fd);
+    clear_evs();
+
+    /* Transition visible -> culled (tw==0 && th==0): discards 620..623 immediately, preserves uncommitted 624 */
+    {
+        struct wl_test_int_array a_w = { .len = 1, .data = { wid } };
+        struct wl_test_int_array a_t = { .len = 4, .data = { 0, 0, 0, 0 } };
+        struct wl_test_int_array a_l = { .len = 2, .data = { 1920, 1080 } };
+        struct wl_test_int_array a_s = { .len = 1, .data = { 120 } };
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
+            &g_mock_env, g_cls, 3, (jintArray)&a_w, (jintArray)&a_t,
+            (jintArray)&a_l, (jintArray)&a_s) == JNI_TRUE);
+    }
+    drain_client_out(0, fd);
+    assert(w->stream_culled == 1 && w->mb_buf == NULL && w->mb_pres_n == 0);
+    assert(find_ev(620, 2) >= 0 && find_ev(621, 2) >= 0 && find_ev(622, 2) >= 0 && find_ev(623, 2) >= 0);
+    assert(find_ev(624, 2) < 0 && g_clients[0].pres_fb_inflight == 1);
+
+    /* Committing while culled (SHM, dmabuf, bufferless, popup, desync sub) emits discarded & never strands inflight */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    send_attach_commit(0, 20, 201); /* commits 624 while culled -> discarded */
+    send_u32_2(0, 61, 1, 20, 625);
+    send_attach_commit(0, 20, 211); /* dmabuf while culled -> discarded */
+    send_u32_2(0, 61, 1, 20, 626);
+    send_req(0, 20, 6, NULL);       /* bufferless while culled -> discarded */
+    send_u32_2(0, 61, 1, 31, 627);
+    send_attach_commit(0, 31, 201); /* popup while culled -> discarded */
+    send_u32_2(0, 61, 1, 40, 628);
+    send_attach_commit(0, 40, 201); /* desync sub while culled -> discarded */
+    drain_client_out(0, fd);
+    assert(find_ev(624, 2) >= 0 && find_ev(625, 2) >= 0 && find_ev(626, 2) >= 0 &&
+           find_ev(627, 2) >= 0 && find_ev(628, 2) >= 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    /* Unculling later & firing external VSync MUST NOT emit any stale presented! */
+    clear_evs();
+    {
+        struct wl_test_int_array a_w = { .len = 1, .data = { wid } };
+        struct wl_test_int_array a_t = { .len = 4, .data = { 0, 0, 1920, 1080 } };
+        struct wl_test_int_array a_l = { .len = 2, .data = { 1920, 1080 } };
+        struct wl_test_int_array a_s = { .len = 1, .data = { 120 } };
+        assert(Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayout(
+            &g_mock_env, g_cls, 4, (jintArray)&a_w, (jintArray)&a_t,
+            (jintArray)&a_l, (jintArray)&a_s) == JNI_TRUE);
+    }
+    assert(w->stream_culled == 0);
+    pthread_mutex_lock(&g_lock);
+    drain_external_vsyncs_locked(now_us() + 50000ULL);
+    pthread_mutex_unlock(&g_lock);
+    drain_client_out(0, fd);
+    for (uint32_t id = 620; id <= 628; id++) assert(find_ev(id, 1) < 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+
+    /* Close stream and re-attach Display-0 for Findings 3, 4, 5 */
+    Java_today_honkai_oronix_WaylandServer_nativeStreamSinkClose(&g_mock_env, g_cls);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw_d0, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    run_pending();
+
+    /* --- Finding 3a: Bufferless commit while root w->mb_buf is occupied --- */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 20, 630);
+    send_attach_commit(0, 20, 211); /* on-screen c_pres_fb = [630] */
+    drain_cbs(&g_mock_env);
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 20, 631);
+    send_attach_commit(0, 20, 213); /* enters w->mb_buf, w->mb_pres_fb = [631] */
+    drain_cbs(&g_mock_env);
+    int vsync_before = g_cb_vsync_cnt;
+    drain_client_out(0, fd);
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 632);
+    send_req(0, 20, 6, NULL); /* bufferless commit -> replaces 631 in mb_pres_fb, keeps 630 in c_pres_fb! */
+    drain_cbs(&g_mock_env);
+    drain_client_out(0, fd);
+    assert(g_cb_vsync_cnt == vsync_before); /* NO extra VSync requested! */
+    assert(find_ev(631, 2) >= 0);           /* older mailbox feedback discarded */
+    assert(find_ev(630, 2) < 0);            /* on-screen c_pres_fb NOT clobbered! */
+    assert(w->mb_pres_n == 1 && w->mb_pres_fb[0] == 632U && g_clients[0].pres_fb_inflight == 2);
+
+    /* Intervening VSync presents 630 (NOT 632!) */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 21000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(630, 1) >= 0 && find_ev(632, 1) < 0 && find_ev(632, 2) < 0);
+    assert(g_clients[0].pres_fb_inflight == 1);
+
+    /* Mailbox drain promotes 632 -> next VSync presents 632 */
+    g_wl_gpu.present_try_rc = 1;
+    run_pending();
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 22000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(632, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* --- Finding 3b: Bufferless commit while subsurface sub->mb_buf is occupied --- */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 40, 633);
+    send_attach_commit(0, 40, 211); /* on-screen sub c_pres_fb = [633] */
+    drain_cbs(&g_mock_env);
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 40, 634);
+    send_attach_commit(0, 40, 213); /* sub->mb_buf, sub->mb_pres_fb = [634] */
+    drain_cbs(&g_mock_env);
+    vsync_before = g_cb_vsync_cnt;
+    drain_client_out(0, fd);
+    clear_evs();
+    send_u32_2(0, 61, 1, 40, 635);
+    send_req(0, 40, 6, NULL); /* bufferless -> replaces 634 in sub->mb_pres_fb, keeps 633 in c_pres_fb! */
+    drain_cbs(&g_mock_env);
+    drain_client_out(0, fd);
+    assert(g_cb_vsync_cnt == vsync_before);
+    assert(find_ev(634, 2) >= 0 && find_ev(633, 2) < 0);
+    assert(g_nsub_mbs == 1 && g_clients[0].pres_fb_inflight == 2);
+
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 23000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(633, 1) >= 0 && find_ev(635, 1) < 0 && find_ev(635, 2) < 0);
+    assert(g_clients[0].pres_fb_inflight == 1);
+
+    g_wl_gpu.present_try_rc = 1;
+    run_pending();
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 24000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(635, 1) >= 0 && g_nsub_mbs == 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* --- Finding 3c: Bufferless commit while popup p->has_held is occupied --- */
+    Java_today_honkai_oronix_WaylandServer_nativeDetachSurface(&g_mock_env, g_cls, wid);
+    drain_client_out(0, fd);
+    clear_evs();
+    send_u32_2(0, 61, 1, 31, 636);
+    send_attach_commit(0, 31, 201); /* held in p->held_pres_fb = [636] */
+    send_u32_2(0, 61, 1, 31, 637);
+    send_req(0, 31, 6, NULL);       /* bufferless -> supersedes 636 in p->held_pres_fb! */
+    drain_client_out(0, fd);
+    assert(find_ev(636, 2) >= 0 && find_ev(637, 2) < 0 && g_clients[0].pres_fb_inflight == 1);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_mock_env, g_cls, wid, (jobject)&nw_d0, 1080, 2400, 1080, 2400, 240, 0) == JNI_TRUE);
+    run_pending(); /* drains popup held_buf -> promotes 637 */
+    clear_evs();
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 25000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(637, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* --- Finding 4: Desync subsurface p_stack-only (before parent commit) discards instead of stranding --- */
+    send_u32_1(0, 3, 0, 55);
+    send_u32_3(0, 6, 1, 56, 55, 20);
+    send_req(0, 56, 5, NULL); /* set_desync, parent 20 NOT yet committed -> p_stack-only! */
+    clear_evs();
+    g_wl_gpu.present_try_rc = 1;
+    send_u32_2(0, 61, 1, 55, 640);
+    send_attach_commit(0, 55, 201); /* SHM commit while p_stack-only -> discarded! */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    send_u32_2(0, 61, 1, 55, 641);
+    send_attach_commit(0, 55, 211); /* dmabuf BUSY while p_stack-only -> discarded! */
+    send_u32_2(0, 61, 1, 55, 642);
+    send_req(0, 55, 6, NULL);       /* bufferless while p_stack-only -> discarded! */
+    drain_client_out(0, fd);
+    assert(find_ev(640, 2) >= 0 && find_ev(641, 2) >= 0 && find_ev(642, 2) >= 0);
+    assert(g_clients[0].pres_fb_inflight == 0);
+    pthread_mutex_lock(&g_lock);
+    assert(surf_get(&g_clients[0], 55)->c_pres_n == 0);
+    pthread_mutex_unlock(&g_lock);
+    g_wl_gpu.present_try_rc = 1;
+    run_pending(); /* drain p_stack-only mailbox buffer */
+    assert(g_nsub_mbs == 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Once parent commits (55 enters c_stack), feedback presents normally */
+    send_req(0, 20, 6, NULL);
+    clear_evs();
+    send_u32_2(0, 61, 1, 55, 643);
+    send_attach_commit(0, 55, 201);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 26000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(643, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+    send_req(0, 56, 0, NULL); send_req(0, 55, 0, NULL);
+
+    /* --- Finding 5: Bufferless commit on unmapped popup/toplevel (before buffer & after attach(NULL)) --- */
+    /* 5a. Fresh popup: initial bufferless configure commit WITH feedback -> discarded! */
+    send_u32_1(0, 5, 1, 70); /* create_positioner(70) */
+    {
+        struct msg_buf m = {.n = 0}; mb_i32(&m, 160); mb_i32(&m, 80);
+        send_req(0, 70, 1, &m);
+    }
+    {
+        struct msg_buf m = {.n = 0}; mb_i32(&m, 10); mb_i32(&m, 10); mb_i32(&m, 20); mb_i32(&m, 20);
+        send_req(0, 70, 2, &m);
+    }
+    send_u32_1(0, 3, 0, 71);
+    send_u32_2(0, 5, 2, 72, 71);
+    send_u32_3(0, 72, 2, 73, 21, 70);
+    clear_evs();
+    send_u32_2(0, 61, 1, 71, 650); /* feedback on initial bufferless configure commit! */
+    send_req(0, 71, 6, NULL);
+    send_u32_2(0, 61, 1, 71, 651); /* second bufferless commit still before any buffer! */
+    send_req(0, 71, 6, NULL);
+    drain_client_out(0, fd);
+    assert(find_ev(650, 2) >= 0 && find_ev(651, 2) >= 0);
+    assert(find_ev(650, 1) < 0 && find_ev(651, 1) < 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* 5b. Popup attach real buffer -> presented; attach(NULL) -> clears c_bw/c_bh -> bufferless discarded! */
+    clear_evs();
+    send_u32_2(0, 61, 1, 71, 652);
+    send_attach_commit(0, 71, 201);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 27000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(652, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    send_attach_commit(0, 71, 0); /* attach(NULL) */
+    pthread_mutex_lock(&g_lock);
+    assert(surf_get(&g_clients[0], 71)->c_bw == 0 && surf_get(&g_clients[0], 71)->c_bh == 0);
+    pthread_mutex_unlock(&g_lock);
+    clear_evs();
+    send_u32_2(0, 61, 1, 71, 653);
+    send_req(0, 71, 6, NULL); /* bufferless after attach(NULL) -> discarded! */
+    drain_client_out(0, fd);
+    assert(find_ev(653, 2) >= 0 && find_ev(653, 1) < 0 && g_clients[0].pres_fb_inflight == 0);
+    send_req(0, 73, 0, NULL); send_req(0, 72, 0, NULL); send_req(0, 71, 0, NULL); send_req(0, 70, 0, NULL);
+
+    /* 5c. Toplevel attach(NULL) -> clears c_bw/c_bh -> bufferless commit discarded! */
+    send_attach_commit(0, 20, 0);
+    pthread_mutex_lock(&g_lock);
+    assert(surf_get(&g_clients[0], 20)->c_bw == 0 && surf_get(&g_clients[0], 20)->c_bh == 0);
+    pthread_mutex_unlock(&g_lock);
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 654);
+    send_req(0, 20, 6, NULL);
+    drain_client_out(0, fd);
+    assert(find_ev(654, 2) >= 0 && find_ev(654, 1) < 0 && g_clients[0].pres_fb_inflight == 0);
+
+    /* Re-attaching a buffer restores normal presentation */
+    clear_evs();
+    send_u32_2(0, 61, 1, 20, 655);
+    send_attach_commit(0, 20, 201);
+    Java_today_honkai_oronix_WaylandServer_nativeVsync(&g_mock_env, g_cls, wid, 28000LL * 1000000LL);
+    drain_client_out(0, fd);
+    assert(find_ev(655, 1) >= 0 && g_clients[0].pres_fb_inflight == 0);
+
+    close(fd);
+    reset_server_state();
+    assert(g_live_gws == 0 && g_live_gbufs == 0 && g_nsub_mbs == 0);
+    printf("  [PASS] Suite 10: wp_presentation audit hardening (direct swap/ABA, culled, mb order, p_stack, unmapped)\n");
 }
 
 int main(void) {
@@ -1003,6 +2043,8 @@ int main(void) {
     test_suite6_cursor_cross_dpi_hover_and_constraints();
     test_suite7_real_eventfd_wakeup_and_lock_order();
     test_suite8_wp_presentation_v1();
-    printf("ALL 8 wl_external_display_test SUITES PASSED!\n");
+    test_suite9_wp_presentation_discards_and_mailbox();
+    test_suite10_wp_presentation_audit_hardening();
+    printf("ALL 10 wl_external_display_test SUITES PASSED!\n");
     return 0;
 }
