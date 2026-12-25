@@ -671,8 +671,8 @@ public final class TurnipLogic {
         }
     }
 
-    static final class DriverFamily {
-        final String id, displayName, upstreamRepo, libPrefix, icdFileName, kernelDevice;
+    public static final class DriverFamily {
+        public final String id, displayName, upstreamRepo, libPrefix, icdFileName, kernelDevice;
         final List<VariantInfo> variants;
         final Map<String, VariantInfo> variantByName;
         final Map<String, VariantRelease> latest;
@@ -712,7 +712,7 @@ public final class TurnipLogic {
             return vi != null ? vi.description : "";
         }
 
-        VariantRelease latestFor(String variant) { return variant != null ? latest.get(variant) : null; }
+        public VariantRelease latestFor(String variant) { return variant != null ? latest.get(variant) : null; }
 
         List<String> hostVariantNames() {
             Set<String> out = new LinkedHashSet<>();
@@ -745,7 +745,7 @@ public final class TurnipLogic {
             return TurnipLogic.orderGuestVariants(guestVariants(), recommendedVariant, installedVariant);
         }
 
-        DriverAsset findHostUpdate(String installedRepo, String installedTag, String installedVariant) {
+        public DriverAsset findHostUpdate(String installedRepo, String installedTag, String installedVariant) {
             if (installedTag == null || installedTag.isEmpty() || installedVariant == null || installedVariant.isEmpty()) {
                 return null;
             }
@@ -760,7 +760,7 @@ public final class TurnipLogic {
     public static final class DriverCatalog {
         final int schemaVersion;
         final int catalogRevision;
-        final String upstreamRepo, generatedAt;
+        public final String upstreamRepo, generatedAt;
         final List<VariantInfo> variants;
         final Map<String, VariantInfo> variantByName;
         final DeviceRules deviceRules;
@@ -807,12 +807,12 @@ public final class TurnipLogic {
             this.families = Collections.unmodifiableMap(famMap);
         }
 
-        DriverFamily family(String familyId) {
+        public DriverFamily family(String familyId) {
             if (familyId == null || familyId.trim().isEmpty()) return families.get(FAMILY_TURNIP);
             return families.get(familyId.trim().toLowerCase(Locale.US));
         }
 
-        DriverFamily familyOrDefault(String familyId) {
+        public DriverFamily familyOrDefault(String familyId) {
             DriverFamily f = family(familyId);
             if (f != null) return f;
             DriverFamily t = families.get(FAMILY_TURNIP);
@@ -820,7 +820,7 @@ public final class TurnipLogic {
             return families.isEmpty() ? null : families.values().iterator().next();
         }
 
-        List<DriverFamily> allFamilies() {
+        public List<DriverFamily> allFamilies() {
             return Collections.unmodifiableList(new ArrayList<>(families.values()));
         }
 
@@ -840,7 +840,7 @@ public final class TurnipLogic {
             return null;
         }
 
-        DriverAsset findHostUpdateAcrossFamilies(String familyId, String installedRepo,
+        public DriverAsset findHostUpdateAcrossFamilies(String familyId, String installedRepo,
                                                  String installedTag, String installedVariant) {
             if (familyId != null && !familyId.isEmpty()) {
                 DriverFamily f = family(familyId);
@@ -890,7 +890,7 @@ public final class TurnipLogic {
             return TurnipLogic.orderGuestVariants(guestVariants(), recommendedVariant, installedVariant);
         }
 
-        DriverAsset findHostUpdate(String installedRepo, String installedTag, String installedVariant) {
+        public DriverAsset findHostUpdate(String installedRepo, String installedTag, String installedVariant) {
             DriverFamily f = family(FAMILY_TURNIP);
             return f != null ? f.findHostUpdate(installedRepo, installedTag, installedVariant) : null;
         }

@@ -3,14 +3,19 @@ package today.honkai.oronix.distro;
 import android.content.Context;
 import android.os.Build;
 import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
 import android.system.StructUtsname;
 import java.io.File;
+import java.io.FileDescriptor;
 import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.Proxy;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Locale;
 import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
@@ -23,6 +28,7 @@ import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.TarGzExtractor;
+import today.honkai.oronix.core.UpdateManifestLogic;
 import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.platform.DiagnosticsLogic;
 
@@ -50,6 +56,9 @@ public final class InstanceProvisioner {
     static final String DRI_DRIVERS_DIR = OPENGL_DRIVER_LINK + "/lib/dri";
     static final String DEFAULT_FONTS_CONF = "/etc/fonts/oronix-fonts.conf";
     static final String STATE_FONTS_CONF = "/root/.local/state/oronix/fonts.conf";
+    static final String BASE_REV_REL_PATH = "etc/oronix/base-rev";
+    private static final String SHARED_BASE_REV_CACHE_FILE = "base-flake-rev.txt";
+    private static final int MAX_BASE_REV_FILE_BYTES = 256;
 
     public interface InstallListener {
         void onStage(String text, int percent);
@@ -229,12 +238,104 @@ public final class InstanceProvisioner {
 
     private static final class ResolvedBaseFlake {
         final String storePath;
+        final String rev;
         final List<String> inputStorePaths;
 
-        ResolvedBaseFlake(String storePath, List<String> inputStorePaths) {
+        ResolvedBaseFlake(String storePath, String rev, List<String> inputStorePaths) {
             this.storePath = storePath;
+            this.rev = UpdateManifestLogic.isValidCommitRev(rev) ? rev : "";
             this.inputStorePaths = inputStorePaths;
         }
+    }
+
+    private static File sharedBaseRevCacheFile(Context ctx) {
+        return new File(ctx.getApplicationContext().getFilesDir(), SHARED_BASE_REV_CACHE_FILE);
+    }
+
+    private static String readCachedSharedBaseRev(Context ctx, String expectedStorePath) {
+        if (ctx == null || !NixCommonLogic.isValidStorePath(expectedStorePath)) return "";
+        File f = sharedBaseRevCacheFile(ctx);
+        if (!f.isFile() || PosixFs.isSymlink(f) || f.length() <= 0L || f.length() > 1024L) return "";
+        String raw = PosixFs.readTrimmed(f);
+        if (raw.isEmpty()) return "";
+        String[] lines = raw.split("\\r?\\n", -1);
+        if (lines.length < 2) return "";
+        String sp = lines[0].trim();
+        String rev = lines[1].trim().toLowerCase(Locale.ROOT);
+        if (!expectedStorePath.equals(sp)) return "";
+        return UpdateManifestLogic.isValidCommitRev(rev) ? rev : "";
+    }
+
+    private static void saveCachedSharedBaseRev(Context ctx, String storePath, String rev) {
+        if (ctx == null || !NixCommonLogic.isValidStorePath(storePath)
+                || !UpdateManifestLogic.isValidCommitRev(rev)) {
+            return;
+        }
+        try {
+            PosixFs.writePrivateTextIfChanged(
+                sharedBaseRevCacheFile(ctx), storePath + "\n" + rev + "\n", 0600);
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Reads the persisted 40-hex managed base commit SHA from {@code <rootfs>/etc/oronix/base-rev}
+     * safely ({@code O_NOFOLLOW} + size cap), returning {@code ""} when absent or invalid.
+     */
+    public static String readInstanceBaseRev(Instance inst) {
+        if (inst == null) return "";
+        File rootfs = inst.rootfsDir();
+        if (!rootfs.isDirectory() || PosixFs.isSymlink(rootfs)) return "";
+        File etcDir = new File(rootfs, "etc");
+        File oronixDir = new File(etcDir, "oronix");
+        File revFile = new File(oronixDir, "base-rev");
+        if (PosixFs.isSymlink(etcDir) || PosixFs.isSymlink(oronixDir) || PosixFs.isSymlink(revFile)) {
+            return "";
+        }
+        FileDescriptor fd = null;
+        try {
+            fd = Os.open(revFile.getPath(), OsConstants.O_RDONLY | OsConstants.O_NOFOLLOW, 0);
+            StructStat st = Os.fstat(fd);
+            if (!OsConstants.S_ISREG(st.st_mode) || st.st_size <= 0L || st.st_size > MAX_BASE_REV_FILE_BYTES) {
+                return "";
+            }
+            byte[] buf = new byte[(int) st.st_size];
+            int total = 0;
+            while (total < buf.length) {
+                int r = Os.read(fd, buf, total, buf.length - total);
+                if (r <= 0) break;
+                total += r;
+            }
+            if (total <= 0) return "";
+            String rev = new String(buf, 0, total, StandardCharsets.UTF_8).trim().toLowerCase(Locale.ROOT);
+            return UpdateManifestLogic.isValidCommitRev(rev) ? rev : "";
+        } catch (Throwable ignored) {
+            return "";
+        } finally {
+            if (fd != null) {
+                try { Os.close(fd); } catch (Throwable ignored) {}
+            }
+        }
+    }
+
+    private static void writeInstanceBaseRev(Instance inst, String rev) {
+        if (inst == null || !UpdateManifestLogic.isValidCommitRev(rev)) return;
+        File rootfs = inst.rootfsDir();
+        if (!rootfs.isDirectory() || PosixFs.isSymlink(rootfs)) return;
+        try {
+            String canonRoot = rootfs.getCanonicalPath();
+            String rootPrefix = "/".equals(canonRoot) ? "/" : (canonRoot + File.separator);
+            File etcDir = new File(rootfs, "etc");
+            if (!PosixFs.ensureSafeSubdir(etcDir, rootPrefix, 0755)) return;
+            File oronixDir = new File(etcDir, "oronix");
+            if (!PosixFs.ensureSafeSubdir(oronixDir, rootPrefix, 0755)) return;
+            File revFile = new File(oronixDir, "base-rev");
+            if (PosixFs.isSymlink(revFile)) {
+                PosixFs.removeIfFileOrSymlink(revFile);
+            } else if (revFile.isDirectory()) {
+                return;
+            }
+            PosixFs.writeTextIfChanged(revFile, rev + "\n");
+        } catch (Throwable ignored) {}
     }
 
     /**
@@ -242,26 +343,41 @@ public final class InstanceProvisioner {
      * its locked {@code github:} inputs (e.g. {@code nixpkgs}) via GitHub mirrors OUTSIDE {@code NIX_LOCK}.
      */
     private static ResolvedBaseFlake resolveManagedBaseFlake(Context ctx, Instance inst, boolean forceRefresh,
+                                                             String targetRevOrNull,
                                                              HttpClient.CancelToken cancel,
                                                              InstallListener listener) throws IOException {
         if (cancel != null) cancel.check();
         SharedNixStore.ensureSharedNix(ctx);
+        String pinnedTargetRev = UpdateManifestLogic.isValidCommitRev(targetRevOrNull)
+            ? targetRevOrNull.trim().toLowerCase(Locale.ROOT) : "";
+        String flakeUrl = !pinnedTargetRev.isEmpty()
+            ? (NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL + "/" + pinnedTargetRev)
+            : NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL;
+
         String storePath = "";
-        if (!forceRefresh) {
-            String pinned = SharedNixStore.readSharedGcRoot(ctx, NixCommonLogic.BASE_ORONIX_PACKAGES_GCROOT_NAME);
-            if (!pinned.isEmpty() && GithubFlakeFetcher.isValidFlakeStoreDir(ctx, pinned, true)) {
+        String resolvedRev = "";
+        String pinned = SharedNixStore.readSharedGcRoot(ctx, NixCommonLogic.BASE_ORONIX_PACKAGES_GCROOT_NAME);
+        if (!pinned.isEmpty() && GithubFlakeFetcher.isValidFlakeStoreDir(ctx, pinned, true)) {
+            String cachedRev = readCachedSharedBaseRev(ctx, pinned);
+            boolean canReuse = (!forceRefresh && pinnedTargetRev.isEmpty())
+                || (!pinnedTargetRev.isEmpty() && pinnedTargetRev.equals(cachedRev));
+            if (canReuse) {
                 storePath = pinned;
+                resolvedRev = cachedRev;
             }
         }
         if (storePath.isEmpty()) {
-            if (GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL)) {
+            if (GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, flakeUrl)) {
                 if (listener != null) listener.onStage(I18n.t(S.turnip_stage_connect_mirror), 94);
                 Consumer<String> onMirrorStatus = listener != null ? (line -> listener.onStage(line, 95)) : null;
                 GithubFlakeFetcher.FetchResult fetched = GithubFlakeFetcher.fetchGithubFlakeToStore(
-                    ctx, inst, NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL,
+                    ctx, inst, flakeUrl,
                     NixCommonLogic.BASE_ORONIX_PACKAGES_GCROOT_NAME, cancel, onMirrorStatus);
                 if (fetched != null && GithubFlakeFetcher.isValidFlakeStoreDir(ctx, fetched.storePath, true)) {
                     storePath = fetched.storePath;
+                    String fRev = fetched.rev != null ? fetched.rev.trim().toLowerCase(Locale.ROOT) : "";
+                    resolvedRev = UpdateManifestLogic.isValidCommitRev(fRev) ? fRev : pinnedTargetRev;
+                    saveCachedSharedBaseRev(ctx, storePath, resolvedRev);
                 }
             }
             if (cancel != null) cancel.check();
@@ -276,14 +392,17 @@ public final class InstanceProvisioner {
                     if (listener != null) {
                         listener.onStage(I18n.t(S.repo_stage_fetch_flake_meta, "qrzbing/oronix-packages"), 95);
                     }
-                    String metaCmd = NixCommonLogic.buildFlakeMetadataCmd(NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL);
+                    String metaCmd = NixCommonLogic.buildFlakeMetadataCmd(flakeUrl);
                     GuestCommandRunner.CmdResult r = runStageCmd(
                         ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), metaCmd, cancel, listener, 95);
                     String resolved = NixCommonLogic.parseFlakeMetadataStorePath(r.output);
                     if (!GithubFlakeFetcher.isValidFlakeStoreDir(ctx, resolved, true)) {
                         throw new IOException(I18n.t(S.repo_err_fetch_flake, "invalid managed base flake"));
                     }
+                    String metaRev = NixCommonLogic.parseFlakeMetadataRev(r.output);
+                    resolvedRev = UpdateManifestLogic.isValidCommitRev(metaRev) ? metaRev : pinnedTargetRev;
                     SharedNixStore.pinSharedGcRoot(ctx, NixCommonLogic.BASE_ORONIX_PACKAGES_GCROOT_NAME, resolved);
+                    saveCachedSharedBaseRev(ctx, resolved, resolvedRev);
                     storePath = resolved;
                 } finally {
                     SharedNixStore.exitNixLock();
@@ -306,25 +425,31 @@ public final class InstanceProvisioner {
                     ctx, inst, lockedUrl, null, in.name, false, cancel, onInputStatus);
             }
         }
-        return new ResolvedBaseFlake(storePath, inputStorePaths);
+        return new ResolvedBaseFlake(storePath, resolvedRev, inputStorePaths);
     }
 
     public static void installRuntimeBase(Context ctx, Instance inst, InstallListener listener) throws IOException {
-        installRuntimeBase(ctx, inst, null, listener, false);
+        installRuntimeBase(ctx, inst, null, listener, false, null);
     }
 
     public static void installRuntimeBase(Context ctx, Instance inst, HttpClient.CancelToken cancel,
                                           InstallListener listener) throws IOException {
-        installRuntimeBase(ctx, inst, cancel, listener, false);
+        installRuntimeBase(ctx, inst, cancel, listener, false, null);
     }
 
     public static void installRuntimeBase(Context ctx, Instance inst, HttpClient.CancelToken cancel,
                                           InstallListener listener, boolean forceRefresh) throws IOException {
+        installRuntimeBase(ctx, inst, cancel, listener, forceRefresh, null);
+    }
+
+    private static void installRuntimeBase(Context ctx, Instance inst, HttpClient.CancelToken cancel,
+                                           InstallListener listener, boolean forceRefresh,
+                                           String targetRevOrNull) throws IOException {
         if (inst == null) throw new IOException(I18n.t(S.common_instance_not_found));
         if (cancel != null) cancel.check();
         SharedNixStore.ensureSharedNix(ctx);
         FlakeAssetSync.syncRuntimeConfig(ctx, inst);
-        ResolvedBaseFlake base = resolveManagedBaseFlake(ctx, inst, forceRefresh, cancel, listener);
+        ResolvedBaseFlake base = resolveManagedBaseFlake(ctx, inst, forceRefresh, targetRevOrNull, cancel, listener);
 
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
@@ -345,6 +470,9 @@ public final class InstanceProvisioner {
                     inst.effectiveBaseProfile(), forceRefresh || !allInputsPresent);
                 runStageCmd(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), cmd, cancel, listener, 96);
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
+                if (UpdateManifestLogic.isValidCommitRev(base.rev)) {
+                    writeInstanceBaseRev(inst, base.rev);
+                }
             } finally {
                 SharedNixStore.exitNixLock();
             }
@@ -354,10 +482,22 @@ public final class InstanceProvisioner {
     /** Refreshes the shared {@code base-oronix-packages} pin, rebuilds the instance base, and refreshes compat rules. */
     public static void updateManagedBase(Context ctx, Instance inst, HttpClient.CancelToken cancel,
                                          InstallListener listener) throws IOException {
-        installRuntimeBase(ctx, inst, cancel, listener, true);
+        updateManagedBase(ctx, inst, null, cancel, listener);
+    }
+
+    /**
+     * Rebuilds the instance managed base, optionally pinned to a validated 40-hex {@code targetRevOrNull}
+     * commit of {@code qrzbing/oronix-packages}, and persists {@code /etc/oronix/base-rev}.
+     */
+    public static void updateManagedBase(Context ctx, Instance inst, String targetRevOrNull,
+                                         HttpClient.CancelToken cancel,
+                                         InstallListener listener) throws IOException {
+        String pinnedRev = UpdateManifestLogic.isValidCommitRev(targetRevOrNull) ? targetRevOrNull : null;
+        installRuntimeBase(ctx, inst, cancel, listener, true, pinnedRev);
         AppCompatStore.refreshBestEffort(ctx, cancel);
+        String revPart = pinnedRev != null ? (", rev=" + pinnedRev.substring(0, 7)) : "";
         AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "distro",
-            "Managed base updated (profile=" + inst.effectiveBaseProfile() + ")");
+            "Managed base updated (profile=" + inst.effectiveBaseProfile() + revPart + ")");
     }
 
     static void installGuestTurnipFromFlake(Context ctx, Instance inst, String openglDriverAttr,
@@ -441,7 +581,7 @@ public final class InstanceProvisioner {
         if (cancel != null) cancel.check();
         SharedNixStore.ensureSharedNix(ctx);
         FlakeAssetSync.syncRuntimeConfig(ctx, inst);
-        ResolvedBaseFlake base = resolveManagedBaseFlake(ctx, inst, false, cancel, listener);
+        ResolvedBaseFlake base = resolveManagedBaseFlake(ctx, inst, false, null, cancel, listener);
 
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();

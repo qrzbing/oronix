@@ -556,6 +556,7 @@ keybridge-apk:
 		--manifest keybridge/AndroidManifest.xml --java build/keybridge/gen build/keybridge/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/keybridge/classes \
+		app/java/today/honkai/oronix/core/CompanionPackageVerifier.java \
 		app/java/today/honkai/oronix/input/KeyBridgeLogic.java \
 		app/java/today/honkai/oronix/input/KeyBridgeVerifier.java \
 		app/java/today/honkai/oronix/input/KeyBridgeProtocol.java \

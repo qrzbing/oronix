@@ -4,7 +4,9 @@ import android.content.Context;
 import android.content.SharedPreferences;
 import android.os.Environment;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import today.honkai.oronix.GamepadServer;
@@ -146,6 +148,14 @@ public final class PrefsStore {
     public static final String KEY_HOST_SYSVK_BLOCKED_ERR = "host_sysvk_blocked_err";
     static final String KEY_DIAG_UPLOAD_URL = "diag_upload_url";
     public static final String DEFAULT_DIAG_UPLOAD_URL = "https://oronix-doctor.honkai.today/diag";
+
+    /* --- Update & Component Hub --- */
+    static final String KEY_AUTO_CHECK_UPDATES = "auto_check_updates";
+    static final String KEY_UPDATES_WIFI_ONLY = "updates_wifi_only";
+    static final String KEY_LAST_UPDATE_CHECK_MS = "last_update_check_ms";
+    static final String KEY_SKIPPED_UPDATE_VERSIONS = "skipped_update_versions";
+    static final String KEY_DISMISSED_HOME_UPDATE_FP = "dismissed_home_update_fp";
+    private static final Object SKIP_VERSIONS_LOCK = new Object();
 
     private PrefsStore() {}
 
@@ -868,5 +878,86 @@ public final class PrefsStore {
         if (ctx == null) return;
         String norm = DiagnosticsLogic.resolveDiagEndpointUrl(url);
         prefs(ctx).edit().putString(KEY_DIAG_UPLOAD_URL, norm).apply();
+    }
+
+    /* ======================== UPDATE & COMPONENT HUB ======================== */
+
+    public static boolean isAutoCheckUpdatesEnabled(Context ctx) {
+        return ctx == null || prefs(ctx).getBoolean(KEY_AUTO_CHECK_UPDATES, true);
+    }
+
+    public static void setAutoCheckUpdatesEnabled(Context ctx, boolean enabled) {
+        if (ctx != null) prefs(ctx).edit().putBoolean(KEY_AUTO_CHECK_UPDATES, enabled).apply();
+    }
+
+    public static boolean isUpdatesWifiOnly(Context ctx) {
+        return ctx == null || prefs(ctx).getBoolean(KEY_UPDATES_WIFI_ONLY, true);
+    }
+
+    public static void setUpdatesWifiOnly(Context ctx, boolean wifiOnly) {
+        if (ctx != null) prefs(ctx).edit().putBoolean(KEY_UPDATES_WIFI_ONLY, wifiOnly).apply();
+    }
+
+    public static long getLastUpdateCheckMs(Context ctx) {
+        return ctx != null ? Math.max(0L, prefs(ctx).getLong(KEY_LAST_UPDATE_CHECK_MS, 0L)) : 0L;
+    }
+
+    public static void setLastUpdateCheckMs(Context ctx, long epochMs) {
+        if (ctx != null) prefs(ctx).edit().putLong(KEY_LAST_UPDATE_CHECK_MS, Math.max(0L, epochMs)).apply();
+    }
+
+    public static Map<String, String> getSkippedUpdateVersions(Context ctx) {
+        if (ctx == null) return Collections.emptyMap();
+        return ComponentHubLogic.parseSkippedVersions(prefs(ctx).getString(KEY_SKIPPED_UPDATE_VERSIONS, ""));
+    }
+
+    public static void setSkippedUpdateVersions(Context ctx, Map<String, String> map) {
+        if (ctx == null) return;
+        String wire = ComponentHubLogic.serializeSkippedVersions(map);
+        synchronized (SKIP_VERSIONS_LOCK) {
+            SharedPreferences.Editor ed = prefs(ctx).edit();
+            if (wire.isEmpty()) ed.remove(KEY_SKIPPED_UPDATE_VERSIONS);
+            else ed.putString(KEY_SKIPPED_UPDATE_VERSIONS, wire);
+            ed.apply();
+        }
+    }
+
+    public static void skipUpdateVersion(Context ctx, String id, String verKey) {
+        if (ctx == null) return;
+        synchronized (SKIP_VERSIONS_LOCK) {
+            Map<String, String> next = ComponentHubLogic.withSkipped(getSkippedUpdateVersions(ctx), id, verKey);
+            String wire = ComponentHubLogic.serializeSkippedVersions(next);
+            SharedPreferences.Editor ed = prefs(ctx).edit();
+            if (wire.isEmpty()) ed.remove(KEY_SKIPPED_UPDATE_VERSIONS);
+            else ed.putString(KEY_SKIPPED_UPDATE_VERSIONS, wire);
+            ed.apply();
+        }
+    }
+
+    public static void unskipUpdateVersion(Context ctx, String id) {
+        if (ctx == null) return;
+        synchronized (SKIP_VERSIONS_LOCK) {
+            Map<String, String> next = ComponentHubLogic.withoutSkipped(getSkippedUpdateVersions(ctx), id);
+            String wire = ComponentHubLogic.serializeSkippedVersions(next);
+            SharedPreferences.Editor ed = prefs(ctx).edit();
+            if (wire.isEmpty()) ed.remove(KEY_SKIPPED_UPDATE_VERSIONS);
+            else ed.putString(KEY_SKIPPED_UPDATE_VERSIONS, wire);
+            ed.apply();
+        }
+    }
+
+    public static String getDismissedHomeUpdateFingerprint(Context ctx) {
+        if (ctx == null) return "";
+        String raw = prefs(ctx).getString(KEY_DISMISSED_HOME_UPDATE_FP, "");
+        return raw != null ? raw.trim() : "";
+    }
+
+    public static void setDismissedHomeUpdateFingerprint(Context ctx, String fp) {
+        if (ctx == null) return;
+        String clean = fp != null ? fp.trim() : "";
+        SharedPreferences.Editor ed = prefs(ctx).edit();
+        if (clean.isEmpty()) ed.remove(KEY_DISMISSED_HOME_UPDATE_FP);
+        else ed.putString(KEY_DISMISSED_HOME_UPDATE_FP, clean);
+        ed.apply();
     }
 }

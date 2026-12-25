@@ -91,16 +91,22 @@ public final class TurnipStore {
         public final String variant;
         public final String tag;
         public final String fileName;
+        public final String repo;
 
         public InstalledHostInfo(String family, String variant, String tag) {
-            this(family, variant, tag, "");
+            this(family, variant, tag, "", "");
         }
 
         public InstalledHostInfo(String family, String variant, String tag, String fileName) {
+            this(family, variant, tag, fileName, "");
+        }
+
+        public InstalledHostInfo(String family, String variant, String tag, String fileName, String repo) {
             this.family = family != null ? family.trim().toLowerCase(Locale.US) : "";
             this.variant = variant != null ? variant.trim() : "";
             this.tag = tag != null ? tag.trim() : "";
             this.fileName = fileName != null ? fileName.trim() : "";
+            this.repo = repo != null ? repo.trim() : "";
         }
 
         public boolean hasVariant() {
@@ -219,7 +225,8 @@ public final class TurnipStore {
             ? meta.family : TurnipLogic.inferFamilyFromFileName(f.getName());
         String variant = meta != null ? meta.variant : "";
         String tag = meta != null ? meta.tag : "";
-        return new InstalledHostInfo(fam, variant, tag, f.getName());
+        String repo = meta != null ? meta.repo : "";
+        return new InstalledHostInfo(fam, variant, tag, f.getName(), repo);
     }
 
     /**

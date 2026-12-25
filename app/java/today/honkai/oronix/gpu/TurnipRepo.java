@@ -22,7 +22,7 @@ import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 
 /** Static drivers.json catalog fetcher, disk cache, mirror failover, and SHA-256 verified Host ZIP downloader. */
-final class TurnipRepo {
+public final class TurnipRepo {
     private static final long CACHE_TTL_MS = 10L * 60L * 1000L;
     private static final int MAX_CATALOG_JSON = 2 * 1024 * 1024;
     private static final String CACHE_FILE = "turnip-drivers.json";
@@ -36,9 +36,9 @@ final class TurnipRepo {
 
     interface ProgressCb { void onProgress(long done, long total); }
 
-    static final class CachedCatalog {
-        final TurnipLogic.DriverCatalog catalog;
-        final boolean fresh;
+    public static final class CachedCatalog {
+        public final TurnipLogic.DriverCatalog catalog;
+        public final boolean fresh;
 
         CachedCatalog(TurnipLogic.DriverCatalog catalog, boolean fresh) {
             this.catalog = catalog;
@@ -46,7 +46,7 @@ final class TurnipRepo {
         }
     }
 
-    static CachedCatalog readCachedCatalog(Context app) {
+    public static CachedCatalog readCachedCatalog(Context app) {
         if (app == null) return null;
         File cache = new File(app.getApplicationContext().getCacheDir(), CACHE_FILE);
         if (!cache.isFile() || cache.length() <= 0 || cache.length() > MAX_CATALOG_JSON) return null;
@@ -78,7 +78,7 @@ final class TurnipRepo {
         }
     }
 
-    static TurnipLogic.DriverCatalog fetchCatalogOnline(Context app, String effProxy,
+    public static TurnipLogic.DriverCatalog fetchCatalogOnline(Context app, String effProxy,
                                                         CachedCatalog cached,
                                                         HttpClient.CancelToken cancel) throws Exception {
         Context a = app.getApplicationContext();

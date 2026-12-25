@@ -40,9 +40,12 @@ public final class CastWebStore {
     private static final String HTML_FILE = "index.html";
     private static final String META_FILE = "meta.json";
     private static final String ETAG_FILE = "etag";
+    private static final String REMOTE_CACHE_FILE = "cast-web-remote.json";
+    private static final String REMOTE_ETAG_FILE = "cast-web-remote.etag";
 
     private static final Object OP_LOCK = new Object();
     private static final Object CACHE_LOCK = new Object();
+    private static final Object REMOTE_META_LOCK = new Object();
 
     private static long cachedHtmlMtime = -1L;
     private static long cachedHtmlLen = -1L;
@@ -67,6 +70,199 @@ public final class CastWebStore {
 
     private static File etagFile(Context ctx) {
         return new File(storeDir(ctx), ETAG_FILE);
+    }
+
+    private static File remoteCacheFile(Context ctx) {
+        return new File(ctx.getApplicationContext().getCacheDir(), REMOTE_CACHE_FILE);
+    }
+
+    private static File remoteEtagFile(Context ctx) {
+        return new File(ctx.getApplicationContext().getCacheDir(), REMOTE_ETAG_FILE);
+    }
+
+    public static final class RemoteManifestMeta {
+        public final String version;
+        public final String sha256;
+        public final long sizeBytes;
+        public final String date;
+        public final long checkedAtMs;
+
+        public RemoteManifestMeta(String version, String sha256, long sizeBytes,
+                                  String date, long checkedAtMs) {
+            this.version = version != null ? version.trim() : "";
+            this.sha256 = MirrorLogic.normalizeSha256Digest(sha256);
+            this.sizeBytes = Math.max(0L, sizeBytes);
+            this.date = date != null ? date.trim() : "";
+            this.checkedAtMs = Math.max(0L, checkedAtMs);
+        }
+
+        public boolean isValid() {
+            return !version.isEmpty() && version.length() <= 64
+                && !hasControlChars(version)
+                && !sha256.isEmpty()
+                && sizeBytes > 0L && sizeBytes <= CastWebLogic.MAX_BUNDLE_BYTES
+                && date.length() <= 128 && !hasControlChars(date);
+        }
+
+        private static boolean hasControlChars(String s) {
+            for (int i = 0; i < s.length(); i++) {
+                char c = s.charAt(i);
+                if (c < 0x20 || c == 0x7f) return true;
+            }
+            return false;
+        }
+    }
+
+    /** Reads cached remote Aquicast manifest metadata from {@code <cacheDir>/cast-web-remote.json}, or {@code null}. */
+    public static RemoteManifestMeta readCachedRemoteManifestMeta(Context ctx) {
+        if (ctx == null) return null;
+        File f = remoteCacheFile(ctx);
+        synchronized (REMOTE_META_LOCK) {
+            if (!f.isFile() || PosixFs.isSymlink(f)) return null;
+            long len = f.length();
+            if (len <= 0L || len > CastWebLogic.MAX_MANIFEST_BYTES) return null;
+            try {
+                byte[] raw = Files.readAllBytes(f.toPath());
+                return parseRemoteManifestMeta(raw);
+            } catch (Throwable ignored) {
+                return null;
+            }
+        }
+    }
+
+    /**
+     * Lightweight manifest-only check against {@link CastWebLogic#MANIFEST_URL} (never downloads {@code index.html}).
+     * Uses proxy, GitHub mirror failover, PAT, SSRF validation, and conditional {@code If-None-Match} ETag.
+     */
+    public static RemoteManifestMeta checkLatestManifestMeta(Context ctx, HttpClient.CancelToken cancel)
+            throws IOException {
+        if (ctx == null) throw new IOException("Context is null");
+        if (cancel != null) cancel.check();
+        Context app = ctx.getApplicationContext();
+
+        RemoteManifestMeta cached = readCachedRemoteManifestMeta(app);
+        String savedEtag = "";
+        if (cached != null) {
+            File ef = remoteEtagFile(app);
+            synchronized (REMOTE_META_LOCK) {
+                if (ef.isFile() && !PosixFs.isSymlink(ef) && ef.length() > 0L && ef.length() <= 4096L) {
+                    savedEtag = MirrorLogic.sanitizeHeaderValue(PosixFs.readTrimmed(ef));
+                }
+            }
+        }
+
+        String effProxy = PrefsStore.getProxy(app);
+        Proxy proxy = HttpClient.parseProxy(effProxy);
+        List<GithubMirrorPolicy.CandidateUrl> candidates =
+            PrefsStore.githubCandidateUrls(app, CastWebLogic.MANIFEST_URL, effProxy);
+        if (candidates.isEmpty()) {
+            throw new IOException(I18n.t(S.setsec_cast_web_err_manifest));
+        }
+
+        IOException lastErr = null;
+        for (GithubMirrorPolicy.CandidateUrl cand : candidates) {
+            if (cancel != null) cancel.check();
+            int timeout = cand.isMirrored() ? GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS : 15000;
+            try {
+                HttpClient.FetchTextResult res = fetchSmallTextHttpsConditional(
+                    app, cand.url, cand.isMirrored(), proxy, "application/json, */*;q=0.8",
+                    savedEtag.isEmpty() ? null : savedEtag,
+                    CastWebLogic.MAX_MANIFEST_BYTES, timeout, cancel);
+                long now = System.currentTimeMillis();
+                if (res.notModified && cached != null) {
+                    recordMirrorOk(cand);
+                    RemoteManifestMeta refreshed = new RemoteManifestMeta(
+                        cached.version, cached.sha256, cached.sizeBytes, cached.date, now);
+                    String effEtag = !res.etag.isEmpty() ? res.etag : savedEtag;
+                    persistRemoteManifestMeta(app, refreshed, effEtag);
+                    return refreshed;
+                }
+                CastWebLogic.WebManifest parsed = CastWebLogic.parseManifest(res.body);
+                if (parsed == null) {
+                    int badProto = peekIncompatibleProtocolMajor(res.body);
+                    if (badProto > 0) {
+                        throw new IOException(I18n.t(
+                            S.setsec_cast_web_err_proto, badProto, CastWebLogic.PROTOCOL_MAJOR));
+                    }
+                    throw new IOException(I18n.t(S.setsec_cast_web_err_manifest));
+                }
+                recordMirrorOk(cand);
+                RemoteManifestMeta meta = new RemoteManifestMeta(
+                    parsed.version, parsed.sha256, parsed.size, parsed.updatedAt, now);
+                persistRemoteManifestMeta(app, meta, res.etag);
+                return meta;
+            } catch (IOException e) {
+                if (e instanceof HttpClient.CancelledException || (cancel != null && cancel.isCancelled())) {
+                    throw new HttpClient.CancelledException();
+                }
+                lastErr = e;
+                recordMirrorFail(cand);
+            }
+        }
+        throw lastErr != null ? lastErr : new IOException(I18n.t(S.setsec_cast_web_err_manifest));
+    }
+
+    private static void persistRemoteManifestMeta(Context app, RemoteManifestMeta meta, String etag) {
+        if (app == null || meta == null || !meta.isValid()) return;
+        File cf = remoteCacheFile(app);
+        File ef = remoteEtagFile(app);
+        String json = serializeRemoteManifestMeta(meta) + "\n";
+        String cleanEtag = MirrorLogic.sanitizeHeaderValue(etag);
+        synchronized (REMOTE_META_LOCK) {
+            try {
+                PosixFs.writePrivateTextIfChanged(cf, json, 0600);
+                if (!cleanEtag.isEmpty()) {
+                    PosixFs.writePrivateTextIfChanged(ef, cleanEtag + "\n", 0600);
+                } else {
+                    PosixFs.removeIfFileOrSymlink(ef);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static String serializeRemoteManifestMeta(RemoteManifestMeta meta) {
+        StringBuilder sb = new StringBuilder(192);
+        sb.append("{\"version\":");
+        CastProtocolLogic.appendJsonString(sb, meta.version);
+        sb.append(",\"sha256\":");
+        CastProtocolLogic.appendJsonString(sb, meta.sha256);
+        sb.append(",\"sizeBytes\":").append(meta.sizeBytes)
+          .append(",\"date\":");
+        CastProtocolLogic.appendJsonString(sb, meta.date);
+        sb.append(",\"checkedAtMs\":").append(meta.checkedAtMs)
+          .append('}');
+        return sb.toString();
+    }
+
+    private static RemoteManifestMeta parseRemoteManifestMeta(byte[] raw) {
+        if (raw == null || raw.length == 0 || raw.length > CastWebLogic.MAX_MANIFEST_BYTES) return null;
+        try {
+            JsonStream js = new JsonStream(new ByteArrayInputStream(raw));
+            if (js.peekNonWs() != '{') return null;
+            js.expect('{');
+            String version = "";
+            String sha256 = "";
+            long sizeBytes = 0L;
+            String date = "";
+            long checkedAtMs = 0L;
+            while (!js.tryConsume('}')) {
+                String k = js.readString();
+                js.expect(':');
+                if ("version".equals(k) && js.peekNonWs() == '"') version = js.readString();
+                else if ("sha256".equals(k) && js.peekNonWs() == '"') sha256 = js.readString();
+                else if ("sizeBytes".equals(k)) sizeBytes = js.readLongOrSkip();
+                else if ("date".equals(k) && js.peekNonWs() == '"') date = js.readString();
+                else if ("checkedAtMs".equals(k)) checkedAtMs = js.readLongOrSkip();
+                else js.skipValue(0);
+                if (!js.tryConsume(',')) { js.expect('}'); break; }
+            }
+            if (js.peekNonWs() >= 0) return null;
+            if (checkedAtMs < 0L || date.length() > 128) return null;
+            RemoteManifestMeta meta = new RemoteManifestMeta(version, sha256, sizeBytes, date, checkedAtMs);
+            return meta.isValid() ? meta : null;
+        } catch (IOException ignored) {
+            return null;
+        }
     }
 
     public static boolean isInstalled(Context ctx) {
@@ -250,6 +446,10 @@ public final class CastWebStore {
                 throw new IOException(manifestErr != null ? manifestErr.getMessage()
                     : I18n.t(S.setsec_cast_web_err_manifest));
             }
+            persistRemoteManifestMeta(app,
+                new RemoteManifestMeta(manifest.version, manifest.sha256, manifest.size,
+                    manifest.updatedAt, System.currentTimeMillis()),
+                manifestEtag);
 
             /* Already installed with matching verified SHA-256 and valid HTML: refresh meta/etag only. */
             if (existingBytes != null

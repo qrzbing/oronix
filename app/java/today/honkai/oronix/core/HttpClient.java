@@ -68,6 +68,15 @@ public final class HttpClient {
         }
     }
 
+    public static class HttpStatusException extends IOException {
+        public final int statusCode;
+
+        public HttpStatusException(int statusCode, String message) {
+            super(message);
+            this.statusCode = statusCode;
+        }
+    }
+
     static class RateLimitException extends IOException {
         final int httpCode;
         final long waitSeconds;
@@ -226,7 +235,7 @@ public final class HttpClient {
                 if (code == 403) {
                     throw new IOException(I18n.t(S.distro_err_mirror_403, cur));
                 }
-                throw new IOException("HTTP " + code + " for " + cur);
+                throw new HttpStatusException(code, "HTTP " + code + " for " + cur);
             }
             return conn;
         }

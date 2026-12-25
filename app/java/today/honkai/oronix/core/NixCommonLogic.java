@@ -509,6 +509,58 @@ public final class NixCommonLogic {
         }
     }
 
+    /**
+     * Extracts a validated 40-hex lowercase commit SHA from {@code nix flake metadata --json} output,
+     * checking top-level {@code "revision"} first and falling back to {@code "locked"."rev"}.
+     */
+    public static String parseFlakeMetadataRev(String rawOutput) {
+        String clean = stripAnsi(rawOutput);
+        int start = clean.indexOf('{');
+        int end = clean.lastIndexOf('}');
+        if (start < 0 || end <= start) return "";
+        String body = clean.substring(start, end + 1);
+        try {
+            JsonStream js = new JsonStream(new ByteArrayInputStream(body.getBytes(StandardCharsets.UTF_8)));
+            js.expect('{');
+            String topRev = "";
+            String lockedRev = "";
+            while (!js.tryConsume('}')) {
+                String k = js.readString();
+                js.expect(':');
+                if ("revision".equals(k) && js.peekNonWs() == '"') {
+                    topRev = js.readString();
+                } else if ("locked".equals(k) && js.peekNonWs() == '{') {
+                    js.expect('{');
+                    while (!js.tryConsume('}')) {
+                        String lk = js.readString();
+                        js.expect(':');
+                        if ("rev".equals(lk) && js.peekNonWs() == '"') {
+                            lockedRev = js.readString();
+                        } else {
+                            js.skipValue(0);
+                        }
+                        if (!js.tryConsume(',')) {
+                            js.expect('}');
+                            break;
+                        }
+                    }
+                } else {
+                    js.skipValue(0);
+                }
+                if (!js.tryConsume(',')) {
+                    js.expect('}');
+                    break;
+                }
+            }
+            String normTop = topRev.trim().toLowerCase(Locale.ROOT);
+            if (isValidRev(normTop)) return normTop;
+            String normLocked = lockedRev.trim().toLowerCase(Locale.ROOT);
+            return isValidRev(normLocked) ? normLocked : "";
+        } catch (IOException ignored) {
+            return "";
+        }
+    }
+
     /** Extracts locked {@code type="github"} inputs (deduplicated by store path) from a {@code flake.lock} JSON document. */
     public static List<LockedGithubInput> parseFlakeLockGithubInputs(String json) {
         if (json == null || json.trim().isEmpty()) return Collections.emptyList();

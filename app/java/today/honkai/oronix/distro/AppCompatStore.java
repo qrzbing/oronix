@@ -41,6 +41,12 @@ public final class AppCompatStore {
         return t;
     });
 
+    public enum RefreshOutcome {
+        UPDATED,
+        NOT_MODIFIED,
+        FAILED
+    }
+
     private AppCompatStore() {}
 
     private static File cacheFile(Context ctx) {
@@ -49,6 +55,26 @@ public final class AppCompatStore {
 
     private static File etagFile(Context ctx) {
         return new File(ctx.getApplicationContext().getFilesDir(), ETAG_FILE);
+    }
+
+    /** Returns the cached {@code app-recipes.json} mtime in epoch ms, or {@code 0L} when only bundled seed exists. */
+    public static long lastUpdatedAtMs(Context ctx) {
+        if (ctx == null) return 0L;
+        synchronized (LOCK) {
+            File cf = cacheFile(ctx.getApplicationContext());
+            if (isValidFile(cf, AppCompatLogic.MAX_JSON_BYTES)) {
+                return Math.max(0L, cf.lastModified());
+            }
+            return 0L;
+        }
+    }
+
+    /** Returns {@code true} when a valid downloaded {@code app-recipes.json} cache exists on disk. */
+    public static boolean isUsingCachedCopy(Context ctx) {
+        if (ctx == null) return false;
+        synchronized (LOCK) {
+            return isValidFile(cacheFile(ctx.getApplicationContext()), AppCompatLogic.MAX_JSON_BYTES);
+        }
     }
 
     /** Loads cached or bundled app compatibility rules into {@link DesktopEntryLogic} once per process. */
@@ -163,14 +189,25 @@ public final class AppCompatStore {
         throw lastErr != null ? lastErr : new IOException("Failed to refresh app-recipes.json");
     }
 
-    /** Opportunistically refreshes compat rules without failing the caller on offline/network errors. */
-    public static void refreshBestEffort(Context ctx, HttpClient.CancelToken cancel) {
-        if (ctx == null) return;
+    /**
+     * Refreshes compat rules via ETag + mirror + PAT without throwing, reporting whether
+     * new rules were applied ({@link RefreshOutcome#UPDATED}), unchanged ({@link RefreshOutcome#NOT_MODIFIED}),
+     * or unreachable/failed ({@link RefreshOutcome#FAILED}).
+     */
+    public static RefreshOutcome refreshWithStatus(Context ctx, HttpClient.CancelToken cancel) {
+        if (ctx == null) return RefreshOutcome.FAILED;
         try {
-            refresh(ctx, cancel);
+            boolean updated = refresh(ctx, cancel);
+            return updated ? RefreshOutcome.UPDATED : RefreshOutcome.NOT_MODIFIED;
         } catch (Throwable ignored) {
             ensureLoaded(ctx);
+            return RefreshOutcome.FAILED;
         }
+    }
+
+    /** Opportunistically refreshes compat rules without failing the caller on offline/network errors. */
+    public static void refreshBestEffort(Context ctx, HttpClient.CancelToken cancel) {
+        refreshWithStatus(ctx, cancel);
     }
 
     public static void refreshBestEffortAsync(Context ctx) {

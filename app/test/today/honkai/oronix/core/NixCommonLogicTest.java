@@ -487,6 +487,21 @@ public final class NixCommonLogicTest {
             "parseFlakeMetadataStorePath extracts valid store path ignoring stderr preamble");
         check(NixCommonLogic.parseFlakeMetadataStorePath("{\"path\":\"/etc/passwd\"}").isEmpty(),
             "parseFlakeMetadataStorePath rejects non-store paths");
+
+        String rev1 = "a1b2c3d4e5f60718293a4b5c6d7e8f9012345678";
+        String rev2 = "fedcba9876543210fedcba9876543210fedcba98";
+        check(rev1.equals(NixCommonLogic.parseFlakeMetadataRev(
+            "warning: preamble\n{\"path\":\"/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source\","
+            + "\"revision\":\"" + rev1.toUpperCase(java.util.Locale.ROOT) + "\","
+            + "\"locked\":{\"rev\":\"" + rev2 + "\"}}\n")),
+            "parseFlakeMetadataRev prefers top-level revision and normalizes lowercase");
+        check(rev2.equals(NixCommonLogic.parseFlakeMetadataRev(
+            "{\"locked\":{\"type\":\"github\",\"rev\":\"" + rev2 + "\"}}")),
+            "parseFlakeMetadataRev falls back to locked.rev when revision omitted");
+        check(NixCommonLogic.parseFlakeMetadataRev("{\"revision\":\"short\",\"locked\":{\"rev\":\"bad\"}}").isEmpty(),
+            "parseFlakeMetadataRev rejects non-40-hex revs");
+        check(NixCommonLogic.parseFlakeMetadataRev("not json").isEmpty(),
+            "parseFlakeMetadataRev returns empty on malformed input");
     }
 
     public static void main(String[] args) throws Exception {

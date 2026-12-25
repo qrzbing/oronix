@@ -205,6 +205,8 @@ public final class ConfigTransferHelper {
         n.githubMirrorMode = PrefsStore.getGithubMirrorMode(app);
         n.githubCustomMirror = PrefsStore.getGithubCustomMirror(app);
         n.userAgent = PrefsStore.getCustomUserAgent(app);
+        n.autoCheckUpdates = PrefsStore.isAutoCheckUpdatesEnabled(app);
+        n.updatesWifiOnly = PrefsStore.isUpdatesWifiOnly(app);
         n.proxy = PrefsStore.getProxy(app);
         n.customMirrors.addAll(PrefsStore.getCustomMirrors(app));
         n.extraCaches.addAll(PrefsStore.getExtraCaches(app));
@@ -1037,6 +1039,8 @@ public final class ConfigTransferHelper {
                 PrefsStore.setGithubMirrorConfig(app, mode, custom);
             }
             if (n.userAgent != null) PrefsStore.setCustomUserAgent(app, n.userAgent);
+            if (n.autoCheckUpdates != null) PrefsStore.setAutoCheckUpdatesEnabled(app, n.autoCheckUpdates);
+            if (n.updatesWifiOnly != null) PrefsStore.setUpdatesWifiOnly(app, n.updatesWifiOnly);
             mergeExtraCaches(app, n.extraCaches, true, false);
             if (n.mirror != null && !n.mirror.isEmpty()) {
                 if (MirrorLogic.isBuiltinId(n.mirror) || hasCustomMirrorId(app, n.mirror)) {

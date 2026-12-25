@@ -50,10 +50,10 @@ public final class TemplateStore {
 
     private TemplateStore() {}
 
-    static final class RefreshResult {
-        final boolean notModified;
-        final int count;
-        final long updatedAtMs;
+    public static final class RefreshResult {
+        public final boolean notModified;
+        public final int count;
+        public final long updatedAtMs;
 
         RefreshResult(boolean notModified, int count, long updatedAtMs) {
             this.notModified = notModified;
@@ -420,7 +420,7 @@ public final class TemplateStore {
     /* ======================== CATALOG REFRESH ======================== */
 
     /** Refreshes <filesDir>/presets-index.json from official oronix-packages with ETag & GitHub mirror failover. */
-    static RefreshResult refreshCatalog(Context ctx, HttpClient.CancelToken cancel) throws IOException {
+    public static RefreshResult refreshCatalog(Context ctx, HttpClient.CancelToken cancel) throws IOException {
         Context app = ctx.getApplicationContext();
         String ifNoneMatch = "";
         synchronized (LOCK) {
