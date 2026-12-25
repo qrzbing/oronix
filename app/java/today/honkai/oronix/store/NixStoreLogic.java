@@ -292,8 +292,7 @@ public final class NixStoreLogic {
         boolean isRemoteRefetchable() { return !lockedUrl.isEmpty() && !lockedUrl.startsWith("path:"); }
 
         String localFlakeRef() {
-            if (!isValidStorePath(storePath) || !isValidNarHash(narHash)) return "";
-            return "path:" + storePath + "?narHash=" + encodeQueryValue(narHash);
+            return NixCommonLogic.buildLocalFlakeRef(storePath, narHash);
         }
     }
 
@@ -353,12 +352,12 @@ public final class NixStoreLogic {
         /** Prefer local path+narHash so Nix never queries GitHub or re-hashes the whole nixpkgs tree. */
         String flakeRef(boolean storePathExists) {
             if (!isValidNarHash(narHash)) return "";
-            String encHash = encodeQueryValue(narHash);
-            if (storePathExists && isValidStorePath(storePath)) {
-                return "path:" + storePath + "?narHash=" + encHash;
+            if (storePathExists) {
+                String local = NixCommonLogic.buildLocalFlakeRef(storePath, narHash);
+                if (!local.isEmpty()) return local;
             }
             if (DEFAULT_SOURCE_ID.equals(sourceId) && DEFAULT_REV.equals(rev) && DEFAULT_NAR_HASH.equals(narHash)) {
-                return "github:NixOS/nixpkgs/" + rev + "?narHash=" + encHash;
+                return "github:NixOS/nixpkgs/" + rev + "?narHash=" + encodeQueryValue(narHash);
             }
             return "";
         }

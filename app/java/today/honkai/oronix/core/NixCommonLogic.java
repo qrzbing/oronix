@@ -23,7 +23,7 @@ public final class NixCommonLogic {
     public static final String ORONIX_PACKAGES_RAW_BASE =
         "https://raw.githubusercontent.com/qrzbing/oronix-packages/master";
     public static final String NIXPKGS_GCROOT_PREFIX = "nixpkgs-";
-    public static final String ORONIX_PACKAGES_GCROOT_NAME = NIXPKGS_GCROOT_PREFIX + "oronix-packages";
+    public static final String GPU_ORONIX_PACKAGES_GCROOT_NAME = "gpu-oronix-packages";
     public static final String NIX_ENV_PREFIX =
         "export NIX_REMOTE= SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt"
         + " NIX_SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt";
@@ -49,10 +49,6 @@ public final class NixCommonLogic {
         public final String ref;
         public final String narHash;
 
-        public GithubFlakeRef(String owner, String repo, String ref) {
-            this(owner, repo, ref, "");
-        }
-
         public GithubFlakeRef(String owner, String repo, String ref, String narHash) {
             this.owner = owner != null ? owner : "";
             this.repo = repo != null ? repo : "";
@@ -65,10 +61,18 @@ public final class NixCommonLogic {
         }
 
         public String lockedFlakeUrl(String commitRev) {
+            return lockedFlakeUrl(commitRev, "");
+        }
+
+        public String lockedFlakeUrl(String commitRev, String narHash) {
             if (commitRev == null) return "";
             String lower = commitRev.trim().toLowerCase(Locale.ROOT);
             if (!isValidRev(lower) || !isValidGithubOwner(owner) || !isValidGithubRepo(repo)) return "";
-            return "github:" + owner + "/" + repo + "/" + lower;
+            String base = "github:" + owner + "/" + repo + "/" + lower;
+            if (isValidNarHash(narHash)) {
+                return base + "?narHash=" + encodeQueryValue(narHash);
+            }
+            return base;
         }
     }
 
@@ -118,6 +122,12 @@ public final class NixCommonLogic {
     public static String buildLocalFlakeRef(String storePath, String narHash) {
         if (!isValidStorePath(storePath) || !isValidNarHash(narHash)) return "";
         return "path:" + storePath + "?narHash=" + encodeQueryValue(narHash);
+    }
+
+    /** Deterministic content-addressed fallback rev derived from a verified {@code /nix/store/<hash>-...} path. */
+    public static String fallbackRevFromStorePath(String storePath) {
+        if (!isValidStorePath(storePath)) return "";
+        return "nar-" + storePath.substring(11, 27);
     }
 
     public static String normalizeFlakeUrl(String raw) {
@@ -173,12 +183,12 @@ public final class NixCommonLogic {
                 String k = pair.substring(0, eq);
                 String v = pair.substring(eq + 1);
                 if ("ref".equals(k)) {
-                    if (!pathRef.isEmpty() || !qRef.isEmpty()) return null;
+                    if (!pathRef.isEmpty() || !qRef.isEmpty() || !qRev.isEmpty()) return null;
                     String decodedRef = decodeSlashesOnly(v);
                     if (!isValidGithubRef(decodedRef)) return null;
                     qRef = decodedRef;
                 } else if ("rev".equals(k)) {
-                    if (!pathRef.isEmpty() || !qRev.isEmpty()) return null;
+                    if (!pathRef.isEmpty() || !qRev.isEmpty() || !qRef.isEmpty()) return null;
                     String lowerRev = v.toLowerCase(Locale.ROOT);
                     if (!isValidRev(lowerRev)) return null;
                     qRev = lowerRev;
@@ -302,6 +312,14 @@ public final class NixCommonLogic {
     }
 
     public static String buildPrefetchTarballCmd(String guestTarPath, String name) {
+        if (guestTarPath == null || guestTarPath.trim().isEmpty()
+                || guestTarPath.indexOf('\0') >= 0 || guestTarPath.indexOf('\n') >= 0) {
+            throw new IllegalArgumentException("invalid guestTarPath");
+        }
+        if (name == null || name.trim().isEmpty()
+                || name.indexOf('\0') >= 0 || name.indexOf('\n') >= 0 || name.indexOf('/') >= 0) {
+            throw new IllegalArgumentException("invalid prefetch name");
+        }
         return "set -eu\n"
             + NIX_ENV_PREFIX + "\n"
             + "nix store prefetch-file --unpack --json --name " + GuestConfigLogic.shQuote(name)
@@ -319,13 +337,16 @@ public final class NixCommonLogic {
         if (paths.length() == 0) return "";
         StringBuilder sb = new StringBuilder();
         sb.append(NIX_ENV_PREFIX).append('\n');
+        sb.append("rc=0\n");
         sb.append("nix-store -r --ignore-unknown --option max-jobs 0 --option fallback true"
             + " --option connect-timeout 3 --option download-attempts 1");
         if (substitutersOrNull != null && !substitutersOrNull.isEmpty()) {
             sb.append(" --option substituters ").append(GuestConfigLogic.shQuote(substitutersOrNull))
                 .append(" --option extra-substituters ''");
         }
-        sb.append(paths).append(" >/dev/null || true\n");
+        sb.append(paths).append(" >/dev/null || rc=$?\n");
+        sb.append("[ \"$rc\" -eq 137 ] && exit 137\n");
+        sb.append("exit 0\n");
         return sb.toString();
     }
 

@@ -140,6 +140,7 @@ public final class HttpClient {
         if (cancel != null) cancel.check();
         String cur = MirrorLogic.normalizeUrl(urlStr);
         if (cur.isEmpty()) throw new IOException(I18n.t(S.distro_err_unsupported_url));
+        String initialUrl = cur;
         String ua = PrefsStore.effectiveUserAgent(ctx);
         String lang = MirrorLogic.buildAcceptLanguage(I18n.currentLocale());
         String cleanEtag = MirrorLogic.sanitizeHeaderValue(ifNoneMatch);
@@ -189,8 +190,9 @@ public final class HttpClient {
                 if (cancel != null) cancel.conn.compareAndSet(conn, null);
                 if (loc == null) throw new IOException("Redirect without Location");
                 String next = new URL(u, loc).toString();
-                if (!next.startsWith("http://") && !next.startsWith("https://")) {
-                    throw new IOException("Unsafe redirect scheme");
+                String redirErr = MirrorLogic.validateHttpRedirect(initialUrl, cur, next);
+                if (redirErr != null) {
+                    throw new IOException(redirErr);
                 }
                 cur = next;
                 continue;

@@ -25,7 +25,7 @@ import today.honkai.oronix.core.PrefsStore;
 /**
  * Host-side GitHub flake archive prefetcher using {@link PrefsStore#githubCandidateUrls} mirror failover.
  * Downloads archive tarballs outside {@link SharedNixStore#NIX_LOCK} and acquires {@code NIX_LOCK} only
- * for the local {@code nix store prefetch-file --unpack} import step.
+ * for the local {@code nix store prefetch-file --unpack} import, validation, and atomic GC-root pinning.
  */
 public final class GithubFlakeFetcher {
     private static final int MAX_CMD_BYTES = 256 * 1024;
@@ -56,9 +56,50 @@ public final class GithubFlakeFetcher {
         }
     }
 
+    /** Returns true when {@code storePath} exists inside the shared host {@code /nix} store directory. */
+    public static boolean isLocalStorePathPresent(Context ctx, String storePath) {
+        if (ctx == null || !NixCommonLogic.isValidStorePath(storePath)) return false;
+        String sub = MirrorLogic.mapGuestNixSubpath(storePath);
+        if (sub == null || sub.isEmpty()) return false;
+        return new File(SharedNixStore.sharedNixDir(ctx), sub).exists();
+    }
+
+    /**
+     * Must be called while holding {@link SharedNixStore#NIX_LOCK}.
+     * Opportunistically substitutes missing locked flake input store paths from binary caches.
+     * Preserves guest SIGKILL (exit 137) by throwing {@link GuestCommandRunner.GuestCommandException}.
+     * Returns {@code true} when all valid {@code inputStorePaths} are present locally after prefetch.
+     */
+    public static boolean prefetchFlakeInputsLocked(Context ctx, Instance inst, List<String> inputStorePaths,
+                                                    HttpClient.CancelToken cancel,
+                                                    Consumer<String> onStatus) throws IOException {
+        if (ctx == null || inst == null || inputStorePaths == null || inputStorePaths.isEmpty()) return true;
+        List<String> missing = findMissingStorePaths(ctx, inputStorePaths);
+        if (missing.isEmpty()) return true;
+
+        String substitutersOrNull = null;
+        if (!PrefsStore.isManualMirror(ctx, inst) && !PrefsStore.hasEnabledExtraCache(ctx)) {
+            String primary = MirrorLogic.nixPrimarySubstituter(PrefsStore.effectiveMirror(ctx, inst));
+            if (!primary.isEmpty()) substitutersOrNull = primary;
+        }
+        String preCmd = NixCommonLogic.buildPrefetchStorePathsCmd(missing, substitutersOrNull);
+        if (!preCmd.isEmpty()) {
+            status(onStatus, I18n.t(S.repo_stage_prefetch_deps));
+            GuestCommandRunner.CmdResult r = GuestCommandRunner.runGuestCmdFull(
+                ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), preCmd, 64 * 1024, cancel, onStatus);
+            if (r.exitCode == 137) {
+                throw GuestCommandRunner.guestCommandFailed(ctx, "nix", inst.id, r,
+                    NixCommonLogic.extractError(r.exitCode, r.output));
+            }
+        }
+        return findMissingStorePaths(ctx, missing).isEmpty();
+    }
+
     /** Returns true when {@code flakeUrl} is a supported {@code github:} ref with at least one mirrored host candidate. */
     public static boolean shouldPreferHostMirror(Context ctx, Instance inst, String flakeUrl) {
         if (ctx == null || inst == null) return false;
+        File rootfs = inst.rootfsDir();
+        if (!SharedNixStore.usesSharedNix(rootfs)) return false;
         NixCommonLogic.GithubFlakeRef ref = NixCommonLogic.parseGithubFlakeRef(flakeUrl);
         if (ref == null) return false;
         String archiveUrl = ref.archiveUrl();
@@ -68,12 +109,14 @@ public final class GithubFlakeFetcher {
     }
 
     /**
-     * Fetches a {@code github:} flake via configured GitHub mirrors into shared {@code /nix/store}.
-     * Returns {@code null} when {@code flakeUrl} is unsupported, no mirrored candidate is configured/healthy,
-     * or all mirrored attempts fail (allowing callers to fall back to direct guest {@code nix}).
+     * Fetches a {@code github:} flake via configured GitHub mirrors into shared {@code /nix/store},
+     * optionally pinning {@code gcRootName} atomically inside the import {@code NIX_LOCK} critical section.
+     * Returns {@code null} when {@code flakeUrl} is unsupported, the instance does not use shared {@code /nix},
+     * no mirrored candidate is configured/healthy, or all mirrored attempts fail (allowing fallback to direct nix).
      * Propagates {@link HttpClient.CancelledException} and guest SIGKILL ({@code exitCode == 137}) immediately.
      */
     public static FetchResult fetchGithubFlakeToStore(Context ctx, Instance inst, String flakeUrl,
+                                                      String gcRootName,
                                                       HttpClient.CancelToken cancel,
                                                       Consumer<String> onStatus) throws IOException {
         if (cancel != null) cancel.check();
@@ -84,25 +127,42 @@ public final class GithubFlakeFetcher {
         if (archiveUrl.isEmpty()) return null;
 
         File rootfs = inst.rootfsDir();
-        if (!rootfs.isDirectory() || !new File(rootfs, "usr/bin/nix").exists()) return null;
+        if (!rootfs.isDirectory() || !SharedNixStore.usesSharedNix(rootfs)
+                || !new File(rootfs, "usr/bin/nix").exists()) {
+            return null;
+        }
 
         String guestProxy = inst.effectiveProxy(ctx);
         List<GithubMirrorPolicy.CandidateUrl> candidates = PrefsStore.githubCandidateUrls(ctx, archiveUrl, guestProxy);
         if (!GithubMirrorPolicy.hasMirroredCandidate(candidates)) return null;
 
-        SharedNixStore.ensureSharedNix(ctx);
+        String canonRoot;
+        try {
+            canonRoot = rootfs.getCanonicalPath();
+        } catch (IOException e) {
+            return null;
+        }
+        String rootPrefix = "/".equals(canonRoot) ? "/" : (canonRoot + File.separator);
         File tmpDir = new File(rootfs, "tmp");
-        tmpDir.mkdirs();
+        if (!PosixFs.ensureSafeSubdir(tmpDir, rootPrefix, 01777)) {
+            InstanceProvisioner.logDistroEvent(inst.id,
+                "Skipping host flake mirror: unsafe guest /tmp directory");
+            return null;
+        }
+
+        SharedNixStore.ensureSharedNix(ctx);
         File tmpTar = new File(tmpDir,
             "oronix-flake-" + System.nanoTime() + "-" + PosixFs.TMP_SEQ.incrementAndGet() + ".tar.gz");
         Proxy proxy = HttpClient.parseProxy(guestProxy);
         String repoLabel = ref.owner + "/" + ref.repo;
+        String refLower = ref.ref.toLowerCase(Locale.ROOT);
+        boolean explicitShaRef = NixCommonLogic.isValidRev(refLower);
 
         try {
             for (GithubMirrorPolicy.CandidateUrl cand : candidates) {
                 if (!cand.isMirrored()) continue;
                 if (cancel != null) cancel.check();
-                tmpTar.delete();
+                PosixFs.removeIfFileOrSymlink(tmpTar);
                 status(onStatus, I18n.t(S.turnip_stage_connect_mirror));
                 try {
                     HttpClient.downloadWithRedirects(
@@ -127,12 +187,17 @@ public final class GithubFlakeFetcher {
                     }
 
                     String extractedRev = extractRevFromFile(tmpTar);
-                    if (!NixCommonLogic.isValidRev(extractedRev)) {
-                        String refLower = ref.ref.toLowerCase(Locale.ROOT);
-                        if (NixCommonLogic.isValidRev(refLower)) extractedRev = refLower;
+                    if (explicitShaRef) {
+                        if (!extractedRev.isEmpty() && !refLower.equalsIgnoreCase(extractedRev)) {
+                            throw new IOException("Mirrored flake rev mismatch");
+                        }
+                        if (extractedRev.isEmpty()) {
+                            extractedRev = refLower;
+                        }
                     }
 
                     NixCommonLogic.PrefetchResult pr;
+                    List<String> inputStorePaths;
                     synchronized (SharedNixStore.NIX_LOCK) {
                         SharedNixStore.enterNixLock();
                         try {
@@ -146,29 +211,44 @@ public final class GithubFlakeFetcher {
                                     I18n.t(S.repo_err_fetch_flake, NixCommonLogic.extractError(r.exitCode, r.output)));
                             }
                             pr = NixCommonLogic.parsePrefetchJson(r.output);
+
+                            if (!ref.narHash.isEmpty() && !ref.narHash.equals(pr.narHash)) {
+                                throw new IOException("Mirrored flake narHash mismatch");
+                            }
+                            String sub = MirrorLogic.mapGuestNixSubpath(pr.storePath);
+                            if (sub == null || sub.isEmpty()) {
+                                throw new IOException("Invalid flake store path");
+                            }
+                            File sharedNix = SharedNixStore.sharedNixDir(ctx);
+                            String sharedNixCanon = sharedNix.getCanonicalPath();
+                            String sharedNixPrefix = "/".equals(sharedNixCanon) ? "/" : (sharedNixCanon + File.separator);
+                            File unpackedDir = new File(sharedNix, sub);
+                            if (PosixFs.isSymlink(unpackedDir) || !unpackedDir.isDirectory()) {
+                                throw new IOException("Invalid unpacked flake directory");
+                            }
+                            String unpackedCanon = unpackedDir.getCanonicalPath();
+                            if (!unpackedCanon.startsWith(sharedNixPrefix)) {
+                                throw new IOException("Unpacked flake path escapes shared /nix");
+                            }
+                            String unpackedPrefix = "/".equals(unpackedCanon) ? "/" : (unpackedCanon + File.separator);
+                            File flakeNix = new File(unpackedDir, "flake.nix");
+                            if (!isSafeRegularFileInside(flakeNix, unpackedPrefix)) {
+                                throw new IOException("Unpacked archive does not contain a valid flake.nix");
+                            }
+                            inputStorePaths = readFlakeLockInputStorePaths(unpackedDir, unpackedPrefix);
+                            if (gcRootName != null && !gcRootName.isEmpty()) {
+                                SharedNixStore.pinSharedGcRoot(ctx, gcRootName, pr.storePath);
+                            }
                         } finally {
                             SharedNixStore.exitNixLock();
                         }
                     }
 
-                    if (!ref.narHash.isEmpty() && !ref.narHash.equals(pr.narHash)) {
-                        throw new IOException("Mirrored flake narHash mismatch");
-                    }
-                    String sub = MirrorLogic.mapGuestNixSubpath(pr.storePath);
-                    if (sub == null || sub.isEmpty()) {
-                        throw new IOException("Invalid flake store path");
-                    }
-                    File unpackedDir = new File(SharedNixStore.sharedNixDir(ctx), sub);
-                    if (!new File(unpackedDir, "flake.nix").isFile()) {
-                        throw new IOException("Unpacked archive does not contain flake.nix");
-                    }
-                    List<String> inputStorePaths = readFlakeLockInputStorePaths(unpackedDir);
                     recordMirrorOk(cand);
-
                     String finalRev = NixCommonLogic.isValidRev(extractedRev)
-                        ? extractedRev : ("lm" + (System.currentTimeMillis() / 1000L));
+                        ? extractedRev : NixCommonLogic.fallbackRevFromStorePath(pr.storePath);
                     String lockedUrl = NixCommonLogic.isValidRev(extractedRev)
-                        ? ref.lockedFlakeUrl(extractedRev) : "";
+                        ? ref.lockedFlakeUrl(extractedRev, pr.narHash) : "";
                     return new FetchResult(finalRev, pr.narHash, pr.storePath, lockedUrl, inputStorePaths);
                 } catch (HttpClient.CancelledException ce) {
                     throw ce;
@@ -178,20 +258,40 @@ public final class GithubFlakeFetcher {
                     recordMirrorFail(cand);
                     InstanceProvisioner.logDistroEvent(inst.id,
                         "GitHub flake mirror import failed (" + cand.mirrorPrefix + " for " + repoLabel + "): " + safeErr(gce));
-                    tmpTar.delete();
+                    PosixFs.removeIfFileOrSymlink(tmpTar);
                 } catch (IOException e) {
                     if (cancel != null && cancel.isCancelled()) throw new HttpClient.CancelledException();
                     recordMirrorFail(cand);
                     InstanceProvisioner.logDistroEvent(inst.id,
                         "GitHub flake mirror fetch failed (" + cand.mirrorPrefix + " for " + repoLabel + "): " + safeErr(e));
-                    tmpTar.delete();
+                    PosixFs.removeIfFileOrSymlink(tmpTar);
                 }
             }
             InstanceProvisioner.logDistroEvent(inst.id,
                 "GitHub flake mirror prefetch exhausted for " + repoLabel + "; falling back to direct nix fetch");
             return null;
         } finally {
-            tmpTar.delete();
+            PosixFs.removeIfFileOrSymlink(tmpTar);
+        }
+    }
+
+    private static List<String> findMissingStorePaths(Context ctx, List<String> storePaths) {
+        List<String> missing = new ArrayList<>();
+        for (String p : storePaths) {
+            if (NixCommonLogic.isValidStorePath(p) && !isLocalStorePathPresent(ctx, p)) {
+                missing.add(p);
+            }
+        }
+        return missing;
+    }
+
+    private static boolean isSafeRegularFileInside(File child, String parentCanonPrefix) {
+        if (child == null || parentCanonPrefix == null || parentCanonPrefix.isEmpty()) return false;
+        if (PosixFs.isSymlink(child) || !child.isFile()) return false;
+        try {
+            return child.getCanonicalPath().startsWith(parentCanonPrefix);
+        } catch (IOException e) {
+            return false;
         }
     }
 
@@ -203,9 +303,10 @@ public final class GithubFlakeFetcher {
         }
     }
 
-    private static List<String> readFlakeLockInputStorePaths(File unpackedDir) {
+    private static List<String> readFlakeLockInputStorePaths(File unpackedDir, String unpackedPrefix) {
         File lockFile = new File(unpackedDir, "flake.lock");
-        if (!lockFile.isFile() || lockFile.length() <= 0L || lockFile.length() > MAX_LOCK_FILE_BYTES) {
+        if (!isSafeRegularFileInside(lockFile, unpackedPrefix)
+                || lockFile.length() <= 0L || lockFile.length() > MAX_LOCK_FILE_BYTES) {
             return Collections.emptyList();
         }
         try {

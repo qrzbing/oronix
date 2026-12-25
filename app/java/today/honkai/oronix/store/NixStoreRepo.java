@@ -353,10 +353,12 @@ public final class NixStoreRepo {
                                                     String system, HttpClient.CancelToken cancel,
                                                     Consumer<String> onStatus) throws IOException {
         NixStoreLogic.SourceState cur = loadSource(ctx, spec.id);
-        NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(ctx, inst, spec.flakeUrl, I18n.t(S.repo_stage_fetch_flake_meta, spec.name), cancel, onStatus);
+        String gcRootName = NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id;
+        NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(ctx, inst, spec.flakeUrl,
+            I18n.t(S.repo_stage_fetch_flake_meta, spec.name), gcRootName, cancel, onStatus);
         boolean reused = !meta.storePath.isEmpty() && meta.storePath.equals(cur.storePath);
         if (NixStoreLogic.isValidStorePath(meta.storePath)) {
-            SharedNixStore.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id, meta.storePath);
+            SharedNixStore.pinSharedGcRoot(ctx, gcRootName, meta.storePath);
         }
         NixStoreLogic.SourceState next = NixStoreLogic.pushSourceRev(cur,
             new NixStoreLogic.SourceRev(meta.rev, meta.narHash, meta.storePath, meta.lockedUrl, System.currentTimeMillis()));
@@ -394,9 +396,14 @@ public final class NixStoreRepo {
             reused = true;
             status(onStatus, I18n.t(S.repo_stage_switching_rev, resolved.shortRev()));
         } else {
+            String gcRootName = (target.narHash.isEmpty() || target.lockedUrl.contains("narHash="))
+                ? (NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id) : null;
             NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(ctx, inst, target.lockedUrl,
-                I18n.t(S.repo_stage_refetching_rev, spec.name, target.shortRev()), cancel, onStatus);
+                I18n.t(S.repo_stage_refetching_rev, spec.name, target.shortRev()), gcRootName, cancel, onStatus);
             if (!NixStoreLogic.isValidStorePath(meta.storePath)) throw new IOException(I18n.t(S.repo_err_history_store_path));
+            if (!target.narHash.isEmpty() && !meta.narHash.isEmpty() && !target.narHash.equals(meta.narHash)) {
+                throw new IOException("Historical revision narHash mismatch");
+            }
             resolved = new NixStoreLogic.SourceRev(
                 !meta.rev.isEmpty() ? meta.rev : target.rev,
                 !meta.narHash.isEmpty() ? meta.narHash : target.narHash,
@@ -435,10 +442,11 @@ public final class NixStoreRepo {
         if (spec == null || !spec.isFlake() || spec.flakeUrl.isEmpty()) return cur;
         if (isSourceStorePresent(ctx, cur) && NixStoreLogic.isValidNarHash(cur.narHash)) return cur;
         SharedNixStore.ensureSharedNix(ctx);
+        String gcRootName = NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id;
         NixStoreLogic.FlakeMeta meta = fetchFlakeMeta(
-            ctx, inst, spec.flakeUrl, I18n.t(S.repo_stage_fetch_flake_meta, spec.name), cancel, onStatus);
+            ctx, inst, spec.flakeUrl, I18n.t(S.repo_stage_fetch_flake_meta, spec.name), gcRootName, cancel, onStatus);
         if (NixStoreLogic.isValidStorePath(meta.storePath)) {
-            SharedNixStore.pinSharedGcRoot(ctx, NixStoreLogic.NIXPKGS_GCROOT_PREFIX + spec.id, meta.storePath);
+            SharedNixStore.pinSharedGcRoot(ctx, gcRootName, meta.storePath);
         }
         NixStoreLogic.SourceState next = NixStoreLogic.pushSourceRev(cur,
             new NixStoreLogic.SourceRev(meta.rev, meta.narHash, meta.storePath, meta.lockedUrl, System.currentTimeMillis()));
@@ -461,28 +469,17 @@ public final class NixStoreRepo {
 
     private static void prefetchFlakeInputsLocked(Context ctx, Instance inst, List<String> inputStorePaths,
                                                   HttpClient.CancelToken cancel, Consumer<String> onStatus) throws IOException {
-        if (inputStorePaths == null || inputStorePaths.isEmpty()) return;
-        List<String> missing = new ArrayList<>();
-        for (String p : inputStorePaths) {
-            if (!isLocalStorePathPresent(ctx, p)) missing.add(p);
-        }
-        if (missing.isEmpty()) return;
-        String primary = PrefsStore.isManualMirror(ctx, inst)
-            ? "" : MirrorLogic.nixPrimarySubstituter(PrefsStore.effectiveMirror(ctx, inst));
-        String preCmd = NixStoreLogic.buildPrefetchStorePathsCmd(missing, primary);
-        if (!preCmd.isEmpty()) {
-            status(onStatus, I18n.t(S.repo_stage_prefetch_deps));
-            GuestCommandRunner.runGuestCmdFull(ctx, inst.rootfsDir(), inst.effectiveProxy(ctx), preCmd, 64 * 1024, cancel, onStatus);
-        }
+        GithubFlakeFetcher.prefetchFlakeInputsLocked(ctx, inst, inputStorePaths, cancel, onStatus);
     }
 
     private static NixStoreLogic.FlakeMeta fetchFlakeMeta(Context ctx, Instance inst, String flakeUrl, String label,
+                                                          String gcRootName,
                                                           HttpClient.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         if (cancel != null) cancel.check();
         status(onStatus, label);
         if (GithubFlakeFetcher.shouldPreferHostMirror(ctx, inst, flakeUrl)) {
             GithubFlakeFetcher.FetchResult prefetched =
-                GithubFlakeFetcher.fetchGithubFlakeToStore(ctx, inst, flakeUrl, cancel, onStatus);
+                GithubFlakeFetcher.fetchGithubFlakeToStore(ctx, inst, flakeUrl, gcRootName, cancel, onStatus);
             if (prefetched != null) {
                 return new NixStoreLogic.FlakeMeta(
                     prefetched.rev, prefetched.narHash, prefetched.storePath,
@@ -501,7 +498,11 @@ public final class NixStoreRepo {
                     throw GuestCommandRunner.guestCommandFailed(ctx, "nix", inst.id, mr,
                         I18n.t(S.repo_err_fetch_flake, NixStoreLogic.extractError(mr.exitCode, mr.output)));
                 }
-                return NixStoreLogic.parseFlakeMetadataJson(mr.output);
+                NixStoreLogic.FlakeMeta meta = NixStoreLogic.parseFlakeMetadataJson(mr.output);
+                if (gcRootName != null && !gcRootName.isEmpty() && NixStoreLogic.isValidStorePath(meta.storePath)) {
+                    SharedNixStore.pinSharedGcRoot(ctx, gcRootName, meta.storePath);
+                }
+                return meta;
             } finally {
                 SharedNixStore.exitNixLock();
             }

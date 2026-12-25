@@ -2,8 +2,11 @@ package today.honkai.oronix.core;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
@@ -97,6 +100,12 @@ public final class NixCommonLogicTest {
         check(localRawB64.equals(NixCommonLogic.normalizeFlakeUrl(localRawB64)), "normalizeFlakeUrl accepts raw base64 path+narHash");
         check(NixCommonLogic.buildLocalFlakeRef("/tmp/bad", "sha256-HdEanAha7Eka0V3X9gimwgH+rRwNQfgO/2MKego1Xoc=").isEmpty(),
             "buildLocalFlakeRef rejects non-store path");
+        check("nar-vgmdc5mrvn9byp02".equals(NixCommonLogic.fallbackRevFromStorePath(
+            "/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source")),
+            "fallbackRevFromStorePath is deterministic content-addressed prefix");
+        check(NixCommonLogic.fallbackRevFromStorePath("/tmp/bad").isEmpty()
+            && NixCommonLogic.fallbackRevFromStorePath(null).isEmpty(),
+            "fallbackRevFromStorePath rejects invalid store paths");
         check(NixCommonLogic.normalizeFlakeUrl("github:a/b#attr").isEmpty(), "reject # fragment");
         check(NixCommonLogic.normalizeFlakeUrl("github:a/b;id").isEmpty(), "reject shell metachar");
         check(NixCommonLogic.normalizeFlakeUrl("file:///etc/passwd").isEmpty(), "reject file://");
@@ -111,6 +120,14 @@ public final class NixCommonLogicTest {
         String preCmd = NixCommonLogic.buildPrefetchTarballCmd("/tmp/oronix-flake-1.tar.gz", "source");
         check(preCmd.contains("nix store prefetch-file --unpack --json --name 'source' 'file:///tmp/oronix-flake-1.tar.gz'"),
             "buildPrefetchTarballCmd quotes name and file:// url");
+        for (String[] badPre : new String[][]{
+                { null, "source" }, { " ", "source" }, { "/tmp/a\nb", "source" }, { "/tmp/a\0b", "source" },
+                { "/tmp/a", null }, { "/tmp/a", "" }, { "/tmp/a", "a/b" }, { "/tmp/a", "a\nb" } }) {
+            boolean threw = false;
+            try { NixCommonLogic.buildPrefetchTarballCmd(badPre[0], badPre[1]); }
+            catch (IllegalArgumentException e) { threw = true; }
+            check(threw, "buildPrefetchTarballCmd rejects invalid args");
+        }
         NixCommonLogic.PrefetchResult pr = NixCommonLogic.parsePrefetchJson(
             "warning: noisy line\n{\"hash\":\"sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=\","
             + "\"storePath\":\"/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source\"}\n");
@@ -127,11 +144,39 @@ public final class NixCommonLogicTest {
             Arrays.asList("/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source", "bad/path"),
             "https://mirrors.tuna.tsinghua.edu.cn/nix-channels/store?priority=10");
         check(prePathsCmd.contains("nix-store -r --ignore-unknown")
+            && prePathsCmd.contains("[ \"$rc\" -eq 137 ] && exit 137")
             && prePathsCmd.contains("/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source")
             && !prePathsCmd.contains("bad/path"),
-            "NixCommonLogic.buildPrefetchStorePathsCmd filters invalid paths");
+            "NixCommonLogic.buildPrefetchStorePathsCmd preserves exit 137 and filters invalid paths");
         check(NixCommonLogic.buildPrefetchStorePathsCmd(Collections.emptyList(), "").isEmpty(),
             "buildPrefetchStorePathsCmd empty on empty list");
+        if (new File("/bin/sh").canExecute()) {
+            verifyPrefetchStorePathsExitCodes(prePathsCmd);
+        }
+    }
+
+    private static void verifyPrefetchStorePathsExitCodes(String cmd) throws Exception {
+        Path tmp = Files.createTempDirectory("oronix-prefetch-rc-");
+        try {
+            Path bin = Files.createDirectory(tmp.resolve("bin"));
+            Path stub = bin.resolve("nix-store");
+            for (int[] tc : new int[][]{ { 0, 0 }, { 1, 0 }, { 137, 137 } }) {
+                Files.write(stub, ("#!/bin/sh\nexit " + tc[0] + "\n").getBytes(StandardCharsets.UTF_8));
+                stub.toFile().setExecutable(true);
+                ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", cmd);
+                pb.environment().put("PATH", bin + ":" + pb.environment().getOrDefault("PATH", "/usr/bin:/bin"));
+                pb.redirectErrorStream(true);
+                Process p = pb.start();
+                p.getInputStream().readAllBytes();
+                int got = p.waitFor();
+                check(got == tc[1], "buildPrefetchStorePathsCmd nix-store exit " + tc[0] + " -> " + tc[1] + " (got " + got + ")");
+            }
+        } finally {
+            File[] kids = tmp.resolve("bin").toFile().listFiles();
+            if (kids != null) for (File k : kids) k.delete();
+            tmp.resolve("bin").toFile().delete();
+            tmp.toFile().delete();
+        }
     }
 
     private static void testGithubFlakeRefParsing() {
@@ -142,8 +187,12 @@ public final class NixCommonLogicTest {
         check(r1 != null && "qrzbing".equals(r1.owner) && "oronix-packages".equals(r1.repo)
             && r1.ref.isEmpty() && r1.narHash.isEmpty()
             && "https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz".equals(r1.archiveUrl())
-            && ("github:qrzbing/oronix-packages/" + sha).equals(r1.lockedFlakeUrl(sha)),
-            "bare github:owner/repo parses and builds HEAD archive URL");
+            && ("github:qrzbing/oronix-packages/" + sha).equals(r1.lockedFlakeUrl(sha))
+            && ("github:qrzbing/oronix-packages/" + sha
+                + "?narHash=sha256-HdEanAha7Eka0V3X9gimwgH%2BrRwNQfgO/2MKego1Xoc%3D").equals(r1.lockedFlakeUrl(sha, sriHash))
+            && ("github:qrzbing/oronix-packages/" + sha).equals(r1.lockedFlakeUrl(sha, "invalid-hash"))
+            && r1.lockedFlakeUrl("bad-rev", sriHash).isEmpty(),
+            "bare github:owner/repo parses, builds HEAD archive URL, and formats lockedFlakeUrl with optional narHash");
 
         NixCommonLogic.GithubFlakeRef r2 = NixCommonLogic.parseGithubFlakeRef("  github:qrzbing/nur-packages  ");
         check(r2 != null && "qrzbing".equals(r2.owner) && "nur-packages".equals(r2.repo)
@@ -161,7 +210,18 @@ public final class NixCommonLogicTest {
             + "?narHash=sha256-HdEanAha7Eka0V3X9gimwgH%2BrRwNQfgO/2MKego1Xoc%3D");
         check(rLocked != null && sha.equals(rLocked.ref) && sriHash.equals(rLocked.narHash)
             && ("https://github.com/qrzbing/nur-packages/archive/" + sha + ".tar.gz").equals(rLocked.archiveUrl()),
-            "github:owner/repo/sha?narHash=... decodes narHash");
+            "github:owner/repo/sha?narHash=... decodes uppercase %2B/%3D");
+
+        NixCommonLogic.GithubFlakeRef rLockedLowerPct = NixCommonLogic.parseGithubFlakeRef(
+            "github:qrzbing/nur-packages/" + sha
+            + "?narHash=sha256-HdEanAha7Eka0V3X9gimwgH%2brRwNQfgO%2f2MKego1Xoc%3d");
+        check(rLockedLowerPct != null && sriHash.equals(rLockedLowerPct.narHash),
+            "decodes lowercase %2b/%2f/%3d in ?narHash=");
+
+        NixCommonLogic.GithubFlakeRef rLockedRawB64 = NixCommonLogic.parseGithubFlakeRef(
+            "github:qrzbing/nur-packages/" + sha + "?narHash=" + sriHash);
+        check(rLockedRawB64 != null && sriHash.equals(rLockedRawB64.narHash),
+            "accepts raw +/=/ in ?narHash=");
 
         NixCommonLogic.GithubFlakeRef rQRef = NixCommonLogic.parseGithubFlakeRef("github:owner/repo?ref=release/25.05");
         check(rQRef != null && "release/25.05".equals(rQRef.ref)
@@ -177,11 +237,7 @@ public final class NixCommonLogicTest {
             && ("https://github.com/owner/repo/archive/" + sha + ".tar.gz").equals(rQRev.archiveUrl()),
             "github:owner/repo?rev=... normalizes hex lowercase");
 
-        NixCommonLogic.GithubFlakeRef rRefAndRev = NixCommonLogic.parseGithubFlakeRef(
-            "github:owner/repo?ref=main&rev=" + sha);
-        check(rRefAndRev != null && sha.equals(rRefAndRev.ref), "?rev= takes precedence when paired with ?ref=");
-
-        /* Rejections: unsupported params, traversal, injection, non-github */
+        /* Rejections: unsupported params, simultaneous ref+rev, duplicate narHash, traversal, injection, non-github */
         String[] badUrls = {
             null, "", "gitlab:owner/repo", "path:/etc/oronix/flake", "https://github.com/owner/repo",
             "github:owner", "github:owner/repo/", "github:owner/repo/a/b",
@@ -193,6 +249,9 @@ public final class NixCommonLogicTest {
             "github:owner/repo?ref=",
             "github:owner/repo?rev=not-a-sha",
             "github:owner/repo?narHash=bad",
+            "github:owner/repo?narHash=" + sriHash + "&narHash=" + sriHash,
+            "github:owner/repo?ref=main&rev=" + sha,
+            "github:owner/repo?rev=" + sha + "&ref=main",
             "github:owner/repo/main?ref=dev",
             "github:owner/repo/main?rev=" + sha,
             "github:owner/repo?ref=a&ref=b",
@@ -302,6 +361,34 @@ public final class NixCommonLogicTest {
         tarHugePax.write(new byte[1024]);
         check(NixCommonLogic.extractGithubArchiveRev(gzip(tarHugePax.toByteArray())).isEmpty(),
             "oversized PAX header fails closed cleanly");
+
+        /* Adversarial PAX records: 0 length, negative length, >8-digit length, missing '=', truncated record */
+        String[] badPaxPayloads = {
+            "0 comment=" + sha1 + "\n",
+            "-5 comment=" + sha1 + "\n",
+            "123456789 comment=" + sha1 + "\n",
+            "12 noequals\n",
+            "99 comment=" + sha1
+        };
+        for (String bp : badPaxPayloads) {
+            ByteArrayOutputStream tBad = new ByteArrayOutputStream();
+            writeTarEntry(tBad, "pax_global_header", (byte) 'g', bp.getBytes(StandardCharsets.UTF_8));
+            writeTarEntry(tBad, "oronix-packages-master/", (byte) '5', null);
+            tBad.write(new byte[1024]);
+            check(NixCommonLogic.extractGithubArchiveRev(gzip(tBad.toByteArray())).isEmpty(),
+                "adversarial PAX record fails closed: " + bp.trim());
+        }
+
+        /* >256 KiB decompressed stream stops at MAX_REV_PROBE_BYTES without scanning unbounded data */
+        ByteArrayOutputStream tarBeyondCap = new ByteArrayOutputStream();
+        byte[] chunk50k = new byte[50 * 1024];
+        for (int k = 0; k < 6; k++) {
+            writeTarEntry(tarBeyondCap, "./", (byte) '0', chunk50k);
+        }
+        writeTarEntry(tarBeyondCap, "oronix-packages-" + sha1 + "/", (byte) '5', null);
+        tarBeyondCap.write(new byte[1024]);
+        check(NixCommonLogic.extractGithubArchiveRev(gzip(tarBeyondCap.toByteArray())).isEmpty(),
+            "decompressed stream >256 KiB stops cleanly at bounded cap");
     }
 
     private static void testJsonStream() throws Exception {
