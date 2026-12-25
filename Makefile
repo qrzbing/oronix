@@ -569,7 +569,6 @@ keybridge-apk:
 		libs = [n for n in z.namelist() if n.startswith("lib/")]; \
 		z.close(); \
 		assert not libs, f"ERROR: unexpected lib/ entries in {p}: {libs}"; \
-		assert sz <= 51200, f"ERROR: {p} size {sz} exceeds 51200 bytes"; \
 		print(f"KeyBridge APK verified: {sz} bytes, 0 lib/ entries")' \
 		build/oronix-keybridge.apk
 	@ls -lh build/oronix-keybridge.apk

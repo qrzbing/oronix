@@ -21,6 +21,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           VER="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml | head -n 1)"
+          KB_VER="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' keybridge/AndroidManifest.xml | head -n 1)"
           TAG_NO_V="${TAG#v}"
           TAG_BASE="${TAG_NO_V%%-*}"
           if [ -z "$VER" ]; then
@@ -31,7 +32,11 @@ jobs:
             echo "ERROR: tag '$TAG' does not match AndroidManifest.xml versionName '$VER'" >&2
             exit 1
           fi
-          echo "Tag $TAG matches manifest versionName $VER"
+          if [ "$KB_VER" != "$VER" ]; then
+            echo "ERROR: keybridge/AndroidManifest.xml versionName '$KB_VER' does not match app/AndroidManifest.xml '$VER'" >&2
+            exit 1
+          fi
+          echo "Tag $TAG matches manifest versionName $VER (app & keybridge)"
 
       - name: Verify signing secrets
         env:
@@ -52,7 +57,7 @@ jobs:
       - name: Run host tests
         run: make test
 
-      - name: Build and sign release and debug APKs
+      - name: Build and sign release and debug APKs (main & KeyBridge)
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -62,6 +67,8 @@ jobs:
           TAG="${GITHUB_REF_NAME}"
           RELEASE_APK="build/oronix-${TAG}.apk"
           DEBUG_APK="build/oronix-${TAG}-debug.apk"
+          KB_RELEASE_APK="build/oronix-keybridge-${TAG}.apk"
+          KB_DEBUG_APK="build/oronix-keybridge-${TAG}-debug.apk"
 
           printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
           chmod 600 "$RUNNER_TEMP/release.jks"
@@ -82,6 +89,22 @@ jobs:
           "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
           cp build/oronix.apk "$DEBUG_APK"
 
+          KEYSTORE="$RUNNER_TEMP/release.jks" \
+          KEY_ALIAS="$KEY_ALIAS" \
+          KEYSTORE_PASS="$KEYSTORE_PASS" \
+          KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
+            make keybridge-apk BUILD_TYPE=release
+          "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-keybridge.apk
+          cp build/oronix-keybridge.apk "$KB_RELEASE_APK"
+
+          KEYSTORE="$RUNNER_TEMP/release.jks" \
+          KEY_ALIAS="$KEY_ALIAS" \
+          KEYSTORE_PASS="$KEYSTORE_PASS" \
+          KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
+            make keybridge-apk BUILD_TYPE=debug
+          "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-keybridge.apk
+          cp build/oronix-keybridge.apk "$KB_DEBUG_APK"
+
       - name: Clean up temporary keystore
         if: always()
         run: rm -f "$RUNNER_TEMP/release.jks"
@@ -95,10 +118,16 @@ jobs:
           RELEASE_SHA="build/oronix-${TAG}.apk.sha256"
           DEBUG_APK="build/oronix-${TAG}-debug.apk"
           DEBUG_SHA="build/oronix-${TAG}-debug.apk.sha256"
+          KB_RELEASE_APK="build/oronix-keybridge-${TAG}.apk"
+          KB_RELEASE_SHA="build/oronix-keybridge-${TAG}.apk.sha256"
+          KB_DEBUG_APK="build/oronix-keybridge-${TAG}-debug.apk"
+          KB_DEBUG_SHA="build/oronix-keybridge-${TAG}-debug.apk.sha256"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
 
           (cd build && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_SHA")")
           (cd build && sha256sum "$(basename "$DEBUG_APK")" > "$(basename "$DEBUG_SHA")")
+          (cd build && sha256sum "$(basename "$KB_RELEASE_APK")" > "$(basename "$KB_RELEASE_SHA")")
+          (cd build && sha256sum "$(basename "$KB_DEBUG_APK")" > "$(basename "$KB_DEBUG_SHA")")
 
           python3 - "$TAG" "$NOTES_FILE" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" <<'PY'
           import os, re, subprocess, sys
@@ -181,9 +210,18 @@ jobs:
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release upload "$TAG" "$RELEASE_APK" "$RELEASE_SHA" "$DEBUG_APK" "$DEBUG_SHA" --clobber
+            gh release upload "$TAG" \
+              "$RELEASE_APK" "$RELEASE_SHA" \
+              "$DEBUG_APK" "$DEBUG_SHA" \
+              "$KB_RELEASE_APK" "$KB_RELEASE_SHA" \
+              "$KB_DEBUG_APK" "$KB_DEBUG_SHA" \
+              --clobber
           else
-            gh release create "$TAG" "$RELEASE_APK" "$RELEASE_SHA" "$DEBUG_APK" "$DEBUG_SHA" \
+            gh release create "$TAG" \
+              "$RELEASE_APK" "$RELEASE_SHA" \
+              "$DEBUG_APK" "$DEBUG_SHA" \
+              "$KB_RELEASE_APK" "$KB_RELEASE_SHA" \
+              "$KB_DEBUG_APK" "$KB_DEBUG_SHA" \
               --title "Oronix ${TAG}" \
               --notes-file "$NOTES_FILE" \
               "${EXTRA_FLAGS[@]}"
