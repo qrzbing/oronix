@@ -301,6 +301,7 @@
   "inst.storage_banner_sub": "Without permission, /mnt/sdcard only shows folders and local file drag-and-drop cannot use zero-copy.",
   "inst.storage_banner_title": "All Files Access Not Enabled",
   "inst.tag_customized": "Custom",
+  "inst.tag_desktop": "Desktop",
   "inst.tag_hidden": "Hidden",
   "inst.tri_follow_off": "Follow Parent (currently Off)",
   "inst.tri_follow_on": "Follow Parent (currently On)",

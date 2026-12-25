@@ -777,12 +777,21 @@ public final class ExternalDisplayLogicTest {
         checkEq(ExternalDisplayLogic.RECOVERY_NONE, 0, "RECOVERY_NONE == 0");
         checkEq(ExternalDisplayLogic.RECOVERY_EXTERNAL, 1, "RECOVERY_EXTERNAL == 1");
         checkEq(ExternalDisplayLogic.RECOVERY_LOCAL, 2, "RECOVERY_LOCAL == 2");
+        checkEq(ExternalDisplayLogic.RECOVERY_DESKTOP, 3, "RECOVERY_DESKTOP == 3");
 
-        /* shouldExcludeWindowFromCast */
+        /* shouldExcludeWindowFromCast (1-arg and 2-arg) */
         check(ExternalDisplayLogic.shouldExcludeWindowFromCast(true),
             "externally hosted window excluded from cast");
         check(!ExternalDisplayLogic.shouldExcludeWindowFromCast(false),
             "non-external window eligible for cast");
+        check(!ExternalDisplayLogic.shouldExcludeWindowFromCast(false, false),
+            "plain local window eligible for cast");
+        check(ExternalDisplayLogic.shouldExcludeWindowFromCast(true, false),
+            "external window excluded from cast (2-arg)");
+        check(ExternalDisplayLogic.shouldExcludeWindowFromCast(false, true),
+            "desktop-hosted window excluded from cast (2-arg)");
+        check(ExternalDisplayLogic.shouldExcludeWindowFromCast(true, true),
+            "external + desktop excluded from cast (2-arg)");
 
         /* shouldHandbackToLocalPhone: all 4 truth-table cases */
         check(ExternalDisplayLogic.shouldHandbackToLocalPhone(false, false),
@@ -812,6 +821,42 @@ public final class ExternalDisplayLogicTest {
             ExternalDisplayLogic.RECOVERY_LOCAL, "post-stream local alive -> local");
         checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(false, false, false),
             ExternalDisplayLogic.RECOVERY_NONE, "post-stream no live host -> none");
+
+        /* 4-arg postStreamRecoveryTarget: exhaustive 16-case truth table */
+        for (int mask = 0; mask < 16; mask++) {
+            boolean streaming = (mask & 1) != 0;
+            boolean extAlive = (mask & 2) != 0;
+            boolean deskAlive = (mask & 4) != 0;
+            boolean locAlive = (mask & 8) != 0;
+            int expected = streaming ? ExternalDisplayLogic.RECOVERY_NONE
+                : (extAlive ? ExternalDisplayLogic.RECOVERY_EXTERNAL
+                    : (deskAlive ? ExternalDisplayLogic.RECOVERY_DESKTOP
+                        : (locAlive ? ExternalDisplayLogic.RECOVERY_LOCAL
+                            : ExternalDisplayLogic.RECOVERY_NONE)));
+            checkEq(ExternalDisplayLogic.postStreamRecoveryTarget(streaming, extAlive, deskAlive, locAlive),
+                expected, "postStreamRecoveryTarget 4-arg mask=" + mask);
+        }
+    }
+
+    private static void testLocalDesktopRoutingAndConcurrency() {
+        /* Named scenarios: single-window external stays OWNER_NONE; only an already-open local desktop absorbs new windows */
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, false),
+            "no active desktop -> Rootless 1:1 (or Aquicast)");
+        check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false),
+            "active local desktop + not externally projecting -> route to local desktop");
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, true),
+            "single-window external projection keeps priority over active local desktop");
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, true),
+            "external projection + no desktop -> never route to local desktop");
+
+        /* Exhaustive 4-case truth table */
+        for (int mask = 0; mask < 4; mask++) {
+            boolean active = (mask & 1) != 0;
+            boolean extProj = (mask & 2) != 0;
+            boolean expectedRoute = !extProj && active;
+            check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(active, extProj) == expectedRoute,
+                "shouldRouteWindowToLocalDesktop mask=" + mask);
+        }
     }
 
     private static void testStartMenuDirectTypingPolicy() {
@@ -893,6 +938,7 @@ public final class ExternalDisplayLogicTest {
         testHwKbdAndFileDialogModes();
         testDesktopModeAutoYield();
         testCastConflictPolicy();
+        testLocalDesktopRoutingAndConcurrency();
         testStartMenuDirectTypingPolicy();
         System.out.println("ExternalDisplayLogicTest: " + passed + " checks passed");
     }

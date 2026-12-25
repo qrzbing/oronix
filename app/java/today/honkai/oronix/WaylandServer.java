@@ -14,6 +14,7 @@ import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
 import java.io.File;
+import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -52,6 +53,34 @@ public final class WaylandServer {
     public static final int WLGPU_TARGET_SYSVK = 2;
     public static final int GPU_FLAG_NEEDS_GUEST_SYNC = 1 << 9;
     public static final int GPU_FLAG_DMAHEAP_IMPORT = 1 << 10;
+    public static final int SINK_MODE_ATLAS = 0;
+    public static final int SINK_MODE_DESKTOP = 1;
+
+    public interface DesktopCallbackListener {
+        default void onWindowDecoration(int winId, boolean bound, int clientReqMode, int activeMode) {}
+        default void onWindowToplevelRequest(int winId, int reqKind, int arg0, int arg1) {}
+        default void onWindowLimits(int winId, int minWLog, int minHLog, int maxWLog, int maxHLog) {}
+        default void onDesktopVsyncRequest() {}
+    }
+
+    private static volatile DesktopCallbackListener desktopCallbackListener;
+
+    public static void setDesktopCallbackListener(DesktopCallbackListener listener) {
+        desktopCallbackListener = listener;
+    }
+
+    public interface WmIpcListener {
+        default void onWmClientState(boolean connected, String name) {}
+        default void onWmFocusedWinChanged(int winId) {}
+        default void onWmWinAction(int winId, int action) {}
+        default void onWmHostAction(int action, int arg) {}
+    }
+
+    private static volatile WmIpcListener wmIpcListener;
+
+    public static void setWmIpcListener(WmIpcListener listener) {
+        wmIpcListener = listener;
+    }
 
     public interface WindowListener {
         void onWindowOpened(int winId, String title, String appId, String instanceId);
@@ -676,6 +705,176 @@ public final class WaylandServer {
         if (started && winId > 0) nativeStreamSetPointerLock(winId, locked);
     }
 
+    public static long openStreamSinkEx(Surface encSurface, Surface cursorParentSurface,
+                                        int width, int height, int fps, int mode, long replaceToken) {
+        if (!started || encSurface == null || !encSurface.isValid()
+                || width <= 0 || height <= 0 || fps <= 0) {
+            return 0L;
+        }
+        return nativeStreamSinkOpenEx(
+            encSurface, cursorParentSurface, width, height, fps, mode, replaceToken);
+    }
+
+    public static boolean closeStreamSinkToken(long ownerToken, boolean notifyRestore) {
+        return closeStreamSinkTokenBounded(ownerToken, notifyRestore, 0);
+    }
+
+    public static boolean closeStreamSinkTokenBounded(
+            long ownerToken, boolean notifyRestore, int maxWaitMs) {
+        if (!started || ownerToken <= 0L) return true;
+        return nativeStreamSinkCloseToken(ownerToken, notifyRestore, Math.max(0, maxWaitMs));
+    }
+
+    public static boolean setStreamLayoutToken(long ownerToken, int layoutEpoch, int[] winIds,
+                                               int[] tileRects, int[] logicalSizes, int[] scales120) {
+        return started && ownerToken > 0L
+            && winIds != null && tileRects != null && logicalSizes != null && scales120 != null
+            && nativeStreamSetLayoutToken(
+                ownerToken, layoutEpoch, winIds, tileRects, logicalSizes, scales120);
+    }
+
+    public static boolean streamResubmitLastToken(long ownerToken) {
+        return started && ownerToken > 0L && nativeStreamResubmitLastToken(ownerToken);
+    }
+
+    public static long streamSubmittedCountToken(long ownerToken) {
+        return started && ownerToken > 0L ? nativeStreamSubmittedCountToken(ownerToken) : 0L;
+    }
+
+    public static boolean lookupStreamFrameMetaToken(long ownerToken, long ptsUs, long[] outMeta) {
+        return started && ownerToken > 0L && outMeta != null && outMeta.length >= 2
+            && nativeStreamLookupMetaToken(ownerToken, ptsUs, outMeta);
+    }
+
+    public static boolean desktopResizeSink(long ownerToken, int width, int height) {
+        return started && ownerToken > 0L && width > 0 && height > 0
+            && nativeDesktopResizeSink(ownerToken, width, height);
+    }
+
+    public static void desktopSetPaused(long ownerToken, boolean paused) {
+        if (started && ownerToken > 0L) nativeDesktopSetPaused(ownerToken, paused);
+    }
+
+    public static void desktopSetWindows(long ownerToken, int[] winIds, int[] logicalSizes,
+                                         int[] scales120, int[] wmStateFlags, int[] culled,
+                                         int count, float refreshHz) {
+        if (!started || ownerToken <= 0L || count < 0) return;
+        if (count > 0 && (winIds == null || logicalSizes == null || scales120 == null
+                || wmStateFlags == null || culled == null)) {
+            return;
+        }
+        nativeDesktopSetWindows(
+            ownerToken, winIds, logicalSizes, scales120, wmStateFlags, culled, count, refreshHz);
+    }
+
+    public static boolean desktopSubmitScene(long ownerToken, int[] intData, float[] floatData,
+                                             int layerCount, int clearColorArgb, int layoutEpoch) {
+        if (!started || ownerToken <= 0L || layerCount < 0) return false;
+        if (layerCount > 0 && (intData == null || floatData == null)) return false;
+        return nativeDesktopSubmitScene(
+            ownerToken, intData, floatData, layerCount, clearColorArgb, layoutEpoch);
+    }
+
+    public static boolean desktopUploadOverlay(long ownerToken, int texId, int width, int height,
+                                               int dirtyX, int dirtyY, int dirtyW, int dirtyH,
+                                               ByteBuffer rgbaDirectBuf, int byteOffset,
+                                               int strideBytes) {
+        if (!started || ownerToken <= 0L || texId <= 0 || width <= 0 || height <= 0
+                || rgbaDirectBuf == null || !rgbaDirectBuf.isDirect()
+                || byteOffset < 0 || strideBytes <= 0) {
+            return false;
+        }
+        return nativeDesktopUploadOverlay(
+            ownerToken, texId, width, height, dirtyX, dirtyY, dirtyW, dirtyH,
+            rgbaDirectBuf, byteOffset, strideBytes);
+    }
+
+    public static void desktopFreeOverlay(long ownerToken, int texId) {
+        if (started && ownerToken > 0L && texId >= 0) nativeDesktopFreeOverlay(ownerToken, texId);
+    }
+
+    public static void desktopVsync(long ownerToken, long frameTimeNanos) {
+        if (started && ownerToken > 0L) nativeDesktopVsync(ownerToken, frameTimeNanos);
+    }
+
+    public static void desktopUpdateCursor(long ownerToken, int targetWinId,
+                                           float canvasXPx, float canvasYPx,
+                                           int cursorShape, boolean visible) {
+        if (started && ownerToken > 0L) {
+            nativeDesktopUpdateCursor(
+                ownerToken, targetWinId, canvasXPx, canvasYPx, cursorShape, visible);
+        }
+    }
+
+    public static boolean wmIpcStart(long ownerToken, String sockPath,
+                                     int canvasW, int canvasH, int densityDpi, int refreshMhz,
+                                     int safeL, int safeT, int safeR, int safeB,
+                                     int imeBottom, int flags) {
+        return started && ownerToken > 0L && sockPath != null && !sockPath.isEmpty()
+            && nativeWmIpcStart(ownerToken, sockPath, canvasW, canvasH, densityDpi, refreshMhz,
+                                safeL, safeT, safeR, safeB, imeBottom, flags);
+    }
+
+    public static void wmIpcStop() {
+        if (nativeLoaded) nativeWmIpcStop();
+    }
+
+    public static boolean wmIpcIsConnected() {
+        return started && nativeWmIpcIsConnected();
+    }
+
+    public static boolean wmIpcWantsVsync() {
+        return started && nativeWmIpcWantsVsync();
+    }
+
+    public static void wmIpcSendOutput(int canvasW, int canvasH, int densityDpi, int refreshMhz,
+                                       int safeL, int safeT, int safeR, int safeB,
+                                       int imeBottom, int flags) {
+        if (started) {
+            nativeWmIpcSendOutput(canvasW, canvasH, densityDpi, refreshMhz,
+                                  safeL, safeT, safeR, safeB, imeBottom, flags);
+        }
+    }
+
+    public static void wmIpcSendWinMeta(boolean isUpdate, int winId, int parentId,
+                                        int clientW, int clientH, int flags,
+                                        String title, String appId) {
+        if (started && winId > 0) {
+            nativeWmIpcSendWinMeta(isUpdate, winId, parentId, clientW, clientH, flags,
+                                   title != null ? title : "", appId != null ? appId : "");
+        }
+    }
+
+    public static void wmIpcSendWinClose(int winId) {
+        if (started && winId > 0) nativeWmIpcSendWinClose(winId);
+    }
+
+    public static void wmIpcSendWinReq(int winId, int reqKind, int arg0, int arg1) {
+        if (started && winId > 0) nativeWmIpcSendWinReq(winId, reqKind, arg0, arg1);
+    }
+
+    public static void wmIpcSendVsync(long nowNs) {
+        if (started) nativeWmIpcSendVsync(nowNs);
+    }
+
+    public static void wmIpcSendKey(int timeMs, int evdevKey, int state,
+                                    int modsDepressed, int modsLocked) {
+        if (started) nativeWmIpcSendKey(timeMs, evdevKey, state, modsDepressed, modsLocked);
+    }
+
+    public static void wmIpcSendBack() {
+        if (started) nativeWmIpcSendBack();
+    }
+
+    public static boolean wmIpcDispatchTouch(int action, int timeMs, int activeId, int count,
+                                             int[] pointerIds, float[] xs, float[] ys) {
+        return started && nativeWmIpcDispatchTouch(action, timeMs, activeId, count, pointerIds, xs, ys);
+    }
+
+    public static boolean wmIpcDispatchPointer(int kind, int timeMs, float x, float y, int arg) {
+        return started && nativeWmIpcDispatchPointer(kind, timeMs, x, y, arg);
+    }
+
     public static void updateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz) {
         if (started && w > 0 && h > 0) {
             nativeUpdateDisplayInfo(w, h, mmW, mmH, scale120, refreshMhz);
@@ -1028,6 +1227,46 @@ public final class WaylandServer {
         WaylandWindowRegistry.onWindowModal(winId, modalMode);
     }
 
+    static void onWindowDecoration(int winId, boolean bound, int clientReqMode, int activeMode) {
+        DesktopCallbackListener l = desktopCallbackListener;
+        if (l != null) l.onWindowDecoration(winId, bound, clientReqMode, activeMode);
+    }
+
+    static void onWindowToplevelRequest(int winId, int reqKind, int arg0, int arg1) {
+        DesktopCallbackListener l = desktopCallbackListener;
+        if (l != null) l.onWindowToplevelRequest(winId, reqKind, arg0, arg1);
+    }
+
+    static void onWindowLimits(int winId, int minWLog, int minHLog, int maxWLog, int maxHLog) {
+        DesktopCallbackListener l = desktopCallbackListener;
+        if (l != null) l.onWindowLimits(winId, minWLog, minHLog, maxWLog, maxHLog);
+    }
+
+    static void onDesktopVsyncRequest() {
+        DesktopCallbackListener l = desktopCallbackListener;
+        if (l != null) l.onDesktopVsyncRequest();
+    }
+
+    static void onWmClientState(boolean connected, String name) {
+        WmIpcListener l = wmIpcListener;
+        if (l != null) l.onWmClientState(connected, name != null ? name : "");
+    }
+
+    static void onWmFocusedWinChanged(int winId) {
+        WmIpcListener l = wmIpcListener;
+        if (l != null) l.onWmFocusedWinChanged(winId);
+    }
+
+    static void onWmWinAction(int winId, int action) {
+        WmIpcListener l = wmIpcListener;
+        if (l != null) l.onWmWinAction(winId, action);
+    }
+
+    static void onWmHostAction(int action, int arg) {
+        WmIpcListener l = wmIpcListener;
+        if (l != null) l.onWmHostAction(action, arg);
+    }
+
     private static native boolean nativeInitGpu(String driverPath, int targetMode);
     private static native String nativeProbeSystemVulkan();
     private static native int nativeGpuStatus();
@@ -1048,6 +1287,55 @@ public final class WaylandServer {
     private static native long nativeStreamSubmittedCount();
     private static native boolean nativeStreamLookupMeta(long ptsUs, long[] outMeta);
     private static native void nativeStreamSetPointerLock(int winId, boolean locked);
+    private static native long nativeStreamSinkOpenEx(
+        Surface encSurface, Surface cursorParentSurface,
+        int width, int height, int fps, int mode, long replaceToken);
+    private static native boolean nativeStreamSinkCloseToken(
+        long ownerToken, boolean notifyRestore, int maxWaitMs);
+    private static native boolean nativeStreamSetLayoutToken(
+        long ownerToken, int layoutEpoch, int[] winIds, int[] tileRects, int[] logicalSizes, int[] scales120);
+    private static native boolean nativeStreamResubmitLastToken(long ownerToken);
+    private static native long nativeStreamSubmittedCountToken(long ownerToken);
+    private static native boolean nativeStreamLookupMetaToken(long ownerToken, long ptsUs, long[] outMeta);
+    private static native boolean nativeDesktopResizeSink(long ownerToken, int width, int height);
+    private static native void nativeDesktopSetPaused(long ownerToken, boolean paused);
+    private static native void nativeDesktopSetWindows(
+        long ownerToken, int[] winIds, int[] logicalSizes, int[] scales120,
+        int[] wmStateFlags, int[] culled, int count, float refreshHz);
+    private static native boolean nativeDesktopSubmitScene(
+        long ownerToken, int[] intData, float[] floatData,
+        int layerCount, int clearColorArgb, int layoutEpoch);
+    private static native boolean nativeDesktopUploadOverlay(
+        long ownerToken, int texId, int width, int height,
+        int dirtyX, int dirtyY, int dirtyW, int dirtyH,
+        ByteBuffer rgbaDirectBuf, int byteOffset, int strideBytes);
+    private static native void nativeDesktopFreeOverlay(long ownerToken, int texId);
+    private static native void nativeDesktopVsync(long ownerToken, long frameTimeNanos);
+    private static native void nativeDesktopUpdateCursor(
+        long ownerToken, int targetWinId, float canvasXPx, float canvasYPx, int cursorShape, boolean visible);
+    private static native boolean nativeWmIpcStart(
+        long ownerToken, String sockPath, int canvasW, int canvasH, int densityDpi, int refreshMhz,
+        int safeL, int safeT, int safeR, int safeB, int imeBottom, int flags);
+    private static native void nativeWmIpcStop();
+    private static native boolean nativeWmIpcIsConnected();
+    private static native boolean nativeWmIpcWantsVsync();
+    private static native void nativeWmIpcSendOutput(
+        int canvasW, int canvasH, int densityDpi, int refreshMhz,
+        int safeL, int safeT, int safeR, int safeB, int imeBottom, int flags);
+    private static native void nativeWmIpcSendWinMeta(
+        boolean isUpdate, int winId, int parentId, int clientW, int clientH, int flags,
+        String title, String appId);
+    private static native void nativeWmIpcSendWinClose(int winId);
+    private static native void nativeWmIpcSendWinReq(int winId, int reqKind, int arg0, int arg1);
+    private static native void nativeWmIpcSendVsync(long nowNs);
+    private static native void nativeWmIpcSendKey(
+        int timeMs, int evdevKey, int state, int modsDepressed, int modsLocked);
+    private static native void nativeWmIpcSendBack();
+    private static native boolean nativeWmIpcDispatchTouch(
+        int action, int timeMs, int activeId, int count,
+        int[] pointerIds, float[] xs, float[] ys);
+    private static native boolean nativeWmIpcDispatchPointer(
+        int kind, int timeMs, float x, float y, int arg);
     private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native boolean nativeDismissPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);

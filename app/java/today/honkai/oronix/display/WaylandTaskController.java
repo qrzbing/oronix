@@ -18,6 +18,8 @@ import android.os.SystemClock;
 import android.util.Log;
 import android.util.SparseArray;
 import android.view.Display;
+import android.view.KeyEvent;
+import android.view.View;
 import android.view.WindowManager;
 import android.widget.Toast;
 import java.lang.ref.WeakReference;
@@ -26,11 +28,20 @@ import java.util.List;
 import java.util.function.Predicate;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
+import today.honkai.oronix.MainActivity;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.ShortcutLaunchActivity;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.desktop.DesktopHostActivity;
+import today.honkai.oronix.desktop.DesktopWmLogic;
+import today.honkai.oronix.distro.AppCatalog;
+import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.platform.AppProcessRunner;
 import today.honkai.oronix.platform.CastServer;
+import today.honkai.oronix.platform.TerminalActivity;
+import today.honkai.oronix.ui.SettingsSectionActivity;
 import today.honkai.oronix.x11.WaylandClipboardBridge;
 
 /**
@@ -72,6 +83,192 @@ public final class WaylandTaskController {
     private static WaylandActivity handoffActivity = null;
     private static WaylandWindowRegistry.PendingLaunch handoffLaunch = null;
     private static final Runnable handoffTimeoutTask = WaylandTaskController::finishHandoff;
+
+    public interface DesktopStartMenuHost {
+        Activity getActivity();
+        String getActiveWindowInstanceId();
+        boolean isHardwareKeyboardActive();
+        void onStartMenuVisibilityChanged(boolean open);
+    }
+
+    public static final class DesktopStartMenuHandle {
+        private final TouchpadStartMenu menu;
+
+        DesktopStartMenuHandle(TouchpadStartMenu menu) {
+            this.menu = menu;
+        }
+
+        public View getRootView() { return menu.getRootView(); }
+        public boolean isShowing() { return menu.isShowing(); }
+        public void dismiss() { menu.dismiss(); }
+        public void toggle() { menu.toggle(); }
+        public boolean dispatchKeyEvent(KeyEvent ev) { return menu.dispatchKeyEvent(ev); }
+        public void onConfigurationChanged() { menu.onConfigurationChanged(); }
+        public void onInstanceStateChanged() { menu.onInstanceStateChanged(); }
+    }
+
+    public static void launchDesktopCatalogApp(Context ctx, Instance inst, AppCatalog.LinuxApp app) {
+        if (ctx == null || inst == null || app == null) return;
+        if (app.desktopWm) {
+            String wmCmd = DesktopWmLogic.normalizeDesktopWm(app.execClean);
+            if (!DesktopWmLogic.isEnabled(wmCmd)) return;
+            Intent i;
+            if (LinuxService.isRunning(inst.id) && WaylandServer.isRunning()) {
+                i = DesktopHostActivity.buildIntent(ctx, inst.id, wmCmd, app.name, app.key);
+                i.addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            } else {
+                i = new Intent(ctx, ShortcutLaunchActivity.class);
+                i.setAction(ShortcutLaunchActivity.ACTION_LAUNCH);
+                i.putExtra(ShortcutLaunchActivity.EXTRA_INSTANCE_ID, inst.id);
+                i.putExtra(ShortcutLaunchActivity.EXTRA_APP_KEY, app.key);
+            }
+            if (!(ctx instanceof Activity)) i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return;
+        }
+        if (app.terminal) {
+            ctx.startActivity(TerminalActivity.buildDedicatedIntent(ctx, inst.id, app.key));
+            return;
+        }
+        Bitmap icon = AppCatalog.getMemCachedIcon(inst.id, app.iconName);
+        WaylandServer.registerPendingLaunch(inst.id, app.key, app.wmClass, app.execBase, app.name, icon);
+        LinuxService.launchApp(ctx, inst.id, app.key, AppProcessRunner.nextLaunchToken());
+    }
+
+    public static DesktopStartMenuHandle createDesktopStartMenu(DesktopStartMenuHost host) {
+        if (host == null) return null;
+        final TouchpadStartMenu[] ref = new TouchpadStartMenu[1];
+        TouchpadStartMenu menu = new TouchpadStartMenu(new TouchpadStartMenu.Host() {
+            @Override public Activity getActivity() { return host.getActivity(); }
+            @Override public String getActiveWindowInstanceId() { return host.getActiveWindowInstanceId(); }
+            @Override public String getDockPos() { return ExternalDisplayLogic.DOCK_POS_BOTTOM; }
+            @Override public int getDockClearancePx() { return 0; }
+            @Override public boolean isHardwareKeyboardActive() { return host.isHardwareKeyboardActive(); }
+            @Override public boolean onStartMenuPreImeKeyEvent(KeyEvent ev) {
+                return ev != null && ref[0] != null && ref[0].dispatchKeyEvent(ev);
+            }
+            @Override public void onStartMenuVisibilityChanged(boolean open) { host.onStartMenuVisibilityChanged(open); }
+            @Override public void onLaunchApp(Instance inst, AppCatalog.LinuxApp app) {
+                launchDesktopCatalogApp(host.getActivity(), inst, app);
+            }
+            @Override public void onOpenOronix() {
+                Activity a = host.getActivity();
+                if (a != null) {
+                    Intent i = new Intent(a, MainActivity.class);
+                    i.addFlags(Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_SINGLE_TOP);
+                    a.startActivity(i);
+                }
+            }
+            @Override public void onOpenExternalDisplaySettings() {
+                Activity a = host.getActivity();
+                if (a != null) {
+                    a.startActivity(SettingsSectionActivity.intent(a, SettingsSectionActivity.SECTION_EXT_DISPLAY));
+                }
+            }
+            @Override public boolean includeDesktopWmApps() { return true; }
+        });
+        ref[0] = menu;
+        return new DesktopStartMenuHandle(menu);
+    }
+
+    public static boolean disableWindowFrameRatePowerSavings(WindowManager.LayoutParams lp) {
+        return WaylandViewportController.disableWindowFrameRatePowerSavings(lp);
+    }
+
+    public static float applyViewRequestedFrameRate(View view, float targetHz, float prevApplied, boolean force) {
+        return WaylandViewportController.applyViewRequestedFrameRate(view, targetHz, prevApplied, force);
+    }
+
+    public static int displayRefreshModeId(ViewportLayoutLogic.DisplayRefreshChoice choice) {
+        return choice != null ? choice.modeId : 0;
+    }
+
+    public static boolean shouldUpdateFrameRate(float appliedHz, float targetHz, boolean force) {
+        return ViewportLayoutLogic.shouldUpdateFrameRate(appliedHz, targetHz, force);
+    }
+
+    public static boolean shouldHideStatusBar(String mode, boolean landscape, boolean multiWindow) {
+        return ViewportLayoutLogic.shouldHideStatusBar(mode, landscape, multiWindow);
+    }
+
+    public static int effectiveCutoutInset(int rawInsetPx, int maxCutDp, float density) {
+        return ViewportLayoutLogic.effectiveCutoutInset(rawInsetPx, maxCutDp, density);
+    }
+
+    private static boolean bringDesktopHostToFront(Activity fg, String instanceId) {
+        if (fg == null || fg.isFinishing() || fg.isDestroyed()) return false;
+        try {
+            WaylandClipboardBridge.syncClipboardFromAndroid(fg);
+            Intent intent = DesktopHostActivity.buildBringToFrontIntent(fg, instanceId);
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+                | Intent.FLAG_ACTIVITY_SINGLE_TOP
+                | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+            int displayId = activityDisplayId(fg);
+            if (displayId != Display.DEFAULT_DISPLAY && displayId != Display.INVALID_DISPLAY) {
+                Bundle opts = ActivityOptions.makeBasic().setLaunchDisplayId(displayId).toBundle();
+                try {
+                    fg.startActivity(intent, opts);
+                } catch (SecurityException | IllegalArgumentException ex) {
+                    fg.startActivity(intent);
+                }
+            } else {
+                fg.startActivity(intent);
+            }
+            return true;
+        } catch (Throwable t) {
+            Log.w(WaylandServer.TAG, "Failed to bring DesktopHostActivity to front: " + t);
+            return false;
+        }
+    }
+
+    /**
+     * BAL-safe Rootless 1:1 restoration called from a foreground {@code DesktopHostActivity}
+     * strictly AFTER unregistering its desktop bridge and closing its desktop sink, and strictly
+     * BEFORE calling {@code finish()}.
+     */
+    public static void restoreWindowsToRootlessFromDesktop(Activity desktopAct, int preferredWinId, String instanceId) {
+        SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
+        if (windows.size() == 0) return;
+        boolean filterInst = instanceId != null && !instanceId.isEmpty();
+        WaylandWindowRegistry.WindowEntry primary = null;
+        if (preferredWinId > 0) {
+            WaylandWindowRegistry.WindowEntry cand = windows.get(preferredWinId);
+            if (cand != null && cand.externalHost == null && !WaylandWindowRegistry.isStreamingWindow(cand.winId)) {
+                String ci = WaylandWindowRegistry.resolveWindowInstanceFast(cand);
+                if (!filterInst || ci.isEmpty() || instanceId.equals(ci)) primary = cand;
+            }
+        }
+        List<WaylandWindowRegistry.WindowEntry> eligible = new ArrayList<>(windows.size());
+        for (int i = 0; i < windows.size(); i++) {
+            WaylandWindowRegistry.WindowEntry e = windows.valueAt(i);
+            if (e == null || e.externalHost != null || WaylandWindowRegistry.isStreamingWindow(e.winId)) {
+                continue;
+            }
+            if (filterInst) {
+                String ei = WaylandWindowRegistry.resolveWindowInstanceFast(e);
+                if (!ei.isEmpty() && !instanceId.equals(ei)) continue;
+            }
+            eligible.add(e);
+            if (primary == null || (preferredWinId <= 0
+                    && (e.lastActiveSeq > primary.lastActiveSeq
+                        || (e.lastActiveSeq == primary.lastActiveSeq && e.winId > primary.winId)))) {
+                primary = e;
+            }
+        }
+        if (eligible.isEmpty()) return;
+        boolean canLaunchFg = desktopAct != null && !desktopAct.isFinishing() && !desktopAct.isDestroyed();
+        if (primary != null && canLaunchFg) {
+            primary.pendingBal = false;
+            cancelBalNotif(primary.winId);
+            launchWindow(desktopAct, primary);
+        }
+        for (WaylandWindowRegistry.WindowEntry e : eligible) {
+            if (e == primary && canLaunchFg) continue;
+            if (e.activity == null) {
+                markPendingBalWithNotif(e);
+            }
+        }
+    }
 
     public static Activity foregroundActivity() {
         synchronized (FOCUS_LOCK) {
@@ -166,7 +363,8 @@ public final class WaylandTaskController {
                     if (e.activity == a) {
                         e.lastActiveSeq = ++activeSeq;
                         resumedEntry = e;
-                    } else if (!projecting && e.pendingBal && e.activity == null) {
+                    } else if (!projecting && !WaylandWindowRegistry.isDesktopHosted(e.winId)
+                            && e.pendingBal && e.activity == null) {
                         e.pendingBal = false;
                         launchWindow(a, e);
                         if (!e.pendingBal) {
@@ -175,14 +373,15 @@ public final class WaylandTaskController {
                         }
                     }
                 }
-                if (!projecting) {
+                if (!projecting && !(a instanceof DesktopHostActivity)) {
                     if (resumedEntry != null && suppressedLegacyLiftParentId != 0
                             && suppressedLegacyLiftParentId != resumedEntry.winId) {
                         suppressedLegacyLiftParentId = 0;
                     }
                     if (launchedPending && a == handoffActivity) {
                         finishHandoff();
-                    } else if (resumedEntry != null && !launchedPending) {
+                    } else if (resumedEntry != null && !launchedPending
+                            && !WaylandWindowRegistry.isDesktopHosted(resumedEntry.winId)) {
                         maybeLiftChild(a, resumedEntry, true);
                     }
                 }
@@ -424,6 +623,16 @@ public final class WaylandTaskController {
             if (toastCtx != null) {
                 String name = (e.title != null && !e.title.isEmpty()) ? e.title : ("Linux #" + e.winId);
                 Toast.makeText(toastCtx, I18n.t(S.wl_toast_already_in_cast, name), Toast.LENGTH_SHORT).show();
+            }
+            return true;
+        }
+        WaylandWindowRegistry.DesktopHostBridge dh = WaylandWindowRegistry.activeDesktopHost();
+        if (dh != null && e.externalHost == null
+                && dh.acceptsWindowForInstance(WaylandWindowRegistry.resolveWindowInstanceFast(e))) {
+            e.lastActiveSeq = ++activeSeq;
+            dh.onDesktopWindowActivateRequested(e.winId);
+            if (fg != null && !fg.isFinishing() && !fg.isDestroyed() && fg != dh.getDesktopHostActivity()) {
+                bringDesktopHostToFront(fg, dh.getDesktopInstanceId());
             }
             return true;
         }
@@ -735,12 +944,26 @@ public final class WaylandTaskController {
                 "Opened window #" + winId + " · " + label + (appId != null && !appId.isEmpty() ? " (" + appId + ")" : ""));
 
             Context ctx = WaylandServer.appContext();
-            if (ExternalDisplayController.isProjecting()) {
+            boolean externalProjecting = ExternalDisplayController.isProjecting();
+            WaylandWindowRegistry.DesktopHostBridge dh = WaylandWindowRegistry.activeDesktopHost();
+            boolean activeMatches = dh != null && dh.acceptsWindowForInstance(logInst);
+            boolean castConnected = CastServer.isClientConnected();
+            boolean castCanAccept = castConnected
+                && CastServer.canAcceptWindowCount(WaylandWindowRegistry.WINDOWS.size());
+
+            if (externalProjecting) {
                 if (handoffWinId > 0) finishHandoff();
                 ExternalDisplayController.getInstance().onWindowOpenedWhileProjecting(
                     e, pl != null, foregroundActivity());
-            } else if (CastServer.isClientConnected()
-                    && CastServer.canAcceptWindowCount(WaylandWindowRegistry.WINDOWS.size())) {
+            } else if (ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(activeMatches, false)) {
+                if (handoffWinId > 0) finishHandoff();
+                dh.onDesktopWindowOpened(winId);
+                Activity fg = foregroundActivity();
+                if (fg != null && !fg.isFinishing() && !fg.isDestroyed()
+                        && fg != dh.getDesktopHostActivity() && !dh.isDesktopResumed()) {
+                    bringDesktopHostToFront(fg, dh.getDesktopInstanceId());
+                }
+            } else if (castConnected && castCanAccept) {
                 /* Claim window for Aquicast immediately to prevent spawning a dead local WaylandActivity. */
                 WaylandWindowRegistry.markStreamingWindow(winId);
                 if (handoffWinId > 0) finishHandoff();
@@ -788,6 +1011,10 @@ public final class WaylandTaskController {
             WaylandWindowRegistry.syncWindowCount();
             cancelBalNotif(winId);
             boolean projecting = ExternalDisplayController.isProjecting();
+            WaylandWindowRegistry.DesktopHostBridge dh = WaylandWindowRegistry.activeDesktopHost();
+            boolean dhOwnsClosed = dh != null
+                && (e == null || (e.externalHost == null
+                    && dh.acceptsWindowForInstance(WaylandWindowRegistry.effectiveInstanceId(e))));
             if (e != null) {
                 AppLogStore.append(WaylandWindowRegistry.effectiveInstanceId(e), AppLogStore.CAT_EVENT, "wayland",
                     "Closed window #" + winId + " · " + e.title);
@@ -797,6 +1024,8 @@ public final class WaylandTaskController {
                             closedParent, e.closeRequested, e.userInteracted, ageMs, hasNewer)) {
                         beginHandoff(winId, e.title, null, e.launchMeta);
                     }
+                    if (e.activity != null) e.activity.closeFromServer();
+                } else if (dhOwnsClosed) {
                     if (e.activity != null) e.activity.closeFromServer();
                 } else {
                     boolean fgOrLaunching = (e.activity == null && !e.pendingBal)
@@ -812,6 +1041,8 @@ public final class WaylandTaskController {
             }
             if (projecting) {
                 ExternalDisplayController.getInstance().onWindowClosedWhileProjecting(winId, closedParent);
+            } else if (dhOwnsClosed) {
+                dh.onDesktopWindowClosed(winId);
             }
             WaylandWindowRegistry.notifyWindowClosed(winId);
             WaylandWindowRegistry.notifyWindowChanged(winId);
@@ -844,6 +1075,11 @@ public final class WaylandTaskController {
             if (ExternalDisplayController.isProjecting()) {
                 if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE) {
                     ExternalDisplayController.getInstance().onWindowHierarchyOrModalChanged(winId, true);
+                }
+            } else if (WaylandWindowRegistry.isDesktopHosted(winId)) {
+                WaylandWindowRegistry.DesktopHostBridge dh = WaylandWindowRegistry.activeDesktopHost();
+                if (dh != null) {
+                    dh.onDesktopWindowMetaChanged(winId);
                 }
             } else if (e.parentWinId > 0 && e.modalMode != WaylandServer.MODAL_EXPLICIT_FALSE && isLiftEligible(e)) {
                 Activity fg = foregroundActivity();

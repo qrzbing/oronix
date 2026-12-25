@@ -73,6 +73,7 @@ public final class ExternalDisplayLogic {
     public static final int RECOVERY_NONE     = 0;
     public static final int RECOVERY_EXTERNAL = 1;
     public static final int RECOVERY_LOCAL    = 2;
+    public static final int RECOVERY_DESKTOP  = 3;
 
     public static final class DisplaySpec {
         final int displayId;
@@ -299,7 +300,15 @@ public final class ExternalDisplayLogic {
      * steal an externally hosted window's ANativeWindow surface.
      */
     public static boolean shouldExcludeWindowFromCast(boolean externallyHosted) {
-        return externallyHosted;
+        return shouldExcludeWindowFromCast(externallyHosted, false);
+    }
+
+    /**
+     * Excludes windows currently owned by single-window external Presentation projection or
+     * by an active local Desktop plugin session from Aquicast atlas adoption.
+     */
+    public static boolean shouldExcludeWindowFromCast(boolean externallyHosted, boolean desktopHosted) {
+        return externallyHosted || desktopHosted;
     }
 
     /**
@@ -311,14 +320,38 @@ public final class ExternalDisplayLogic {
     }
 
     /**
+     * Decides whether a newly opened Wayland window should route into an already-active local
+     * Desktop WM host instead of Aquicast or standalone Rootless {@code WaylandActivity}.
+     * Single-window External Display projection keeps {@code OWNER_NONE} priority; otherwise an
+     * open local Desktop host for the window's instance absorbs new windows.
+     */
+    public static boolean shouldRouteWindowToLocalDesktop(boolean desktopHostActive,
+                                                          boolean externalProjecting) {
+        return !externalProjecting && desktopHostActive;
+    }
+
+    /**
      * Chooses which host should reattach a window's surface after Aquicast releases it:
      * still streaming -> none; alive external host -> external; else alive local activity -> local.
      */
     public static int postStreamRecoveryTarget(boolean streaming,
                                                boolean externalHostAlive,
                                                boolean localActivityAlive) {
+        return postStreamRecoveryTarget(streaming, externalHostAlive, false, localActivityAlive);
+    }
+
+    /**
+     * Chooses which host should reattach a window's surface after Aquicast releases it:
+     * still streaming -> none; alive external host -> external; alive local desktop -> desktop;
+     * else alive local Rootless activity -> local.
+     */
+    public static int postStreamRecoveryTarget(boolean streaming,
+                                               boolean externalHostAlive,
+                                               boolean desktopHostAlive,
+                                               boolean localActivityAlive) {
         if (streaming) return RECOVERY_NONE;
         if (externalHostAlive) return RECOVERY_EXTERNAL;
+        if (desktopHostAlive) return RECOVERY_DESKTOP;
         if (localActivityAlive) return RECOVERY_LOCAL;
         return RECOVERY_NONE;
     }

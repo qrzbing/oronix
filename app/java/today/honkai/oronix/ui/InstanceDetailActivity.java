@@ -483,6 +483,9 @@ public final class InstanceDetailActivity extends OronixActivity {
         int tagBg = p.surfaceMuted, tagFg = p.textSecondary;
         if (!AppCatalog.isVisible(inst, app)) {
             tag = I18n.t(S.inst_tag_hidden);
+        } else if (app.desktopWm) {
+            tag = I18n.t(S.inst_tag_desktop);
+            tagBg = p.accentSoft; tagFg = p.accentText;
         } else if (hasOv) {
             boolean hasSc = ov.scale120 > 0;
             String wsShort = ViewportLayoutLogic.formatWindowSizeShort(ov.windowSize);
@@ -551,7 +554,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.common_start));
         pm.getMenu().add(0, 2, 1, I18n.t(S.inst_app_menu_pin));
-        pm.getMenu().add(0, 3, 2, I18n.t(S.inst_app_menu_edit));
+        if (!app.desktopWm) pm.getMenu().add(0, 3, 2, I18n.t(S.inst_app_menu_edit));
         boolean hidden = !AppCatalog.isVisible(inst, app);
         if (!app.hiddenByDefault) pm.getMenu().add(0, 4, 3, hidden ? I18n.t(S.inst_app_menu_unhide) : I18n.t(S.inst_app_menu_hide));
         if (app.custom) pm.getMenu().add(0, 5, 4, I18n.t(S.inst_app_menu_del_custom));

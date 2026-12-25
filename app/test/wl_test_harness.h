@@ -70,6 +70,9 @@ struct wl_test_gpu_ops {
 
     /* One-shot hook invoked in wlgpu_win_detach() BEFORE cancel_wait/op_lock (cleared before call). */
     void (*on_pre_detach)(struct wlgpu_win *gw);
+
+    /* Hook invoked inside mock Desktop wl-comp while rendering a frame (used for bounded-close ANR test). */
+    void (*on_desk_comp_frame)(uint64_t frame_seq);
 };
 
 struct wl_test_gpu_state {
@@ -96,6 +99,7 @@ struct wl_test_gpu_state {
     /* Live object leak counters (atomic; preserved across wl_test_gpu_reset) */
     int live_gws;
     int live_gbufs;
+    int live_grefs;
 
     /* Call counters (atomic) */
     int cnt_init;
@@ -143,6 +147,34 @@ struct wl_test_gpu_state {
     uint32_t last_composite_epoch;
     int last_composite_forced;
 
+    /* Mock Desktop compositor & anti-ANR reaper observability */
+    int sink_mode;
+    int desk_paused;
+    int desk_comp_wake_count;
+    int desk_comp_frame_count;
+    int cnt_sink_reaper_handoff;
+    int cnt_sink_reaper_done;
+    int desk_resize_count;
+    int32_t desk_last_resize_w, desk_last_resize_h;
+    int desk_last_nlayers;
+    uint32_t desk_last_clear_argb;
+    uint32_t desk_last_epoch;
+    struct wlgpu_comp_layer desk_last_layers[WLGPU_STREAM_MAX_LAYERS];
+    int desk_submit_count;
+    int desk_last_submit_ncmds;
+    uint32_t desk_last_submit_clear_argb;
+    uint32_t desk_last_submit_epoch;
+    int32_t desk_last_submit_ints[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_INT_STRIDE];
+    float   desk_last_submit_floats[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_FLOAT_STRIDE];
+    size_t desk_overlay_total_bytes;
+    int desk_overlay_active_slots;
+    int desk_overlay_upload_count;
+    int32_t desk_last_ov_dx, desk_last_ov_dy, desk_last_ov_dw, desk_last_ov_dh;
+    uint32_t desk_last_ov_first_px;
+    int desk_soft_cursor_updates;
+    int desk_soft_cursor_vis;
+    float desk_soft_cursor_x, desk_soft_cursor_y;
+
     /* Last recorded call parameters */
     struct wl_test_gpu_call last_rect;
     struct wl_test_gpu_call last_shm;
@@ -174,6 +206,12 @@ void wl_test_gpu_enable_mock(int check_glock_unlocked);
 /* Simulate SurfaceFlinger binder on_tx_complete (leaf gw->lock only, wake_cb unlocked). */
 void wl_test_gpu_simulate_tx_complete(struct wlgpu_win *gw, uint64_t latch_us);
 
+/* Wait until mock Desktop wl-comp finishes at least target_frames (returns 1 if reached within timeout_ms). */
+int wl_test_wait_desk_frames(int target_frames, int timeout_ms);
+
+/* Wait until mock wl-sink-reaper finishes all handed-off contexts (returns 1 if drained within timeout_ms). */
+int wl_test_wait_reaper_done(int target_done, int timeout_ms);
+
 /* ============================================================================
  * 2. Shared Mock JNIEnv / JavaVM
  * ============================================================================ */
@@ -187,6 +225,51 @@ struct wl_test_int_array {
     jsize len;
     jint data[MAX_WINS * 4];
 };
+
+struct wl_test_scene_int_array {
+    jsize len;
+    jint data[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_INT_STRIDE];
+};
+
+struct wl_test_scene_float_array {
+    jsize len;
+    jfloat data[WLGPU_SCENE_MAX_INPUT_LAYERS * WLGPU_SCENE_FLOAT_STRIDE];
+};
+
+struct wl_test_direct_buf {
+    void *addr;
+    jlong cap;
+};
+
+/* Stage 1A frozen JNI exports (declared here so app/test/wl_jni_exports.h remains untouched). */
+JNIEXPORT jlong JNICALL Java_today_honkai_oronix_WaylandServer_nativeStreamSinkOpenEx(
+    JNIEnv *, jclass, jobject, jobject, jint, jint, jint, jint, jlong);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeStreamSinkCloseToken(
+    JNIEnv *, jclass, jlong, jboolean, jint);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeStreamSetLayoutToken(
+    JNIEnv *, jclass, jlong, jint, jintArray, jintArray, jintArray, jintArray);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeStreamResubmitLastToken(
+    JNIEnv *, jclass, jlong);
+JNIEXPORT jlong JNICALL Java_today_honkai_oronix_WaylandServer_nativeStreamSubmittedCountToken(
+    JNIEnv *, jclass, jlong);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeStreamLookupMetaToken(
+    JNIEnv *, jclass, jlong, jlong, jlongArray);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopResizeSink(
+    JNIEnv *, jclass, jlong, jint, jint);
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopSetPaused(
+    JNIEnv *, jclass, jlong, jboolean);
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopSetWindows(
+    JNIEnv *, jclass, jlong, jintArray, jintArray, jintArray, jintArray, jintArray, jint, jfloat);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopSubmitScene(
+    JNIEnv *, jclass, jlong, jintArray, jfloatArray, jint, jint, jint);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopUploadOverlay(
+    JNIEnv *, jclass, jlong, jint, jint, jint, jint, jint, jint, jint, jobject, jint, jint);
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopFreeOverlay(
+    JNIEnv *, jclass, jlong, jint);
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopVsync(
+    JNIEnv *, jclass, jlong, jlong);
+JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeDesktopUpdateCursor(
+    JNIEnv *, jclass, jlong, jint, jfloat, jfloat, jint, jboolean);
 
 struct wl_test_long_array {
     jsize len;

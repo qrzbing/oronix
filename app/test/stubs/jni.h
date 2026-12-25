@@ -41,6 +41,7 @@ struct JNIInvokeInterface_ {
 struct JNINativeInterface_ {
     jint (*GetJavaVM)(JNIEnv *, JavaVM **);
     jobject (*NewGlobalRef)(JNIEnv *, jobject);
+    void (*DeleteGlobalRef)(JNIEnv *, jobject);
     void (*DeleteLocalRef)(JNIEnv *, jobject);
     jmethodID (*GetStaticMethodID)(JNIEnv *, jclass, const char *, const char *);
     void (*CallStaticVoidMethod)(JNIEnv *, jclass, jmethodID, ...);
@@ -52,11 +53,14 @@ struct JNINativeInterface_ {
     void (*GetByteArrayRegion)(JNIEnv *, jbyteArray, jsize, jsize, jbyte *);
     void (*GetIntArrayRegion)(JNIEnv *, jintArray, jsize, jsize, jint *);
     void (*SetLongArrayRegion)(JNIEnv *, jlongArray, jsize, jsize, const jlong *);
+    void (*GetFloatArrayRegion)(JNIEnv *, jfloatArray, jsize, jsize, jfloat *);
     void (*SetFloatArrayRegion)(JNIEnv *, jfloatArray, jsize, jsize, const jfloat *);
     jbyte *(*GetByteArrayElements)(JNIEnv *, jbyteArray, jboolean *);
     void (*ReleaseByteArrayElements)(JNIEnv *, jbyteArray, jbyte *, jint);
     jsize (*GetArrayLength)(JNIEnv *, jarray);
     jobject (*GetObjectArrayElement)(JNIEnv *, jobjectArray, jsize);
+    void *(*GetDirectBufferAddress)(JNIEnv *, jobject);
+    jlong (*GetDirectBufferCapacity)(JNIEnv *, jobject);
     jboolean (*ExceptionCheck)(JNIEnv *);
     void (*ExceptionDescribe)(JNIEnv *);
     void (*ExceptionClear)(JNIEnv *);

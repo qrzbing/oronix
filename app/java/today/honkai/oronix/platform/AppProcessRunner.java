@@ -160,7 +160,7 @@ public final class AppProcessRunner {
             return;
         }
         AppCatalog.LinuxApp app = AppCatalog.findApp(inst, appKey);
-        if (app == null) {
+        if (app == null || app.desktopWm) {
             notifyLaunchError(token, I18n.t(S.svc_err_app_not_found, appKey));
             return;
         }

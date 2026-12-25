@@ -301,6 +301,7 @@
   "inst.storage_banner_sub": "未授权时 /mnt/sdcard 仅可见文件夹、看不到文件，且分屏拖放本地文件无法零拷贝直通。",
   "inst.storage_banner_title": "未开启全部文件访问权限",
   "inst.tag_customized": "已定制",
+  "inst.tag_desktop": "桌面",
   "inst.tag_hidden": "已隐藏",
   "inst.tri_follow_off": "跟随上级（当前关闭）",
   "inst.tri_follow_on": "跟随上级（当前开启）",

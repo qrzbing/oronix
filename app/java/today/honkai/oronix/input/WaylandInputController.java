@@ -1,5 +1,7 @@
 package today.honkai.oronix.input;
 
+import android.content.Context;
+import android.graphics.Rect;
 import android.os.SystemClock;
 import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
@@ -13,29 +15,74 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
-import today.honkai.oronix.display.ExternalDisplayController;
-import today.honkai.oronix.display.WaylandActivity;
 
 /**
  * Coordinates pointer/touch/stylus, keyboard, and optional floating modifier rail controllers
- * for WaylandActivity and its popups while preserving a single-entry-point API for callers.
+ * for any {@link Host} (such as {@code WaylandActivity} or {@code DesktopHostActivity}) while
+ * preserving a single-entry-point API for callers.
  */
 public final class WaylandInputController {
+    public interface Host {
+        Context getHostContext();
+        int getActiveWinId();
+        boolean isInputHostAlive();
+        boolean hasWindowFocus();
+        View getSurfaceView();
+        FrameLayout getRootContainer();
+        WaylandImeController getImeController();
+        boolean hasOpenPopups();
+        int dp(int dp);
+        void setRailGestureExclusionRect(Rect rect);
+        boolean isKeyBridgeActive();
+
+        default boolean isInMultiWindowMode() { return false; }
+        default boolean isExternalCursorMode() { return false; }
+        default boolean isStartMenuOpen() { return false; }
+        default View getKeyBridgeAnchorView() { return getRootContainer(); }
+        default void onExternalProjectRequested(int winId) {}
+        default boolean hasDesktopKeyInterceptor() { return false; }
+        default boolean onDesktopKeyEvent(
+                int action, int effEvdev, int effMods, int lockedMods,
+                int repeatCount, long eventTimeMs, boolean fromBridge, boolean syntheticRelease) {
+            return false;
+        }
+    }
+
     public static final int EVDEV_ESC = WaylandKeyboardController.EVDEV_ESC;
     public static final int EVDEV_BACK = WaylandKeyboardController.EVDEV_BACK;
 
-    final WaylandActivity act;
+    final Host host;
     final ModifierRailLogic railLogic;
     final WaylandPointerController pointer;
     final WaylandKeyboardController keyboard;
     private WaylandModifierRailView railView;
     private int lastImeLiftPx = 0;
 
+    private final WaylandModifierRailView.Host railViewHost = new WaylandModifierRailView.Host() {
+        @Override public Context getContext() { return host.getHostContext(); }
+        @Override public int dp(int dp) { return host.dp(dp); }
+        @Override public FrameLayout getRootContainer() { return host.getRootContainer(); }
+        @Override public void setRailGestureExclusionRect(Rect rect) { host.setRailGestureExclusionRect(rect); }
+    };
+
+    private final WaylandPointerController.Host pointerHost = new WaylandPointerController.Host() {
+        @Override public Context getContext() { return host.getHostContext(); }
+        @Override public int getActiveWinId() { return host.getActiveWinId(); }
+        @Override public boolean isHostAlive() { return host.isInputHostAlive(); }
+        @Override public boolean hasWindowFocus() { return host.hasWindowFocus(); }
+        @Override public View getSurfaceView() { return host.getSurfaceView(); }
+        @Override public WaylandImeController getImeController() { return host.getImeController(); }
+        @Override public boolean hasOpenPopups() { return host.hasOpenPopups(); }
+        @Override public boolean isExternalCursorMode() { return host.isExternalCursorMode(); }
+    };
+
     private final ModifierRailLogic.Listener railListener = new ModifierRailLogic.Listener() {
         @Override
         public void onVirtualModifiersChanged(int mask) {
-            if (act.winId > 0) WaylandServer.setVirtualModifiers(act.winId, mask);
-            if (mask == 0 && act.ime != null) act.ime.onVirtualModifiersCleared();
+            int wid = host.getActiveWinId();
+            if (wid > 0) WaylandServer.setVirtualModifiers(wid, mask);
+            WaylandImeController ime = host.getImeController();
+            if (mask == 0 && ime != null) ime.onVirtualModifiersCleared();
         }
 
         @Override
@@ -57,13 +104,14 @@ public final class WaylandInputController {
         @Override
         public void onUnlockRequested() {
             pointer.escapePointerConstraint(SystemClock.uptimeMillis());
-            Toast.makeText(act, I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
+            Toast.makeText(host.getHostContext(), I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
         }
 
         @Override
         public void onHapticLock() {
+            View sv = host.getSurfaceView();
             if (railView != null) railView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-            else if (act.sv != null) act.sv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            else if (sv != null) sv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         }
 
         @Override
@@ -78,22 +126,35 @@ public final class WaylandInputController {
 
         @Override
         public void onExternalProjectRequested() {
-            if (act.winId > 0 && !act.isFinishing() && !act.isDestroyed()) {
-                ExternalDisplayController.getInstance().startProjection(act, 0, act.winId);
+            int wid = host.getActiveWinId();
+            if (wid > 0 && host.isInputHostAlive()) {
+                host.onExternalProjectRequested(wid);
             }
         }
     };
 
     private final WaylandKeyHost keyHost = new WaylandKeyHost() {
-        @Override public int getKeyWinId() { return act.winId; }
-        @Override public boolean isImeTextEditor() { return act.ime.isTextEditor(); }
-        @Override public boolean isWaylandImeEnabled() { return act.ime.isWaylandImeEnabled(); }
-        @Override public boolean isImeComposing() { return act.ime.isImeComposing(); }
-        @Override public void commitImeKeyChars(String text) { act.ime.commitKeyChars(text); }
+        @Override public int getKeyWinId() { return host.getActiveWinId(); }
+        @Override public boolean isImeTextEditor() {
+            WaylandImeController ime = host.getImeController();
+            return ime != null && ime.isTextEditor();
+        }
+        @Override public boolean isWaylandImeEnabled() {
+            WaylandImeController ime = host.getImeController();
+            return ime != null && ime.isWaylandImeEnabled();
+        }
+        @Override public boolean isImeComposing() {
+            WaylandImeController ime = host.getImeController();
+            return ime != null && ime.isImeComposing();
+        }
+        @Override public void commitImeKeyChars(String text) {
+            WaylandImeController ime = host.getImeController();
+            if (ime != null) ime.commitKeyChars(text);
+        }
         @Override public boolean isPointerLockedOrCaptured() { return pointer.isPointerLockedOrCaptured(); }
         @Override public void onEscapePointerConstraint(long timeMs) {
             pointer.escapePointerConstraint(timeMs);
-            Toast.makeText(act, I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
+            Toast.makeText(host.getHostContext(), I18n.t(S.wayland_pointer_released), Toast.LENGTH_SHORT).show();
         }
         @Override public boolean shouldSuppressMouseNavKey(int keyCode, long nowMs) {
             return pointer.shouldSuppressMouseNavKey(keyCode, nowMs);
@@ -102,13 +163,25 @@ public final class WaylandInputController {
             pointer.toggleStylusEraser();
         }
         @Override public KeybindingLogic.Config getKeybindingConfig() {
-            return PrefsStore.getKeybindings(act);
+            return PrefsStore.getKeybindings(host.getHostContext());
         }
         @Override public int getKeyContextFlags() {
-            return pointer.isPointerLockedOrCaptured() ? KeybindingLogic.CTX_POINTER_LOCKED : 0;
+            int flags = 0;
+            if (pointer.isPointerLockedOrCaptured()) flags |= KeybindingLogic.CTX_POINTER_LOCKED;
+            if (host.isStartMenuOpen()) flags |= KeybindingLogic.CTX_START_MENU_OPEN;
+            return flags;
         }
         @Override public boolean isKeyHostActive() {
-            return act.isKeyBridgeActive();
+            return host.isKeyBridgeActive();
+        }
+        @Override public boolean hasDesktopKeyInterceptor() {
+            return host.hasDesktopKeyInterceptor();
+        }
+        @Override public boolean onDesktopKeyEvent(
+                int action, int effEvdev, int effMods, int lockedMods,
+                int repeatCount, long eventTimeMs, boolean fromBridge, boolean syntheticRelease) {
+            return host.onDesktopKeyEvent(
+                action, effEvdev, effMods, lockedMods, repeatCount, eventTimeMs, fromBridge, syntheticRelease);
         }
     };
 
@@ -116,16 +189,18 @@ public final class WaylandInputController {
         @Override public int getKeyBridgeRole() { return KeyBridgeLogic.HOST_ROLE_WAYLAND; }
         @Override public int getKeyBridgeHostFlags() {
             int flags = 0;
-            if (act.isKeyBridgeActive()) flags |= KeyBridgeLogic.HOST_FLAG_ACTIVE;
-            if (act.isInMultiWindowMode()) flags |= KeyBridgeLogic.HOST_FLAG_MULTI_WINDOW;
+            if (host.isKeyBridgeActive()) flags |= KeyBridgeLogic.HOST_FLAG_ACTIVE;
+            if (host.isInMultiWindowMode()) flags |= KeyBridgeLogic.HOST_FLAG_MULTI_WINDOW;
+            if (host.isStartMenuOpen()) flags |= KeyBridgeLogic.HOST_FLAG_START_MENU_OPEN;
+            int wid = host.getActiveWinId();
             if (pointer.isPointerLockedOrCaptured()
-                    || (act.winId > 0 && WaylandServer.hasActivePointerConstraint(act.winId))) {
+                    || (wid > 0 && WaylandServer.hasActivePointerConstraint(wid))) {
                 flags |= KeyBridgeLogic.HOST_FLAG_POINTER_LOCKED;
             }
             return flags;
         }
         @Override public View getKeyBridgeAnchorView() {
-            return act.getWindow() != null ? act.getWindow().getDecorView() : act.root;
+            return host.getKeyBridgeAnchorView();
         }
         @Override public boolean onBridgedKeyEvent(KeyEvent ev, boolean syntheticRelease) {
             return keyboard.dispatchBridgedKeyEvent(ev, syntheticRelease);
@@ -135,10 +210,10 @@ public final class WaylandInputController {
         }
     };
 
-    public WaylandInputController(WaylandActivity act) {
-        this.act = act;
+    public WaylandInputController(Host host) {
+        this.host = host;
         this.railLogic = new ModifierRailLogic(railListener);
-        this.pointer = new WaylandPointerController(act, this.railLogic);
+        this.pointer = new WaylandPointerController(pointerHost, this.railLogic);
         this.keyboard = new WaylandKeyboardController(keyHost, this.railLogic);
     }
 
@@ -165,36 +240,40 @@ public final class WaylandInputController {
     }
 
     void onTrackpadToggleRequested() {
-        boolean next = !PrefsStore.isTrackpadMode(act);
-        PrefsStore.setTrackpadMode(act, next);
+        Context ctx = host.getHostContext();
+        boolean next = !PrefsStore.isTrackpadMode(ctx);
+        PrefsStore.setTrackpadMode(ctx, next);
         syncInputSettings();
         WaylandServer.refreshDisplaySettings();
+        View sv = host.getSurfaceView();
         if (railView != null) railView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        else if (act.sv != null) act.sv.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
-        Toast.makeText(act, I18n.t(next ? S.wayland_trackpad_on : S.wayland_trackpad_off), Toast.LENGTH_SHORT).show();
+        else if (sv != null) sv.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK);
+        Toast.makeText(ctx, I18n.t(next ? S.wayland_trackpad_on : S.wayland_trackpad_off), Toast.LENGTH_SHORT).show();
     }
 
     void syncModifierRailSettings() {
-        boolean enabled = PrefsStore.isModRailEnabled(act);
+        Context ctx = host.getHostContext();
+        FrameLayout root = host.getRootContainer();
+        boolean enabled = PrefsStore.isModRailEnabled(ctx);
         if (!enabled) {
             if (railView != null) {
                 railView.cleanup();
-                if (act.root != null) act.root.removeView(railView);
+                if (root != null) root.removeView(railView);
                 railView = null;
-                act.setRailGestureExclusionRect(null);
+                host.setRailGestureExclusionRect(null);
             }
             railLogic.setEnabled(false);
             return;
         }
-        railLogic.setDockRight(PrefsStore.isModRailRight(act));
-        railLogic.setYFraction(PrefsStore.getModRailY(act));
+        railLogic.setDockRight(PrefsStore.isModRailRight(ctx));
+        railLogic.setYFraction(PrefsStore.getModRailY(ctx));
         railLogic.setTrackpadMode(pointer.isTrackpadMode());
         railLogic.setEnabled(true);
         railLogic.setPointerCaptured(pointer.isPointerCaptureRailCollapsed());
-        if (railView == null && act.root != null) {
-            railView = new WaylandModifierRailView(act, railLogic, pointer::isStylusNear);
+        if (railView == null && root != null) {
+            railView = new WaylandModifierRailView(railViewHost, railLogic, pointer::isStylusNear);
             railView.setImeLiftPx(lastImeLiftPx);
-            act.root.addView(railView, new FrameLayout.LayoutParams(
+            root.addView(railView, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.TOP | Gravity.START));
         }
@@ -242,17 +321,22 @@ public final class WaylandInputController {
 
     public void onWindowFocusGained() {
         int mask = railLogic.getActiveVirtualModMask();
-        if (mask != 0 && act.winId > 0) {
-            WaylandServer.setVirtualModifiers(act.winId, mask);
+        int wid = host.getActiveWinId();
+        if (mask != 0 && wid > 0) {
+            WaylandServer.setVirtualModifiers(wid, mask);
         }
         pointer.onWindowFocusGained();
-        if (act.isKeyBridgeActive()) {
-            KeyBridgeClient.getInstance().attachHost(act, keyBridgeHost);
+        if (host.isKeyBridgeActive()) {
+            KeyBridgeClient.getInstance().attachHost(host.getHostContext(), keyBridgeHost);
         }
     }
 
     public void onMultiWindowModeChanged() {
-        KeyBridgeClient.getInstance().updateHost(act, keyBridgeHost);
+        KeyBridgeClient.getInstance().updateHost(host.getHostContext(), keyBridgeHost);
+    }
+
+    public void updateKeyBridgeHost() {
+        KeyBridgeClient.getInstance().updateHost(host.getHostContext(), keyBridgeHost);
     }
 
     public void detachKeyBridge() {
@@ -295,7 +379,7 @@ public final class WaylandInputController {
 
     public void onPointerLockChanged(boolean locked) {
         pointer.onPointerLockChanged(locked);
-        KeyBridgeClient.getInstance().updateHost(act, keyBridgeHost);
+        KeyBridgeClient.getInstance().updateHost(host.getHostContext(), keyBridgeHost);
     }
 
     public void syncPointerCapture() {
@@ -304,7 +388,7 @@ public final class WaylandInputController {
 
     public void handlePointerCaptureChange(boolean hasCapture) {
         pointer.handlePointerCaptureChange(hasCapture);
-        KeyBridgeClient.getInstance().updateHost(act, keyBridgeHost);
+        KeyBridgeClient.getInstance().updateHost(host.getHostContext(), keyBridgeHost);
     }
 
     public boolean handleCapturedPointer(MotionEvent ev) {

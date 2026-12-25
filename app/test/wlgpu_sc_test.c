@@ -976,34 +976,72 @@ static void test_stream_stage_meta_pacing_and_gl_rects(void) {
     assert(s0 == 0);
     gw->slots[s0].ahb = mock_ahb_new(200);
     assert(wlgpu_stream_stage_slot(gw, s0, acq1_r, 1, &sr) == 1);
-    assert(gw->slots[s0].sf_busy == 0);
+    /* Live staged front buffer stays sf_busy=1 so concurrent pick_slot(prefer_reuse=1) never clobbers last_slot */
+    assert(gw->slots[s0].sf_busy == 1);
     assert(gw->slots[s0].stream_acq_fd == acq1_r);
-    assert(gw->last_slot == s0 && gw->last_opaque == 1);
+    assert(gw->cur_slot == s0 && gw->last_slot == s0 && gw->last_opaque == 1);
     assert(g_mock.total_stream_dirty_marks == 1);
     assert(wlgpu_win_tx_done_seq(gw, NULL) == 1);
 
     /* Overwriting same slot's stream_acq_fd closes prior fd without leak */
     assert(wlgpu_stream_stage_slot(gw, s0, acq2_r, 0, &sr) == 1);
     assert(fd_is_closed(acq1_r));
+    assert(gw->slots[s0].sf_busy == 1);
     assert(gw->slots[s0].stream_acq_fd == acq2_r);
     assert(gw->last_opaque == 0);
     assert(g_mock.total_stream_dirty_marks == 2);
+
+    /* SHM double-buffering (prefer_reuse=1) MUST pick slot 1 while slot 0 is the live staged front buffer */
+    int s1 = pick_slot(gw, gen, 1, 40, &rfd);
+    assert(s1 == 1 && gw->last_slot == s0);
+    gw->slots[s1].ahb = mock_ahb_new(201);
+    /* Simulate wl-comp actively sampling slot 0 while slot 1 finishes staging */
+    gw->slots[s0].stream_in_use = 1;
+    assert(wlgpu_stream_stage_slot(gw, s1, -1, 1, &sr) == 1);
+    assert(gw->slots[s0].sf_busy == 0); /* superseded prev slot released from front-buffer ownership */
+    assert(gw->slots[s1].sf_busy == 1 && gw->cur_slot == s1 && gw->last_slot == s1);
+    assert(gw->slots[s0].stream_acq_fd == acq2_r); /* still owned by active wl-comp pass until released */
+
+    /* While slot 0 has stream_in_use > 0 and slot 1 is live front buffer, prefer_reuse=1 MUST pick slot 2! */
+    int s2 = pick_slot(gw, gen, 1, 40, &rfd);
+    assert(s2 == 2 && gw->last_slot == s1);
+    release_picked_slot(gw, &gw->slots[s2]);
+
+    /* Once wl-comp finishes sampling slot 0, prefer_reuse=1 cleanly ping-pongs back to slot 0! */
+    gw->slots[s0].stream_in_use = 0;
+    int s0_again = pick_slot(gw, gen, 1, 40, &rfd);
+    assert(s0_again == 0 && fd_is_closed(acq2_r));
+    assert(wlgpu_stream_stage_slot(gw, s0_again, -1, 1, &sr) == 1);
+    assert(gw->slots[s1].sf_busy == 0 && gw->slots[s0_again].sf_busy == 1 && gw->last_slot == 0);
     wlgpu_win_unlock_op(gw);
 
     /* wlgpu_win_set_rect with enc_nw must be a no-op (zero ASurfaceControl created) */
     wlgpu_win_set_rect(gw, gen, &enc_nw, 0, 0, 1248, 688, 1000, 1);
     assert(g_mock.live_sc == 0 && g_mock.total_tx_applied == 0);
 
-    /* wlgpu_win_detach closes stream_acq_fd AND preserves last_slot for zero-black-screen switchback */
+    /* wlgpu_win_detach clears sf_busy/stream_acq_fd AND preserves last_slot for zero-black-screen switchback */
+    int acq3_r, acq3_w;
+    make_sync_pipe(1, &acq3_r, &acq3_w);
+    wlgpu_win_lock_op(gw);
+    assert(wlgpu_stream_stage_slot(gw, s0, acq3_r, 1, &sr) == 1);
+    wlgpu_win_unlock_op(gw);
     wlgpu_win_detach(gw);
-    assert(fd_is_closed(acq2_r));
-    assert(gw->slots[s0].stream_acq_fd == -1);
+    assert(fd_is_closed(acq3_r));
+    assert(gw->slots[s0].stream_acq_fd == -1 && gw->slots[s0].sf_busy == 0);
     assert(gw->last_slot == s0 && gw->slots[s0].ahb != NULL);
     close(acq1_w);
     close(acq2_w);
+    close(acq3_w);
+
+    /* First pick_slot(prefer_reuse=1) after detach_sc_op MUST NOT clobber preserved last_slot! */
+    uint32_t gen2 = wlgpu_win_detach_gen(gw);
+    wlgpu_win_lock_op(gw);
+    int post_det = pick_slot(gw, gen2, 1, 40, &rfd);
+    assert(post_det == 1 && gw->last_slot == s0);
+    release_picked_slot(gw, &gw->slots[post_det]);
+    wlgpu_win_unlock_op(gw);
 
     /* Hot switchback to local_nw immediately reattaches preserved last_slot! */
-    uint32_t gen2 = wlgpu_win_detach_gen(gw);
     wlgpu_win_set_rect(gw, gen2, &local_nw, 0, 0, 1080, 2400, 1000, 1);
     assert(g_mock.live_sc == 1 && g_mock.total_set_buf == 1 && g_mock.last_ahb == gw->slots[s0].ahb);
 
@@ -1180,6 +1218,74 @@ static void test_pipelined_max_busy_3_and_coalesce_wakeup(void) {
     close(rel2_w);
 }
 
+static void test_overlay_validate_and_shadow_hollow_verts(void) {
+    /* 1. Overlay validation: slot bounds, dim cap, 16 MiB single cap, 32 MiB total cap, stride & offset */
+    int32_t dx = 0, dy = 0, dw = 0, dh = 0;
+    size_t nb = 0;
+
+    /* Valid full upload (100x50 RGBA8888, tight stride) */
+    assert(wlgpu_overlay_validate_upload(1, 100, 50, 0, 0, 0, 0,
+                                         100 * 50 * 4, 0, 100 * 4,
+                                         0, 0, &dx, &dy, &dw, &dh, &nb) == 1);
+    assert(dx == 0 && dy == 0 && dw == 100 && dh == 50 && nb == 20000);
+
+    /* Reject out-of-range tex_id (0, 65) and dim (>4096 or 0) */
+    assert(wlgpu_overlay_validate_upload(0, 16, 16, 0, 0, 0, 0, 1024, 0, 64, 0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(65, 16, 16, 0, 0, 0, 0, 1024, 0, 64, 0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(1, 4097, 1, 0, 0, 0, 0, 4097 * 4, 0, 4097 * 4, 0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(1, 0, 16, 0, 0, 0, 0, 1024, 0, 64, 0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+
+    /* Reject single texture > 16 MiB (2048x2049x4 > 16 MiB) while allowing exact 2048x2048x4 (16 MiB) */
+    assert(wlgpu_overlay_validate_upload(1, 2048, 2048, 0, 0, 0, 0,
+                                         16U * 1024U * 1024U, 0, 2048 * 4,
+                                         0, 0, &dx, &dy, &dw, &dh, &nb) == 1);
+    assert(nb == 16U * 1024U * 1024U);
+    assert(wlgpu_overlay_validate_upload(1, 2048, 2049, 0, 0, 0, 0,
+                                         20U * 1024U * 1024U, 0, 2048 * 4,
+                                         0, 0, &dx, &dy, &dw, &dh, &nb) == 0);
+
+    /* Reject total > 32 MiB, allow in-place replacement of existing 16 MiB slot at 32 MiB cap */
+    assert(wlgpu_overlay_validate_upload(3, 16, 16, 0, 0, 0, 0,
+                                         1024, 0, 64, 0, 32U * 1024U * 1024U,
+                                         &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(1, 2048, 2048, 0, 0, 0, 0,
+                                         16U * 1024U * 1024U, 0, 2048 * 4,
+                                         16U * 1024U * 1024U, 32U * 1024U * 1024U,
+                                         &dx, &dy, &dw, &dh, &nb) == 1);
+
+    /* Partial dirty-rect update with full-texture stride & non-zero byteOffset */
+    size_t full_cap = 128U * 64U * 4U;
+    size_t off = (10U * 128U + 20U) * 4U;
+    assert(wlgpu_overlay_validate_upload(2, 128, 64, 20, 10, 30, 15,
+                                         full_cap, off, 128 * 4,
+                                         full_cap, full_cap, &dx, &dy, &dw, &dh, &nb) == 1);
+    assert(dx == 20 && dy == 10 && dw == 30 && dh == 15);
+    /* Dirty rect overflowing right/bottom or stride < dw*4 or short buffer rejected */
+    assert(wlgpu_overlay_validate_upload(2, 128, 64, 100, 10, 30, 15, full_cap, 0, 128 * 4, full_cap, full_cap, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(2, 128, 64, 20, 10, 30, 15, full_cap, 0, 30 * 4 - 4, full_cap, full_cap, &dx, &dy, &dw, &dh, &nb) == 0);
+    assert(wlgpu_overlay_validate_upload(2, 128, 64, 20, 10, 30, 15, off + 100, off, 128 * 4, full_cap, full_cap, &dx, &dy, &dw, &dh, &nb) == 0);
+
+    /* 2. Analytic shadow vertex builder: 10-vertex hollow strip vs 4-vertex solid quad */
+    float verts[40];
+    int nv_hollow = wlgpu_shadow_build_vertices(1920, 1080, 100.0f, 100.0f, 600.0f, 400.0f,
+                                                16.0f, 20.0f, 0.0f, 1, verts);
+    assert(nv_hollow == 10);
+    /* Closed ring wraps v8==v0 and v9==v1, with outer |local_x| == 300+50 = 350 and inner |local_x| == 300-16-1 = 283 */
+    assert(verts[0 * 4 + 2] == -350.0f && verts[0 * 4 + 3] == -250.0f);
+    assert(verts[1 * 4 + 2] == -283.0f && verts[1 * 4 + 3] == -183.0f);
+    assert(verts[8 * 4 + 0] == verts[0 * 4 + 0] && verts[8 * 4 + 1] == verts[0 * 4 + 1]);
+    assert(verts[9 * 4 + 0] == verts[1 * 4 + 0] && verts[9 * 4 + 1] == verts[1 * 4 + 1]);
+
+    /* Solid mode or tiny window (inner <= 2px) gracefully returns 4-vertex solid quad */
+    int nv_solid = wlgpu_shadow_build_vertices(1920, 1080, 100.0f, 100.0f, 600.0f, 400.0f,
+                                               16.0f, 20.0f, 0.0f, 0, verts);
+    assert(nv_solid == 4);
+    int nv_tiny = wlgpu_shadow_build_vertices(1920, 1080, 100.0f, 100.0f, 30.0f, 30.0f,
+                                              14.0f, 12.0f, 0.0f, 1, verts);
+    assert(nv_tiny == 4);
+    assert(wlgpu_shadow_build_vertices(0, 1080, 0, 0, 100, 100, 0, 10, 0, 1, verts) == 0);
+}
+
 int main(void) {
     printf("Running wlgpu_sc_test...\n");
     RUN_TEST(test_slot_allocation_exhaustion_and_wakeup);
@@ -1189,6 +1295,7 @@ int main(void) {
     RUN_TEST(test_detach_destroy_refcount_zero_leaks);
     RUN_TEST(test_stream_stage_meta_pacing_and_gl_rects);
     RUN_TEST(test_pipelined_max_busy_3_and_coalesce_wakeup);
+    RUN_TEST(test_overlay_validate_and_shadow_hollow_verts);
     printf("wlgpu_sc_test: %d/%d tests passed.\n", g_tests_passed, g_tests_passed);
     return 0;
 }

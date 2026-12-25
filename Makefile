@@ -51,12 +51,14 @@ WLBRIDGE_CORE_SRCS = \
 	app/jni/wayland/wl_seat.c app/jni/wayland/wl_pointer.c \
 	app/jni/wayland/wl_cursor.c app/jni/wayland/wl_cursor_raster.c app/jni/wayland/wl_data.c \
 	app/jni/wayland/wl_dispatch.c app/jni/wayland/wl_dispatch_surface.c app/jni/wayland/wl_dispatch_input.c \
-	app/jni/wayland/wl_jni.c app/jni/wayland/wl_jni_input.c app/jni/wayland/wl_jni_data.c
+	app/jni/wayland/wl_jni.c app/jni/wayland/wl_jni_input.c app/jni/wayland/wl_jni_data.c \
+	app/jni/wayland/wl_wm_ipc.c
 WLBRIDGE_GPU_SRCS = app/jni/gpu/wlgpu_vk.c app/jni/gpu/wlgpu_probe.c app/jni/gpu/wlgpu_sc.c app/jni/gpu/wlgpu_present.c app/jni/gpu/wlgpu_stream.c
 WLBRIDGE_SRCS = $(WLBRIDGE_CORE_SRCS) $(WLBRIDGE_GPU_SRCS)
 WLBRIDGE_HDRS = \
 	app/jni/wayland/wl_log.h app/jni/wayland/wlbridge_priv.h app/jni/wayland/wl_types.h app/jni/wayland/wl_wire.h \
 	app/jni/wayland/wl_shell.h app/jni/wayland/wl_seat.h \
+	app/jni/wayland/oronix_wm_proto.h app/jni/wayland/wl_wm_ipc.h \
 	app/jni/gpu/wlgpu.h app/jni/gpu/wlgpu_priv.h
 PABRIDGE_SRCS = app/jni/audio/pabridge.c app/jni/audio/pa_proto.c app/jni/audio/pa_aaudio.c app/jni/audio/pa_dsp.c app/jni/audio/pa_cmd.c
 PABRIDGE_HDRS = app/jni/audio/pabridge_priv.h
@@ -87,7 +89,10 @@ WL_TESTS := \
 	wl_external_display_test \
 	wl_tablet_cursor_test \
 	wl_stream_test \
-	wl_log_test
+	wl_log_test \
+	wl_desktop_proto_test \
+	wl_desktop_sink_test \
+	wl_wm_ipc_test
 WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
 WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
 
@@ -366,8 +371,10 @@ test-java:
 			app/java/today/honkai/oronix/input/WaylandInputLogic.java \
 			app/java/today/honkai/oronix/display/ExternalDisplayLogic.java \
 			app/java/today/honkai/oronix/display/HudLogic.java \
+			app/java/today/honkai/oronix/display/SurfaceSinkArbiterLogic.java \
 			app/java/today/honkai/oronix/display/ViewportLayoutLogic.java \
 			app/java/today/honkai/oronix/display/WindowTaskMatcher.java \
+			app/java/today/honkai/oronix/desktop/DesktopWmLogic.java \
 			app/java/today/honkai/oronix/ui/SettingsSearchLogic.java \
 			app/test/today/honkai/oronix/I18nTest.java \
 			app/test/today/honkai/oronix/core/ComponentHubLogicTest.java \
@@ -407,8 +414,10 @@ test-java:
 			app/test/today/honkai/oronix/input/WaylandInputLogicTest.java \
 			app/test/today/honkai/oronix/display/ExternalDisplayLogicTest.java \
 			app/test/today/honkai/oronix/display/HudLogicTest.java \
+			app/test/today/honkai/oronix/display/SurfaceSinkArbiterLogicTest.java \
 			app/test/today/honkai/oronix/display/ViewportLayoutLogicTest.java \
 			app/test/today/honkai/oronix/display/WindowTaskMatcherTest.java \
+			app/test/today/honkai/oronix/desktop/DesktopWmLogicTest.java \
 			app/test/today/honkai/oronix/ui/SettingsSearchLogicTest.java && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.ComponentHubLogicTest && \
@@ -448,8 +457,10 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.WaylandInputLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ExternalDisplayLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.HudLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.SurfaceSinkArbiterLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ViewportLayoutLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.WindowTaskMatcherTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.desktop.DesktopWmLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ui.SettingsSearchLogicTest; \
 	fi
 
@@ -624,9 +635,13 @@ endif
 		sz = os.path.getsize(p); \
 		z = zipfile.ZipFile(p, "r"); \
 		libs = [n for n in z.namelist() if n.startswith("lib/")]; \
+		dex_names = [n for n in z.namelist() if n.startswith("classes") and n.endswith(".dex")]; \
+		kb_refs = [n for n in dex_names if b"KeybindingLogic" in z.read(n)]; \
 		z.close(); \
 		assert not libs, f"ERROR: unexpected lib/ entries in {p}: {libs}"; \
-		print(f"KeyBridge APK verified: {sz} bytes, 0 lib/ entries")' \
+		assert dex_names, f"ERROR: missing classes*.dex in {p}"; \
+		assert not kb_refs, f"ERROR: dangling KeybindingLogic reference in {p}: {kb_refs}"; \
+		print(f"KeyBridge APK verified: {sz} bytes, 0 lib/ entries, 0 KeybindingLogic DEX refs")' \
 		build/oronix-keybridge.apk
 	@ls -lh build/oronix-keybridge.apk
 

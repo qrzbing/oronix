@@ -368,6 +368,9 @@ static void drain_win_mailboxes(void) {
 
         if (rc == 1 && win_live && same_attach) {
             wl_hud_record_frame(w, 0, WL_HUD_MODE_DMABUF);
+            if (w->stream_active && w->stream_is_desktop && !w->stream_culled) {
+                queue_cb_desktop_vsync_locked();
+            }
             s = surf_get(c, snap_surf_id);
             if (s && win_can_present_vsync(w)) {
                 int prev_pres = s->c_pres_n;
@@ -539,8 +542,9 @@ static void collect_stream_layers_locked(struct wlgpu_stream_layer *layers, int 
     int win_idxs[WLGPU_STREAM_MAX_WINS];
     int nwins = 0;
     for (int i = 0; i < MAX_WINS && nwins < WLGPU_STREAM_MAX_WINS; i++) {
-        if (g_wins[i].in_use && g_wins[i].stream_active && !g_wins[i].stream_culled &&
-            g_wins[i].nw && g_wins[i].stream_tile_w > 0 && g_wins[i].stream_tile_h > 0) {
+        if (g_wins[i].in_use && g_wins[i].stream_active && !g_wins[i].stream_is_desktop &&
+            !g_wins[i].stream_culled && g_wins[i].nw &&
+            g_wins[i].stream_tile_w > 0 && g_wins[i].stream_tile_h > 0) {
             win_idxs[nwins++] = i;
         }
     }
@@ -569,7 +573,11 @@ static void collect_stream_layers_locked(struct wlgpu_stream_layer *layers, int 
         int32_t prev_fx = w->stream_fit_x, prev_fy = w->stream_fit_y;
         int32_t prev_fw = w->stream_fit_w, prev_fh = w->stream_fit_h;
         int32_t prev_sw = w->stream_fit_src_w, prev_sh = w->stream_fit_src_h;
-        if ((rdw > w->stream_tile_w || rdh > w->stream_tile_h) && rdw > 0 && rdh > 0 &&
+        int32_t s120 = win_eff_scale120(c, w);
+        int32_t eff_w = (root->c_gw > 0) ? win_v2d_x(w, log_to_phys(root->c_gw, s120)) : rdw;
+        int32_t eff_h = (root->c_gh > 0) ? win_v2d_y(w, log_to_phys(root->c_gh, s120)) : rdh;
+        if (!w->stream_is_desktop &&
+            (eff_w > w->stream_tile_w || eff_h > w->stream_tile_h) && rdw > 0 && rdh > 0 &&
             root->c_stack.n == 0) {
             /* Stubborn fixed-size app (e.g. glmark2/games ignoring configure): aspect-fit inside tile. */
             int32_t orig_w = rdw, orig_h = rdh;
@@ -622,7 +630,6 @@ static void collect_stream_layers_locked(struct wlgpu_stream_layer *layers, int 
                 }
             }
         }
-        int32_t s120 = win_eff_scale120(c, w);
         for (int i = 0; i < np && *nlayers < cap; i++) {
             struct wl_popup *p = &g_popups[plist[i]];
             struct wl_surf *ps = surf_get(c, p->surf_id);
@@ -660,4 +667,220 @@ int wl_stream_maybe_composite(void) {
     clock_gettime(CLOCK_MONOTONIC, &ts);
     int64_t now_ns = (int64_t)ts.tv_sec * 1000000000LL + (int64_t)ts.tv_nsec;
     return wl_stream_maybe_composite_at(now_ns);
+}
+
+static inline int f32_is_finite(float x) {
+    uint32_t u = 0;
+    memcpy(&u, &x, sizeof(u));
+    return (u & 0x7F800000U) != 0x7F800000U;
+}
+
+static inline float f32_clean(float x, float def) {
+    return f32_is_finite(x) ? x : def;
+}
+
+static inline int32_t f32_to_i32_round(float x) {
+    if (!f32_is_finite(x)) return 0;
+    if (x >= 2147483520.0f) return INT32_MAX;
+    if (x <= -2147483520.0f) return INT32_MIN;
+    return (int32_t)(x >= 0.0f ? (x + 0.5f) : (x - 0.5f));
+}
+
+/* Phase 1 Desktop scene decoder (called by wl-comp outside ctx->op_lock; acquires L3 g_lock briefly).
+ * Decodes DesktopFrameOut 8i/16f commands, syncs w->desk_x/y/w/h, expands subsurfaces & popups,
+ * and refs each emitted wlgpu_win*. */
+int wl_desktop_expand_scene_cb(const int32_t *ints, const float *floats, int ncmds,
+                               struct wlgpu_comp_layer *out_layers, int cap,
+                               int32_t canvas_w, int32_t canvas_h, void *user) {
+    (void)user;
+    if (!ints || !floats || !out_layers || ncmds <= 0 || cap <= 0) return 0;
+    if (ncmds > WLGPU_SCENE_MAX_INPUT_LAYERS) ncmds = WLGPU_SCENE_MAX_INPUT_LAYERS;
+
+    int order[WLGPU_SCENE_MAX_INPUT_LAYERS];
+    for (int i = 0; i < ncmds; i++) order[i] = i;
+    /* Stable insertion sort by zOrder ascending */
+    for (int i = 1; i < ncmds; i++) {
+        int key = order[i];
+        int32_t kz = ints[key * WLGPU_SCENE_INT_STRIDE + WLGPU_SCENE_I_Z_ORDER];
+        int j = i - 1;
+        while (j >= 0 && ints[order[j] * WLGPU_SCENE_INT_STRIDE + WLGPU_SCENE_I_Z_ORDER] > kz) {
+            order[j + 1] = order[j];
+            j--;
+        }
+        order[j + 1] = key;
+    }
+
+    int n = 0;
+    pthread_mutex_lock(&g_lock);
+    for (int k = 0; k < ncmds && n < cap; k++) {
+        int idx = order[k];
+        const int32_t *iv = ints + idx * WLGPU_SCENE_INT_STRIDE;
+        const float *fv = floats + idx * WLGPU_SCENE_FLOAT_STRIDE;
+        int32_t type = iv[WLGPU_SCENE_I_TYPE];
+        uint32_t sflags = (uint32_t)iv[WLGPU_SCENE_I_FLAGS];
+
+        float dst_x = fv[WLGPU_SCENE_F_DST_X];
+        float dst_y = fv[WLGPU_SCENE_F_DST_Y];
+        float dst_w = fv[WLGPU_SCENE_F_DST_W];
+        float dst_h = fv[WLGPU_SCENE_F_DST_H];
+        float alpha = fv[WLGPU_SCENE_F_ALPHA];
+        if (!f32_is_finite(dst_x) || !f32_is_finite(dst_y) ||
+            !f32_is_finite(dst_w) || !f32_is_finite(dst_h) || !f32_is_finite(alpha)) {
+            continue;
+        }
+        if (alpha < 0.0f) alpha = 0.0f;
+        if (alpha > 1.0f) alpha = 1.0f;
+        if (alpha <= 0.0005f) continue;
+
+        if (type != WLGPU_SCENE_TYPE_WAYLAND_POPUP && (!(dst_w > 0.0f) || !(dst_h > 0.0f))) {
+            continue;
+        }
+
+        float radius = f32_clean(fv[WLGPU_SCENE_F_CORNER_RADIUS], 0.0f);
+        if (radius < 0.0f) radius = 0.0f;
+        float bw_or_sp = f32_clean(fv[WLGPU_SCENE_F_BORDER_WIDTH], 0.0f);
+        float blur = f32_clean(fv[WLGPU_SCENE_F_SHADOW_BLUR], 0.0f);
+        if (blur < 0.0f) blur = 0.0f;
+
+        uint16_t lflags = 0;
+        if (sflags & WLGPU_SCENE_FLAG_OPAQUE)         lflags |= WLGPU_LAYER_FLAG_FORCE_OPAQUE;
+        if (sflags & WLGPU_SCENE_FLAG_CLIP_ROUNDED)   lflags |= WLGPU_LAYER_FLAG_CLIP_ROUNDED;
+        if (sflags & WLGPU_SCENE_FLAG_FILTER_NEAREST) lflags |= WLGPU_LAYER_FLAG_NEAREST;
+        if (sflags & WLGPU_SCENE_FLAG_PREMULTIPLIED)  lflags |= WLGPU_LAYER_FLAG_PREMULT_SRC;
+        if (sflags & WLGPU_SCENE_FLAG_GRAD_HORIZ)     lflags |= WLGPU_LAYER_FLAG_GRAD_HORIZ;
+        if (sflags & WLGPU_SCENE_FLAG_SHADOW_HOLLOW)  lflags |= WLGPU_LAYER_FLAG_SHADOW_HOLLOW;
+        if (sflags & WLGPU_SCENE_FLAG_CSD_CROP)       lflags |= WLGPU_LAYER_FLAG_CSD_CROP;
+
+        int32_t cx = 0, cy = 0, cw = 0, ch = 0;
+        if (sflags & WLGPU_SCENE_FLAG_CLIP_RECT) {
+            float fcx = fv[WLGPU_SCENE_F_CLIP_X], fcy = fv[WLGPU_SCENE_F_CLIP_Y];
+            float fcw = fv[WLGPU_SCENE_F_CLIP_W], fch = fv[WLGPU_SCENE_F_CLIP_H];
+            if (f32_is_finite(fcx) && f32_is_finite(fcy) &&
+                f32_is_finite(fcw) && f32_is_finite(fch) && fcw > 0.0f && fch > 0.0f) {
+                cx = f32_to_i32_round(fcx);
+                cy = f32_to_i32_round(fcy);
+                cw = f32_to_i32_round(fcw);
+                ch = f32_to_i32_round(fch);
+                if (cw > 0 && ch > 0) lflags |= WLGPU_LAYER_FLAG_CLIP_RECT;
+            }
+        }
+
+        float u0 = 0.0f, v0 = 0.0f, u1 = 1.0f, v1 = 1.0f;
+        if (sflags & WLGPU_SCENE_FLAG_UV_CROP) {
+            float fu0 = fv[WLGPU_SCENE_F_UV_L], fv0 = fv[WLGPU_SCENE_F_UV_T];
+            float fu1 = fv[WLGPU_SCENE_F_UV_R], fv1 = fv[WLGPU_SCENE_F_UV_B];
+            if (f32_is_finite(fu0) && f32_is_finite(fv0) &&
+                f32_is_finite(fu1) && f32_is_finite(fv1) &&
+                fu1 > fu0 && fv1 > fv0) {
+                u0 = fu0; v0 = fv0; u1 = fu1; v1 = fv1;
+                lflags |= WLGPU_LAYER_FLAG_UV_CROP;
+            }
+        }
+
+        struct wlgpu_comp_layer tmpl;
+        memset(&tmpl, 0, sizeof(tmpl));
+        tmpl.flags = lflags;
+        tmpl.dst_x = dst_x;
+        tmpl.dst_y = dst_y;
+        tmpl.dst_w = dst_w;
+        tmpl.dst_h = dst_h;
+        tmpl.clip_x = cx;
+        tmpl.clip_y = cy;
+        tmpl.clip_w = cw;
+        tmpl.clip_h = ch;
+        tmpl.uv_u0 = u0;
+        tmpl.uv_v0 = v0;
+        tmpl.uv_u1 = u1;
+        tmpl.uv_v1 = v1;
+        tmpl.alpha = alpha;
+        tmpl.corner_radius = radius;
+        tmpl.color0 = (uint32_t)iv[WLGPU_SCENE_I_COLOR0_ARGB];
+        tmpl.color1 = (uint32_t)iv[WLGPU_SCENE_I_COLOR1_ARGB];
+        tmpl.border_color = (uint32_t)iv[WLGPU_SCENE_I_BORDER_ARGB];
+        tmpl.border_width = bw_or_sp > 0.0f ? bw_or_sp : 0.0f;
+        tmpl.shadow_spread = bw_or_sp;
+        tmpl.shadow_blur = blur;
+
+        switch (type) {
+        case WLGPU_SCENE_TYPE_SOLID_RECT:
+            tmpl.kind = WLGPU_LAYER_SOLID_RECT;
+            tmpl.opaque = ((sflags & WLGPU_SCENE_FLAG_OPAQUE) && alpha >= 0.999f &&
+                           radius <= 0.0f && tmpl.border_width <= 0.0f) ? 1 : 0;
+            out_layers[n++] = tmpl;
+            break;
+
+        case WLGPU_SCENE_TYPE_SHADOW_RECT:
+            tmpl.kind = WLGPU_LAYER_SHADOW;
+            tmpl.opaque = 0;
+            out_layers[n++] = tmpl;
+            break;
+
+        case WLGPU_SCENE_TYPE_OVERLAY_TEXTURE: {
+            int32_t tid = iv[WLGPU_SCENE_I_TARGET_ID];
+            if (tid < 1 || tid > WLGPU_OVERLAY_MAX_SLOTS) break;
+            tmpl.kind = WLGPU_LAYER_OVERLAY_TEX;
+            tmpl.tex_id = (uint32_t)tid;
+            tmpl.opaque = ((sflags & WLGPU_SCENE_FLAG_OPAQUE) && alpha >= 0.999f &&
+                           radius <= 0.0f) ? 1 : 0;
+            out_layers[n++] = tmpl;
+            break;
+        }
+
+        case WLGPU_SCENE_TYPE_WAYLAND_WINDOW: {
+            struct wl_win *w = find_win(iv[WLGPU_SCENE_I_TARGET_ID]);
+            if (!w || !w->in_use || !w->stream_active || !w->stream_is_desktop || w->stream_culled) {
+                break;
+            }
+            /* Sync canvas geometry for cross-parent place_popup() bounds. */
+            w->desk_x = f32_to_i32_round(dst_x);
+            w->desk_y = f32_to_i32_round(dst_y);
+            w->desk_w = canvas_w;
+            w->desk_h = canvas_h;
+
+            struct wl_client *c = &g_clients[w->client_idx];
+            if (!c->in_use || c->dead) break;
+            struct wl_surf *root = surf_get(c, w->surf_id);
+            if (!root) break;
+
+            collect_desktop_win_layers_locked(c, root, w, w->gpu, &tmpl,
+                                              canvas_w, canvas_h, out_layers, &n, cap);
+            if ((sflags & WLGPU_SCENE_FLAG_INCLUDE_POPUPS) && n < cap) {
+                int32_t s120 = win_eff_scale120(c, w);
+                float ref_w = 0.0f, ref_h = 0.0f;
+                if (root->c_gw > 0 && root->c_gh > 0) {
+                    ref_w = (float)win_v2d_x(w, log_to_phys(root->c_gw, s120));
+                    ref_h = (float)win_v2d_y(w, log_to_phys(root->c_gh, s120));
+                } else if (w->phys_w > 0 && w->phys_h > 0) {
+                    ref_w = (float)(w->disp_w > 0 ? w->disp_w : w->phys_w);
+                    ref_h = (float)(w->disp_h > 0 ? w->disp_h : w->phys_h);
+                }
+                float sx = (ref_w > 0.5f) ? (dst_w / ref_w) : 1.0f;
+                float sy = (ref_h > 0.5f) ? (dst_h / ref_h) : 1.0f;
+                collect_desktop_popups_locked(c, w, 0, dst_x, dst_y, sx, sy, &tmpl,
+                                              canvas_w, canvas_h, out_layers, &n, cap);
+            }
+            break;
+        }
+
+        case WLGPU_SCENE_TYPE_WAYLAND_POPUP: {
+            struct wl_win *w = find_win(iv[WLGPU_SCENE_I_TARGET_ID]);
+            if (!w || !w->in_use || !w->stream_active || !w->stream_is_desktop || w->stream_culled) {
+                break;
+            }
+            struct wl_client *c = &g_clients[w->client_idx];
+            if (!c->in_use || c->dead) break;
+            float sx = dst_w > 0.0f ? dst_w : 1.0f;
+            float sy = dst_h > 0.0f ? dst_h : 1.0f;
+            collect_desktop_popups_locked(c, w, iv[WLGPU_SCENE_I_SUB_TARGET],
+                                          dst_x, dst_y, sx, sy, &tmpl,
+                                          canvas_w, canvas_h, out_layers, &n, cap);
+            break;
+        }
+
+        default:
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return n;
 }

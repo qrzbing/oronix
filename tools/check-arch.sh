@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Zero-dependency static architecture boundary gate for Oronix Java sources.
-# Enforces:
+# Enforces (7 gates):
 #   1. Package-directory consistency & no wildcard internal imports
 #   2. Root Manifest/JNI anchor pinning
-#   3. core/ package boundary (no ui/store/template/gpu/portal/x11 imports)
-#   4. store/ (NixStore) isolation from core/distro/gpu/display/input/x11/portal/platform
+#   3. core/ package boundary (no ui/store/template/gpu/portal/x11/desktop imports)
+#   4. store/ (NixStore) isolation from core/distro/gpu/display/input/x11/portal/platform/desktop
 #   5. Pure-JVM zero-Android boundary across all pure-JVM classes
 #   6. Zero AndroidX & zero legacy AlertDialog/Spinner widgets
 #   7. Manifest & Accessibility hygiene (main APK zero a11y; companion zero permissions & canRetrieveWindowContent=false)
@@ -192,11 +192,11 @@ if [ "$c2_err" -eq 0 ]; then
 fi
 
 # ---------------------------------------------------------------------------
-# 3. core/ boundary: no imports or FQN refs to ui|store|template|gpu|portal|x11
+# 3. core/ boundary: no imports or FQN refs to ui|store|template|gpu|portal|x11|desktop
 # ---------------------------------------------------------------------------
 c3_err=0
 mapfile -t CORE_FILES < <(find "$JAVA_ROOT/core" -name '*.java' | sort)
-matches="$(scan_java_files '(^|[^A-Za-z0-9_$.])today\.honkai\.oronix\.(ui|store|template|gpu|portal|x11)\.' "${CORE_FILES[@]}")"
+matches="$(scan_java_files '(^|[^A-Za-z0-9_$.])today\.honkai\.oronix\.(ui|store|template|gpu|portal|x11|desktop)\.' "${CORE_FILES[@]}")"
 if [ -n "$matches" ]; then
     while IFS= read -r m; do
         fail "core/ boundary violation in $m"
@@ -204,15 +204,16 @@ if [ -n "$matches" ]; then
     c3_err=1
 fi
 if [ "$c3_err" -eq 0 ]; then
-    pass "3. core/ boundary (no dependency on ui/store/template/gpu/portal/x11)"
+    pass "3. core/ boundary (no dependency on ui/store/template/gpu/portal/x11/desktop)"
 fi
 
 # ---------------------------------------------------------------------------
-# 4. store/ (NixStore) isolation from core|distro|gpu|display|input|x11|portal|platform
+# 4. store/ (NixStore) isolation from core|distro|gpu|display|input|x11|portal|platform|desktop
 # ---------------------------------------------------------------------------
 c4_err=0
 STORE_ISOLATED_FILES=()
-for sub in core distro gpu display input x11 portal platform; do
+for sub in core distro gpu display input x11 portal platform desktop; do
+    [ -d "$JAVA_ROOT/$sub" ] || continue
     while IFS= read -r f; do
         STORE_ISOLATED_FILES+=("$f")
     done < <(find "$JAVA_ROOT/$sub" -name '*.java' | sort)
@@ -225,7 +226,7 @@ if [ -n "$matches" ]; then
     c4_err=1
 fi
 if [ "$c4_err" -eq 0 ]; then
-    pass "4. store/ isolation (no imports from core/distro/gpu/display/input/x11/portal/platform)"
+    pass "4. store/ isolation (no imports from core/distro/gpu/display/input/x11/portal/platform/desktop)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -274,8 +275,10 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/input/WaylandInputLogic.java"
     "$JAVA_ROOT/display/ExternalDisplayLogic.java"
     "$JAVA_ROOT/display/HudLogic.java"
+    "$JAVA_ROOT/display/SurfaceSinkArbiterLogic.java"
     "$JAVA_ROOT/display/ViewportLayoutLogic.java"
     "$JAVA_ROOT/display/WindowTaskMatcher.java"
+    "$JAVA_ROOT/desktop/DesktopWmLogic.java"
     "$JAVA_ROOT/ui/SettingsSearchLogic.java"
 )
 c5_err=0

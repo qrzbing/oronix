@@ -51,6 +51,8 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
@@ -63,6 +65,8 @@ import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ExternalDisplayLogic;
+import today.honkai.oronix.display.SurfaceSinkArbiter;
+import today.honkai.oronix.display.SurfaceSinkArbiterLogic;
 import today.honkai.oronix.display.WaylandWindowRegistry;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
@@ -102,6 +106,9 @@ public final class CastServer {
     private static final int MAX_CONCURRENT_CLIP_IMAGE_UPLOADS = 2;
     private static final int DROP_IO_BUF_BYTES = 65536;
     private static final String JSON_MIME = "application/json; charset=utf-8";
+    private static final String STREAM_PAUSED_DESKTOP_JSON =
+        "{\"t\":\"stream_paused\",\"reason\":\"local_desktop\"}";
+    private static final long DESKTOP_PAUSE_SYNC_WAIT_MS = 150L;
     private static final String CSP_HEADER =
         "default-src 'self' 'unsafe-inline'; connect-src 'self' ws: wss:; img-src 'self' data: blob:; media-src 'self' blob:;";
     private static final SecureRandom SECURE_RANDOM = new SecureRandom();
@@ -121,6 +128,7 @@ public final class CastServer {
     private final CodecProbe hevcProbe;
     private final boolean hevcSupported;
     private final ExecutorService ctrlExec;
+    private volatile Thread ctrlThread;
     private final Thread acceptThread;
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private volatile boolean running = true;
@@ -141,6 +149,22 @@ public final class CastServer {
     private Surface inputSurface;
     private Thread drainThread;
     private volatile long encoderGen;
+    private volatile long sinkOwnerToken = 0L;
+    private long arbiterLeaseId = 0L;
+    private long suspendedArbiterLeaseId = 0L;
+    private volatile boolean pausedByDesktop = false;
+    private final SurfaceSinkArbiter.OwnerCallbacks arbiterCallbacks =
+        new SurfaceSinkArbiter.OwnerCallbacks() {
+            @Override
+            public void onSuspended(int byOwner) {
+                pauseVideoStreamForLocalDesktopInternal(false);
+            }
+
+            @Override
+            public void onResumed(long leaseId) {
+                resumeVideoStreamFromLocalDesktopInternal(leaseId);
+            }
+        };
     private volatile String curProfile;
     private int curCanvasW;
     private int curCanvasH;
@@ -655,6 +679,21 @@ public final class CastServer {
         return cur != null && cur.running;
     }
 
+    public static boolean isPausedByDesktop() {
+        CastServer cur = active;
+        return cur != null && cur.running && cur.pausedByDesktop;
+    }
+
+    public static void pauseVideoStreamForLocalDesktop() {
+        CastServer cur = active;
+        if (cur != null) cur.pauseVideoStreamForLocalDesktopInternal(true);
+    }
+
+    public static void resumeVideoStreamFromLocalDesktop() {
+        CastServer cur = active;
+        if (cur != null) cur.resumeVideoStreamFromLocalDesktopInternal(0L);
+    }
+
     public static int activePort() {
         CastServer cur = active;
         return (cur != null && cur.running) ? cur.boundPort : 0;
@@ -835,7 +874,10 @@ public final class CastServer {
         this.hevcProbe = probeHardwareEncoder(MediaFormat.MIMETYPE_VIDEO_HEVC);
         this.hevcSupported = this.hevcProbe.hwSupported;
         this.ctrlExec = Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "Cast-Ctrl");
+            Thread t = new Thread(() -> {
+                ctrlThread = Thread.currentThread();
+                r.run();
+            }, "Cast-Ctrl");
             t.setDaemon(true);
             return t;
         });
@@ -880,15 +922,23 @@ public final class CastServer {
         clearWorkspaceState();
         releaseAllPressedKeys();
         List<Integer> toRestore;
+        long leaseToRelease;
+        long suspLeaseToRelease;
         synchronized (encoderLock) {
             cancelViewportReopenTimerLocked();
             toRestore = new ArrayList<>(streamingWinIds);
             closeEncoderLocked();
+            leaseToRelease = arbiterLeaseId;
+            suspLeaseToRelease = suspendedArbiterLeaseId;
+            arbiterLeaseId = 0L;
+            suspendedArbiterLeaseId = 0L;
+            pausedByDesktop = false;
             streamingWinIds.clear();
             curLayout = null;
             viewportActive = false;
             atlasPlanner.reset();
         }
+        releaseArbiterLeasesOutsideLock(leaseToRelease, suspLeaseToRelease);
         WaylandWindowRegistry.clearStreamingWindows();
         WaylandWindowRegistry.reattachLocalWindows(toRestore);
         ctrlExec.shutdownNow();
@@ -1353,7 +1403,7 @@ public final class CastServer {
         if (!isSessionActive(session)) return;
         switch (msg.t) {
             case "ping": {
-                long submitted = WaylandServer.streamSubmittedCount();
+                long submitted = WaylandServer.streamSubmittedCountToken(sinkOwnerToken);
                 CastProtocolLogic.Stats stats = new CastProtocolLogic.Stats(
                     submitted, encodedFrames.get(), session.queue.droppedFrames(), lastEncLatUs);
                 session.queue.offerText(CastProtocolLogic.buildPongJson(
@@ -3096,7 +3146,7 @@ public final class CastServer {
             List<AppCatalog.LinuxApp> apps = AppCatalog.scan(inst, false);
             String instName = (inst.name != null && !inst.name.isEmpty()) ? inst.name : inst.id;
             for (AppCatalog.LinuxApp app : apps) {
-                if (app == null || app.terminal) continue;
+                if (app == null || app.terminal || app.desktopWm) continue;
                 if (!AppCatalog.isVisible(inst, app)) continue;
                 if (!CastProtocolLogic.isValidLauncherId(app.key)) continue;
                 String name = (app.name != null && !app.name.isEmpty()) ? app.name : app.key;
@@ -3153,7 +3203,7 @@ public final class CastServer {
                     return;
                 }
                 AppCatalog.LinuxApp app = AppCatalog.findAppNoRescan(inst, appKey);
-                if (app == null || app.terminal || !AppCatalog.isVisible(inst, app)) {
+                if (app == null || app.terminal || app.desktopWm || !AppCatalog.isVisible(inst, app)) {
                     session.queue.offerText(CastProtocolLogic.buildAppLaunchAckJson(
                         instId, appKey, false, "not_found"));
                     return;
@@ -3682,6 +3732,13 @@ public final class CastServer {
 
     private void reconcileAllLocked(List<CastAtlasLogic.WindowSpec> specs,
                                     boolean lockToCurrentCanvas, ClientSession newJoiner) {
+        if (pausedByDesktop) {
+            if (newJoiner != null && isSessionActive(newJoiner)) {
+                newJoiner.activated = true;
+                newJoiner.queue.offerText(STREAM_PAUSED_DESKTOP_JSON);
+            }
+            return;
+        }
         List<ClientSession> targetSessions = snapshotActivatedSessions();
         if (newJoiner != null) {
             if (!isSessionActive(newJoiner)) return;
@@ -3743,7 +3800,7 @@ public final class CastServer {
             applyStreamLayoutLocked(next);
             if (codec != null) {
                 requestSyncFrameLocked();
-                WaylandServer.streamResubmitLast();
+                WaylandServer.streamResubmitLastToken(sinkOwnerToken);
             }
             notifyStatusListeners();
             return;
@@ -3758,7 +3815,7 @@ public final class CastServer {
             }
             if (prev != null && next.sameGeometry(prev)) {
                 if (codec != null) {
-                    WaylandServer.setStreamLayout(next.epoch,
+                    WaylandServer.setStreamLayoutToken(sinkOwnerToken, next.epoch,
                         next.winIdsArray(), next.tileRectsArray(),
                         next.logicalSizesArray(), next.scales120Array());
                 }
@@ -3766,7 +3823,7 @@ public final class CastServer {
                     primeNewJoinerConfigAndActivate(newJoiner);
                     if (codec != null) {
                         requestSyncFrameLocked();
-                        WaylandServer.streamResubmitLast();
+                        WaylandServer.streamResubmitLastToken(sinkOwnerToken);
                     }
                 }
                 notifyStatusListeners();
@@ -3778,7 +3835,7 @@ public final class CastServer {
             applyStreamLayoutLocked(next);
             if (codec != null) {
                 requestSyncFrameLocked();
-                WaylandServer.streamResubmitLast();
+                WaylandServer.streamResubmitLastToken(sinkOwnerToken);
             }
             notifyStatusListeners();
             return;
@@ -3804,7 +3861,7 @@ public final class CastServer {
                 primeNewJoinerConfigAndActivate(newJoiner);
                 if (codec != null) {
                     requestSyncFrameLocked();
-                    WaylandServer.streamResubmitLast();
+                    WaylandServer.streamResubmitLastToken(sinkOwnerToken);
                 }
             }
             return;
@@ -3815,7 +3872,7 @@ public final class CastServer {
             primeNewJoinerConfigAndActivate(newJoiner);
             if (codec != null) {
                 requestSyncFrameLocked();
-                WaylandServer.streamResubmitLast();
+                WaylandServer.streamResubmitLastToken(sinkOwnerToken);
             }
         }
 
@@ -3863,6 +3920,8 @@ public final class CastServer {
 
     private void onAllClientsDisconnected() {
         List<Integer> toRestore;
+        long leaseToRelease;
+        long suspLeaseToRelease;
         synchronized (encoderLock) {
             synchronized (clientLock) {
                 if (!sessions.isEmpty()) return;
@@ -3870,12 +3929,17 @@ public final class CastServer {
             cancelViewportReopenTimerLocked();
             toRestore = new ArrayList<>(streamingWinIds);
             closeEncoderLocked();
+            leaseToRelease = arbiterLeaseId;
+            suspLeaseToRelease = suspendedArbiterLeaseId;
+            arbiterLeaseId = 0L;
+            suspendedArbiterLeaseId = 0L;
             streamingWinIds.clear();
             curLayout = null;
             viewportActive = false;
             atlasPlanner.reset();
             WaylandWindowRegistry.clearStreamingWindows();
         }
+        releaseArbiterLeasesOutsideLock(leaseToRelease, suspLeaseToRelease);
         clearChooserParentState();
         if (!hasAnyLiveSession()) {
             synchronized (workspaceLock) {
@@ -3903,7 +3967,7 @@ public final class CastServer {
         streamingWinIds.addAll(nextIds);
         WaylandWindowRegistry.setStreamingWindows(streamingWinIds);
         if (codec != null) {
-            WaylandServer.setStreamLayout(layout.epoch,
+            WaylandServer.setStreamLayoutToken(sinkOwnerToken, layout.epoch,
                 layout.winIdsArray(), layout.tileRectsArray(),
                 layout.logicalSizesArray(), layout.scales120Array());
             syncFocusWithLayout(layout);
@@ -3925,6 +3989,19 @@ public final class CastServer {
     private boolean openEncoderLocked(String profile, int w, int h, int fps,
                                       List<ClientSession> targetSessions,
                                       ClientSession newJoiner, String preLayoutJson) {
+        if (pausedByDesktop) {
+            return false;
+        }
+        SurfaceSinkArbiterLogic.AcquireResult leaseRes = SurfaceSinkArbiter.getInstance().acquire(
+            SurfaceSinkArbiterLogic.OWNER_AQUICAST, arbiterLeaseId, false, arbiterCallbacks);
+        if (!leaseRes.isGranted()) {
+            logWarn("SurfaceSinkArbiter denied Aquicast sink lease: "
+                + leaseRes.kind + " (blocking=" + SurfaceSinkArbiterLogic.ownerName(leaseRes.blockingOwner) + ")");
+            return false;
+        }
+        arbiterLeaseId = leaseRes.leaseId;
+        suspendedArbiterLeaseId = 0L;
+
         boolean hevc = CastProtocolLogic.isHevcProfile(profile);
         String mime = hevc ? MediaFormat.MIMETYPE_VIDEO_HEVC : MediaFormat.MIMETYPE_VIDEO_AVC;
         CodecProbe probe = probeForProfile(profile);
@@ -3964,10 +4041,13 @@ public final class CastServer {
 
             /* Bump encoderGen so old drainThread exits before we swap the EGL sink. */
             long gen = ++encoderGen;
-            /* nativeStreamSinkOpen closes the previous EGL sink quietly (notify_restore=0) before opening newSurf. */
-            if (!WaylandServer.openStreamSink(newSurf, encW, encH, fps)) {
-                throw new IOException("openStreamSink failed for " + encW + "x" + encH + "@" + fps);
+            /* Pass replaceToken=sinkOwnerToken to atomically swap our own EGL sink without touching other owners. */
+            long newToken = WaylandServer.openStreamSinkEx(
+                newSurf, null, encW, encH, fps, WaylandServer.SINK_MODE_ATLAS, sinkOwnerToken);
+            if (newToken <= 0L) {
+                throw new IOException("openStreamSinkEx failed for " + encW + "x" + encH + "@" + fps);
             }
+            sinkOwnerToken = newToken;
 
             codec = newMc;
             inputSurface = newSurf;
@@ -4017,7 +4097,11 @@ public final class CastServer {
             curCanvasH = 0;
             curFps = 0;
             cachedConfig = null;
-            WaylandServer.closeStreamSink();
+            long tok = sinkOwnerToken;
+            sinkOwnerToken = 0L;
+            if (tok > 0L) {
+                WaylandServer.closeStreamSinkToken(tok, true);
+            }
             releaseEncoderResources(oldDt, oldMc, oldSurf);
             releaseEncoderResources(null, newMc, newSurf);
             return false;
@@ -4037,9 +4121,121 @@ public final class CastServer {
         curCanvasH = 0;
         curFps = 0;
         cachedConfig = null;
-        /* Always close EGL/GLES stream sink BEFORE stopping MediaCodec or releasing inputSurface. */
-        WaylandServer.closeStreamSink();
+        /* Always close EGL/GLES stream sink BEFORE stopping MediaCodec or releasing inputSurface.
+         * Keep arbiterLeaseId intact here so internal codec retries retain sink ownership. */
+        long tok = sinkOwnerToken;
+        sinkOwnerToken = 0L;
+        if (tok > 0L) {
+            WaylandServer.closeStreamSinkToken(tok, true);
+        }
         releaseEncoderResources(dt, mc, surf);
+    }
+
+    private void pauseVideoStreamForLocalDesktopInternal(boolean releaseArbiterLease) {
+        pausedByDesktop = true;
+        if (!running) return;
+        Runnable task = () -> {
+            long leaseToRelease = 0L;
+            synchronized (encoderLock) {
+                if (!running || !pausedByDesktop) return;
+                cancelViewportReopenTimerLocked();
+                closeEncoderLocked();
+                if (!streamingWinIds.isEmpty()) {
+                    streamingWinIds.clear();
+                    WaylandWindowRegistry.setStreamingWindows(streamingWinIds);
+                }
+                curLayout = null;
+                viewportActive = false;
+                atlasPlanner.reset();
+                if (releaseArbiterLease) {
+                    leaseToRelease = arbiterLeaseId;
+                    arbiterLeaseId = 0L;
+                } else if (arbiterLeaseId > 0L) {
+                    suspendedArbiterLeaseId = arbiterLeaseId;
+                    arbiterLeaseId = 0L;
+                }
+            }
+            if (leaseToRelease > 0L) {
+                SurfaceSinkArbiter.getInstance().release(leaseToRelease);
+            }
+            for (ClientSession s : snapshotLiveSessions()) {
+                s.queue.offerText(STREAM_PAUSED_DESKTOP_JSON);
+            }
+            notifyStatusListeners();
+            logInfo("Aquicast video stream paused for local desktop");
+        };
+        if (Thread.currentThread() == ctrlThread) {
+            task.run();
+            return;
+        }
+        try {
+            Future<?> f = ctrlExec.submit(task);
+            try {
+                f.get(DESKTOP_PAUSE_SYNC_WAIT_MS, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignored) {}
+        } catch (Throwable ignored) {}
+    }
+
+    private void resumeVideoStreamFromLocalDesktopInternal(long resumedLeaseId) {
+        if (!running) {
+            if (resumedLeaseId > 0L) {
+                SurfaceSinkArbiter.getInstance().release(resumedLeaseId);
+            }
+            return;
+        }
+        Runnable task = () -> {
+            long unneededLease = 0L;
+            boolean shouldReconcile = false;
+            synchronized (encoderLock) {
+                if (!running) {
+                    unneededLease = resumedLeaseId;
+                } else {
+                    pausedByDesktop = false;
+                    if (resumedLeaseId > 0L) {
+                        arbiterLeaseId = resumedLeaseId;
+                        if (suspendedArbiterLeaseId == resumedLeaseId) {
+                            suspendedArbiterLeaseId = 0L;
+                        }
+                    }
+                    curLayout = null;
+                    atlasPlanner.reset();
+                    if (hasAnyLiveSession()) {
+                        shouldReconcile = true;
+                    } else if (arbiterLeaseId > 0L) {
+                        unneededLease = arbiterLeaseId;
+                        arbiterLeaseId = 0L;
+                    }
+                }
+            }
+            if (unneededLease > 0L) {
+                SurfaceSinkArbiter.getInstance().release(unneededLease);
+            }
+            if (shouldReconcile) {
+                logInfo("Aquicast video stream resuming after local desktop release");
+                WaylandServer.MAIN.post(this::dispatchWindowReconcileFromMain);
+            }
+            notifyStatusListeners();
+        };
+        if (Thread.currentThread() == ctrlThread) {
+            task.run();
+            return;
+        }
+        try {
+            ctrlExec.execute(task);
+        } catch (Throwable ignored) {
+            if (resumedLeaseId > 0L) {
+                SurfaceSinkArbiter.getInstance().release(resumedLeaseId);
+            }
+        }
+    }
+
+    private static void releaseArbiterLeasesOutsideLock(long activeLease, long suspendedLease) {
+        if (activeLease > 0L) {
+            SurfaceSinkArbiter.getInstance().release(activeLease);
+        }
+        if (suspendedLease > 0L && suspendedLease != activeLease) {
+            SurfaceSinkArbiter.getInstance().release(suspendedLease);
+        }
     }
 
     private static void releaseEncoderResources(Thread dt, MediaCodec mc, Surface surf) {
@@ -4103,7 +4299,7 @@ public final class CastServer {
             try {
                 ctrlExec.execute(() -> {
                     synchronized (encoderLock) {
-                        if (!running || codec == null) return;
+                        if (!running || pausedByDesktop || codec == null) return;
                         byte[] cfg = cachedConfig;
                         for (ClientSession s : sessionSnapshot) {
                             if (!s.alive || !s.registered || !s.activated) continue;
@@ -4117,7 +4313,7 @@ public final class CastServer {
                             }
                         }
                         requestSyncFrameLocked();
-                        WaylandServer.streamResubmitLast();
+                        WaylandServer.streamResubmitLastToken(sinkOwnerToken);
                     }
                 });
             } catch (Throwable ignored) {}
@@ -4180,7 +4376,7 @@ public final class CastServer {
                         CastAtlasLogic.AtlasLayout lay = curLayout;
                         long epoch = lay != null ? lay.epoch : 0L;
                         long submitUs = ptsUs;
-                        if (WaylandServer.lookupStreamFrameMeta(ptsUs, meta)) {
+                        if (WaylandServer.lookupStreamFrameMetaToken(sinkOwnerToken, ptsUs, meta)) {
                             if (meta[0] > 0L) epoch = meta[0];
                             if (meta[1] > 0L) submitUs = meta[1];
                         }

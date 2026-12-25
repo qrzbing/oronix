@@ -193,6 +193,14 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                         queue_cb_ints(CB_PARENT, w->win_id, w->parent_win_id, 0, 0, 0, 0);
                     }
                     queue_cb_ints(CB_MODAL, w->win_id, win_effective_modal(c, w), 0, 0, 0, 0);
+                    if (w->deco_bound) {
+                        queue_cb_ints(CB_DECO_MODE, w->win_id, 1,
+                                      (int32_t)w->deco_client_req, (int32_t)win_negotiate_deco_mode(w), 0, 0);
+                    }
+                    if (w->min_w > 0 || w->min_h > 0 || w->max_w > 0 || w->max_h > 0) {
+                        queue_cb_ints(CB_TOPLEVEL_LIMITS, w->win_id,
+                                      w->min_w, w->min_h, w->max_w, w->max_h, 0);
+                    }
                 }
             }
             uint32_t pfb[MAX_PRES_FBS];
@@ -425,6 +433,9 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 need_vsync = 1;
             }
             if (need_vsync && w->nw) win_request_vsync_locked(w);
+            if (presented && w->stream_active && w->stream_is_desktop && !w->stream_culled) {
+                queue_cb_desktop_vsync_locked();
+            }
         } else if (s->popup_idx >= 0) {
             int snap_pi = s->popup_idx;
             uint32_t snap_sid = s->id;
@@ -555,6 +566,11 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             if (need_vsync && !p->done_sent && popup_host_nw(p) && g_wins[p->win_idx].in_use) {
                 win_request_vsync_locked(&g_wins[p->win_idx]);
             }
+            if (presented && !p->done_sent && p->win_idx >= 0 && p->win_idx < MAX_WINS &&
+                g_wins[p->win_idx].in_use && g_wins[p->win_idx].stream_active &&
+                g_wins[p->win_idx].stream_is_desktop && !g_wins[p->win_idx].stream_culled) {
+                queue_cb_desktop_vsync_locked();
+            }
         } else if (s->sub) {
             /* Desynchronized subsurface: apply immediately */
             uint32_t snap_sid = s->id;
@@ -612,6 +628,24 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         int32_t ox = rd_i32(r), oy = rd_i32(r);
         if (r->ok) { s->p_off_x = ox; s->p_off_y = oy; }
     }
+}
+
+static int win_has_active_interactive_input(struct wl_client *c, const struct wl_win *w) {
+    if (!c || !c->in_use || !w || !w->in_use) return 0;
+    if (c->nptr_btns > 0) return 1;
+    for (int i = 0; i < MAX_TOUCH_PTS; i++) {
+        if (w->touches[i].active) return 1;
+    }
+    if (c->srv_objs) {
+        for (int i = 0; i < MAX_SRV_OBJS; i++) {
+            struct srv_obj *so = &c->srv_objs[i];
+            if (so->id && so->type == OBJ_TABLET_TOOL && so->tool &&
+                (so->tool->tip_down || so->tool->btns != 0)) {
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o, uint16_t op, struct rd *r) {
@@ -835,6 +869,104 @@ void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o,
                 snprintf(w->app_id, sizeof(w->app_id), "%s", a);
                 if (w->mapped) queue_cb(CB_APP_ID, w->win_id, w->app_id, NULL);
             }
+        } else if (op == 4) { /* show_window_menu(seat, serial, x, y) */
+            (void)rd_u32(r); (void)rd_u32(r);
+            int32_t lx = rd_i32(r), ly = rd_i32(r);
+            if (r->ok && w && w->in_use && w->mapped && w->focused) {
+                struct wl_surf *rs = surf_get(c, w->surf_id);
+                int32_t rel_lx = lx - (rs ? rs->c_gx : 0);
+                int32_t rel_ly = ly - (rs ? rs->c_gy : 0);
+                int32_t s120 = win_eff_scale120(c, w);
+                int32_t px = win_v2d_x(w, log_to_phys(rel_lx, s120));
+                int32_t py = win_v2d_y(w, log_to_phys(rel_ly, s120));
+                queue_cb_ints(CB_TOPLEVEL_REQ, w->win_id, WL_TOPLEVEL_REQ_SHOW_MENU, px, py, 0, 0);
+            }
+        } else if (op == 5) { /* move(seat, serial) */
+            (void)rd_u32(r);
+            uint32_t serial = rd_u32(r);
+            if (r->ok && w && w->in_use && w->mapped && w->focused &&
+                win_has_active_interactive_input(c, w)) {
+                queue_cb_ints(CB_TOPLEVEL_REQ, w->win_id, WL_TOPLEVEL_REQ_MOVE,
+                              0, (int32_t)serial, 0, 0);
+            }
+        } else if (op == 6) { /* resize(seat, serial, edges) */
+            (void)rd_u32(r);
+            uint32_t serial = rd_u32(r);
+            uint32_t edges = rd_u32(r);
+            if (r->ok && w && w->in_use && w->mapped && w->focused &&
+                win_has_active_interactive_input(c, w)) {
+                if (edges != 0 && (edges & ~0xFU) == 0 &&
+                    (edges & 3U) != 3U && (edges & 12U) != 12U) {
+                    queue_cb_ints(CB_TOPLEVEL_REQ, w->win_id, WL_TOPLEVEL_REQ_RESIZE,
+                                  (int32_t)edges, (int32_t)serial, 0, 0);
+                }
+            }
+        } else if (op == 7) { /* set_max_size(w, h) */
+            int32_t mw = rd_i32(r), mh = rd_i32(r);
+            if (r->ok && w && w->in_use) {
+                if (mw < 0) mw = 0;
+                if (mh < 0) mh = 0;
+                if (w->max_w != mw || w->max_h != mh) {
+                    w->max_w = mw;
+                    w->max_h = mh;
+                    if (w->mapped) {
+                        queue_cb_ints(CB_TOPLEVEL_LIMITS, w->win_id,
+                                      w->min_w, w->min_h, w->max_w, w->max_h, 0);
+                    }
+                }
+            }
+        } else if (op == 8) { /* set_min_size(w, h) */
+            int32_t mw = rd_i32(r), mh = rd_i32(r);
+            if (r->ok && w && w->in_use) {
+                if (mw < 0) mw = 0;
+                if (mh < 0) mh = 0;
+                if (w->min_w != mw || w->min_h != mh) {
+                    w->min_w = mw;
+                    w->min_h = mh;
+                    if (w->mapped) {
+                        queue_cb_ints(CB_TOPLEVEL_LIMITS, w->win_id,
+                                      w->min_w, w->min_h, w->max_w, w->max_h, 0);
+                    }
+                }
+            }
+        } else if (op == 9) { /* set_maximized */
+            if (w && w->in_use) {
+                if (w->mapped && w->stream_is_desktop) {
+                    queue_cb_ints(CB_TOPLEVEL_REQ, w->win_id,
+                                  WL_TOPLEVEL_REQ_SET_MAXIMIZED, 0, 0, 0, 0);
+                }
+                if (w->configured) send_win_configure(w);
+            }
+        } else if (op == 10) { /* unset_maximized */
+            if (w && w->in_use) {
+                if (w->mapped && w->stream_is_desktop) {
+                    queue_cb_ints(CB_TOPLEVEL_REQ, w->win_id,
+                                  WL_TOPLEVEL_REQ_UNSET_MAXIMIZED, 0, 0, 0, 0);
+                }
+                if (w->configured) send_win_configure(w);
+            }
+        } else if (op == 11) { /* set_fullscreen(output?) */
+            (void)rd_u32(r);
+            if (r->ok && w && w->in_use) {
+                if (w->mapped && w->stream_is_desktop) {
+                    queue_cb_ints(CB_TOPLEVEL_REQ, w->win_id,
+                                  WL_TOPLEVEL_REQ_SET_FULLSCREEN, 0, 0, 0, 0);
+                }
+                if (w->configured) send_win_configure(w);
+            }
+        } else if (op == 12) { /* unset_fullscreen */
+            if (w && w->in_use) {
+                if (w->mapped && w->stream_is_desktop) {
+                    queue_cb_ints(CB_TOPLEVEL_REQ, w->win_id,
+                                  WL_TOPLEVEL_REQ_UNSET_FULLSCREEN, 0, 0, 0, 0);
+                }
+                if (w->configured) send_win_configure(w);
+            }
+        } else if (op == 13) { /* set_minimized */
+            if (w && w->in_use && w->mapped && w->stream_is_desktop) {
+                queue_cb_ints(CB_TOPLEVEL_REQ, w->win_id,
+                              WL_TOPLEVEL_REQ_SET_MINIMIZED, 0, 0, 0, 0);
+            }
         }
         break;
     }
@@ -902,27 +1034,95 @@ void dispatch_xdg(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj *o,
             obj_del(c, oid, 1);
         } else if (op == 1) { /* get_toplevel_decoration(id, toplevel) */
             uint32_t did = rd_u32(r), tid = rd_u32(r);
+            if (!r->ok || !did) return;
             struct wl_obj *to = obj_get(c, tid);
-            if (!r->ok || !to || to->type != OBJ_XDG_TOPLEVEL) return;
-            struct wl_win *w = (struct wl_win *)to->ptr;
-            if (w && w->in_use) w->deco_id = did;
-            obj_set(c, did, OBJ_DECO, 1, w, tid);
+            struct wl_win *w = (to && to->type == OBJ_XDG_TOPLEVEL) ? (struct wl_win *)to->ptr : NULL;
+            if (!w || !w->in_use || w->client_idx != cidx || w->toplevel_id != tid) {
+                send_error(c, 1, 0, "invalid toplevel for decoration");
+                return;
+            }
+            if (w->deco_id != 0) {
+                send_error(c, oid, 1, "already_constructed");
+                return;
+            }
+            /* Store monotonic win_id in aux (never raw struct wl_win *) to prevent slot-reuse UAF/aliasing. */
+            if (!obj_set(c, did, OBJ_DECO, 1, NULL, (uint32_t)w->win_id)) return;
+            w->deco_id = did;
+            w->deco_bound = 1;
+            w->deco_client_req = WL_DECO_MODE_UNSET;
+            uint8_t mode = win_negotiate_deco_mode(w);
+            if (w->configured) {
+                struct msg_buf dm = {.n = 0};
+                mb_u32(&dm, (uint32_t)mode);
+                wl_send_raw(c, did, 0, dm.b, dm.n, -1); /* zxdg_toplevel_decoration_v1.configure */
+                w->deco_mode_sent = mode;
+                struct msg_buf sm = {.n = 0};
+                mb_u32(&sm, next_serial());
+                wl_send_raw(c, w->xdg_surf_id, 0, sm.b, sm.n, -1); /* xdg_surface.configure */
+            }
+            if (w->mapped) {
+                queue_cb_ints(CB_DECO_MODE, w->win_id, 1,
+                              (int32_t)w->deco_client_req, (int32_t)mode, 0, 0);
+            }
         }
         break;
 
     case OBJ_DECO: {
-        struct wl_win *w = (struct wl_win *)o->ptr;
-        if (op == 0) {
-            if (w && w->in_use && w->deco_id == oid) w->deco_id = 0;
+        struct wl_win *w = find_win((int)o->aux);
+        if (w && (w->client_idx != cidx || w->deco_id != oid)) w = NULL;
+        if (op == 0) { /* destroy */
+            if (w) {
+                w->deco_id = 0;
+                w->deco_bound = 0;
+                w->deco_client_req = WL_DECO_MODE_UNSET;
+                w->deco_mode_sent = WL_DECO_MODE_UNSET;
+                if (w->mapped) {
+                    queue_cb_ints(CB_DECO_MODE, w->win_id, 0,
+                                  WL_DECO_MODE_UNSET, WL_DECO_MODE_UNSET, 0, 0);
+                }
+            }
             obj_del(c, oid, 1);
-        } else if (op == 1 || op == 2) { /* set_mode / unset_mode -> always prefer SSD */
-            if (w && w->in_use && w->configured) {
-                struct msg_buf dm = {.n = 0};
-                mb_u32(&dm, 2); /* server_side */
-                wl_send_raw(c, oid, 0, dm.b, dm.n, -1);
-                struct msg_buf sm = {.n = 0};
-                mb_u32(&sm, next_serial());
-                wl_send_raw(c, w->xdg_surf_id, 0, sm.b, sm.n, -1);
+        } else if (op == 1) { /* set_mode(mode) */
+            uint32_t req = rd_u32(r);
+            if (!r->ok) return;
+            if (req != WL_DECO_MODE_CLIENT && req != WL_DECO_MODE_SERVER) {
+                send_error(c, 1, 0, "invalid decoration mode");
+                return;
+            }
+            if (w) {
+                w->deco_client_req = (uint8_t)req;
+                uint8_t mode = win_negotiate_deco_mode(w);
+                if (w->configured) {
+                    struct msg_buf dm = {.n = 0};
+                    mb_u32(&dm, (uint32_t)mode);
+                    wl_send_raw(c, oid, 0, dm.b, dm.n, -1);
+                    w->deco_mode_sent = mode;
+                    struct msg_buf sm = {.n = 0};
+                    mb_u32(&sm, next_serial());
+                    wl_send_raw(c, w->xdg_surf_id, 0, sm.b, sm.n, -1);
+                }
+                if (w->mapped) {
+                    queue_cb_ints(CB_DECO_MODE, w->win_id, 1,
+                                  (int32_t)w->deco_client_req, (int32_t)mode, 0, 0);
+                }
+            }
+        } else if (op == 2) { /* unset_mode */
+            if (w) {
+                w->deco_client_req = WL_DECO_MODE_UNSET;
+                uint8_t mode = win_negotiate_deco_mode(w);
+                if (w->configured) {
+                    struct msg_buf dm = {.n = 0};
+                    mb_u32(&dm, (uint32_t)mode);
+                    wl_send_raw(c, oid, 0, dm.b, dm.n, -1);
+                    w->deco_mode_sent = mode;
+                    struct msg_buf sm = {.n = 0};
+                    mb_u32(&sm, next_serial());
+                    wl_send_raw(c, w->xdg_surf_id, 0, sm.b, sm.n, -1);
+                }
+                if (w->mapped) {
+                    queue_cb_ints(CB_DECO_MODE, w->win_id, 1,
+                                  WL_DECO_MODE_UNSET, (int32_t)mode, 0, 0);
+                }
             }
         }
         break;

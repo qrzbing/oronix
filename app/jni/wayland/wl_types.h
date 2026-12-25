@@ -122,6 +122,40 @@
 #define WL_VIRT_MOD_MASK  (WL_VIRT_MOD_SHIFT | WL_VIRT_MOD_CTRL | WL_VIRT_MOD_ALT | WL_VIRT_MOD_SUPER)
 #define WL_VIRT_MOD_COUNT 4
 
+#define WL_DECO_MODE_UNSET   0U
+#define WL_DECO_MODE_CLIENT  1U
+#define WL_DECO_MODE_SERVER  2U
+
+#define WL_TOPLEVEL_REQ_MOVE             1
+#define WL_TOPLEVEL_REQ_RESIZE           2
+#define WL_TOPLEVEL_REQ_SHOW_MENU        3
+#define WL_TOPLEVEL_REQ_SET_MAXIMIZED    4
+#define WL_TOPLEVEL_REQ_UNSET_MAXIMIZED  5
+#define WL_TOPLEVEL_REQ_SET_FULLSCREEN   6
+#define WL_TOPLEVEL_REQ_UNSET_FULLSCREEN 7
+#define WL_TOPLEVEL_REQ_SET_MINIMIZED    8
+
+/* Aligned with DesktopHost.WIN_STATE_* (frozen SPI v1) */
+#define WL_DESK_STATE_ACTIVATED    (1U << 0)
+#define WL_DESK_STATE_MAXIMIZED    (1U << 1)
+#define WL_DESK_STATE_FULLSCREEN   (1U << 2)
+#define WL_DESK_STATE_RESIZING     (1U << 3)
+#define WL_DESK_STATE_TILED_LEFT   (1U << 4)
+#define WL_DESK_STATE_TILED_RIGHT  (1U << 5)
+#define WL_DESK_STATE_TILED_TOP    (1U << 6)
+#define WL_DESK_STATE_TILED_BOTTOM (1U << 7)
+#define WL_DESK_STATE_CULLED       (1U << 8)
+#define WL_DESK_STATE_CSD_CROP     (1U << 9)
+
+/* Aligned with DesktopHost.CURSOR_* (frozen SPI v1) */
+#define WL_DESK_CURSOR_CLIENT      0
+#define WL_DESK_CURSOR_ARROW       1
+#define WL_DESK_CURSOR_RESIZE_EW   2
+#define WL_DESK_CURSOR_RESIZE_NS   3
+#define WL_DESK_CURSOR_RESIZE_NWSE 4
+#define WL_DESK_CURSOR_RESIZE_NESW 5
+#define WL_DESK_CURSOR_GRAB        6
+
 enum global_name {
     G_COMPOSITOR = 1,
     G_SHM        = 2,
@@ -460,6 +494,15 @@ struct wl_win {
     uint32_t hud_top_frames;
     uint32_t hud_sub_frames;
     uint32_t hud_mode_flags;
+    uint8_t  deco_bound;        /* 1=client bound zxdg_toplevel_decoration_v1 */
+    uint8_t  deco_client_req;   /* 0=unset, 1=CLIENT_SIDE, 2=SERVER_SIDE */
+    uint8_t  deco_mode_sent;    /* negotiated decoration mode sent: 1=CSD, 2=SSD */
+    uint8_t  stream_is_desktop; /* 1=Desktop compositor mode, 0=Aquicast Atlas */
+    uint32_t wm_states;         /* Desktop state bitmask (WL_DESK_STATE_*) */
+    int32_t  min_w, min_h;      /* xdg_toplevel.set_min_size (logical px, 0=unbounded) */
+    int32_t  max_w, max_h;      /* xdg_toplevel.set_max_size (logical px, 0=unbounded) */
+    int32_t  desk_x, desk_y;    /* Desktop canvas physical origin (synced by SubmitScene) */
+    int32_t  desk_w, desk_h;    /* Desktop canvas physical size */
 };
 
 struct wl_popup {
@@ -708,6 +751,14 @@ enum cb_kind {
     CB_PTR_LOCK = 17,
     CB_MODAL = 18,
     CB_CLIP_FILE = 19,
+    CB_DECO_MODE = 20,
+    CB_TOPLEVEL_REQ = 21,
+    CB_TOPLEVEL_LIMITS = 22,
+    CB_DESKTOP_VSYNC = 23,
+    CB_WM_CLIENT_STATE = 24,
+    CB_WM_FOCUSED_WIN = 25,
+    CB_WM_WIN_ACTION = 26,
+    CB_WM_HOST_ACTION = 27,
 };
 struct java_cb {
     enum cb_kind kind;

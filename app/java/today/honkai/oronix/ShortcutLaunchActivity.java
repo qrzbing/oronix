@@ -22,6 +22,8 @@ import android.widget.Toast;
 import java.io.File;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.GuestPathResolver;
+import today.honkai.oronix.desktop.DesktopHostActivity;
+import today.honkai.oronix.desktop.DesktopWmLogic;
 import today.honkai.oronix.display.WindowTaskMatcher;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.DesktopEntryLogic;
@@ -158,7 +160,19 @@ public final class ShortcutLaunchActivity extends Activity {
             finish();
             return;
         }
-        if (WaylandServer.launchPendingBalWindow(this, inst.id, app.key, app.wmClass, app.execBase)) {
+        final String desktopWmCmd = app.desktopWm ? DesktopWmLogic.normalizeDesktopWm(app.execClean) : "";
+        if (app.desktopWm) {
+            if (!DesktopWmLogic.isEnabled(desktopWmCmd)) {
+                Toast.makeText(this, I18n.t(S.launch_not_found), Toast.LENGTH_SHORT).show();
+                finish();
+                return;
+            }
+            if (LinuxService.isRunning(inst.id) && WaylandServer.isRunning()) {
+                launchDesktopActivity(inst.id, desktopWmCmd, app.name, app.key);
+                finish();
+                return;
+            }
+        } else if (WaylandServer.launchPendingBalWindow(this, inst.id, app.key, app.wmClass, app.execBase)) {
             finish();
             return;
         }
@@ -222,7 +236,7 @@ public final class ShortcutLaunchActivity extends Activity {
         LinearLayout cancel = UiKit.tonalButton(this, I18n.t(S.common_cancel), 0, p.surfaceMuted, p.textPrimary, p.surfacePressed);
         cancel.setOnClickListener(v -> {
             finishedLaunch = true;
-            LinuxService.cancelLaunch(launchToken);
+            if (launchToken > 0) LinuxService.cancelLaunch(launchToken);
             finish();
         });
         btnRow.addView(cancel);
@@ -238,12 +252,35 @@ public final class ShortcutLaunchActivity extends Activity {
             if (!isDestroyed() && loaded != null) icon.setImageBitmap(loaded);
         });
 
+        if (app.desktopWm) {
+            WaylandServer.setForeground(this, true);
+            main.postDelayed(timeoutTask, launchTimeoutMs);
+            LinuxService.ensureInstanceRunning(this, inst.id, ready -> {
+                if (finishedLaunch || isFinishing() || isDestroyed()) return;
+                if (Boolean.TRUE.equals(ready) && LinuxService.isRunning(inst.id) && WaylandServer.isRunning()) {
+                    launchDesktopActivity(inst.id, desktopWmCmd, app.name, app.key);
+                    completeLaunch();
+                } else {
+                    showFailure(I18n.t(S.svc_err_inst_start_failed), "");
+                }
+            });
+            return;
+        }
+
         launchToken = LinuxService.nextLaunchToken();
         WaylandServer.addWindowListener(winListener);
         LinuxService.addLaunchListener(launchListener);
         WaylandServer.setForeground(this, true);
         LinuxService.launchApp(this, inst.id, app.key, launchToken);
         main.postDelayed(timeoutTask, launchTimeoutMs);
+    }
+
+    private void launchDesktopActivity(String instId, String wmCmd, String wmName, String appKey) {
+        Intent i = DesktopHostActivity.buildIntent(this, instId, wmCmd, wmName, appKey);
+        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK
+            | Intent.FLAG_ACTIVITY_SINGLE_TOP
+            | Intent.FLAG_ACTIVITY_REORDER_TO_FRONT);
+        startActivity(i);
     }
 
     private void showFailure(String msg, String tail) {

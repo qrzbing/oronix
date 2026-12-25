@@ -293,14 +293,15 @@ void sync_client_ptr_locks(struct wl_client *c) {
         int active_conf = (ptr_active_confine_for_win(c, wi) != NULL) ? 1 : 0;
         int wanted_lock = (ptr_wanted_lock_for_win(c, wi) != NULL) ? 1 : 0;
         w->ptr_constrained = (active_lock || active_conf) ? 1 : 0;
-        if (w->stream_active && !wanted_lock) {
+        int is_remote_stream = (w->stream_active && !w->stream_is_desktop);
+        if (is_remote_stream && !wanted_lock) {
             w->stream_ptr_locked = 0;
         }
         if (active_lock != w->ptr_locked) {
             w->ptr_locked = active_lock;
             cursor_on_lock_change(w, c);
         }
-        int report_lock = w->stream_active ? wanted_lock : active_lock;
+        int report_lock = is_remote_stream ? wanted_lock : active_lock;
         if (report_lock != w->ptr_lock_reported) {
             w->ptr_lock_reported = report_lock;
             if (w->mapped) queue_cb_ints(CB_PTR_LOCK, w->win_id, report_lock, 0, 0, 0, 0);
@@ -320,7 +321,8 @@ void ptr_constraint_maybe_activate(struct wl_client *c, struct wl_ptr_constraint
     }
     int wi = find_win_idx_for_surf(c, pc->surf_id);
     if (wi < 0 || !g_wins[wi].in_use || !g_wins[wi].focused || g_wins[wi].ptr_constr_inhibited) return;
-    if (pc->kind == PTR_CONSTR_LOCK && g_wins[wi].stream_active && !g_wins[wi].stream_ptr_locked) {
+    if (pc->kind == PTR_CONSTR_LOCK && g_wins[wi].stream_active &&
+        !g_wins[wi].stream_is_desktop && !g_wins[wi].stream_ptr_locked) {
         sync_client_ptr_locks(c);
         return;
     }

@@ -185,7 +185,8 @@ static int scan_free_slot_locked(const struct wlgpu_win *gw, int prefer_reuse, i
     for (int pass = 0; pass < max_pass; pass++) {
         for (int k = 0; k < GPU_SLOTS; k++) {
             int idx = prefer_reuse ? k : ((gw->next_slot + k) % GPU_SLOTS);
-            if (gw->slots[idx].sf_busy) continue;
+            if (gw->slots[idx].sf_busy || gw->slots[idx].stream_in_use > 0) continue;
+            if (idx == gw->last_slot) continue;
             if (pass < 2 && !fd_is_ready(gw->slots[idx].blit_done_fd)) continue;
             if (pass == 0 && !fd_is_ready(gw->slots[idx].sf_rel_fd)) continue;
             return idx;
@@ -202,7 +203,7 @@ int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int
     }
     int busy = 0;
     for (int i = 0; i < GPU_SLOTS; i++) {
-        if (gw->slots[i].sf_busy) busy++;
+        if (gw->slots[i].sf_busy || gw->slots[i].stream_in_use > 0) busy++;
     }
     if (max_busy > 0 && busy >= max_busy) {
         gw->want_wake = 1;
@@ -254,9 +255,19 @@ int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int
         return SLOT_ABORTED;
     }
     if (chosen < 0) {
-        /* Fallback so a stalled/unlatched SurfaceFlinger callback can never deadlock the server */
-        chosen = gw->next_slot;
-        if (chosen == gw->cur_slot) chosen = (chosen + 1) % GPU_SLOTS;
+        /* Fallback so a stalled/unlatched SurfaceFlinger callback can never deadlock the server.
+         * Never steal gw->cur_slot or a slot currently sampled by wl-comp (stream_in_use > 0). */
+        for (int k = 0; k < GPU_SLOTS; k++) {
+            int cand = (gw->next_slot + k) % GPU_SLOTS;
+            if (cand != gw->cur_slot && gw->slots[cand].stream_in_use == 0) {
+                chosen = cand;
+                break;
+            }
+        }
+        if (chosen < 0) {
+            chosen = gw->next_slot;
+            if (chosen == gw->cur_slot) chosen = (chosen + 1) % GPU_SLOTS;
+        }
     }
     *out_sf_rel_fd = gw->slots[chosen].sf_rel_fd;
     gw->slots[chosen].sf_rel_fd = -1;
@@ -383,9 +394,20 @@ int wlgpu_stream_stage_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd,
 
     int do_wake = 0;
     pthread_mutex_lock(&gw->lock);
+    int prev = gw->cur_slot;
     close_fd_p(&s->stream_acq_fd);
     s->stream_acq_fd = acq_fd;
-    s->sf_busy = 0;
+    /* Keep slot_idx sf_busy=1 while it is the live staged front buffer (matching commit_sc_slot)
+     * so concurrent pick_slot(prefer_reuse=1) / try_pick_slot() never overwrites gw->last_slot
+     * or clears last_slot = -1 while wl-comp is compositing. Release the superseded prev slot. */
+    s->sf_busy = 1;
+    if (prev >= 0 && prev < GPU_SLOTS && prev != slot_idx) {
+        gw->slots[prev].sf_busy = 0;
+        if (gw->slots[prev].stream_in_use == 0) {
+            close_fd_p(&gw->slots[prev].stream_acq_fd);
+        }
+        if (gw->want_wake) { gw->want_wake = 0; do_wake = 1; }
+    }
     gw->cur_slot = slot_idx;
     gw->last_slot = slot_idx;
     gw->last_sr = *sr;
@@ -744,4 +766,113 @@ void wlgpu_win_destroy(struct wlgpu_win **winp) {
     for (int i = 0; i < GPU_SLOTS; i++) slot_destroy(&gw->slots[i]);
     wlgpu_win_unlock_op(gw);
     wlgpu_win_unref(gw);
+}
+
+int wlgpu_overlay_validate_upload(int32_t tex_id, int32_t width, int32_t height,
+                                  int32_t dirty_x, int32_t dirty_y, int32_t dirty_w, int32_t dirty_h,
+                                  size_t buf_cap, size_t byte_offset, int32_t stride_bytes,
+                                  size_t cur_slot_bytes, size_t total_bytes,
+                                  int32_t *out_dx, int32_t *out_dy, int32_t *out_dw, int32_t *out_dh,
+                                  size_t *out_new_slot_bytes) {
+    if (tex_id < 1 || tex_id > WLGPU_OVERLAY_MAX_SLOTS) return 0;
+    if (width < 1 || width > WLGPU_OVERLAY_MAX_DIM_PX) return 0;
+    if (height < 1 || height > WLGPU_OVERLAY_MAX_DIM_PX) return 0;
+
+    uint64_t new_bytes = (uint64_t)width * (uint64_t)height * 4ULL;
+    if (new_bytes == 0 || new_bytes > (uint64_t)WLGPU_OVERLAY_SINGLE_BYTES_CAP) return 0;
+
+    uint64_t base_total = (total_bytes >= cur_slot_bytes)
+                          ? ((uint64_t)total_bytes - (uint64_t)cur_slot_bytes) : 0ULL;
+    if (base_total > (uint64_t)WLGPU_OVERLAY_TOTAL_BYTES_CAP ||
+        new_bytes > (uint64_t)WLGPU_OVERLAY_TOTAL_BYTES_CAP - base_total) {
+        return 0;
+    }
+
+    int32_t dx = dirty_x, dy = dirty_y, dw = dirty_w, dh = dirty_h;
+    if (dx == 0 && dy == 0 && dw == 0 && dh == 0) {
+        dw = width;
+        dh = height;
+    } else {
+        if (dx < 0 || dy < 0 || dw <= 0 || dh <= 0) return 0;
+        if ((int64_t)dx + (int64_t)dw > (int64_t)width ||
+            (int64_t)dy + (int64_t)dh > (int64_t)height) {
+            return 0;
+        }
+    }
+
+    uint64_t row_bytes = (uint64_t)dw * 4ULL;
+    if (stride_bytes < 0 || (uint64_t)stride_bytes < row_bytes) return 0;
+
+    uint64_t tail_rows = (uint64_t)(dh - 1) * (uint64_t)stride_bytes;
+    if (tail_rows > UINT64_MAX - row_bytes) return 0;
+    uint64_t need = tail_rows + row_bytes;
+    if ((uint64_t)byte_offset > (uint64_t)buf_cap ||
+        need > (uint64_t)buf_cap - (uint64_t)byte_offset) {
+        return 0;
+    }
+
+    if (out_dx) *out_dx = dx;
+    if (out_dy) *out_dy = dy;
+    if (out_dw) *out_dw = dw;
+    if (out_dh) *out_dh = dh;
+    if (out_new_slot_bytes) *out_new_slot_bytes = (size_t)new_bytes;
+    return 1;
+}
+
+static inline void emit_shadow_vert(float *dst, int idx, float cx, float cy,
+                                    float lx, float ly, float inv_cw, float inv_ch) {
+    float px = cx + lx;
+    float py = cy + ly;
+    dst[idx * 4 + 0] = px * inv_cw * 2.0f - 1.0f;
+    dst[idx * 4 + 1] = 1.0f - py * inv_ch * 2.0f;
+    dst[idx * 4 + 2] = lx;
+    dst[idx * 4 + 3] = ly;
+}
+
+int wlgpu_shadow_build_vertices(int32_t canvas_w, int32_t canvas_h,
+                                float dst_x, float dst_y, float dst_w, float dst_h,
+                                float corner_radius, float shadow_blur, float shadow_spread,
+                                int hollow, float out_verts[40]) {
+    if (!out_verts || canvas_w <= 0 || canvas_h <= 0 || !(dst_w > 0.0f) || !(dst_h > 0.0f)) {
+        return 0;
+    }
+    float cx = dst_x + dst_w * 0.5f;
+    float cy = dst_y + dst_h * 0.5f;
+    float hw = dst_w * 0.5f + shadow_spread;
+    float hh = dst_h * 0.5f + shadow_spread;
+    if (hw < 0.5f) hw = 0.5f;
+    if (hh < 0.5f) hh = 0.5f;
+    float bleed = shadow_blur * 2.5f;
+    if (bleed < 2.0f) bleed = 2.0f;
+    float ox = hw + bleed;
+    float oy = hh + bleed;
+    float inv_cw = 1.0f / (float)canvas_w;
+    float inv_ch = 1.0f / (float)canvas_h;
+
+    if (hollow) {
+        float cr = corner_radius > 0.0f ? corner_radius : 0.0f;
+        float ix = dst_w * 0.5f - cr - 1.0f;
+        float iy = dst_h * 0.5f - cr - 1.0f;
+        if (ix > ox - 1.0f) ix = ox - 1.0f;
+        if (iy > oy - 1.0f) iy = oy - 1.0f;
+        if (ix > 2.0f && iy > 2.0f) {
+            /* 10-vertex closed hollow ring GL_TRIANGLE_STRIP skipping opaque window interior */
+            const float oxs[5] = { -ox,  ox,  ox, -ox, -ox };
+            const float oys[5] = { -oy, -oy,  oy,  oy, -oy };
+            const float ixs[5] = { -ix,  ix,  ix, -ix, -ix };
+            const float iys[5] = { -iy, -iy,  iy,  iy, -iy };
+            for (int k = 0; k < 5; k++) {
+                emit_shadow_vert(out_verts, k * 2 + 0, cx, cy, oxs[k], oys[k], inv_cw, inv_ch);
+                emit_shadow_vert(out_verts, k * 2 + 1, cx, cy, ixs[k], iys[k], inv_cw, inv_ch);
+            }
+            return 10;
+        }
+    }
+
+    /* 4-vertex solid quad GL_TRIANGLE_STRIP */
+    emit_shadow_vert(out_verts, 0, cx, cy, -ox,  oy, inv_cw, inv_ch);
+    emit_shadow_vert(out_verts, 1, cx, cy,  ox,  oy, inv_cw, inv_ch);
+    emit_shadow_vert(out_verts, 2, cx, cy, -ox, -oy, inv_cw, inv_ch);
+    emit_shadow_vert(out_verts, 3, cx, cy,  ox, -oy, inv_cw, inv_ch);
+    return 4;
 }

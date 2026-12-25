@@ -412,6 +412,34 @@ public final class DesktopEntryLogicTest {
         check(DesktopEntryLogic.migrateLegacyPresetCustomAppExec("builtin:starter-vkcube", null) == null,
             "null exec returns null");
 
+        /* 10. X-Oronix-Desktop-WM=true desktop app entries */
+        String niriDesktop = "[Desktop Entry]\n"
+            + "Type=Application\n"
+            + "Name=Niri Desktop\n"
+            + "Name[zh_CN]=Niri 桌面\n"
+            + "Exec=oronix-wm-niri\n"
+            + "Icon=oronix-wm-niri\n"
+            + "Terminal=false\n"
+            + "X-Oronix-Desktop-WM=true\n";
+        DesktopEntryLogic.ParsedEntry niriEn = DesktopEntryLogic.parseDesktopEntry(niriDesktop, Locale.US);
+        DesktopEntryLogic.ParsedEntry niriZh = DesktopEntryLogic.parseDesktopEntry(niriDesktop, Locale.SIMPLIFIED_CHINESE);
+        check(niriEn != null && niriEn.desktopWm && !niriEn.terminal && "Niri Desktop".equals(niriEn.name)
+                && "oronix-wm-niri".equals(niriEn.execClean) && "oronix-wm-niri".equals(niriEn.icon),
+            "X-Oronix-Desktop-WM=true parsed (en)");
+        check(niriZh != null && niriZh.desktopWm && "Niri 桌面".equals(niriZh.name),
+            "X-Oronix-Desktop-WM=true localized zh_CN name");
+        check(!e.desktopWm, "normal GUI desktop entry has desktopWm=false");
+
+        String manualDesktop = "[Desktop Entry]\nType=Application\nName=Manual WM\nExec=manual\nX-Oronix-Desktop-WM=TRUE\n";
+        DesktopEntryLogic.ParsedEntry manualPe = DesktopEntryLogic.parseDesktopEntry(manualDesktop, Locale.US);
+        check(manualPe != null && manualPe.desktopWm && "manual".equals(manualPe.execClean),
+            "manual desktop WM entry parses case-insensitive TRUE");
+
+        String termWmDesktop = "[Desktop Entry]\nType=Application\nName=Bad\nExec=sh\nTerminal=true\nX-Oronix-Desktop-WM=true\n";
+        DesktopEntryLogic.ParsedEntry termWmPe = DesktopEntryLogic.parseDesktopEntry(termWmDesktop, Locale.US);
+        check(termWmPe != null && termWmPe.terminal && !termWmPe.desktopWm,
+            "Terminal=true takes precedence over X-Oronix-Desktop-WM=true");
+
         System.out.println("DesktopEntryLogicTest: " + passed + " checks passed");
     }
 

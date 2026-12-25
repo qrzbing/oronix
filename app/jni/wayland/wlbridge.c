@@ -96,6 +96,10 @@ void wl_server_set_allow_data_control(int allow) {
 
 void win_request_vsync_locked(struct wl_win *w) {
     if (!win_can_present_vsync(w)) return;
+    if (w->stream_active && w->stream_is_desktop) {
+        queue_cb_desktop_vsync_locked();
+        return;
+    }
     if (!w->external_vsync) {
         queue_cb(CB_VSYNC, w->win_id, NULL, NULL);
         return;
@@ -206,7 +210,7 @@ void drain_external_vsyncs_locked(uint64_t now) {
             w->ext_vsync_last_us = from_latch ? fire_us : ((now >= next_us) ? now : next_us);
             if (w->gpu) wlgpu_win_set_tx_wake(w->gpu, 1, 0);
             fire_win_vsync_locked(w, (uint32_t)(fire_us / 1000ULL), fire_us * 1000ULL,
-                                  w->stream_active ? 0U : 0x1U);
+                                  (w->stream_active && !w->stream_is_desktop) ? 0U : 0x1U);
         }
     }
 }
