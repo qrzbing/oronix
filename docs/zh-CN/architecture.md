@@ -12,10 +12,10 @@ Oronix（包名 `today.honkai.oronix`，`arm64-v8a`，`minSdk=29`，`targetSdk=3
 Android UI（实例管理 / 软件商店 / 软件源 / 镜像源 / Turnip / 配置编辑 / 日志 / 离线 xterm.js）
         │  127.0.0.1 HTTP + WebSocket（随机端口、128-bit Token 与 Origin 校验）
         ▼
-LinuxService（foregroundServiceType="specialUse"）
+LinuxService（foregroundServiceType="specialUse|microphone"）
         ├─► TermServer            （本地 HTTP/WS 终端桥）
         ├─► CastServer            （实验性 Aquicast v1.2：1-to-N 零拷贝 VR/Niri 图集发射端 + 按需外置网页客户端）
-        ├─► PulseServer           （libpabridge.so：PulseAudio TCP v21 → AAudio）
+        ├─► PulseServer           （libpabridge.so：PulseAudio TCP v21 ↔ AAudio 播放 + 可选麦克风采集）
         ├─► GamepadServer         （libgpbridge.so：虚拟 /dev/input + uevent + FF_RUMBLE）
         ├─► PortalBridge          （按实例 dbus-daemon + xdg-desktop-portal）
         ├─► XwaylandSupervisor    （xwayland-satellite + Xwayland -glamor none -nolisten tcp）
@@ -78,7 +78,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 
 #### 配套原生与宿主桥接组件
 
-- **`libpabridge.so`（`PulseServer`）**：PulseAudio 原生 TCP v21（256 字节 `0600` Cookie 鉴权）至低延迟 Android AAudio 的音频播放桥，具备无锁 SPSC 环形缓冲、原生采样率重采样、输出路由变化自动重开、三态 `AudioFocus` 策略以及拔耳机软斜坡静音机制。
+- **`libpabridge.so`（`PulseServer`）**：PulseAudio 原生 TCP v21（256 字节 `0600` Cookie 鉴权）至低延迟 Android AAudio 的播放与可选麦克风采集（`oronix-source`）桥，具备无锁 SPSC 环形缓冲、面向并发录音流的单路共享 AAudio 采集中心、原生采样率抗混叠重采样、增量式 `peak_detect`、路由切换退避自动重开、三态 `AudioFocus` 策略、拔耳机软斜坡静音以及瞬时硬件熔断机制。
 - **`libgpbridge.so`（`GamepadServer`）**：免 Root 虚拟手柄桥，可将最多 16 路 Android 实体手柄映射为 `/dev/input/event*` + `/sys/class/input` + `NETLINK_KOBJECT_UEVENT`，并支持 API 31+ `FF_RUMBLE` 震动回传（共享线协议头文件 `janux/include/jx_vinput_proto.h`）。
 - **`libptybridge.so`（`PtyBridge`）**：负责在 `execv` 拉起 `libjanux.so` 前通过 PTY / 管道创建客体进程、注入配置的绑定挂载，并提供详尽的 `waitpid` 退出状态汇报与 `/proc` 子进程计数。
 - **`libzinkkopper.so` 与 `libhardware.so`**：供双侧高通 Adreno Turnip 硬件加速使用的零 `DT_NEEDED` 客体侧 Zink/Kopper 预加载垫片与宿主侧 `libhardware` 桩库（详见 [GPU 硬件加速](./gpu-acceleration.md)）。

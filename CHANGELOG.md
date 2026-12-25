@@ -4,6 +4,18 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### 新增功能
+- 新增：默认关闭的 PulseAudio 麦克风采集桥接（`oronix-source`，基于 Android AAudio）— 支持 3 档 Android HAL 采集模式（语音通话 / 标准录音 / 原始未处理）、PulseAudio 实时热插拔事件、单路共享 AAudio 采集中心多流无锁扇出、增量式 `peak_detect` 电平表、抗混叠重采样、API 29–35 最小权限前台服务（`specialUse|microphone`）以及通知栏「麦克风就绪 / 正在录音」状态与一键「关闭麦克风」熔断。感谢 [@yzqzss](https://github.com/yzqzss) 的贡献！（[#1](https://github.com/qrzbing/oronix/pull/1) / [2060329](https://github.com/qrzbing/oronix/commit/2060329)，后续加固 [6f5276e](https://github.com/qrzbing/oronix/commit/6f5276e)）
+
+### English
+
+#### Added
+- Added: Opt-in PulseAudio microphone capture (`oronix-source`, backed by Android AAudio) — disabled by default, with 3 Android HAL input presets (Voice Communication / Standard Recording / Unprocessed), live PulseAudio hot-plug events, a single shared AAudio capture hub fanning out lock-free across concurrent recorders, incremental `peak_detect` metering, anti-aliased downsampling, least-privilege API 29–35 foreground service typing (`specialUse|microphone`), and a foreground notification status badge with a one-tap **Disable Mic** kill-switch. Thanks to [@yzqzss](https://github.com/yzqzss) for the contribution! ([#1](https://github.com/qrzbing/oronix/pull/1) / [2060329](https://github.com/qrzbing/oronix/commit/2060329), follow-up hardening [6f5276e](https://github.com/qrzbing/oronix/commit/6f5276e))
+
 ## v0.5.4 (2026-12-25)
 
 ### 中文

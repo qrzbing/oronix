@@ -13,7 +13,7 @@ Oronix 完全运行在 Android 标准的非特权 `untrusted_app` 应用沙盒�
 - **仅监听回环地址的本地服务**：
   - `TermServer` 仅绑定 `127.0.0.1` 的随机临时端口，采用 128 位随机 Token 鉴权，拒绝重复的 `Origin` 请求头，并严格校验 WebSocket `Origin`（拒绝 `"null"` 及跨源请求）。
   - `CastServer`（Aquicast）**默认关闭**，开启后默认仅绑定 `127.0.0.1`，通过 URL `#token=` 配合常量时间比对的 `client_hello.auth` 鉴权、严格的 WebSocket `Origin` 校验，以及 HTTP 侧信道（`/drop`、`/clip/image`）的 `Authorization: Bearer <token>` 保护。
-- **带认证的音频桥**：`PulseServer` 使用 256 字节、`0600` 权限的随机 Cookie 对 PulseAudio TCP 连接进行认证。
+- **带认证的音频桥**：`PulseServer` 使用 256 字节、`0600` 权限的随机 Cookie 对 PulseAudio TCP 连接进行认证；麦克风采集源（`oronix-source`）**默认关闭**（需手动开启并授予运行时 `RECORD_AUDIO` 权限，且在通知栏展示就绪/录音状态并提供一键「关闭麦克风」熔断）。
 - **防符号链接逃逸的文件共享与 `.ssh` 保护**：`OronixDocumentsProvider` 与 `PortalOpenUri`（`OpenFile`）强制执行 `S_ISREG` 与 `O_NOFOLLOW` 校验，防止符号链接越权并阻止 `.ssh` 暴露。按实例共享的 `~/.ssh` 存放在 `0700` 权限的宿主机私有目录中，且被排除在 Android 云备份与 SAF 访问范围之外。
 - **分级隔离的剪贴板暴露**：`zwp_primary_selection_v1`（Linux 划词中键选择）与 Android 系统剪贴板严格隔离；全局 Wayland 数据控制协议（`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`）默认关闭。
 
@@ -69,7 +69,7 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 
 ### 后台保活
 
-- `LinuxService` 已使用 `foregroundServiceType="specialUse"`，但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话。
+- `LinuxService` 声明 `foregroundServiceType="specialUse|microphone"`（遵循最小权限动态类型：仅在显式启用且已授权麦克风时附加 `MICROPHONE`，其余情况保持 `SPECIAL_USE` / `NONE`），但 OEM 电池优化 / Doze 与 `lmkd` 仍可能在后台终止会话。
 - 建议将 `today.honkai.oronix` 加入电池优化白名单（通过 **设置 → 电池优化白名单** 或执行 `adb shell dumpsys deviceidle whitelist +today.honkai.oronix`），并在长时运行场景下配合 **设置 → Android 12+ 子进程限制**（**后台防杀与进程限制**）进行排查与配置。Android 12+ 幽灵进程限制处理请参阅 [快速上手](./getting-started.md)。
 
 ### janux 运行时
@@ -113,8 +113,9 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 ### 音频与桌面 Portal
 
 - **PulseAudio 音频桥**：
-  - 仅支持 PCM 播放（不支持录音，不支持 AC3/DTS 直通）。
-  - 遵循 Android 系统媒体输出路由（在部分原生 AOSP / Pixel ROM 外接带音频功能的有线 HDMI 显示器时，Android 系统输出切换面板可能不提供切回本机扬声器的选项）。
+  - 支持 PCM 播放与**默认关闭的可选麦克风采集**（`oronix-source`，不支持 AC3/DTS 直通）。
+  - 由于所有运行中的实例共享同一个 `PulseServer` 且浏览器 / Electron 默认启用 `--no-sandbox`，开启麦克风期间任意运行中的实例（含后台进程）均可访问 `oronix-source`，直至在设置页关闭或点击通知栏「关闭麦克风」一键熔断。AAudio 采集硬件仅在存在活跃（非 cork）录音流时打开，且多路并发 Linux 录音共享单路 AAudio 采集中心。
+  - 遵循 Android 系统媒体输出路由（在部分原生 AOSP / Pixel ROM 外接带音频功能的有线 HDMI 显示器时，Android 系统输出切换面板可能不提供切回本机扬声器的选项）。语音通话模式的 HAL 回声消除与蓝牙 HFP 路由因机型 HAL 而异。
 - **`OpenURI` Portal**：
   - 支持 `http`、`https`、`mailto`、`tel`、实例家目录内的本地 `file://` URI，以及基于 D-Bus `UNIX_FD` 传递的 `OpenFile`（经 `OronixDocumentsProvider` 打开）。
   - 家目录之外的路径、符号链接与 `.ssh` 均会被拒绝；暂不支持 `OpenDirectory`。

@@ -12,10 +12,10 @@ Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) is buil
 Android UI (Instances / Store / Sources / Mirrors / Turnip / Config / Logs / Offline xterm.js)
         │  127.0.0.1 HTTP + WebSocket (random port, 128-bit token & Origin check)
         ▼
-LinuxService (foregroundServiceType="specialUse")
+LinuxService (foregroundServiceType="specialUse|microphone")
         ├─► TermServer            (local HTTP/WS PTY bridge)
         ├─► CastServer            (experimental Aquicast v1.2: 1-to-N zero-copy VR/Niri atlas emitter + on-demand Web client)
-        ├─► PulseServer           (libpabridge.so: PulseAudio TCP v21 → AAudio)
+        ├─► PulseServer           (libpabridge.so: PulseAudio TCP v21 ↔ AAudio playback + opt-in mic capture)
         ├─► GamepadServer         (libgpbridge.so: virtual /dev/input + uevent + FF_RUMBLE)
         ├─► PortalBridge          (per-instance dbus-daemon + xdg-desktop-portal)
         ├─► XwaylandSupervisor    (xwayland-satellite + Xwayland -glamor none -nolisten tcp)
@@ -78,7 +78,7 @@ Oronix ships a zero-dependency pure-C Wayland compositor (`libwlbridge.so`) shar
 
 #### Companion Native & Host Bridges
 
-- **`libpabridge.so` (`PulseServer`)**: PulseAudio native TCP v21 (authenticated via 256-byte `0600` cookie) to low-latency Android AAudio playback bridge with a lock-free SPSC ring buffer, native sample-rate resampling, automatic output-route reopen, 3-state `AudioFocus` policies, and headphone-unplug soft-ramp muting.
+- **`libpabridge.so` (`PulseServer`)**: PulseAudio native TCP v21 (authenticated via 256-byte `0600` cookie) to low-latency Android AAudio playback and opt-in microphone capture (`oronix-source`) bridge with lock-free SPSC ring buffers, a single shared AAudio capture hub fanning out to concurrent recorders, native sample-rate anti-aliased resampling, incremental `peak_detect`, automatic route-change backoff reopen, 3-state `AudioFocus` policies, headphone-unplug soft-ramp muting, and instant kill-switch teardown.
 - **`libgpbridge.so` (`GamepadServer`)**: Rootless virtual gamepad bridge exposing up to 16 Android physical controllers as `/dev/input/event*` + `/sys/class/input` + `NETLINK_KOBJECT_UEVENT` with API 31+ `FF_RUMBLE` haptics (sharing wire contract `janux/include/jx_vinput_proto.h`).
 - **`libptybridge.so` (`PtyBridge`)**: Spawns guest processes over PTYs/pipes with configured bind mounts, detailed `waitpid` exit reporting, and `/proc` child-process counting before `execv` into `libjanux.so`.
 - **`libzinkkopper.so` & `libhardware.so`**: Zero-`DT_NEEDED` guest-side Zink/Kopper preload shim and host-side `libhardware` stub used by dual-side Adreno Turnip acceleration (see [GPU Acceleration](./gpu-acceleration.md)).
