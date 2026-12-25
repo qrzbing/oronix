@@ -19,6 +19,7 @@ public final class ReliabilityLogic {
         PHANTOM_PROCESS_LIKELY,
         OOM_LMKD_LIKELY,
         OEM_BG_KILL,
+        OEM_WAKELOCK_KILL,
         OEM_SWIPE_FORCE_STOP,
         SIGKILL_UNKNOWN
     }
@@ -40,6 +41,7 @@ public final class ReliabilityLogic {
         OOM,
         BATTERY_OR_FREEZER,
         OEM_BG_KILL,
+        OEM_WAKELOCK_KILL,
         OEM_SWIPE_FORCE_STOP
     }
 
@@ -645,16 +647,31 @@ public final class ReliabilityLogic {
         if (reason == EXIT_REASON_LOW_MEMORY) {
             return AppExitHint.OOM;
         }
-        if (reason == EXIT_REASON_FREEZER || reason == EXIT_REASON_EXCESSIVE_RESOURCE_USAGE) {
-            return AppExitHint.BATTERY_OR_FREEZER;
-        }
-        if (reason == EXIT_REASON_SIGNALED && (status == 9 || status == 137)) {
-            return AppExitHint.BATTERY_OR_FREEZER;
+        if (reason == EXIT_REASON_FREEZER
+                || reason == EXIT_REASON_EXCESSIVE_RESOURCE_USAGE
+                || (reason == EXIT_REASON_SIGNALED && (status == 9 || status == 137))) {
+            AppExitHint oem = classifyXiaomiOemExit(description);
+            return oem != AppExitHint.NONE ? oem : AppExitHint.BATTERY_OR_FREEZER;
         }
         if (reason == EXIT_REASON_USER_REQUESTED) {
             return classifyUserRequestedExit(description);
         }
+        if (reason == EXIT_REASON_OTHER) {
+            return classifyXiaomiOemExit(description);
+        }
         return AppExitHint.NONE;
+    }
+
+    private static boolean isBenignExitDescription(String lower) {
+        return lower.contains("[isolated not needed]")
+            || lower.contains("isolated not needed")
+            || lower.contains("clear data")
+            || lower.contains("clear_data")
+            || lower.contains("cleardata")
+            || lower.contains("uninstall")
+            || lower.contains("package update")
+            || lower.contains("update package")
+            || lower.contains("killduetopackageupdate");
     }
 
     private static AppExitHint classifyUserRequestedExit(String description) {
@@ -662,10 +679,7 @@ public final class ReliabilityLogic {
             return AppExitHint.NONE;
         }
         String lower = description.toLowerCase(Locale.ROOT);
-        if (lower.contains("clear data")
-                || lower.contains("uninstall")
-                || lower.contains("package update")
-                || lower.contains("update package")) {
+        if (isBenignExitDescription(lower)) {
             return AppExitHint.NONE;
         }
         int iaIdx = lower.indexOf("iawaref[");
@@ -679,13 +693,58 @@ public final class ReliabilityLogic {
             if (tag.contains("swipeup") || tag.contains("swipe_up") || tag.contains("onekeyclean")) {
                 return AppExitHint.OEM_SWIPE_FORCE_STOP;
             }
-            if (tag.contains("clear_data") || tag.contains("cleardata")
-                    || tag.contains("uninstall") || tag.contains("update")) {
+            if (tag.contains("update")) {
                 return AppExitHint.NONE;
             }
             return AppExitHint.OEM_BG_KILL;
         }
-        return AppExitHint.NONE;
+        return classifyXiaomiOemExitLower(lower);
+    }
+
+    private static AppExitHint classifyXiaomiOemExit(String description) {
+        if (description == null || description.isEmpty()) {
+            return AppExitHint.NONE;
+        }
+        String lower = description.toLowerCase(Locale.ROOT);
+        if (isBenignExitDescription(lower)) {
+            return AppExitHint.NONE;
+        }
+        return classifyXiaomiOemExitLower(lower);
+    }
+
+    private static AppExitHint classifyXiaomiOemExitLower(String lower) {
+        boolean isXiaomiOem = lower.contains("miresmonitor")
+            || lower.contains("mi_res_monitor")
+            || lower.contains("mi-res-monitor")
+            || lower.contains("powerkeeper")
+            || containsAsciiWord(lower, "millet");
+        if (!isXiaomiOem) {
+            return AppExitHint.NONE;
+        }
+        if (lower.contains("wakelock") || lower.contains("wake_lock") || lower.contains("wake lock")) {
+            return AppExitHint.OEM_WAKELOCK_KILL;
+        }
+        return AppExitHint.OEM_BG_KILL;
+    }
+
+    private static boolean containsAsciiWord(String haystack, String needle) {
+        int nLen = needle.length();
+        int hLen = haystack.length();
+        int idx = 0;
+        while ((idx = haystack.indexOf(needle, idx)) >= 0) {
+            boolean leftOk = idx == 0 || !isAsciiLetter(haystack.charAt(idx - 1));
+            int after = idx + nLen;
+            boolean rightOk = after >= hLen || !isAsciiLetter(haystack.charAt(after));
+            if (leftOk && rightOk) {
+                return true;
+            }
+            idx++;
+        }
+        return false;
+    }
+
+    private static boolean isAsciiLetter(char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
     }
 
     static AppExitSelection selectPreviousAppExit(List<AppExitRecord> records, String packageName,
@@ -727,6 +786,7 @@ public final class ReliabilityLogic {
         AppExitHint effHint = hint != null ? hint : AppExitHint.NONE;
         boolean isOom = effHint == AppExitHint.OOM;
         boolean isOemForceStop = effHint == AppExitHint.OEM_BG_KILL
+            || effHint == AppExitHint.OEM_WAKELOCK_KILL
             || effHint == AppExitHint.OEM_SWIPE_FORCE_STOP;
 
         final Verdict verdict;
@@ -738,6 +798,10 @@ public final class ReliabilityLogic {
                 break;
             case OEM_BG_KILL:
                 verdict = Verdict.OEM_BG_KILL;
+                confidence = Confidence.HIGH;
+                break;
+            case OEM_WAKELOCK_KILL:
+                verdict = Verdict.OEM_WAKELOCK_KILL;
                 confidence = Confidence.HIGH;
                 break;
             case OEM_SWIPE_FORCE_STOP:

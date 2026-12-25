@@ -472,6 +472,199 @@ public final class ReliabilityLogicTest {
         checkEq(ReliabilityLogic.AppExitHint.NONE,
             ReliabilityLogic.classifyAppExitReason(ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0, null),
             "null description USER_REQUESTED -> NONE");
+
+        /* Xiaomi HyperOS / MIUI MiResMonitor, PowerKeeper & Millet under OTHER(13), EXCESSIVE_RESOURCE(9), USER_REQUESTED(10) */
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:MiResMonitor:wakelock"),
+            "OTHER MiResMonitor:wakelock -> OEM_WAKELOCK_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "USERDEFINED:MIRESMONITOR:WAKE_LOCK"),
+            "case-insensitive OTHER MiResMonitor:wake_lock -> OEM_WAKELOCK_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_EXCESSIVE_RESOURCE_USAGE, 0,
+                "UserDefined:MiResMonitor:wakelock"),
+            "EXCESSIVE_RESOURCE MiResMonitor:wakelock -> OEM_WAKELOCK_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "UserDefined:MiResMonitor:wakelock"),
+            "USER_REQUESTED MiResMonitor:wakelock -> OEM_WAKELOCK_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "com.miui.powerkeeper:wakelock"),
+            "OTHER powerkeeper:wakelock -> OEM_WAKELOCK_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "mi_res_monitor:wakelock"),
+            "OTHER mi_res_monitor:wakelock -> OEM_WAKELOCK_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "mi-res-monitor:wakelock"),
+            "OTHER mi-res-monitor:wakelock -> OEM_WAKELOCK_KILL");
+
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:MiResMonitor:cpu"),
+            "OTHER MiResMonitor:cpu -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:MiResMonitor:bg"),
+            "OTHER MiResMonitor:bg -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:MiResMonitor:net"),
+            "OTHER MiResMonitor:net -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:MiResMonitor:powerkeeper"),
+            "OTHER MiResMonitor:powerkeeper -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:MiResMonitor:millet"),
+            "OTHER MiResMonitor:millet -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:millet:freeze"),
+            "OTHER standalone millet -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "stop today.honkai.oronix due to from pid 2048 (com.miui.powerkeeper)"),
+            "USER_REQUESTED powerkeeper -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_EXCESSIVE_RESOURCE_USAGE, 0,
+                "UserDefined:MiResMonitor:cpu"),
+            "EXCESSIVE_RESOURCE MiResMonitor:cpu -> OEM_BG_KILL");
+
+        /* FREEZER(14) & SIGNALED(2, status=9/137): Xiaomi OEM markers win, else BATTERY_OR_FREEZER fallback */
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_FREEZER, 0,
+                "UserDefined:millet:freeze"),
+            "FREEZER millet -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_FREEZER, 0,
+                "UserDefined:MiResMonitor:wakelock"),
+            "FREEZER MiResMonitor:wakelock -> OEM_WAKELOCK_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_FREEZER, 0, null),
+            "FREEZER null desc -> BATTERY_OR_FREEZER");
+        checkEq(ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_FREEZER, 0,
+                "binder transaction while frozen"),
+            "FREEZER generic desc -> BATTERY_OR_FREEZER");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_SIGNALED, 9,
+                "killed by millet"),
+            "SIGNALED(9) millet -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_SIGNALED, 137,
+                "UserDefined:MiResMonitor:wakelock"),
+            "SIGNALED(137) MiResMonitor:wakelock -> OEM_WAKELOCK_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_SIGNALED, 9,
+                "killed by system"),
+            "SIGNALED(9) generic desc -> BATTERY_OR_FREEZER");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_SIGNALED, 11,
+                "UserDefined:millet:freeze"),
+            "SIGNALED(11) SIGSEGV stays NONE even if desc mentions millet");
+
+        /* EXCESSIVE_RESOURCE_USAGE preserves BATTERY_OR_FREEZER fallback when no OEM marker matches */
+        checkEq(ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_EXCESSIVE_RESOURCE_USAGE, 0,
+                "excessive cpu usage"),
+            "EXCESSIVE_RESOURCE generic text -> BATTERY_OR_FREEZER");
+        checkEq(ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_EXCESSIVE_RESOURCE_USAGE, 0,
+                "excessive wakelock usage"),
+            "EXCESSIVE_RESOURCE non-OEM wakelock -> BATTERY_OR_FREEZER");
+        checkEq(ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_EXCESSIVE_RESOURCE_USAGE, 0, null),
+            "EXCESSIVE_RESOURCE null desc -> BATTERY_OR_FREEZER");
+
+        /* Benign OTHER(13) & reason=16 descriptions MUST stay NONE (zero false positives) */
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(ReliabilityLogic.EXIT_REASON_OTHER, 0, null),
+            "OTHER null desc -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(ReliabilityLogic.EXIT_REASON_OTHER, 0, ""),
+            "OTHER empty desc -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "[ISOLATED NOT NEEDED] isolated not needed"),
+            "OTHER isolated not needed -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "stop today.honkai.oronix due to clear data"),
+            "OTHER clear data -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "stop today.honkai.oronix due to uninstall"),
+            "OTHER uninstall -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "stop today.honkai.oronix due to package update"),
+            "OTHER package update -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "stop today.honkai.oronix due to killDueToPackageUpdate"),
+            "OTHER killDueToPackageUpdate -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                16, 0,
+                "stop today.honkai.oronix due to killDueToPackageUpdate"),
+            "REASON_16 killDueToPackageUpdate -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "remove task"),
+            "OTHER generic remove task -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "wakelock timeout without oem tag"),
+            "OTHER bare wakelock without OEM marker -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:MiResMonitor:clear_data"),
+            "OTHER MiResMonitor clear_data -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "camilletta process exit"),
+            "OTHER substring containing millet inside letters -> NONE");
     }
 
     private static void testMainAppProcessAndSelectPreviousAppExit() {
@@ -591,6 +784,57 @@ public final class ReliabilityLogicTest {
         checkEq(null, selStale.selectedRecord, "stale exit returns null selectedRecord");
         checkEq(ReliabilityLogic.AppExitHint.NONE, selStale.hint, "stale exit returns NONE");
 
+        /* Exact OX-CD3EA7 Xiaomi Pad 7S Pro HyperOS (API 37) trace */
+        long ts064910 = 1798181350000L; /* 2026-12-25T06:49:10Z */
+        long ts045626 = 1798174586000L; /* 2026-12-25T04:56:26Z */
+
+        ReliabilityLogic.AppExitRecord miRec0IsoUpdate = new ReliabilityLogic.AppExitRecord(
+            webviewProc, ts064910, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            "[ISOLATED NOT NEEDED] isolated not needed");
+        ReliabilityLogic.AppExitRecord miRec1PkgUpdate = new ReliabilityLogic.AppExitRecord(
+            pkg, ts064910, 16, 0,
+            "stop today.honkai.oronix due to killDueToPackageUpdate");
+        ReliabilityLogic.AppExitRecord miRec2IsoWakeLock = new ReliabilityLogic.AppExitRecord(
+            webviewProc, ts045626, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            "UserDefined:MiResMonitor:wakelock");
+        ReliabilityLogic.AppExitRecord miRec3MainWakeLock = new ReliabilityLogic.AppExitRecord(
+            pkg, ts045626, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            "UserDefined:MiResMonitor:wakelock");
+
+        /* Snapshot right after 04:56:26Z MiResMonitor:wakelock: paired [isolated] + main picks main -> OEM_WAKELOCK_KILL */
+        ReliabilityLogic.AppExitSelection selMiWake = ReliabilityLogic.selectPreviousAppExit(
+            Arrays.asList(miRec2IsoWakeLock, miRec3MainWakeLock), pkg, 0L, ts045626 + 30_000L, maxAge);
+        checkEq(ts045626, selMiWake.newestMainExitTs, "OX-CD3EA7 wakelock newestMainExitTs");
+        checkEq(miRec3MainWakeLock, selMiWake.selectedRecord,
+            "OX-CD3EA7 selects main process MiResMonitor:wakelock record");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL, selMiWake.hint,
+            "OX-CD3EA7 hint is OEM_WAKELOCK_KILL");
+
+        /* Isolated MiResMonitor:wakelock arriving +50ms later must neither mask main nor advance newestMainExitTs */
+        ReliabilityLogic.AppExitRecord miIsoWakeLater = new ReliabilityLogic.AppExitRecord(
+            webviewProc, ts045626 + 50L, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            "UserDefined:MiResMonitor:wakelock");
+        ReliabilityLogic.AppExitSelection selMiWakeLater = ReliabilityLogic.selectPreviousAppExit(
+            Arrays.asList(miIsoWakeLater, miRec3MainWakeLock), pkg, 0L, ts045626 + 30_000L, maxAge);
+        checkEq(ts045626, selMiWakeLater.newestMainExitTs, "isolated +50ms MiResMonitor does not shift newestMainExitTs");
+        checkEq(miRec3MainWakeLock, selMiWakeLater.selectedRecord, "isolated +50ms MiResMonitor does not mask main");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL, selMiWakeLater.hint, "isolated +50ms hint is OEM_WAKELOCK_KILL");
+
+        /* Isolated-only MiResMonitor:wakelock must NOT trigger an app post-mortem */
+        ReliabilityLogic.AppExitSelection selMiIsoOnly = ReliabilityLogic.selectPreviousAppExit(
+            Collections.singletonList(miRec2IsoWakeLock), pkg, 0L, ts045626 + 30_000L, maxAge);
+        checkEq(0L, selMiIsoOnly.newestMainExitTs, "isolated-only MiResMonitor newestMainExitTs is 0");
+        checkEq(null, selMiIsoOnly.selectedRecord, "isolated-only MiResMonitor returns null record");
+        checkEq(ReliabilityLogic.AppExitHint.NONE, selMiIsoOnly.hint, "isolated-only MiResMonitor hint is NONE");
+
+        /* Full 4-record OX-CD3EA7 list after 06:49:10Z package update: benign REASON_16 supersedes older wakelock kill */
+        ReliabilityLogic.AppExitSelection selMiFull = ReliabilityLogic.selectPreviousAppExit(
+            Arrays.asList(miRec0IsoUpdate, miRec1PkgUpdate, miRec2IsoWakeLock, miRec3MainWakeLock),
+            pkg, 0L, ts064910 + 60_000L, maxAge);
+        checkEq(ts064910, selMiFull.newestMainExitTs, "OX-CD3EA7 full list advances newestMainExitTs to package update");
+        checkEq(null, selMiFull.selectedRecord, "OX-CD3EA7 package update suppresses older pre-update wakelock kill");
+        checkEq(ReliabilityLogic.AppExitHint.NONE, selMiFull.hint, "OX-CD3EA7 package update hint is NONE");
+
         /* Post-mortem Diagnosis builder checks */
         ReliabilityLogic.Diagnosis dOemBg = ReliabilityLogic.buildAppExitDiagnosis(
             ReliabilityLogic.AppExitHint.OEM_BG_KILL, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
@@ -600,6 +844,35 @@ public final class ReliabilityLogicTest {
         check(!dOemBg.showPhantomFix && !dOemBg.showBatteryOptFix && !dOemBg.showOomTips,
             "OEM_BG_KILL with battery unrestricted hides unrelated phantom/battery/oom cards");
         check(dOemBg.telemetrySummary.contains("exitReason=10 status=0"), "OEM_BG_KILL telemetry summary");
+
+        ReliabilityLogic.Diagnosis dOemWakeUnrestricted = ReliabilityLogic.buildAppExitDiagnosis(
+            ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            37, ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT, true, 6L * GIB, 16L * GIB);
+        checkEq(ReliabilityLogic.Verdict.OEM_WAKELOCK_KILL, dOemWakeUnrestricted.verdict,
+            "OEM_WAKELOCK_KILL verdict");
+        checkEq(ReliabilityLogic.Confidence.HIGH, dOemWakeUnrestricted.confidence,
+            "OEM_WAKELOCK_KILL HIGH confidence");
+        check(!dOemWakeUnrestricted.showPhantomFix && !dOemWakeUnrestricted.useLegacyApi31Adb
+                && !dOemWakeUnrestricted.showBatteryOptFix && !dOemWakeUnrestricted.showOomTips,
+            "OEM_WAKELOCK_KILL with battery unrestricted hides phantom/battery/oom cards");
+        check(dOemWakeUnrestricted.telemetrySummary.contains("API 37")
+                && dOemWakeUnrestricted.telemetrySummary.contains("battery=unrestricted")
+                && dOemWakeUnrestricted.telemetrySummary.contains("exitReason=13 status=0")
+                && !dOemWakeUnrestricted.telemetrySummary.contains("lowMem=yes"),
+            "OEM_WAKELOCK_KILL telemetry summary: " + dOemWakeUnrestricted.telemetrySummary);
+
+        ReliabilityLogic.Diagnosis dOemWakeOptimized = ReliabilityLogic.buildAppExitDiagnosis(
+            ReliabilityLogic.AppExitHint.OEM_WAKELOCK_KILL, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            31, ReliabilityLogic.PHANTOM_SETTING_UNKNOWN, false, 6L * GIB, 16L * GIB);
+        checkEq(ReliabilityLogic.Verdict.OEM_WAKELOCK_KILL, dOemWakeOptimized.verdict,
+            "OEM_WAKELOCK_KILL optimized verdict");
+        checkEq(ReliabilityLogic.Confidence.HIGH, dOemWakeOptimized.confidence,
+            "OEM_WAKELOCK_KILL optimized HIGH confidence");
+        check(!dOemWakeOptimized.showPhantomFix && !dOemWakeOptimized.useLegacyApi31Adb
+                && dOemWakeOptimized.showBatteryOptFix && !dOemWakeOptimized.showOomTips,
+            "OEM_WAKELOCK_KILL with battery optimized shows battery fix and hides phantom/oom cards");
+        check(dOemWakeOptimized.telemetrySummary.contains("exitReason=13 status=0"),
+            "OEM_WAKELOCK_KILL optimized telemetry summary");
 
         ReliabilityLogic.Diagnosis dOemSwipe = ReliabilityLogic.buildAppExitDiagnosis(
             ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
