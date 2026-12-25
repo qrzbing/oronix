@@ -130,6 +130,8 @@
   "main.set_ime_mode_sub": "软键盘弹出时压缩 Linux 窗口，或悬浮覆盖在画面上方（可在单个应用中覆盖）",
   "main.set_input_controls": "输入控制",
   "main.set_input_controls_sub": "触控输入模式（直接触控 / 相对触控板）、悬浮修饰键条与三指拖动中键",
+  "main.set_keybindings": "快捷键与按键重映射",
+  "main.set_keybindings_sub": "自定义宿主快捷键（解锁鼠标、切换窗口、开始菜单）与实体键盘改键",
   "main.set_lang": "语言环境 (LANG)",
   "main.set_lang_default": "默认 %s（已内置 glibcLocales）",
   "main.set_mirrors": "镜像源",

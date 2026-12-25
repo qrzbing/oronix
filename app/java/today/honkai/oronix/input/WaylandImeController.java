@@ -87,6 +87,14 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     public int getImeSeq() { return imeSeq; }
 
+    public boolean isHardwareKeyboardActive() {
+        return isHardKeyboardActive(hostConfig());
+    }
+
+    public boolean isImeComposing() {
+        return activeIc != null && activeIc.hasComposing();
+    }
+
     public boolean isTextEditor() {
         return !isEditorBindingSuppressed(isHardKeyboardActive(hostConfig()))
             && (imeEnabled || imeManual || imeHwX11);

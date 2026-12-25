@@ -18,6 +18,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.input.KeybindingLogic;
 import today.honkai.oronix.platform.AudioFocusLogic;
 import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastProtocolLogic;
@@ -108,6 +109,9 @@ public final class PrefsStore {
     static final String KEY_MOD_RAIL_RIGHT = "wayland_mod_rail_right";
     static final String KEY_MOD_RAIL_Y = "wayland_mod_rail_y";
     static final String KEY_THREE_FINGER_MMB = "wayland_three_finger_mmb";
+    public static final String KEY_KEYBINDINGS = "wayland_keybindings";
+    private static final Object KEYBINDINGS_LOCK = new Object();
+    private static volatile KeybindingLogic.Config cachedKeybindings;
     static final String KEY_GAMEPAD_ENABLED = "gamepad_enabled";
     static final String KEY_GAMEPAD_RUMBLE_ENABLED = "gamepad_rumble_enabled";
     static final String KEY_AUDIO_FOCUS_POLICY = "audio_focus_policy";
@@ -626,6 +630,39 @@ public final class PrefsStore {
     }
     public static boolean isThreeFingerMmbEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_THREE_FINGER_MMB, false); }
     public static void setThreeFingerMmbEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_THREE_FINGER_MMB, v).apply(); }
+
+    public static KeybindingLogic.Config getKeybindings(Context ctx) {
+        KeybindingLogic.Config cached = cachedKeybindings;
+        if (cached != null) return cached;
+        if (ctx == null) return KeybindingLogic.Config.DEFAULT;
+        synchronized (KEYBINDINGS_LOCK) {
+            cached = cachedKeybindings;
+            if (cached != null) return cached;
+            KeybindingLogic.Config decoded = KeybindingLogic.Config.decode(prefs(ctx).getString(KEY_KEYBINDINGS, ""));
+            cachedKeybindings = decoded;
+            return decoded;
+        }
+    }
+
+    public static void setKeybindings(Context ctx, KeybindingLogic.Config cfg) {
+        if (ctx == null) return;
+        KeybindingLogic.Config effective = cfg != null ? cfg : KeybindingLogic.Config.DEFAULT;
+        synchronized (KEYBINDINGS_LOCK) {
+            cachedKeybindings = effective;
+            String encoded = effective.encode();
+            SharedPreferences.Editor ed = prefs(ctx).edit();
+            if (encoded.isEmpty()) {
+                ed.remove(KEY_KEYBINDINGS);
+            } else {
+                ed.putString(KEY_KEYBINDINGS, encoded);
+            }
+            ed.apply();
+        }
+    }
+
+    public static void resetKeybindings(Context ctx) {
+        setKeybindings(ctx, KeybindingLogic.Config.DEFAULT);
+    }
 
     public static boolean isGamepadEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_GAMEPAD_ENABLED, true); }
     public static void setGamepadEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_GAMEPAD_ENABLED, v).apply(); }

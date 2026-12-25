@@ -39,6 +39,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.input.CapturedMouseController;
 import today.honkai.oronix.input.ExternalStylusController;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.input.KeybindingLogic;
 import today.honkai.oronix.input.ModifierRailLogic;
 import today.honkai.oronix.input.TrackpadSessionAdapter;
 import today.honkai.oronix.input.WaylandImeController;
@@ -77,6 +78,10 @@ public final class TouchpadControllerActivity extends Activity
         }
         @Override public boolean onCheckIsTextEditor() { return ime.isTextEditor(); }
         @Override public InputConnection onCreateInputConnection(EditorInfo outAttrs) { return ime.createInputConnection(this, outAttrs); }
+        @Override public boolean onKeyPreIme(int keyCode, KeyEvent event) {
+            if (!isStartMenuOpen() && keyboard != null && keyboard.dispatchKeyEventPreIme(event)) return true;
+            return super.onKeyPreIme(keyCode, event);
+        }
         @Override public void onPointerCaptureChange(boolean hasCapture) {
             super.onPointerCaptureChange(hasCapture);
             if (mouseController != null) mouseController.handleExternalPointerCaptureChange(hasCapture);
@@ -334,7 +339,7 @@ public final class TouchpadControllerActivity extends Activity
         LinuxService.addStateListener(linuxStateListener);
         if (activeWinId > 0) {
             WaylandServer.setSoftCursor(activeWinId, true);
-            if (hasWindowFocus()) WaylandServer.setFocus(activeWinId, true);
+            if (hasWindowFocus() && !isStartMenuOpen()) WaylandServer.setFocus(activeWinId, true);
         }
         String curHwKbd = PrefsStore.getExtHwKbdMode(this);
         boolean hwKbdChanged = !curHwKbd.equals(lastObservedHwKbdMode);
@@ -386,15 +391,17 @@ public final class TouchpadControllerActivity extends Activity
         syncGamepadFocus(hasFocus);
         if (hasFocus) {
             WaylandServer.syncClipboardFromAndroid(this);
-            if (activeWinId > 0) {
-                WaylandServer.setFocus(activeWinId, true);
-                int mask = railLogic.getActiveVirtualModMask();
-                if (mask != 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
+            if (!isStartMenuOpen()) {
+                if (activeWinId > 0) {
+                    WaylandServer.setFocus(activeWinId, true);
+                    int mask = railLogic.getActiveVirtualModMask();
+                    if (mask != 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
+                }
+                mouseController.maybeRestoreExternalCaptureOnFocusOrResume();
             }
-            mouseController.maybeRestoreExternalCaptureOnFocusOrResume();
             if (trackpadView != null) {
                 trackpadView.post(() -> {
-                    if (!hasWindowFocus()) return;
+                    if (!hasWindowFocus() || isStartMenuOpen()) return;
                     WaylandServer.syncClipboardFromAndroid(this);
                     ime.onWindowFocusGainedPost();
                 });
@@ -465,10 +472,8 @@ public final class TouchpadControllerActivity extends Activity
     @Override
     public boolean dispatchKeyEvent(KeyEvent ev) {
         if (isStartMenuOpen()) {
-            if (ev != null && ev.getKeyCode() == KeyEvent.KEYCODE_ESCAPE && ev.getAction() == KeyEvent.ACTION_DOWN) {
-                dismissStartMenu();
-                return true;
-            }
+            if (keyboard != null && keyboard.dispatchStartMenuModalKeyEvent(ev)) return true;
+            if (startMenu.dispatchKeyEvent(ev)) return true;
             return super.dispatchKeyEvent(ev);
         }
         if (GamepadServer.dispatchKeyEvent(ev)) return true;
@@ -607,6 +612,8 @@ public final class TouchpadControllerActivity extends Activity
             @Override public String getActiveWindowInstanceId() { return resolveActiveWindowInstanceId(); }
             @Override public String getDockPos() { return dockView.getDockPos(); }
             @Override public int getDockClearancePx() { return dockView.computeClearancePx(); }
+            @Override public boolean isHardwareKeyboardActive() { return ime != null && ime.isHardwareKeyboardActive(); }
+            @Override public boolean onStartMenuPreImeKeyEvent(KeyEvent ev) { return keyboard != null && keyboard.dispatchStartMenuModalKeyEvent(ev); }
             @Override public void onStartMenuVisibilityChanged(boolean open) { handleStartMenuVisibilityChanged(open); }
             @Override public void onLaunchApp(Instance inst, AppCatalog.LinuxApp app) { launchAppFromStartMenu(inst, app); }
             @Override public void onOpenOronix() { openOronixMain(); }
@@ -750,9 +757,23 @@ public final class TouchpadControllerActivity extends Activity
     private void handleStartMenuVisibilityChanged(boolean open) {
         if (dockView != null) dockView.rebuildLauncherTile();
         syncGamepadFocus(!open && hasWindowFocus());
-        if (open) dismissDockMenu();
-        else if (trackpadView != null && isAlive()) trackpadView.requestFocus();
-        mouseController.onExternalStartMenuVisibilityChanged(open);
+        if (open) {
+            dismissDockMenu();
+            if (keyboard != null) keyboard.resetForModalOverlay();
+            /* Snapshot pointer-capture restore state before setFocus(false) clears pointer lock. */
+            mouseController.onExternalStartMenuVisibilityChanged(true);
+            /* Send wl_keyboard.leave + modifiers(0) so modifiers held while opening never stick in Linux. */
+            if (activeWinId > 0) WaylandServer.setFocus(activeWinId, false);
+        } else {
+            if (keyboard != null) keyboard.resetForModalOverlay();
+            if (trackpadView != null && isAlive()) trackpadView.requestFocus();
+            if (activeWinId > 0 && resumed && hasWindowFocus() && isAlive()) {
+                WaylandServer.setFocus(activeWinId, true);
+                int mask = railLogic.getActiveVirtualModMask();
+                if (mask != 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
+            }
+            mouseController.onExternalStartMenuVisibilityChanged(false);
+        }
     }
 
     private String resolveActiveWindowInstanceId() {
@@ -850,12 +871,26 @@ public final class TouchpadControllerActivity extends Activity
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }
     @Override public boolean isWaylandImeEnabled() { return ime != null && ime.isWaylandImeEnabled(); }
+    @Override public boolean isImeComposing() { return ime != null && ime.isImeComposing(); }
     @Override public void commitImeKeyChars(String text) { ime.commitKeyChars(text); }
     @Override public boolean isPointerLockedOrCaptured() { return mouseController != null && mouseController.isPointerLockedOrCaptured(); }
     @Override public void onEscapePointerConstraint(long timeMs) { escapePointerConstraint(timeMs, true); }
     @Override public boolean shouldSuppressMouseNavKey(int keyCode, long nowMs) { return mouseController != null && mouseController.shouldSuppressMouseNavKey(keyCode, nowMs); }
     @Override public void onStylusEraserToggle() { if (stylusController != null) stylusController.toggleStylusEraser(); }
     @Override public boolean onExternalAltTab(boolean reverse) { return ExternalDisplayController.getInstance().cycleWindow(reverse); }
+    @Override public KeybindingLogic.Config getKeybindingConfig() { return PrefsStore.getKeybindings(this); }
+    @Override public int getKeyContextFlags() {
+        return KeybindingLogic.CTX_EXTERNAL_DISPLAY
+            | (isPointerLockedOrCaptured() ? KeybindingLogic.CTX_POINTER_LOCKED : 0)
+            | (isStartMenuOpen() ? KeybindingLogic.CTX_START_MENU_OPEN : 0);
+    }
+    @Override public boolean onToggleStartMenu() {
+        if (startMenu != null) {
+            startMenu.toggle();
+            return true;
+        }
+        return false;
+    }
 
     @Override
     public void onProjectedWindowChanged(int winId, String title, int cachedImeState, int cachedImeHint,

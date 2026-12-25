@@ -9,6 +9,7 @@ public interface WaylandKeyHost {
     int getKeyWinId();
     boolean isImeTextEditor();
     default boolean isWaylandImeEnabled() { return false; }
+    default boolean isImeComposing() { return false; }
     void commitImeKeyChars(String text);
     boolean isPointerLockedOrCaptured();
     void onEscapePointerConstraint(long timeMs);
@@ -18,4 +19,8 @@ public interface WaylandKeyHost {
 
     /** External display mode: cycle windows on Alt+Tab / Alt+Shift+Tab. Return true if consumed. */
     default boolean onExternalAltTab(boolean reverse) { return false; }
+
+    default KeybindingLogic.Config getKeybindingConfig() { return KeybindingLogic.Config.DEFAULT; }
+    default int getKeyContextFlags() { return 0; }
+    default boolean onToggleStartMenu() { return false; }
 }

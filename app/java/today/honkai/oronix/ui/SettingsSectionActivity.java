@@ -12,6 +12,7 @@ import today.honkai.oronix.S;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.input.KeybindingLogic;
 
 /**
  * Thin router Activity for secondary settings screens.
@@ -28,6 +29,7 @@ public final class SettingsSectionActivity extends OronixActivity {
     public static final String SECTION_IME_MODE = "ime_mode";
     public static final String SECTION_BACK_MODE = "back_mode";
     public static final String SECTION_INPUT_CONTROLS = "input_controls";
+    public static final String SECTION_KEYBINDINGS = "keybindings";
     public static final String SECTION_GAMEPAD = "gamepad";
     public static final String SECTION_FILE_DIALOG = "file_dialog";
     public static final String SECTION_EXT_DISPLAY = "ext_display";
@@ -90,6 +92,12 @@ public final class SettingsSectionActivity extends OronixActivity {
         }
     }
 
+    public static String keybindingsSummary(Context ctx) {
+        KeybindingLogic.Config cfg = PrefsStore.getKeybindings(ctx);
+        if (cfg.isDefault()) return I18n.t(S.setsec_kbd_summary_default);
+        return I18n.p(S.setsec_kbd_summary_custom_one, S.setsec_kbd_summary_custom_other, cfg.customCount());
+    }
+
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Host host = new Host() {
         @Override public SettingsSectionActivity activity() { return SettingsSectionActivity.this; }
@@ -141,6 +149,7 @@ public final class SettingsSectionActivity extends OronixActivity {
             case SECTION_IME_MODE:
             case SECTION_BACK_MODE:
             case SECTION_INPUT_CONTROLS:
+            case SECTION_KEYBINDINGS:
             case SECTION_GAMEPAD:
                 return new SettingsInputSection(host);
             case SECTION_NETWORK:

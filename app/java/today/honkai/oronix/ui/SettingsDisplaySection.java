@@ -299,6 +299,11 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             host.render();
         });
 
+        form.card(10, card -> card
+            .nav(I18n.t(S.main_set_keybindings), I18n.t(S.setsec_ext_kbd_nav_sub),
+                SettingsSectionActivity.keybindingsSummary(act),
+                () -> act.startActivity(SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_KEYBINDINGS))));
+
         /* Graphics Tablet (Stylus) */
         String curTabletMode = PrefsStore.getExtTabletMode(act);
         String[] tabletModeLabels = {
