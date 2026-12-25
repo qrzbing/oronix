@@ -326,7 +326,13 @@ static void push_column(const struct wm_state *s, struct orwm_layer *out, uint32
                 (struct rect){ sx, s->win_y + roundf(4.0f * d), w->w, s->win_h },
                 rad, foc ? roundf(2.0f * d) : 0.0f, roundf((foc ? 18.0f : 12.0f) * d));
     uint32_t bc = foc ? COL_FOCUS_BORDER : COL_UNFOCUS_BORDER;
-    push_solid(out, n, 0, bc, bc, (struct rect){ sx - bw, s->win_y - bw, w->w + 2.0f * bw, s->win_h + 2.0f * bw }, rad + bw);
+    struct orwm_layer *B = push_base(out, n, ORWM_LAYER_SOLID_RECT, 0,
+                                     (struct rect){ sx - bw, s->win_y - bw, w->w + 2.0f * bw, s->win_h + 2.0f * bw },
+                                     rad + bw);
+    if (B) {
+        B->i[ORWM_LI_BORDER_ARGB] = (int32_t)bc;
+        B->f[ORWM_LF_BORDER_WIDTH] = bw + 1.0f;
+    }
     struct orwm_layer *L = push_base(out, n, ORWM_LAYER_WAYLAND_WINDOW,
                                      ORWM_LFLAG_CLIP_ROUNDED | ORWM_LFLAG_INCLUDE_POPUPS,
                                      (struct rect){ sx, s->win_y, w->w, s->win_h }, rad);
@@ -471,6 +477,7 @@ static void to_logical(const struct wm_state *s, int i, float x, float y, float 
 static void drag_begin(struct wm_state *s, enum touch_mode mode, float x, uint32_t ms) {
     s->touch_mode = mode; s->dragging = 1; s->cam_vel = s->drag_vel = 0.0f;
     s->drag_last_x = x; s->drag_last_ms = ms; s->last_vsync_ns = 0;
+    submit_scene(s);   /* clear WANTS_VSYNC immediately while user drags */
     sync_hit_rects(s); /* clear fastpath hit rects while dragging */
 }
 

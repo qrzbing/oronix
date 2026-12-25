@@ -1898,6 +1898,11 @@ Java_today_honkai_oronix_WaylandServer_nativeDesktopVsync(
         pthread_mutex_unlock(&g_stream_ctl_lock);
         return;
     }
+    /* When an external WM is idle (not animating), re-composite its cached scene on VSync
+     * whenever any Wayland window/subsurface/popup updated its staged AHB or layer tree. */
+    if (!wl_wm_ipc_wants_vsync()) {
+        (void)wlgpu_desktop_recomposite_if_dirty();
+    }
     pthread_mutex_lock(&g_lock);
     cb_desktop_vsync_ack_locked();
     uint64_t pres_ns = frameTimeNanos > 0 ? (uint64_t)frameTimeNanos : now_ns();

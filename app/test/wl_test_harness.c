@@ -277,7 +277,7 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
     gw->has_slot = 1;
     if (nw && __atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) && nw == g_wl_gpu.sink_nw) {
         if (!__atomic_load_n(&gw->stream_culled, __ATOMIC_ACQUIRE)) {
-            __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+            wlgpu_stream_sink_mark_dirty();
         }
         wl_test_gpu_simulate_tx_complete(gw, now_us());
     }
@@ -311,7 +311,7 @@ int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeW
         gw->has_slot = 1;
         if (nw && __atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) && nw == g_wl_gpu.sink_nw) {
             if (!__atomic_load_n(&gw->stream_culled, __ATOMIC_ACQUIRE)) {
-                __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+                wlgpu_stream_sink_mark_dirty();
             }
             wl_test_gpu_simulate_tx_complete(gw, now_us());
         }
@@ -343,7 +343,7 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
         gw->has_slot = 1;
         if (nw && __atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) && nw == g_wl_gpu.sink_nw) {
             if (!__atomic_load_n(&gw->stream_culled, __ATOMIC_ACQUIRE)) {
-                __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+                wlgpu_stream_sink_mark_dirty();
             }
             wl_test_gpu_simulate_tx_complete(gw, now_us());
         }
@@ -473,7 +473,9 @@ struct mock_sink_ctx {
     int comp_stop;
     int comp_done;
     int comp_paused;
+    int has_scene;
     int scene_dirty;
+    int content_dirty;
     int scene_ncmds;
     uint32_t scene_clear;
     uint32_t scene_epoch;
@@ -534,6 +536,7 @@ static void *mock_desk_comp_main(void *arg) {
                 memcpy(lfloats, c->scene_floats, (size_t)ncmds * WLGPU_SCENE_FLOAT_STRIDE * sizeof(float));
             }
             c->scene_dirty = 0;
+            __atomic_store_n(&c->content_dirty, 0, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&c->sched_lock);
 
@@ -796,7 +799,12 @@ void wlgpu_desktop_set_paused(int paused) {
         pthread_mutex_lock(&c->sched_lock);
         int prev = c->comp_paused;
         c->comp_paused = p;
-        if (prev && !p && c->scene_dirty) pthread_cond_signal(&c->comp_cv);
+        if (prev && !p) {
+            if (c->has_scene && __atomic_exchange_n(&c->content_dirty, 0, __ATOMIC_ACQ_REL)) {
+                c->scene_dirty = 1;
+            }
+            if (c->scene_dirty) pthread_cond_signal(&c->comp_cv);
+        }
         pthread_mutex_unlock(&c->sched_lock);
     }
     pthread_mutex_unlock(&g_mock_sink_lock);
@@ -829,11 +837,38 @@ int wlgpu_desktop_submit_scene(const int32_t *ints, const float *floats, int ncm
     c->scene_ncmds = ncmds;
     c->scene_clear = clear_argb;
     c->scene_epoch = layout_epoch;
+    c->has_scene = 1;
     c->scene_dirty = 1;
     if (!c->comp_paused) pthread_cond_signal(&c->comp_cv);
     pthread_mutex_unlock(&c->sched_lock);
     pthread_mutex_unlock(&g_mock_sink_lock);
     return 1;
+}
+
+int wlgpu_desktop_recomposite_if_dirty(void) {
+    maybe_assert_glock_unlocked("wlgpu_desktop_recomposite_if_dirty");
+    pthread_mutex_lock(&g_mock_sink_lock);
+    struct mock_sink_ctx *c = g_mock_ctx;
+    if (!c || c->mode != WLGPU_SINK_MODE_DESKTOP) {
+        pthread_mutex_unlock(&g_mock_sink_lock);
+        return 0;
+    }
+    if (!__atomic_exchange_n(&c->content_dirty, 0, __ATOMIC_ACQ_REL)) {
+        pthread_mutex_unlock(&g_mock_sink_lock);
+        return 0;
+    }
+    int woke = 0;
+    pthread_mutex_lock(&c->sched_lock);
+    if (c->has_scene && !c->comp_stop) {
+        c->scene_dirty = 1;
+        if (!c->comp_paused) {
+            pthread_cond_signal(&c->comp_cv);
+            woke = 1;
+        }
+    }
+    pthread_mutex_unlock(&c->sched_lock);
+    pthread_mutex_unlock(&g_mock_sink_lock);
+    return woke;
 }
 
 static int mock_validate_overlay(int32_t tex_id, int32_t w, int32_t h,
@@ -971,9 +1006,15 @@ int wlgpu_stream_sink_request_resubmit(void) {
 }
 
 void wlgpu_stream_sink_mark_dirty(void) {
-    if (__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE) &&
-        g_wl_gpu.sink_mode == WLGPU_SINK_MODE_ATLAS) {
+    if (!__atomic_load_n(&g_wl_gpu.sink_open, __ATOMIC_ACQUIRE)) return;
+    if (g_wl_gpu.sink_mode == WLGPU_SINK_MODE_ATLAS) {
         __atomic_store_n(&g_wl_gpu.sink_dirty, 1, __ATOMIC_RELEASE);
+    } else if (g_wl_gpu.sink_mode == WLGPU_SINK_MODE_DESKTOP) {
+        pthread_mutex_lock(&g_mock_sink_lock);
+        if (g_mock_ctx && g_mock_ctx->mode == WLGPU_SINK_MODE_DESKTOP) {
+            __atomic_store_n(&g_mock_ctx->content_dirty, 1, __ATOMIC_RELEASE);
+        }
+        pthread_mutex_unlock(&g_mock_sink_lock);
     }
 }
 

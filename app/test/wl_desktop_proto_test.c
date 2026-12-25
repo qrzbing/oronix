@@ -588,6 +588,36 @@ static void test_suite6_ptr_lock_vsync_and_coalesced_cb(void) {
     wl_test_attach_commit(cidx, 20, 121, 0, 0, 1);
     assert(count_cb(MID_DESKTOP_VSYNC) == 1);
 
+    /* Static external WM: once a scene is submitted, subsequent client commits re-composite on VSync
+     * without requiring the WM to re-send SUBMIT_SCENE; clean VSyncs do not spuriously re-composite. */
+    {
+        int32_t sints[WLGPU_SCENE_INT_STRIDE] = { 0 };
+        float   sfloats[WLGPU_SCENE_FLOAT_STRIDE] = { 0 };
+        sints[WLGPU_SCENE_I_TYPE] = WLGPU_SCENE_TYPE_WAYLAND_WINDOW;
+        sints[WLGPU_SCENE_I_TARGET_ID] = wid;
+        sfloats[WLGPU_SCENE_F_DST_W] = 800.0f;
+        sfloats[WLGPU_SCENE_F_DST_H] = 600.0f;
+        sfloats[WLGPU_SCENE_F_UV_R] = 1.0f;
+        sfloats[WLGPU_SCENE_F_UV_B] = 1.0f;
+        sfloats[WLGPU_SCENE_F_ALPHA] = 1.0f;
+        assert(wl_desktop_submit_scene_c((int64_t)tok, sints, sfloats, 1, 0xFF0E131DU, 1) == 1);
+        for (int tries = 0; tries < 200 && wlgpu_stream_sink_submitted_count() < 1ULL; tries++) usleep(1000);
+        uint64_t before = wlgpu_stream_sink_submitted_count();
+        assert(before >= 1ULL);
+
+        /* New client frame -> nativeDesktopVsync must wake wl-comp to re-composite cached scene */
+        wl_test_attach_commit(cidx, 20, 123, 0, 0, 1);
+        Java_today_honkai_oronix_WaylandServer_nativeDesktopVsync(&g_wl_jni_env, g_cls, tok, 123465000000LL);
+        for (int tries = 0; tries < 200 && wlgpu_stream_sink_submitted_count() <= before; tries++) usleep(1000);
+        uint64_t after = wlgpu_stream_sink_submitted_count();
+        assert(after == before + 1ULL);
+
+        /* Second VSync with no new client commit must NOT spuriously re-composite */
+        Java_today_honkai_oronix_WaylandServer_nativeDesktopVsync(&g_wl_jni_env, g_cls, tok, 123473000000LL);
+        usleep(10000);
+        assert(wlgpu_stream_sink_submitted_count() == after);
+    }
+
     /* Also verify drain_external_vsyncs_locked preserves VSYNC(0x1U) on Desktop windows */
     w->external_vsync = 1;
     w->ext_vsync_armed = 1;

@@ -202,7 +202,7 @@ public final class DesktopSessionHost implements
             if (tok > 0L) WaylandServer.desktopSetPaused(tok, true);
         } else {
             if (tok > 0L && !sinkSuspended) WaylandServer.desktopSetPaused(tok, false);
-            if (wmConnected) kickVsync();
+            if (wmConnected || clientVsyncRequested) kickVsync();
         }
     }
 
@@ -573,8 +573,9 @@ public final class DesktopSessionHost implements
 
     @Override
     public void onDesktopVsyncRequest() {
-        if (destroyed || paused || sinkSuspended || ownerToken <= 0L) return;
+        if (destroyed) return;
         clientVsyncRequested = true;
+        if (paused || sinkSuspended || ownerToken <= 0L) return;
         if (vsyncPostPending.compareAndSet(false, true)) {
             WaylandServer.MAIN.post(this);
         }

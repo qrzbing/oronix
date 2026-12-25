@@ -375,6 +375,13 @@ int main(void) {
     CHECK(wl2 != NULL);
     CHECK(((uint32_t)wl2->i[ORWM_LI_FLAGS] & (ORWM_LFLAG_CLIP_ROUNDED | ORWM_LFLAG_INCLUDE_POPUPS))
           == (ORWM_LFLAG_CLIP_ROUNDED | ORWM_LFLAG_INCLUDE_POPUPS));
+    /* Border layer behind window must be hollow (transparent fill + SDF border), never a solid blue fill */
+    size_t wl2_idx = (size_t)(wl2 - H.scene_layers);
+    CHECK(wl2_idx >= 1);
+    const struct orwm_layer *bl2 = &H.scene_layers[wl2_idx - 1];
+    CHECK(bl2->i[ORWM_LI_TYPE] == ORWM_LAYER_SOLID_RECT);
+    CHECK(bl2->i[ORWM_LI_COLOR0_ARGB] == 0 && bl2->i[ORWM_LI_COLOR1_ARGB] == 0);
+    CHECK(bl2->i[ORWM_LI_BORDER_ARGB] != 0 && bl2->f[ORWM_LF_BORDER_WIDTH] > 0.0f);
     float settled_x2 = wl2->f[ORWM_LF_DST_X];
 
     /* 5. 3-finger horizontal swipe right -> clears hit rects, moves camera 1:1, snaps to Win 101 */

@@ -194,7 +194,8 @@ void restack_and_sync_tree(struct wl_client *c, struct wl_surf *root, int send_s
         if (send_scale) send_tree_frac_scale(c, root, 0);
         if (!h.win->stream_culled) {
             wlgpu_stream_sink_mark_dirty();
-            wake_server();
+            if (h.win->stream_is_desktop) queue_cb_desktop_vsync_locked();
+            else wake_server();
         }
         return;
     }

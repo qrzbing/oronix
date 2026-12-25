@@ -175,6 +175,7 @@ struct wlgpu_sink_ctx {
 
     int open;                     /* atomic */
     int dirty;                    /* atomic */
+    int content_dirty;            /* atomic: desktop client AHB/tree updated since last composite */
     int force_resubmit;           /* atomic */
     uint32_t layout_epoch;        /* atomic */
     int64_t next_submit_ns;       /* atomic */
@@ -193,6 +194,7 @@ struct wlgpu_sink_ctx {
     int comp_paused;
     int resize_pending;
     int32_t pending_w, pending_h;
+    int has_scene;
     int scene_dirty;
     uint32_t scene_epoch;
     uint32_t scene_clear_argb;
@@ -1555,6 +1557,7 @@ static void *desktop_comp_thread_main(void *arg) {
                        (size_t)ncmds * WLGPU_SCENE_FLOAT_STRIDE * sizeof(float));
             }
             sk->scene_dirty = 0;
+            __atomic_store_n(&sk->content_dirty, 0, __ATOMIC_RELEASE);
         }
         pthread_mutex_unlock(&sk->sched_lock);
 
@@ -1853,6 +1856,7 @@ int wlgpu_stream_sink_close_bounded(int max_wait_ms, void **out_host_ref) {
 
     int was_open = __atomic_exchange_n(&sk->open, 0, __ATOMIC_ACQ_REL);
     __atomic_store_n(&sk->dirty, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&sk->content_dirty, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&sk->force_resubmit, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&sk->next_submit_ns, 0LL, __ATOMIC_RELEASE);
 
@@ -1976,8 +1980,13 @@ void wlgpu_desktop_set_paused(int paused) {
     pthread_mutex_lock(&sk->sched_lock);
     int prev = sk->comp_paused;
     sk->comp_paused = p;
-    if (prev && !p && (sk->scene_dirty || sk->resize_pending)) {
-        pthread_cond_signal(&sk->comp_cv);
+    if (prev && !p) {
+        if (sk->has_scene && __atomic_exchange_n(&sk->content_dirty, 0, __ATOMIC_ACQ_REL)) {
+            sk->scene_dirty = 1;
+        }
+        if (sk->scene_dirty || sk->resize_pending) {
+            pthread_cond_signal(&sk->comp_cv);
+        }
     }
     pthread_mutex_unlock(&sk->sched_lock);
     sink_ctx_unref(sk);
@@ -2000,6 +2009,7 @@ int wlgpu_desktop_submit_scene(const int32_t *ints, const float *floats, int ncm
     sk->scene_ncmds = ncmds;
     sk->scene_clear_argb = clear_argb;
     sk->scene_epoch = layout_epoch;
+    sk->has_scene = 1;
     sk->scene_dirty = 1;
     __atomic_store_n(&sk->layout_epoch, layout_epoch, __ATOMIC_RELEASE);
     if (!sk->comp_paused) {
@@ -2008,6 +2018,30 @@ int wlgpu_desktop_submit_scene(const int32_t *ints, const float *floats, int ncm
     pthread_mutex_unlock(&sk->sched_lock);
     sink_ctx_unref(sk);
     return 1;
+}
+
+int wlgpu_desktop_recomposite_if_dirty(void) {
+    struct wlgpu_sink_ctx *sk = sink_ctx_acquire_active();
+    if (!sk || !__atomic_load_n(&sk->open, __ATOMIC_ACQUIRE) || sk->mode != WLGPU_SINK_MODE_DESKTOP) {
+        if (sk) sink_ctx_unref(sk);
+        return 0;
+    }
+    if (!__atomic_exchange_n(&sk->content_dirty, 0, __ATOMIC_ACQ_REL)) {
+        sink_ctx_unref(sk);
+        return 0;
+    }
+    int woke = 0;
+    pthread_mutex_lock(&sk->sched_lock);
+    if (sk->has_scene && !sk->comp_stop) {
+        sk->scene_dirty = 1;
+        if (!sk->comp_paused) {
+            pthread_cond_signal(&sk->comp_cv);
+            woke = 1;
+        }
+    }
+    pthread_mutex_unlock(&sk->sched_lock);
+    sink_ctx_unref(sk);
+    return woke;
 }
 
 int wlgpu_desktop_upload_overlay(int32_t tex_id, int32_t width, int32_t height,
@@ -2184,8 +2218,12 @@ int wlgpu_stream_sink_request_resubmit(void) {
 void wlgpu_stream_sink_mark_dirty(void) {
     struct wlgpu_sink_ctx *sk = sink_ctx_acquire_active();
     if (!sk) return;
-    if (__atomic_load_n(&sk->open, __ATOMIC_ACQUIRE) && sk->mode == WLGPU_SINK_MODE_ATLAS) {
-        __atomic_store_n(&sk->dirty, 1, __ATOMIC_RELEASE);
+    if (__atomic_load_n(&sk->open, __ATOMIC_ACQUIRE)) {
+        if (sk->mode == WLGPU_SINK_MODE_ATLAS) {
+            __atomic_store_n(&sk->dirty, 1, __ATOMIC_RELEASE);
+        } else if (sk->mode == WLGPU_SINK_MODE_DESKTOP) {
+            __atomic_store_n(&sk->content_dirty, 1, __ATOMIC_RELEASE);
+        }
     }
     sink_ctx_unref(sk);
 }

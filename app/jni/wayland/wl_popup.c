@@ -229,6 +229,7 @@ void dismiss_popup_tree_collect(int pidx, struct gw_list *det) {
             g_wins[p->win_idx].in_use && g_wins[p->win_idx].stream_active &&
             !g_wins[p->win_idx].stream_culled) {
             if (g_wins[p->win_idx].stream_is_desktop) {
+                wlgpu_stream_sink_mark_dirty();
                 queue_cb_desktop_vsync_locked();
             } else {
                 wlgpu_stream_sink_mark_dirty();
@@ -361,6 +362,7 @@ void destroy_popup(struct wl_popup *p, int notify_java) {
         if (wi >= 0 && wi < MAX_WINS && g_wins[wi].in_use &&
             g_wins[wi].stream_active && !g_wins[wi].stream_culled) {
             if (g_wins[wi].stream_is_desktop) {
+                wlgpu_stream_sink_mark_dirty();
                 queue_cb_desktop_vsync_locked();
             } else {
                 wlgpu_stream_sink_mark_dirty();

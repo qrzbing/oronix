@@ -273,6 +273,7 @@ int wlgpu_desktop_resize_sink(int32_t width, int32_t height);
 void wlgpu_desktop_set_paused(int paused);
 int wlgpu_desktop_submit_scene(const int32_t *ints, const float *floats, int ncmds,
                                uint32_t clear_argb, uint32_t layout_epoch);
+int wlgpu_desktop_recomposite_if_dirty(void);
 int wlgpu_desktop_upload_overlay(int32_t tex_id, int32_t width, int32_t height,
                                  int32_t dirty_x, int32_t dirty_y, int32_t dirty_w, int32_t dirty_h,
                                  const uint8_t *rgba_base, size_t buf_cap,
