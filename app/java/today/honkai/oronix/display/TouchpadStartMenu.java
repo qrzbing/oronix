@@ -15,6 +15,7 @@ import android.text.TextWatcher;
 import android.util.DisplayMetrics;
 import android.util.TypedValue;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.inputmethod.EditorInfo;
@@ -107,6 +108,8 @@ final class TouchpadStartMenu {
     private boolean loadingApps = false;
     private List<ExternalDisplayLogic.LauncherInstanceInfo> orderedInstances = Collections.emptyList();
     private List<AppCatalog.LinuxApp> loadedApps = Collections.emptyList();
+    private Instance firstShownInst = null;
+    private AppCatalog.LinuxApp firstShownApp = null;
 
     TouchpadStartMenu(Host host) {
         this.host = host;
@@ -229,6 +232,35 @@ final class TouchpadStartMenu {
                 if (showing) renderAppGrid();
             }
         });
+        searchEt.setOnEditorActionListener((v, actionId, event) -> {
+            if (event != null) {
+                int kc = event.getKeyCode();
+                if (kc != KeyEvent.KEYCODE_ENTER && kc != KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                    return false;
+                }
+                if (event.getAction() != KeyEvent.ACTION_DOWN) return true;
+                launchFirstShownApp();
+                return true;
+            }
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                    || actionId == EditorInfo.IME_ACTION_DONE
+                    || actionId == EditorInfo.IME_ACTION_GO
+                    || actionId == EditorInfo.IME_ACTION_SEND
+                    || actionId == EditorInfo.IME_NULL) {
+                launchFirstShownApp();
+                return true;
+            }
+            return false;
+        });
+        searchEt.setOnKeyListener((v, keyCode, event) -> {
+            if (keyCode == KeyEvent.KEYCODE_ENTER || keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                if (event.getAction() == KeyEvent.ACTION_DOWN && event.getRepeatCount() == 0) {
+                    launchFirstShownApp();
+                }
+                return true;
+            }
+            return false;
+        });
         searchBox.addView(searchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         clearSearchBtn = buildHeaderIconBtn(R.drawable.ic_close, I18n.t(S.inst_cd_clear_search));
@@ -327,6 +359,8 @@ final class TouchpadStartMenu {
         if (act.isFinishing() || act.isDestroyed()) return;
         showing = true;
         searchQuery = "";
+        firstShownInst = null;
+        firstShownApp = null;
         if (searchEt.getText() != null && searchEt.getText().length() > 0) {
             searchEt.setText("");
         }
@@ -346,6 +380,8 @@ final class TouchpadStartMenu {
         if (!showing && scrim.getVisibility() != View.VISIBLE) return;
         showing = false;
         loadGen++;
+        firstShownInst = null;
+        firstShownApp = null;
         hideSearchIme();
         searchEt.clearFocus();
         scrim.setVisibility(View.GONE);
@@ -609,6 +645,8 @@ final class TouchpadStartMenu {
     }
 
     private void renderLoadingState() {
+        firstShownInst = null;
+        firstShownApp = null;
         gridHost.removeAllViews();
         LinearLayout box = new LinearLayout(act);
         box.setOrientation(LinearLayout.VERTICAL);
@@ -629,7 +667,20 @@ final class TouchpadStartMenu {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
     }
 
+    private boolean launchFirstShownApp() {
+        if (!showing || loadingApps || firstShownInst == null || firstShownApp == null) {
+            return false;
+        }
+        Instance inst = firstShownInst;
+        AppCatalog.LinuxApp app = firstShownApp;
+        dismiss();
+        host.onLaunchApp(inst, app);
+        return true;
+    }
+
     private void renderAppGrid() {
+        firstShownInst = null;
+        firstShownApp = null;
         gridHost.removeAllViews();
         if (orderedInstances.isEmpty()) {
             countTv.setText("");
@@ -659,6 +710,8 @@ final class TouchpadStartMenu {
                 ? S.ext_launcher_empty_apps : S.ext_launcher_empty_search));
             return;
         }
+        firstShownInst = inst;
+        firstShownApp = shown.get(0);
 
         int cols = Math.max(3, lastGridCols);
         int iconSize = dp(44);
