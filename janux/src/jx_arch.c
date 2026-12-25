@@ -69,6 +69,10 @@ static inline uintptr_t uc_get_pc(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.gregs[REG_RIP];
 }
 
+static inline long uc_get_nr(const ucontext_t *uc) {
+    return (long)uc->uc_mcontext.gregs[REG_RAX];
+}
+
 static inline void uc_set_ret(ucontext_t *uc, long ret) {
     uc->uc_mcontext.gregs[REG_RAX] = ret;
 }
@@ -176,6 +180,10 @@ static inline void flush_icache(uintptr_t start, uintptr_t end) {
 
 static inline uintptr_t uc_get_pc(const ucontext_t *uc) {
     return (uintptr_t)uc->uc_mcontext.pc;
+}
+
+static inline long uc_get_nr(const ucontext_t *uc) {
+    return (long)uc->uc_mcontext.regs[8];
 }
 
 static inline void uc_set_ret(ucontext_t *uc, long ret) {

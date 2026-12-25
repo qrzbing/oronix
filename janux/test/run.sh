@@ -359,7 +359,22 @@ suite_android() {
 
     assert_eq "LINKAT_FALLBACK_OK" \
         "$("$BUILD_DIR/wrap_android_eacces" --deny-linkat "$JANUX_BIN" "$ROOT" /bin/test_android_sim --linkat-fallback)" \
-        "SELinux linkat EACCES -> copy fallback"
+        "SELinux linkat EACCES -> copy_file_range fallback"
+    assert_eq "LINKAT_FALLBACK_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-linkat-cfr-enosys "$JANUX_BIN" "$ROOT" /bin/test_android_sim --linkat-fallback-cfr-enosys)" \
+        "SELinux linkat EACCES + copy_file_range ENOSYS -> read/write fallback"
+    assert_eq "LINKAT_FALLBACK_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-linkat-cfr-exdev "$JANUX_BIN" "$ROOT" /bin/test_android_sim --linkat-fallback-cfr-exdev)" \
+        "SELinux linkat EACCES + copy_file_range EXDEV -> read/write fallback"
+    local cfr_err="$ROOT/tmp/cfr_trap.stderr"
+    assert_eq "LINKAT_FALLBACK_OK" \
+        "$(run_capture_stderr "$cfr_err" "$BUILD_DIR/wrap_android_eacces" --deny-linkat-cfr-trap \
+            "$JANUX_BIN" "$ROOT" /bin/test_android_sim --linkat-fallback)" \
+        "SELinux linkat EACCES + Zygote copy_file_range SECCOMP_RET_TRAP -> silent read/write fallback"
+    assert_eq "" "$(cat "$cfr_err")" "Zygote copy_file_range SECCOMP_RET_TRAP stderr must be empty"
+    assert_eq "LINKAT_CFR_EIO_OK" \
+        "$("$BUILD_DIR/wrap_android_eacces" --deny-linkat-cfr-eio "$JANUX_BIN" "$ROOT" /bin/test_android_sim --linkat-cfr-eio)" \
+        "SELinux linkat EACCES + copy_file_range EIO -> abort & unlink dst (0B skips copy)"
     assert_eq "TCGETS2_FALLBACK_OK" \
         "$("$BUILD_DIR/wrap_android_eacces" --deny-tcgets2 "$JANUX_BIN" "$ROOT" /bin/test_android_sim --tcgets2-fallback)" \
         "SELinux TCGETS2 EACCES -> TCGETS fallback"
