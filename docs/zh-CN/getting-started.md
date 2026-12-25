@@ -99,8 +99,8 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 
 Oronix 使用统一、轻量且可读的便携 JSON 格式（`schemaVersion: 1`）完成换机迁移、配置分享与多端同步：
 
-- **整机换机备份（设置 → 备份、恢复与同步 → 导出完整配置备份）**：导出显示、输入、音频、快捷键、网络/镜像、自定义 Nix 与模板源、GPU 偏好，以及全部实例配置与已安装软件包清单；严格排除敏感密钥（`github_token`）、GPU 熔断状态、`/nix` 缓存二进制与个人 `$HOME` 文件。
-- **单实例配置分享（实例设置（`⚙`）→ 导出实例配置（分享））**：以兼容预设的 JSON 格式导出该实例的底座档位、常规设置、已安装软件包、自定义启动入口与应用覆写，并自动剥离代理配置、宿主目录挂载、自定义 `vkIcd` 与密钥。
+- **整机换机备份（设置 → 备份、恢复与同步 → 导出完整配置备份）**：导出显示、输入、音频、快捷键、网络/镜像、自定义 Nix 与模板源、GPU 偏好，以及全部实例配置、便携 `guestGpuMode`（`pinned` 自动归一化为 `default`，`mesa` 原样保留）与已安装软件包清单；严格排除敏感密钥（`github_token`）、GPU 熔断状态、`/nix` 缓存二进制与个人 `$HOME` 文件。
+- **单实例配置分享（实例设置（`⚙`）→ 导出实例配置（分享））**：以兼容预设的 JSON 格式导出该实例的底座档位、常规设置（含便携 `guestGpuMode`）、已安装软件包、自定义启动入口与应用覆写，并自动剥离代理配置、宿主目录挂载、自定义 `vkIcd` 与密钥。
 - **从文件或链接 / GitHub 导入**：支持选择本地文件（SAF）或输入 HTTPS、GitHub Raw/Blob、Gist 及 `github:owner/repo/path` 链接（自动走 GitHub 镜像回退）。每次导入前均会弹出**分类透明安全预览**，所有敏感项（自定义启动入口、环境变量/参数、网络/镜像与软件源、宿主目录挂载）逐条明文展示且**默认不勾选**，高危环境变量（`LD_PRELOAD`、`PATH`、`ORONIX_*` 等）强制拦截，且绝不覆盖已有实例的 rootfs。
 - **一键同步目标**：在 **设置 → 备份、恢复与同步** 中可记住一个同步目录中的 SAF 文件（如 Syncthing、Nextcloud 或网盘，支持一键**推送备份**与**拉取并导入**），或记住一个 HTTPS / GitHub 链接（支持一键**拉取并导入**）。
 
@@ -137,7 +137,7 @@ Oronix 使用统一、轻量且可读的便携 JSON 格式（`schemaVersion: 1`�
 
 | 仓库 | 用途 |
 | :--- | :--- |
-| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 托管式 `desktop`/`cli` 运行底座（`legacyPackages.<system>.bases.*`）、外置 `compat/app-recipes.json` 兼容配方、统一更新清单 `catalog/updates-v1.json`、官方一键实例预设（含 `preset-cli`）、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）与 Flake 输出、精选商店目录，以及零编译 Oronix 胶水包。 |
+| [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) | 托管式 `desktop`/`cli` 运行底座（`legacyPackages.<system>.bases.*`，预置 `unzip`/`patchelf` 与 GC 固定的 `autoPatchelfHook`）、外置 `compat/app-recipes.json` 兼容配方、统一更新清单 `catalog/updates-v1.json`、官方一键实例预设（含 `preset-cli`）、强制 SHA-256 校验的宿主/客体 GPU 驱动目录（Turnip 与 PanVK）、Flake 输出与 `mkGuestGpuDriver` 离线重打包工具、精选商店目录，以及零编译 Oronix 胶水包。 |
 | [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) | 内置 NUR Flake 软件源（含 WPS Office 365），附带预生成轻量索引与二进制缓存。 |
 | [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) | Aquicast v1 协议规范，以及按需下载、强制 SHA-256 校验的多窗口与 VR 浏览器串流 Web 客户端。 |
 

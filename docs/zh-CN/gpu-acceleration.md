@@ -17,7 +17,7 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 | 层级 | 驱动 | 职责 |
 | :--- | :--- | :--- |
 | **Android 宿主侧** | **宿主 Turnip / PanVK（Android Bionic）** 或 **系统 Vulkan（Mode 2A）** | 导入客体传来的 `dmabuf` 缓冲并直接提交给 Android `ASurfaceControl`（Turnip 支持 UBWC 与异步 `sync_fd`；在 Android 10 / API 29 上，`libhardware.so` 还会以 `RTLD_GLOBAL` 导出无版本 `call_once` → `pthread_once` 垫片，使按 NDK API `>= 30` 编译的宿主 ICD 可顺利加载；系统 Vulkan Mode 2A 优先探测纯 GPU AFBC AHB 并在需要时自动回退 `CPU_READ_OFTEN`，支持硬件异步 `sync_fd`；宿主 PanVK 采用 `DRM_FORMAT_MOD_LINEAR` 并内置锁外 `sync_file` 等待防护以规避上游 `panvk-kbase` 宿主 FD 泄漏；全后端启动期执行 1×1 AHB 导入自检、`EXPORT_SYNC_FILE` 与 64×64 线性 `dma_heap` 导入探测以及动态 `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF 页对齐预检）。 |
-| **Linux 客体侧（按实例）** | **客体 Turnip**（`libvulkan_freedreno.so`）或 **客体 PanVK-kbase**（`libvulkan_panfrost.so`）+ **`libzinkkopper.so`** / 可选 **`libvgbm.so`** | 为 Nix 实例提供硬件 Vulkan 并通过 **Zink** 驱动 **OpenGL / GLES**（`libzinkkopper.so` 负责 Zink/Kopper EGL、`VK_KHR_display` 过滤及经 `/run/user/0/wl-dmabuf-nosync` 触发的 Linux `< 6.0` 呈现同步；默认关闭的独立 `libvgbm.so` 在 `/run/user/0/wl-dmabuf-heap` 就绪时按需为 Chromium/Electron 解锁零拷贝 `dmabuf` 合成）。Zink、`PANVK_KBASE_DRI3=1` 以及 Oronix 托管客体 Vulkan ICD 钉死均由 `/run/user/0/wl-dmabuf` 动态门控：当宿主 GPU 未就绪时自动降级回 `wl_shm`（`llvmpipe`/`lavapipe`）以免黑屏或屏蔽软渲染适配器，同时保留用户显式自定义 `vkIcd` 覆盖。 |
+| **Linux 客体侧（全局默认共享或按实例固定）** | **客体 Turnip**（`libvulkan_freedreno.so`）或 **客体 PanVK-kbase**（`libvulkan_panfrost.so`）+ **`libzinkkopper.so`** / 可选 **`libvgbm.so`** | 为 Nix 实例提供硬件 Vulkan 并通过 **Zink** 驱动 **OpenGL / GLES**（`libzinkkopper.so` 负责 Zink/Kopper EGL、`VK_KHR_display` 过滤及经 `/run/user/0/wl-dmabuf-nosync` 触发的 Linux `< 6.0` 呈现同步；默认关闭的独立 `libvgbm.so` 在 `/run/user/0/wl-dmabuf-heap` 就绪时按需为 Chromium/Electron 解锁零拷贝 `dmabuf` 合成）。所有处于「跟随全局默认」模式的实例共用同一份**全局默认客体驱动**（`/nix/var/nix/gcroots/oronix/default-opengl-driver`），同时每个实例也可按需切换为「实例独立固定」或「默认 Mesa」。Zink、`PANVK_KBASE_DRI3=1` 以及 Oronix 托管客体 Vulkan ICD 钉死均由 `/run/user/0/wl-dmabuf` 动态门控：当宿主 GPU 未就绪时自动降级回 `wl_shm`（`llvmpipe`/`lavapipe`）以免黑屏或屏蔽软渲染适配器，同时保留用户显式自定义 `vkIcd` 覆盖。 |
 | **软渲染回退** | **`wl_shm` CPU 软渲染** | 暂不支持的 GPU 或未配置驱动的实例无需任何设置即可自动静默运行在 `wl_shm` 软件渲染模式下。 |
 
 ---
@@ -26,16 +26,17 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 
 1. **打开统一的「GPU 驱动」页并一键安装 / 同步**
    - 打开 **设置 → GPU 驱动**（位于**组件、驱动与扩展**分组下，也可直接点击主页实例卡片或实例详情页顶部的可点击 GPU 状态徽标，如 `wl_shm · 缺 Host` / `wl_shm · 缺 Guest` / `wl_shm · 驱动异常`，或从**扩展与组件**进入）。
-   - **顶部「一键安装推荐驱动 / 一键同步更新」卡片**：自动根据本机 GPU 规划宿主驱动（遵循宿主模式与 Mali 优先 `SysVk` 策略）及全部适用 Nix 桌面实例的客体 Flake 驱动（自动跳过已设自定义 `vkIcd` 的实例，CLI 实例默认不勾选但可手动勾选），一张确认清单即可完成双侧安装或同步升级。
+   - **顶部「一键安装推荐驱动 / 一键同步更新」卡片**：自动根据本机 GPU 规划宿主驱动（遵循宿主模式与 Mali 优先 `SysVk` 策略）及共享的**全局默认客体驱动**（自动覆盖全部「跟随全局默认」桌面实例而无需逐实例重建，并为过期或变体错配的「独立固定」实例提供零构建切换回全局默认的选项；自动跳过已设自定义 `vkIcd` 的实例、尊重本地自定义导入，并将 `CLI` 与显式退回「默认 Mesa」的实例保持按需手动勾选），一张确认清单即可完成双侧安装或同步升级。
 
 2. **宿主侧驱动区块（Android Bionic / 系统 Vulkan）**
    - **宿主 GPU 模式**：支持 `自动`（默认：Adreno 保持优先加载已安装 Host Turnip；受支持的 Mali 设备优先尝试 Android **系统 Vulkan Mode 2A** 以获得原厂异步同步与 AFBC AHB，失败或熔断时再自动回退至已安装的 Host PanVK）、`系统 Vulkan`、`自定义 ICD` 与 `关闭 (wl_shm)`。
    - 展开**浏览宿主驱动版本**即可从强制 SHA-256 校验的 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` 目录自选版本或历史构建（同时支持 `Turnip` 与 `PanVK` 家族，按 GPU、SoC 与 OneUI 自动推荐并拦截不兼容机型），或点击**导入本地自定义驱动**安装 Android Bionic `.so` / AdrenoTools `.zip`（自动校验 ARM64 Bionic ELF 与宿主机页对齐）。
 
-3. **客体侧驱动区块（Linux glibc · `oronix-packages`）**
-   - 在 **设置 → GPU 驱动** 中可全局总览全部 Nix 实例并带更新徽标一键进入单实例管理，也可从 **实例设置（`⚙`）** 进入当前实例专属视图。安装直接拉取 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>`（自动通过已配置 GitHub 镜像预取至 `/nix/store` 并在失败时回退至放宽超时的直连，默认 `--max-jobs 0`，手机端零 C/C++ 编译）。
-   - 客体目录会自动将本机推荐变体置顶（例如 Adreno 720 置顶 `710-720-Test`）并标出与宿主驱动一致的项；若安装与推荐或宿主不一致的变体会在确认框中预警，已安装变体错配时亦会在实例详情页、GPU 驱动页与诊断报告中给出醒目警告与一键跳转修复。
-   - 每个实例的驱动会原子固定到 `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`，切换变体或升级驱动不会重建完整图形底座；随时可点击**恢复默认 Mesa** 一键还原。
+3. **客体侧驱动区块（Linux glibc · 全局默认、三态实例模式与离线 Nix 重打包）**
+   - **共享全局默认与三态实例模式**：在 **设置 → GPU 驱动** 中安装或升级一份**全局默认客体驱动**（原子固定于 `/nix/var/nix/gcroots/oronix/default-opengl-driver`），全部桌面实例在默认的**「跟随全局默认」**模式下即可即时共享（`CLI` 实例默认处于**「默认 Mesa」**模式，也可随时手动加入）。点击任意实例行（或通过 **实例设置（`⚙`）→ GPU 驱动**）可按实例切换为**「跟随全局默认」**、**「独立固定」**（为单个实例固定专属变体、历史版本或本地导入至 `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`）或**「默认 Mesa」**（使用上游 `nixpkgs` Mesa，并在 `CLI` 实例切回时自动清理悬空的 `/run/opengl-driver`）。
+   - **Cachix 快速通道 + 自动离线 Nix 重打包回退**：安装最新版优先拉取 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 的 Cachix 二进制缓存（`--max-jobs 0`）。若遇到 Cachix 缓存未命中——或 GitHub 镜像存在 CDN / `tarball-ttl` 同步延迟——Oronix 会自动在宿主侧通过已配置 GitHub 镜像下载经 SHA-256 强制校验的官方 Linux `.zip`，通过 `nix-store --add-fixed sha256` 入库，再以 `mkGuestGpuDriver`（`autoPatchelfHook`）在严格闭合白名单下完成纯离线重打包（`--max-jobs 1 --offline`，手机端零 C/C++ 编译；`bases.desktop` 已内置 `unzip`/`patchelf`/`auto-patchelf` 并 GC 固定 `autoPatchelfHook`/`stdenvNoCC`，`bases.cli` 亦内置 `unzip`/`patchelf`）。
+   - **对称版本浏览器、历史版本与本地 `.so`/`.zip` 导入**：与宿主目录一致，展开**浏览客体驱动版本**可从 `drivers/drivers.json` 自选任意变体或**历史构建**（经 `mkGuestGpuDriver` 自动离线重打包），也可点击**导入本地客体驱动**将本地 Linux glibc `.so` 或 `.zip` 离线重打包进共享 `/nix/store` 并固定到全局默认或单个实例。
+   - **推荐置顶与变体错配防护**：客体目录自动将本机推荐变体置顶（例如 Adreno 720 置顶 `710-720-Test`）并标出与宿主驱动一致的项；若安装与推荐或宿主不一致的变体会在确认框中预警，已安装变体错配时亦会在实例详情页、GPU 驱动页与诊断报告中给出醒目警告与一键跳转修复。
 
 4. **使用性能浮窗验证（可选）**
    - 开启 **设置 → 性能浮窗 (GPU / FPS)**（位于**组件、驱动与扩展**分组下，默认关闭，关闭时零运行时开销），即可在 Linux 窗口角落显示完全穿透触摸的悬浮胶囊，实时确认 `Turnip` / `PanVK` / `Vulkan`（`dmabuf`）呈现路径与帧率。
