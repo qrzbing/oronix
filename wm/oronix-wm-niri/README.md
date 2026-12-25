@@ -17,7 +17,14 @@ nix build ./wm/oronix-wm-niri
 nix profile install ./wm/oronix-wm-niri
 ```
 
-Run directly against a custom socket (defaults to `$ORONIX_WM_SOCKET` or `/run/user/0/oronix-wm.sock`):
+`make install` / `nix profile install` installs:
+- `bin/oronix-wm-niri`
+- `share/applications/oronix-wm-niri.desktop` (with `X-Oronix-Desktop-WM=true`)
+- `share/icons/hicolor/scalable/apps/oronix-wm-niri.svg`
+
+Oronix discovers any `.desktop` entry with `X-Oronix-Desktop-WM=true` as a launchable Desktop app inside the instance's app list (and lets you pin it to your Android home screen). Everyday apps keep opening in 1:1 Rootless fullscreen unless a Desktop app is open.
+
+For manual socket debugging, create `~/.local/share/applications/manual-wm.desktop` with `Exec=manual` and `X-Oronix-Desktop-WM=true`, launch it from Oronix, and run your WM in a terminal:
 
 ```sh
 oronix-wm-niri --socket /run/user/0/oronix-wm.sock

@@ -34,8 +34,6 @@ import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.SystemSettingsIntents;
-import today.honkai.oronix.desktop.DesktopHostActivity;
-import today.honkai.oronix.desktop.DesktopWmLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.display.WindowTaskMatcher;
 import today.honkai.oronix.distro.AppCatalog;
@@ -308,15 +306,6 @@ public final class InstanceDetailActivity extends OronixActivity {
             btns.addView(termBtn, UiKit.lpWrap(this, 8, 0, 0, 0));
         }
         inner.addView(btns, UiKit.lpWrap(this, 0, 16, 0, 0));
-        if (running && DesktopWmLogic.isEnabled(inst.desktopWm)) {
-            LinearLayout desktopRow = UiKit.buttonRow(this);
-            LinearLayout openDesktopBtn = UiKit.tonalButton(this, I18n.t(S.inst_btn_open_desktop),
-                R.drawable.ic_display, p.greenBtnBg, p.greenBtnText, p.greenPill);
-            openDesktopBtn.setOnClickListener(v ->
-                startActivity(DesktopHostActivity.buildIntent(this, inst.id)));
-            desktopRow.addView(openDesktopBtn);
-            inner.addView(desktopRow, UiKit.lpWrap(this, 0, 8, 0, 0));
-        }
 
         card.addView(inner, new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -501,6 +490,9 @@ public final class InstanceDetailActivity extends OronixActivity {
         int tagBg = p.surfaceMuted, tagFg = p.textSecondary;
         if (!AppCatalog.isVisible(inst, app)) {
             tag = I18n.t(S.inst_tag_hidden);
+        } else if (app.desktopWm) {
+            tag = I18n.t(S.inst_tag_desktop);
+            tagBg = p.accentSoft; tagFg = p.accentText;
         } else if (hasOv) {
             boolean hasSc = ov.scale120 > 0;
             String wsShort = ViewportLayoutLogic.formatWindowSizeShort(ov.windowSize);
@@ -630,7 +622,7 @@ public final class InstanceDetailActivity extends OronixActivity {
         PopupMenu pm = new PopupMenu(this, anchor);
         pm.getMenu().add(0, 1, 0, I18n.t(S.common_start));
         pm.getMenu().add(0, 2, 1, I18n.t(S.inst_app_menu_pin));
-        pm.getMenu().add(0, 3, 2, I18n.t(S.inst_app_menu_edit));
+        if (!app.desktopWm) pm.getMenu().add(0, 3, 2, I18n.t(S.inst_app_menu_edit));
         boolean hidden = !AppCatalog.isVisible(inst, app);
         if (!app.hiddenByDefault) pm.getMenu().add(0, 4, 3, hidden ? I18n.t(S.inst_app_menu_unhide) : I18n.t(S.inst_app_menu_hide));
         if (app.custom) pm.getMenu().add(0, 5, 4, I18n.t(S.inst_app_menu_del_custom));

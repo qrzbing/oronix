@@ -23,6 +23,8 @@ public final class DesktopEntryLogic {
     public static final String RECIPE_KEY_X11 = "x11";
     public static final String RECIPE_KEY_WINE = "wine";
 
+    public static final String KEY_DESKTOP_WM = "X-Oronix-Desktop-WM";
+
     private static final Pattern ELECTRON_WRAPPER_HINT = Pattern.compile(
         "(?<![A-Za-z0-9_])NIXOS_OZONE_WL(?![A-Za-z0-9_])|/libexec/electron(?:/|[\\s\"';|&]|$)|/bin/electron(?:[\\s\"';|&]|$)");
     private static volatile AppCompatLogic.Rules activeRules = AppCompatLogic.defaultRules();
@@ -47,6 +49,7 @@ public final class DesktopEntryLogic {
         String workDir = "";
         String categories = "";
         boolean terminal;
+        boolean desktopWm;
         boolean hidden;
         boolean noDisplay;
         String type = "";
@@ -89,6 +92,7 @@ public final class DesktopEntryLogic {
         e.workDir = unescapeDesktopValue(vals.getOrDefault("Path", ""));
         e.categories = vals.getOrDefault("Categories", "");
         e.terminal = "true".equalsIgnoreCase(vals.get("Terminal"));
+        e.desktopWm = !e.terminal && "true".equalsIgnoreCase(vals.get(KEY_DESKTOP_WM));
         e.hidden = "true".equalsIgnoreCase(vals.get("Hidden"));
         e.noDisplay = "true".equalsIgnoreCase(vals.get("NoDisplay"));
         return e.execClean.isEmpty() ? null : e;

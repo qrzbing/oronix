@@ -42,7 +42,6 @@ import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
-import today.honkai.oronix.desktop.DesktopWmLogic;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
@@ -263,7 +262,6 @@ public final class ConfigTransferHelper {
         ib.compatSandbox = inst.compatSandbox;
         ib.scale120 = inst.scale120;
         ib.extraEnv = inst.extraEnv != null ? inst.extraEnv : "";
-        ib.desktopWm = DesktopWmLogic.normalizeDesktopWm(inst.desktopWm);
         ib.mirrorId = inst.mirrorId != null ? inst.mirrorId : "";
         ib.sharedSsh = inst.sharedSsh;
 
@@ -921,13 +919,6 @@ public final class ConfigTransferHelper {
         if (ib.sharedSsh != null && inst.sharedSsh != ib.sharedSsh) {
             inst.sharedSsh = ib.sharedSsh;
             changed = true;
-        }
-        String wm = DesktopWmLogic.normalizeDesktopWm(ib.desktopWm);
-        if (!wm.isEmpty() && (DesktopWmLogic.isSafePreset(wm) || (opts != null && opts.allowCustomApps))) {
-            if (!wm.equals(inst.desktopWm)) {
-                inst.desktopWm = wm;
-                changed = true;
-            }
         }
         if (opts != null && opts.allowNetworkAndSources && ib.proxy != null && !ib.proxy.isEmpty()) {
             String px = GuestConfigLogic.normalizeProxySpec(ib.proxy);

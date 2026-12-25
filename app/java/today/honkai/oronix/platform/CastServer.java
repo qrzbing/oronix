@@ -3146,7 +3146,7 @@ public final class CastServer {
             List<AppCatalog.LinuxApp> apps = AppCatalog.scan(inst, false);
             String instName = (inst.name != null && !inst.name.isEmpty()) ? inst.name : inst.id;
             for (AppCatalog.LinuxApp app : apps) {
-                if (app == null || app.terminal) continue;
+                if (app == null || app.terminal || app.desktopWm) continue;
                 if (!AppCatalog.isVisible(inst, app)) continue;
                 if (!CastProtocolLogic.isValidLauncherId(app.key)) continue;
                 String name = (app.name != null && !app.name.isEmpty()) ? app.name : app.key;
@@ -3203,7 +3203,7 @@ public final class CastServer {
                     return;
                 }
                 AppCatalog.LinuxApp app = AppCatalog.findAppNoRescan(inst, appKey);
-                if (app == null || app.terminal || !AppCatalog.isVisible(inst, app)) {
+                if (app == null || app.terminal || app.desktopWm || !AppCatalog.isVisible(inst, app)) {
                     session.queue.offerText(CastProtocolLogic.buildAppLaunchAckJson(
                         instId, appKey, false, "not_found"));
                     return;

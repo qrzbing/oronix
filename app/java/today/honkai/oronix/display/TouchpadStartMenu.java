@@ -64,6 +64,7 @@ final class TouchpadStartMenu {
         void onLaunchApp(Instance inst, AppCatalog.LinuxApp app);
         void onOpenOronix();
         void onOpenExternalDisplaySettings();
+        default boolean includeDesktopWmApps() { return false; }
     }
 
     private static final class MaxHeightScrollView extends ScrollView {
@@ -776,11 +777,14 @@ final class TouchpadStartMenu {
         t.start();
     }
 
-    private static List<AppCatalog.LinuxApp> filterVisibleApps(Instance inst, List<AppCatalog.LinuxApp> all) {
+    private List<AppCatalog.LinuxApp> filterVisibleApps(Instance inst, List<AppCatalog.LinuxApp> all) {
         if (all == null || all.isEmpty()) return Collections.emptyList();
+        boolean allowDesktopWm = host.includeDesktopWmApps();
         List<AppCatalog.LinuxApp> out = new ArrayList<>(all.size());
         for (AppCatalog.LinuxApp app : all) {
-            if (app != null && AppCatalog.isVisible(inst, app)) out.add(app);
+            if (app != null && AppCatalog.isVisible(inst, app) && (allowDesktopWm || !app.desktopWm)) {
+                out.add(app);
+            }
         }
         return out;
     }
@@ -956,16 +960,16 @@ final class TouchpadStartMenu {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         iconBox.addView(iconFrame, new FrameLayout.LayoutParams(iconSize, iconSize, Gravity.CENTER));
 
-        if (app.terminal) {
-            TextView termBadge = new TextView(act);
-            termBadge.setText(">_");
-            termBadge.setTextColor(0xFF93C5FD);
-            termBadge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f);
-            termBadge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-            termBadge.setIncludeFontPadding(false);
-            termBadge.setPadding(dp(3), dp(1), dp(3), dp(1));
-            termBadge.setBackground(makeRoundBg(0xE60F172A, 0x8060A5FA, 4));
-            iconBox.addView(termBadge, new FrameLayout.LayoutParams(
+        if (app.terminal || app.desktopWm) {
+            TextView badge = new TextView(act);
+            badge.setText(app.terminal ? ">_" : "WM");
+            badge.setTextColor(app.terminal ? 0xFF93C5FD : 0xFFA5B4FC);
+            badge.setTextSize(TypedValue.COMPLEX_UNIT_SP, 7.5f);
+            badge.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+            badge.setIncludeFontPadding(false);
+            badge.setPadding(dp(3), dp(1), dp(3), dp(1));
+            badge.setBackground(makeRoundBg(0xE60F172A, app.terminal ? 0x8060A5FA : 0x80818CF8, 4));
+            iconBox.addView(badge, new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,
                 Gravity.BOTTOM | Gravity.END));
         }

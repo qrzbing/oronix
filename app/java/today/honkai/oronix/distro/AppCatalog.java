@@ -66,6 +66,7 @@ public final class AppCatalog {
         public String workDir = "";
         String categories = "";
         public boolean terminal;
+        public boolean desktopWm;
         public boolean custom;
         public boolean hiddenByDefault;
         public int recipe;
@@ -230,9 +231,12 @@ public final class AppCatalog {
             app.workDir = pe.workDir;
             app.categories = pe.categories;
             app.terminal = pe.terminal;
+            app.desktopWm = pe.desktopWm;
             app.hiddenByDefault = pe.noDisplay || pe.hidden;
-            app.recipe = DesktopEntryLogic.matchRecipe(pe.execBase, pe.wmClass, key);
-            applyDetectedRecipe(rootfs, home, app);
+            if (!app.desktopWm) {
+                app.recipe = DesktopEntryLogic.matchRecipe(pe.execBase, pe.wmClass, key);
+                applyDetectedRecipe(rootfs, home, app);
+            }
             found.put(key, app);
         } catch (Throwable ignored) {}
     }

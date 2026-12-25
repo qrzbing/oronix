@@ -247,8 +247,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
         form.addView(GuideBanners.externalDisplayStatusCard(act, p), 6);
 
-        renderDesktopWmNoteSection(form);
-
         /* External Display Mode (Auto / Presentation / Native Desktop) */
         List<FormBuilder.RadioOption> extModeOpts = Arrays.asList(
             FormBuilder.RadioOption.of(PrefsStore.EXT_MODE_AUTO,
@@ -388,25 +386,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         });
 
         form.footer(I18n.t(S.setsec_ext_footer));
-    }
-
-    private void renderDesktopWmNoteSection(FormBuilder form) {
-        Activity act = host.activity();
-        UiKit.Palette p = host.palette();
-        form.header(I18n.t(S.setsec_desktop_wm_sec_title))
-            .surfaceCard(0, card -> {
-                LinearLayout head = new LinearLayout(act);
-                head.setOrientation(LinearLayout.HORIZONTAL);
-                head.setGravity(Gravity.CENTER_VERTICAL);
-                head.addView(UiKit.text(act, I18n.t(S.setsec_desktop_wm_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
-                    new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-                head.addView(UiKit.pill(act, I18n.t(S.setsec_desktop_wm_pill),
-                    p.accentSoft, p.accentText, 0, 24, 11.5f, 999f));
-                card.addView(head);
-                TextView subTv = UiKit.text(act, I18n.t(S.setsec_desktop_wm_desc), 13f, p.textSecondary, UiKit.SANS);
-                subTv.setPadding(0, host.dpPx(6), 0, 0);
-                card.addView(subTv);
-            });
     }
 
     /* ======================== FILE DIALOGS ======================== */

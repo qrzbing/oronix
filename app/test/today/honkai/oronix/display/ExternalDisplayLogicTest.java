@@ -839,43 +839,23 @@ public final class ExternalDisplayLogicTest {
     }
 
     private static void testLocalDesktopRoutingAndConcurrency() {
-        /* Named scenarios (D2 #6: single-window external stays OWNER_NONE and coexists with Aquicast) */
-        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, false, false, false, false, false),
-            "desktop off + no plugin -> Rootless 1:1");
-        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, false, true, false, false, false),
-            "desktop off even with plugin ready -> Rootless 1:1");
-        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false, false, false, false, false),
-            "desktop on but plugin missing/tripped -> Rootless 1:1");
-        check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false, true, false, false, false),
-            "desktop on + plugin ready + no cast/ext -> route to local desktop");
-        check(ExternalDisplayLogic.shouldColdLaunchDesktopActivity(true, false, true, false, false, false),
-            "cold launch DesktopHostActivity on first window");
-        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, true, true, true, false, false),
-            "single-window external projection keeps priority over local desktop");
-        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false, true, false, true, true),
-            "connected Aquicast with capacity wins over cold-start local desktop");
-        check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false, true, false, true, false),
-            "full Aquicast falls back to cold-start local desktop when enabled & ready");
-        check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, true, false, false, true, true),
-            "already-active local desktop absorbs new non-external windows over Aquicast");
-        check(!ExternalDisplayLogic.shouldColdLaunchDesktopActivity(true, true, true, false, false, false),
-            "already-active desktop does not cold-launch");
+        /* Named scenarios: single-window external stays OWNER_NONE; only an already-open local desktop absorbs new windows */
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, false),
+            "no active desktop -> Rootless 1:1 (or Aquicast)");
+        check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, false),
+            "active local desktop + not externally projecting -> route to local desktop");
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(true, true),
+            "single-window external projection keeps priority over active local desktop");
+        check(!ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(false, true),
+            "external projection + no desktop -> never route to local desktop");
 
-        /* Exhaustive 64-case truth table */
-        for (int mask = 0; mask < 64; mask++) {
-            boolean enabled = (mask & 1) != 0;
-            boolean active = (mask & 2) != 0;
-            boolean ready = (mask & 4) != 0;
-            boolean extProj = (mask & 8) != 0;
-            boolean castConn = (mask & 16) != 0;
-            boolean castAccept = (mask & 32) != 0;
-            boolean expectedRoute = !extProj && (active || (enabled && ready && !(castConn && castAccept)));
-            boolean actualRoute = ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(
-                enabled, active, ready, extProj, castConn, castAccept);
-            check(actualRoute == expectedRoute, "shouldRouteWindowToLocalDesktop mask=" + mask);
-            boolean actualCold = ExternalDisplayLogic.shouldColdLaunchDesktopActivity(
-                enabled, active, ready, extProj, castConn, castAccept);
-            check(actualCold == (!active && expectedRoute), "shouldColdLaunchDesktopActivity mask=" + mask);
+        /* Exhaustive 4-case truth table */
+        for (int mask = 0; mask < 4; mask++) {
+            boolean active = (mask & 1) != 0;
+            boolean extProj = (mask & 2) != 0;
+            boolean expectedRoute = !extProj && active;
+            check(ExternalDisplayLogic.shouldRouteWindowToLocalDesktop(active, extProj) == expectedRoute,
+                "shouldRouteWindowToLocalDesktop mask=" + mask);
         }
     }
 

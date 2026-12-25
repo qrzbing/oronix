@@ -132,7 +132,6 @@ public final class Instance {
     public boolean sharedSsh;
     public String baseProfile = GuestConfigLogic.BASE_PROFILE_DESKTOP;
     public String extraEnv = "";
-    public String desktopWm = ""; /* "" = Rootless, "oronix-wm-niri", "manual", or custom WM command */
 
     public volatile long cachedSizeBytes = -1L;
     public int cachedAppCount = -1;
@@ -275,8 +274,6 @@ public final class Instance {
         if (sharedSsh) o.put("sharedSsh", true);
         o.put("baseProfile", effectiveBaseProfile());
         if (extraEnv != null && !extraEnv.isEmpty()) o.put("extraEnv", extraEnv);
-        String normWm = sanitizeDesktopWm(desktopWm);
-        if (!normWm.isEmpty()) o.put("desktopWm", normWm);
         if (cachedSizeBytes >= 0) o.put("cachedSizeBytes", cachedSizeBytes);
         if (cachedAppCount >= 0) o.put("cachedAppCount", cachedAppCount);
 
@@ -326,7 +323,6 @@ public final class Instance {
         inst.baseProfile = GuestConfigLogic.normalizeBaseProfile(
             o.optString("baseProfile", GuestConfigLogic.BASE_PROFILE_DESKTOP));
         if (o.has("extraEnv") && !o.isNull("extraEnv")) inst.extraEnv = o.optString("extraEnv", "");
-        if (o.has("desktopWm") && !o.isNull("desktopWm")) inst.desktopWm = sanitizeDesktopWm(o.optString("desktopWm", ""));
         inst.cachedSizeBytes = o.optLong("cachedSizeBytes", -1L);
         inst.cachedAppCount = o.optInt("cachedAppCount", -1);
 
@@ -350,22 +346,5 @@ public final class Instance {
             }
         }
         return inst;
-    }
-
-    private static String sanitizeDesktopWm(String raw) {
-        if (raw == null) return "";
-        StringBuilder sb = new StringBuilder(Math.min(raw.length(), 256));
-        for (int i = 0; i < raw.length(); i++) {
-            char c = raw.charAt(i);
-            if (c == '\r' || c == '\n' || c == '\0' || c == 0x7f) continue;
-            if (c < 0x20) {
-                if (c == '\t') sb.append(' ');
-                continue;
-            }
-            sb.append(c);
-        }
-        String s = sb.toString().trim();
-        if (s.length() > 256) s = s.substring(0, 256).trim();
-        return "manual".equalsIgnoreCase(s) ? "manual" : s;
     }
 }

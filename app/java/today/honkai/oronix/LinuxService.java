@@ -280,7 +280,7 @@ public final class LinuxService extends Service {
                 if (sess == null) return;
                 Instance inst = InstanceStore.find(svc, instId);
                 AppCatalog.LinuxApp app = AppCatalog.findAppNoRescan(inst, appKey);
-                if (inst == null || app == null || app.terminal || !AppCatalog.isVisible(inst, app)) return;
+                if (inst == null || app == null || app.terminal || app.desktopWm || !AppCatalog.isVisible(inst, app)) return;
                 AppProcessRunner.launchApp(svc, sess, inst, app, AppProcessRunner.nextLaunchToken());
             }, null);
         }
@@ -301,7 +301,7 @@ public final class LinuxService extends Service {
                 }
                 Instance inst = InstanceStore.find(cur, instId);
                 AppCatalog.LinuxApp app = AppCatalog.findAppNoRescan(inst, appKey);
-                if (inst == null || app == null || app.terminal || !AppCatalog.isVisible(inst, app)) {
+                if (inst == null || app == null || app.terminal || app.desktopWm || !AppCatalog.isVisible(inst, app)) {
                     latch.countDown();
                     return;
                 }

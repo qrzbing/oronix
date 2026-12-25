@@ -1,12 +1,14 @@
 package today.honkai.oronix.desktop;
 
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.content.ClipData;
 import android.content.ClipDescription;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.graphics.Bitmap;
 import android.graphics.Color;
 import android.graphics.Insets;
 import android.graphics.Rect;
@@ -70,6 +72,7 @@ import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.display.WaylandTaskController;
 import today.honkai.oronix.display.WaylandWindowRegistry;
+import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.WaylandImeController;
@@ -94,6 +97,9 @@ public final class DesktopHostActivity extends Activity implements
         WaylandTaskController.DesktopStartMenuHost {
 
     public static final String EXTRA_INSTANCE_ID = "instance_id";
+    public static final String EXTRA_WM_CMD      = "wm_cmd";
+    public static final String EXTRA_WM_NAME     = "wm_name";
+    public static final String EXTRA_APP_KEY     = "app_key";
 
     private static final String TAG = "OronixDesktop";
     private static final long MAX_DND_FILE_BYTES = 512L * 1024L * 1024L;
@@ -104,10 +110,32 @@ public final class DesktopHostActivity extends Activity implements
     });
     private static final AtomicInteger DND_BATCH_SEQ = new AtomicInteger(1);
 
-    public static Intent buildIntent(Context ctx, String instanceId) {
+    private static final class LaunchSpec {
+        final Instance inst;
+        final String wmCmd;
+        final String wmName;
+        final String appKey;
+
+        LaunchSpec(Instance inst, String wmCmd, String wmName, String appKey) {
+            this.inst = inst;
+            this.wmCmd = wmCmd;
+            this.wmName = wmName != null ? wmName.trim() : "";
+            this.appKey = appKey != null ? appKey.trim() : "";
+        }
+    }
+
+    public static Intent buildIntent(Context ctx, String instanceId, String wmCmd,
+                                     String wmName, String appKey) {
         Intent i = new Intent(ctx, DesktopHostActivity.class);
         if (instanceId != null && !instanceId.isEmpty()) i.putExtra(EXTRA_INSTANCE_ID, instanceId);
+        if (wmCmd != null && !wmCmd.isEmpty()) i.putExtra(EXTRA_WM_CMD, wmCmd);
+        if (wmName != null && !wmName.isEmpty()) i.putExtra(EXTRA_WM_NAME, wmName);
+        if (appKey != null && !appKey.isEmpty()) i.putExtra(EXTRA_APP_KEY, appKey);
         return i;
+    }
+
+    public static Intent buildBringToFrontIntent(Context ctx, String instanceId) {
+        return buildIntent(ctx, instanceId, null, null, null);
     }
 
     private final class DesktopSurfaceView extends SurfaceView {
@@ -140,6 +168,7 @@ public final class DesktopHostActivity extends Activity implements
     private int surfaceW, surfaceH;
 
     private String instanceName = "";
+    private String wmDisplayName = "";
     private float targetRefreshHz = 60f, appliedSurfaceHz, appliedViewFrameRate;
     private DisplayManager displayManager;
     private boolean displayListenerRegistered, resumed, exiting, imeVisible;
@@ -158,14 +187,16 @@ public final class DesktopHostActivity extends Activity implements
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
-        Instance target = resolveTargetInstance(getIntent());
-        if (!WaylandServer.isRunning() || target == null) {
+        LaunchSpec spec = resolveLaunchSpec(getIntent());
+        if (!WaylandServer.isRunning() || spec == null) {
             Toast.makeText(this, I18n.t(S.desktop_wm_need_instance), Toast.LENGTH_LONG).show();
             finish();
             return;
         }
-        instanceName = (target.name != null && !target.name.isEmpty()) ? target.name : target.id;
-        sessionHost = new DesktopSessionHost(this, target.id, target.desktopWm);
+        instanceName = (spec.inst.name != null && !spec.inst.name.isEmpty()) ? spec.inst.name : spec.inst.id;
+        wmDisplayName = spec.wmName;
+        sessionHost = new DesktopSessionHost(this, spec.inst.id, spec.wmCmd);
+        updateTaskDescription(spec.inst, spec.appKey);
         requestHighRefreshRate(true);
 
         ViewConfiguration vc = ViewConfiguration.get(this);
@@ -213,38 +244,49 @@ public final class DesktopHostActivity extends Activity implements
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
-        setIntent(intent);
-        if (exiting || !isHostAlive()) return;
-        Instance next = resolveTargetInstance(intent);
+        if (exiting || !isHostAlive() || intent == null) return;
+        String reqWm = DesktopWmLogic.normalizeDesktopWm(intent.getStringExtra(EXTRA_WM_CMD));
+        if (reqWm.isEmpty()) {
+            /* Bring-to-front intent for the already-active desktop session; preserve getIntent(). */
+            return;
+        }
+        LaunchSpec next = resolveLaunchSpec(intent);
         if (next == null) return;
-        if (sessionHost != null && next.id.equals(sessionHost.instanceId)
-                && DesktopWmLogic.normalizeDesktopWm(next.desktopWm).equals(sessionHost.desktopWm)) {
+        setIntent(intent);
+        if (sessionHost != null && next.inst.id.equals(sessionHost.instanceId)
+                && next.wmCmd.equals(sessionHost.desktopWm)) {
+            if (!next.wmName.isEmpty() && !next.wmName.equals(wmDisplayName)) {
+                wmDisplayName = next.wmName;
+                updateTaskDescription(next.inst, next.appKey);
+            }
             return;
         }
         switchSessionHost(next);
     }
 
-    private Instance resolveTargetInstance(Intent intent) {
-        String reqId = intent != null ? intent.getStringExtra(EXTRA_INSTANCE_ID) : null;
-        if (reqId != null && !reqId.isEmpty() && LinuxService.isRunning(reqId)) {
-            Instance inst = InstanceStore.find(this, reqId);
-            if (inst != null && DesktopWmLogic.isEnabled(inst.desktopWm)) return inst;
+    private LaunchSpec resolveLaunchSpec(Intent intent) {
+        if (intent == null) return null;
+        String reqId = intent.getStringExtra(EXTRA_INSTANCE_ID);
+        String reqWm = DesktopWmLogic.normalizeDesktopWm(intent.getStringExtra(EXTRA_WM_CMD));
+        if (reqId == null || reqId.isEmpty() || !DesktopWmLogic.isEnabled(reqWm) || !LinuxService.isRunning(reqId)) {
+            return null;
         }
-        for (String id : LinuxService.runningInstanceIds()) {
-            Instance inst = InstanceStore.find(this, id);
-            if (inst != null && DesktopWmLogic.isEnabled(inst.desktopWm)) return inst;
-        }
-        return null;
+        Instance inst = InstanceStore.find(this, reqId);
+        if (inst == null) return null;
+        return new LaunchSpec(inst, reqWm, intent.getStringExtra(EXTRA_WM_NAME), intent.getStringExtra(EXTRA_APP_KEY));
     }
 
-    private void switchSessionHost(Instance next) {
+    private void switchSessionHost(LaunchSpec next) {
+        if (startMenu != null && startMenu.isShowing()) startMenu.dismiss();
         if (sessionHost != null) {
             teardownSurfaceSink(false);
             sessionHost.destroy();
             sessionHost = null;
         }
-        instanceName = (next.name != null && !next.name.isEmpty()) ? next.name : next.id;
-        sessionHost = new DesktopSessionHost(this, next.id, next.desktopWm);
+        instanceName = (next.inst.name != null && !next.inst.name.isEmpty()) ? next.inst.name : next.inst.id;
+        wmDisplayName = next.wmName;
+        sessionHost = new DesktopSessionHost(this, next.inst.id, next.wmCmd);
+        updateTaskDescription(next.inst, next.appKey);
         sessionHost.onInsetsChanged(safeLeftPx, safeTopPx, safeRightPx, safeBottomPx, imeBottomPx, imeVisible);
         sessionHost.setPaused(!resumed);
         updateFallbackOverlay(false, "", DesktopWmSupervisor.State.STARTING, sessionHost.desktopWm);
@@ -255,6 +297,35 @@ public final class DesktopHostActivity extends Activity implements
                 openDualSiblingSink(h, w, hPx);
             }
         }
+    }
+
+    private void updateTaskDescription(Instance inst, String appKey) {
+        String label = !wmDisplayName.isEmpty()
+            ? wmDisplayName
+            : (sessionHost != null && DesktopWmLogic.isManual(sessionHost.desktopWm)
+                ? I18n.t(S.desktop_wm_manual_short)
+                : (instanceName.isEmpty() ? "Desktop" : instanceName));
+        AppCatalog.LinuxApp app = (inst != null && appKey != null && !appKey.isEmpty())
+            ? AppCatalog.findCachedApp(inst.id, appKey) : null;
+        Bitmap cached = (inst != null && app != null) ? AppCatalog.getCachedIcon(this, inst, app) : null;
+        applyTaskDescription(label, cached);
+        if (cached == null && inst != null && app != null) {
+            final String expectedInstId = inst.id;
+            final String expectedName = wmDisplayName;
+            AppCatalog.loadIconAsync(this, inst, app, loaded -> {
+                if (loaded != null && isHostAlive() && !exiting
+                        && sessionHost != null && expectedInstId.equals(sessionHost.instanceId)
+                        && expectedName.equals(wmDisplayName)) {
+                    applyTaskDescription(label, loaded);
+                }
+            });
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyTaskDescription(String label, Bitmap icon) {
+        setTitle(label);
+        setTaskDescription(new ActivityManager.TaskDescription(label, icon, 0xFF0E131B));
     }
 
     private void buildFallbackOverlay(FrameLayout container) {
@@ -321,10 +392,12 @@ public final class DesktopHostActivity extends Activity implements
             fallbackOverlay.setVisibility(View.GONE);
             return;
         }
-        String wmLabel = sessionHost != null
-            ? (DesktopWmLogic.isManual(sessionHost.desktopWm)
-                ? I18n.t(S.inst_set_desktop_wm_manual_short) : sessionHost.desktopWm)
-            : "";
+        String wmLabel = !wmDisplayName.isEmpty()
+            ? wmDisplayName
+            : (sessionHost != null
+                ? (DesktopWmLogic.isManual(sessionHost.desktopWm)
+                    ? I18n.t(S.desktop_wm_manual_short) : sessionHost.desktopWm)
+                : "");
         fallbackTitleTv.setText(instanceName.isEmpty() ? wmLabel : (instanceName + "  ·  " + wmLabel));
 
         String status;
@@ -996,6 +1069,7 @@ public final class DesktopHostActivity extends Activity implements
     }
 
     boolean isHostAlive() { return !isFinishing() && !isDestroyed(); }
+    boolean isResumedForHost() { return resumed && isHostAlive() && !exiting; }
     void toggleStartMenu() { if (isHostAlive() && startMenu != null) startMenu.toggle(); }
 
     void onFocusedWinChanged(int prevWinId, int newWinId) {

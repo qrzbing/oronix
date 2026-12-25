@@ -320,41 +320,14 @@ public final class ExternalDisplayLogic {
     }
 
     /**
-     * Decides whether a newly opened Wayland window should route to the local Desktop plugin host
-     * instead of spawning a standalone Rootless {@code WaylandActivity}:
-     * <ul>
-     *   <li>Single-window External Display projection keeps {@code OWNER_NONE} priority and coexists with Aquicast.</li>
-     *   <li>An already-active local Desktop host always absorbs new non-external windows.</li>
-     *   <li>Cold-starting local Desktop requires desktop mode enabled, plugin verified/not tripped,
-     *       and no Aquicast client actively accepting windows.</li>
-     * </ul>
+     * Decides whether a newly opened Wayland window should route into an already-active local
+     * Desktop WM host instead of Aquicast or standalone Rootless {@code WaylandActivity}.
+     * Single-window External Display projection keeps {@code OWNER_NONE} priority; otherwise an
+     * open local Desktop host for the window's instance absorbs new windows.
      */
-    public static boolean shouldRouteWindowToLocalDesktop(boolean desktopModeEnabled,
-                                                          boolean desktopHostActive,
-                                                          boolean desktopPluginReady,
-                                                          boolean externalProjecting,
-                                                          boolean castConnected,
-                                                          boolean castCanAccept) {
-        if (externalProjecting) return false;
-        if (desktopHostActive) return true;
-        if (!desktopModeEnabled || !desktopPluginReady) return false;
-        return !(castConnected && castCanAccept);
-    }
-
-    /**
-     * Returns true when a newly opened (or pending-BAL) window should cold-launch
-     * {@code DesktopHostActivity} rather than routing into an already-active desktop host.
-     */
-    public static boolean shouldColdLaunchDesktopActivity(boolean desktopModeEnabled,
-                                                          boolean desktopHostActive,
-                                                          boolean desktopPluginReady,
-                                                          boolean externalProjecting,
-                                                          boolean castConnected,
-                                                          boolean castCanAccept) {
-        return !desktopHostActive
-            && shouldRouteWindowToLocalDesktop(
-                desktopModeEnabled, false, desktopPluginReady,
-                externalProjecting, castConnected, castCanAccept);
+    public static boolean shouldRouteWindowToLocalDesktop(boolean desktopHostActive,
+                                                          boolean externalProjecting) {
+        return !externalProjecting && desktopHostActive;
     }
 
     /**

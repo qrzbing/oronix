@@ -584,6 +584,7 @@ public final class DesktopSessionHost implements
     /* ======================== WaylandWindowRegistry.DesktopHostBridge ======================== */
 
     @Override public boolean isDesktopHostAlive() { return !destroyed && bridgeRegistered && act.isHostAlive(); }
+    @Override public boolean isDesktopResumed() { return !destroyed && bridgeRegistered && act.isResumedForHost(); }
     @Override public Activity getDesktopHostActivity() { return act; }
     @Override public String getDesktopInstanceId() { return instanceId; }
     @Override public boolean acceptsWindowForInstance(String winInstId) { return belongsToThisInstance(winInstId); }

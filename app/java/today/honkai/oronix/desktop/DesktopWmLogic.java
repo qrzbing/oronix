@@ -5,17 +5,16 @@ import java.util.List;
 import today.honkai.oronix.core.GuestConfigLogic;
 
 /**
- * Pure-JVM configuration, command builder, protocol constants (mirroring {@code oronix_wm_proto.h}),
- * and crash-backoff policy for per-instance External Linux Desktop WMs. Zero {@code android.*} deps.
+ * Pure-JVM command normalization, shell launcher builder, protocol constants (mirroring
+ * {@code oronix_wm_proto.h}), and crash-backoff policy for External Linux Desktop WM apps
+ * ({@code X-Oronix-Desktop-WM=true}). Zero {@code android.*} deps.
  */
 public final class DesktopWmLogic {
-    /* Per-instance Instance.desktopWm modes & presets */
-    public static final String MODE_ROOTLESS     = "";
+    /* Special Exec mode & socket constants for X-Oronix-Desktop-WM=true desktop entries */
     public static final String MODE_MANUAL       = "manual";
-    public static final String PRESET_NIRI       = "oronix-wm-niri";
     public static final String SOCKET_NAME       = "oronix-wm.sock";
     public static final String GUEST_SOCKET_PATH = "/run/user/0/" + SOCKET_NAME;
-    public static final int    MAX_WM_CMD_LEN    = 256;
+    public static final int    MAX_WM_CMD_LEN    = 1024;
     public static final int    MAX_TOUCH_POINTERS = 10; /* ORWM_MAX_TOUCH */
 
     /* H2C output flags (ORWM_OUT_FLAG_*) */
@@ -71,7 +70,7 @@ public final class DesktopWmLogic {
 
     /** Strips control characters (CR/LF/NUL/etc.), trims, caps to {@link #MAX_WM_CMD_LEN}. */
     public static String normalizeDesktopWm(String raw) {
-        if (raw == null) return MODE_ROOTLESS;
+        if (raw == null) return "";
         StringBuilder sb = new StringBuilder(Math.min(raw.length(), MAX_WM_CMD_LEN));
         for (int i = 0; i < raw.length(); i++) {
             char c = raw.charAt(i);
@@ -94,12 +93,6 @@ public final class DesktopWmLogic {
 
     public static boolean isManual(String wm) {
         return MODE_MANUAL.equals(normalizeDesktopWm(wm));
-    }
-
-    /** True for built-in modes that do not specify an arbitrary custom executable command. */
-    public static boolean isSafePreset(String wm) {
-        String norm = normalizeDesktopWm(wm);
-        return norm.isEmpty() || MODE_MANUAL.equals(norm) || PRESET_NIRI.equals(norm);
     }
 
     /**

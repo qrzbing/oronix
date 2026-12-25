@@ -29,6 +29,8 @@ test: check-proto oronix-wm-niri test_niri
 
 install: oronix-wm-niri
 	install -Dm755 oronix-wm-niri "$(DESTDIR)$(PREFIX)/bin/oronix-wm-niri"
+	install -Dm644 oronix-wm-niri.desktop "$(DESTDIR)$(PREFIX)/share/applications/oronix-wm-niri.desktop"
+	install -Dm644 oronix-wm-niri.svg "$(DESTDIR)$(PREFIX)/share/icons/hicolor/scalable/apps/oronix-wm-niri.svg"
 
 clean:
 	rm -f oronix-wm-niri test_niri

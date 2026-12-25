@@ -431,6 +431,7 @@ public final class RunningTasksDialog {
                                        boolean global, Map<String, String> instNames) {
         String title = !w.title.isEmpty() ? w.title : (!w.appId.isEmpty() ? w.appId : ("Linux #" + w.winId));
         boolean streaming = WaylandWindowRegistry.isStreamingWindow(w.winId);
+        boolean desktopHosted = WaylandWindowRegistry.isDesktopHosted(w.winId);
         String badge;
         int badgeBg, badgeFg;
         if (streaming) {
@@ -439,6 +440,10 @@ public final class RunningTasksDialog {
             badgeFg = p.greenPillText;
         } else if (w.projected) {
             badge = I18n.t(S.tasks_badge_ext_win);
+            badgeBg = p.greenPill;
+            badgeFg = p.greenPillText;
+        } else if (desktopHosted) {
+            badge = I18n.t(S.tasks_badge_desktop_win);
             badgeBg = p.greenPill;
             badgeFg = p.greenPillText;
         } else if (!w.hasActivity) {
@@ -466,6 +471,7 @@ public final class RunningTasksDialog {
         }
         if (streaming) subParts.add(I18n.t(S.tasks_streaming_sub));
         else if (w.projected) subParts.add(I18n.t(S.tasks_projected_sub));
+        else if (desktopHosted) subParts.add(I18n.t(S.tasks_desktop_sub));
         else if (!w.hasActivity) subParts.add(I18n.t(S.tasks_tap_restore));
         if (w.closeRequested) subParts.add(I18n.t(S.tasks_close_requested));
         String wsShort = ViewportLayoutLogic.formatWindowSizeShort(w.windowSize);

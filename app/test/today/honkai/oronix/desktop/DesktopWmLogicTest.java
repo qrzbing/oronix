@@ -27,33 +27,31 @@ public final class DesktopWmLogicTest {
     }
 
     private static void testNormalizeAndModes() {
-        checkEq(DesktopWmLogic.normalizeDesktopWm(null), "", "null -> rootless");
-        checkEq(DesktopWmLogic.normalizeDesktopWm("   "), "", "blank -> rootless");
-        checkEq(DesktopWmLogic.normalizeDesktopWm("  oronix-wm-niri  "), "oronix-wm-niri", "trim preset");
+        checkEq(DesktopWmLogic.normalizeDesktopWm(null), "", "null -> empty");
+        checkEq(DesktopWmLogic.normalizeDesktopWm("   "), "", "blank -> empty");
+        checkEq(DesktopWmLogic.normalizeDesktopWm("  oronix-wm-niri  "), "oronix-wm-niri", "trim command");
         checkEq(DesktopWmLogic.normalizeDesktopWm("MANUAL"), "manual", "canonicalize manual");
         checkEq(DesktopWmLogic.normalizeDesktopWm("  Manual "), "manual", "canonicalize mixed-case manual");
         checkEq(DesktopWmLogic.normalizeDesktopWm("my-wm\r\n--gap\0\t8"), "my-wm--gap 8", "strip CR/LF/NUL, tab->space");
 
+        String nixPath = "/nix/store/0123456789abcdef0123456789abcdef-oronix-wm-niri-0.1.0/bin/oronix-wm-niri --config /nix/store/fedcba9876543210fedcba9876543210-cfg/niri.toml";
+        checkEq(DesktopWmLogic.normalizeDesktopWm(nixPath), nixPath, "long Nix store path preserved");
+
         StringBuilder longCmd = new StringBuilder();
-        for (int i = 0; i < 300; i++) longCmd.append('a');
+        for (int i = 0; i < 1200; i++) longCmd.append('a');
         checkEq(DesktopWmLogic.normalizeDesktopWm(longCmd.toString()).length(),
             DesktopWmLogic.MAX_WM_CMD_LEN, "cap at MAX_WM_CMD_LEN");
 
-        check(!DesktopWmLogic.isEnabled(""), "rootless disabled");
+        check(!DesktopWmLogic.isEnabled(""), "empty disabled");
         check(!DesktopWmLogic.isEnabled("  \r\n  "), "blank disabled");
-        check(DesktopWmLogic.isEnabled(DesktopWmLogic.PRESET_NIRI), "niri enabled");
+        check(DesktopWmLogic.isEnabled("oronix-wm-niri"), "niri enabled");
         check(DesktopWmLogic.isEnabled(DesktopWmLogic.MODE_MANUAL), "manual enabled");
         check(DesktopWmLogic.isEnabled("/usr/local/bin/custom-wm"), "custom enabled");
 
-        check(!DesktopWmLogic.isManual(""), "rootless not manual");
-        check(!DesktopWmLogic.isManual(DesktopWmLogic.PRESET_NIRI), "niri not manual");
+        check(!DesktopWmLogic.isManual(""), "empty not manual");
+        check(!DesktopWmLogic.isManual("oronix-wm-niri"), "niri not manual");
         check(DesktopWmLogic.isManual("manual"), "manual true");
         check(DesktopWmLogic.isManual(" MANUAL "), "trimmed manual true");
-
-        check(DesktopWmLogic.isSafePreset(""), "rootless safe preset");
-        check(DesktopWmLogic.isSafePreset("manual"), "manual safe preset");
-        check(DesktopWmLogic.isSafePreset("oronix-wm-niri"), "niri safe preset");
-        check(!DesktopWmLogic.isSafePreset("custom-wm --flag"), "custom not safe preset");
     }
 
     private static void testBuildLaunchCommand() {
@@ -128,37 +126,14 @@ public final class DesktopWmLogicTest {
     }
 
     private static void testConfigBundleDesktopWm() throws Exception {
-        /* Backup roundtrip preserves custom desktopWm and flags it for opt-in review */
-        ConfigBundleLogic.ConfigBundle backup = new ConfigBundleLogic.ConfigBundle();
-        backup.kind = ConfigBundleLogic.KIND_BACKUP;
-        ConfigBundleLogic.InstanceBundle ib = new ConfigBundleLogic.InstanceBundle();
-        ib.name = "Dev";
-        ib.desktopWm = "my-custom-wm --gap 8";
-        backup.instances.add(ib);
-
-        String backupJson = ConfigBundleLogic.serialize(backup);
-        ConfigBundleLogic.ConfigBundle parsedBackup = ConfigBundleLogic.parseJson(backupJson);
-        checkEq(parsedBackup.instances.size(), 1, "backup 1 instance");
-        checkEq(parsedBackup.instances.get(0).desktopWm, "my-custom-wm --gap 8", "backup preserves custom desktopWm");
-        ConfigBundleLogic.ImportRiskReport backupRisk = ConfigBundleLogic.inspectRisks(parsedBackup);
-        check(backupRisk.hasCustomApps(), "custom desktopWm flagged in risk report");
-
-        /* Share mode preserves safe preset oronix-wm-niri without risk warning, strips custom command */
-        ConfigBundleLogic.ConfigBundle shareSafe = new ConfigBundleLogic.ConfigBundle();
-        shareSafe.kind = ConfigBundleLogic.KIND_INSTANCE;
-        shareSafe.instance = new ConfigBundleLogic.InstanceBundle();
-        shareSafe.instance.name = "NiriBox";
-        shareSafe.instance.desktopWm = DesktopWmLogic.PRESET_NIRI;
-        ConfigBundleLogic.ConfigBundle parsedSafe = ConfigBundleLogic.parseJson(ConfigBundleLogic.serialize(shareSafe));
-        checkEq(parsedSafe.instance.desktopWm, DesktopWmLogic.PRESET_NIRI, "share preserves safe preset");
-        check(!ConfigBundleLogic.inspectRisks(parsedSafe).hasCustomApps(), "safe preset has no custom command risk");
-
-        ConfigBundleLogic.ConfigBundle shareCustom = new ConfigBundleLogic.ConfigBundle();
-        shareCustom.kind = ConfigBundleLogic.KIND_INSTANCE;
-        shareCustom.instance = new ConfigBundleLogic.InstanceBundle();
-        shareCustom.instance.name = "CustomBox";
-        shareCustom.instance.desktopWm = "/usr/local/bin/my-wm";
-        ConfigBundleLogic.ConfigBundle parsedCustom = ConfigBundleLogic.parseJson(ConfigBundleLogic.serialize(shareCustom));
-        checkEq(parsedCustom.instance.desktopWm, "", "share strips non-preset custom desktopWm");
+        /* Legacy backups carrying removed "desktopWm" instance field must parse cleanly and ignore it. */
+        String legacyJson = "{\"schemaVersion\":1,\"kind\":\"instance\",\"name\":\"LegacyNiri\","
+            + "\"baseProfile\":\"desktop\",\"packages\":[],"
+            + "\"instance\":{\"name\":\"LegacyNiri\",\"desktopWm\":\"oronix-wm-niri\"},"
+            + "\"appOverrides\":{},\"customApps\":[]}";
+        ConfigBundleLogic.ConfigBundle parsed = ConfigBundleLogic.parseJson(legacyJson);
+        checkEq(parsed.instance.name, "LegacyNiri", "legacy bundle with desktopWm parses instance name");
+        checkEq(parsed.instance.effectiveBaseProfile(), "desktop", "legacy bundle preserves baseProfile");
+        check(!ConfigBundleLogic.inspectRisks(parsed).hasCustomApps(), "ignored legacy desktopWm adds no custom-app risk");
     }
 }

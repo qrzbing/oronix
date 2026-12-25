@@ -41,6 +41,7 @@ public final class WaylandWindowRegistry {
 
     public interface DesktopHostBridge {
         boolean isDesktopHostAlive();
+        default boolean isDesktopResumed() { return false; }
         Activity getDesktopHostActivity();
         default String getDesktopInstanceId() { return ""; }
         default boolean acceptsWindowForInstance(String winInstId) { return true; }
