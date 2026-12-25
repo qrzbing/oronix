@@ -1,5 +1,6 @@
 package today.honkai.oronix.platform;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -17,6 +18,8 @@ public final class ReliabilityLogic {
         USER_STOPPED,
         PHANTOM_PROCESS_LIKELY,
         OOM_LMKD_LIKELY,
+        OEM_BG_KILL,
+        OEM_SWIPE_FORCE_STOP,
         SIGKILL_UNKNOWN
     }
 
@@ -35,7 +38,37 @@ public final class ReliabilityLogic {
     enum AppExitHint {
         NONE,
         OOM,
-        BATTERY_OR_FREEZER
+        BATTERY_OR_FREEZER,
+        OEM_BG_KILL,
+        OEM_SWIPE_FORCE_STOP
+    }
+
+    static final class AppExitRecord {
+        final String processName;
+        final long timestamp;
+        final int reason;
+        final int status;
+        final String description;
+
+        AppExitRecord(String processName, long timestamp, int reason, int status, String description) {
+            this.processName = processName != null ? processName.trim() : "";
+            this.timestamp = timestamp;
+            this.reason = reason;
+            this.status = status;
+            this.description = description != null ? description.trim() : "";
+        }
+    }
+
+    static final class AppExitSelection {
+        final long newestMainExitTs;
+        final AppExitRecord selectedRecord;
+        final AppExitHint hint;
+
+        AppExitSelection(long newestMainExitTs, AppExitRecord selectedRecord, AppExitHint hint) {
+            this.newestMainExitTs = newestMainExitTs;
+            this.selectedRecord = selectedRecord;
+            this.hint = hint != null ? hint : AppExitHint.NONE;
+        }
     }
 
     enum ComputeHealth {
@@ -539,7 +572,43 @@ public final class ReliabilityLogic {
             lowRam, thermalThrottling, thermalWarm);
     }
 
+    static boolean isMainAppProcess(String packageName, String processName) {
+        String pkg = packageName != null ? packageName.trim() : "";
+        String proc = processName != null ? processName.trim() : "";
+        if (proc.isEmpty()) {
+            return true;
+        }
+        String lower = proc.toLowerCase(Locale.ROOT);
+        if (lower.contains(":sandboxed_process")
+                || lower.contains(":isolated")
+                || lower.contains("webview")) {
+            return false;
+        }
+        if (!pkg.isEmpty()) {
+            return proc.equals(pkg);
+        }
+        return proc.indexOf(':') < 0;
+    }
+
+    static boolean isMainAppProcess(String packageName, AppExitRecord record) {
+        if (record == null) return false;
+        if (isIsolatedNotNeededDescription(record.description)) {
+            return false;
+        }
+        return isMainAppProcess(packageName, record.processName);
+    }
+
+    private static boolean isIsolatedNotNeededDescription(String description) {
+        if (description == null || description.isEmpty()) return false;
+        String lower = description.toLowerCase(Locale.ROOT);
+        return lower.contains("[isolated not needed]") || lower.contains("isolated not needed");
+    }
+
     static AppExitHint classifyAppExitReason(int reason, int status) {
+        return classifyAppExitReason(reason, status, "");
+    }
+
+    static AppExitHint classifyAppExitReason(int reason, int status, String description) {
         if (reason == EXIT_REASON_LOW_MEMORY) {
             return AppExitHint.OOM;
         }
@@ -549,6 +618,121 @@ public final class ReliabilityLogic {
         if (reason == EXIT_REASON_SIGNALED && (status == 9 || status == 137)) {
             return AppExitHint.BATTERY_OR_FREEZER;
         }
+        if (reason == EXIT_REASON_USER_REQUESTED) {
+            return classifyUserRequestedExit(description);
+        }
         return AppExitHint.NONE;
+    }
+
+    private static AppExitHint classifyUserRequestedExit(String description) {
+        if (description == null || description.isEmpty()) {
+            return AppExitHint.NONE;
+        }
+        String lower = description.toLowerCase(Locale.ROOT);
+        if (lower.contains("clear data")
+                || lower.contains("uninstall")
+                || lower.contains("package update")
+                || lower.contains("update package")) {
+            return AppExitHint.NONE;
+        }
+        int iaIdx = lower.indexOf("iawaref[");
+        if (iaIdx >= 0) {
+            int start = iaIdx + "iawaref[".length();
+            int end = lower.indexOf(']', start);
+            String tag = (end > start) ? lower.substring(start, end).trim() : "";
+            if (tag.isEmpty()) {
+                return AppExitHint.NONE;
+            }
+            if (tag.contains("swipeup") || tag.contains("swipe_up") || tag.contains("onekeyclean")) {
+                return AppExitHint.OEM_SWIPE_FORCE_STOP;
+            }
+            if (tag.contains("clear_data") || tag.contains("cleardata")
+                    || tag.contains("uninstall") || tag.contains("update")) {
+                return AppExitHint.NONE;
+            }
+            return AppExitHint.OEM_BG_KILL;
+        }
+        return AppExitHint.NONE;
+    }
+
+    static AppExitSelection selectPreviousAppExit(List<AppExitRecord> records, String packageName,
+                                                  long lastSeenTs, long nowMs, long maxAgeMs) {
+        if (records == null || records.isEmpty()) {
+            return new AppExitSelection(0L, null, AppExitHint.NONE);
+        }
+        long newestMainExitTs = 0L;
+        for (AppExitRecord rec : records) {
+            if (!isMainAppProcess(packageName, rec)) continue;
+            if (rec.timestamp > newestMainExitTs) {
+                newestMainExitTs = rec.timestamp;
+            }
+        }
+        if (newestMainExitTs <= 0L) {
+            return new AppExitSelection(0L, null, AppExitHint.NONE);
+        }
+        if (newestMainExitTs <= lastSeenTs) {
+            return new AppExitSelection(newestMainExitTs, null, AppExitHint.NONE);
+        }
+        if (maxAgeMs > 0L && nowMs > 0L && (nowMs - newestMainExitTs) > maxAgeMs) {
+            return new AppExitSelection(newestMainExitTs, null, AppExitHint.NONE);
+        }
+        for (AppExitRecord rec : records) {
+            if (!isMainAppProcess(packageName, rec)) continue;
+            if (rec.timestamp != newestMainExitTs) continue;
+            AppExitHint hint = classifyAppExitReason(rec.reason, rec.status, rec.description);
+            if (hint != AppExitHint.NONE) {
+                return new AppExitSelection(newestMainExitTs, rec, hint);
+            }
+        }
+        return new AppExitSelection(newestMainExitTs, null, AppExitHint.NONE);
+    }
+
+    static Diagnosis buildAppExitDiagnosis(AppExitHint hint, int reason, int status,
+                                           int sdkInt, int phantomMonitorSetting,
+                                           boolean batteryOptIgnored, long availMemBytes,
+                                           long totalMemBytes) {
+        AppExitHint effHint = hint != null ? hint : AppExitHint.NONE;
+        boolean isOom = effHint == AppExitHint.OOM;
+        boolean isOemForceStop = effHint == AppExitHint.OEM_BG_KILL
+            || effHint == AppExitHint.OEM_SWIPE_FORCE_STOP;
+
+        final Verdict verdict;
+        final Confidence confidence;
+        switch (effHint) {
+            case OOM:
+                verdict = Verdict.OOM_LMKD_LIKELY;
+                confidence = Confidence.HIGH;
+                break;
+            case OEM_BG_KILL:
+                verdict = Verdict.OEM_BG_KILL;
+                confidence = Confidence.HIGH;
+                break;
+            case OEM_SWIPE_FORCE_STOP:
+                verdict = Verdict.OEM_SWIPE_FORCE_STOP;
+                confidence = Confidence.HIGH;
+                break;
+            case BATTERY_OR_FREEZER:
+                verdict = Verdict.SIGKILL_UNKNOWN;
+                confidence = Confidence.HIGH;
+                break;
+            default:
+                verdict = Verdict.SIGKILL_UNKNOWN;
+                confidence = Confidence.LOW;
+                break;
+        }
+
+        String telemetry = formatTelemetryLine(
+            sdkInt, -1, availMemBytes, totalMemBytes,
+            phantomMonitorSetting, true, batteryOptIgnored, isOom, false)
+            + " · exitReason=" + reason + " status=" + status;
+
+        boolean showPhantomFix = !isOemForceStop && effHint != AppExitHint.NONE
+            && sdkInt >= 31 && phantomMonitorSetting != PHANTOM_SETTING_DISABLED;
+        boolean useLegacyApi31Adb = showPhantomFix && sdkInt == 31;
+        boolean showBatteryOptFix = effHint != AppExitHint.NONE && !batteryOptIgnored;
+        boolean showOomTips = isOom;
+
+        return new Diagnosis(verdict, confidence, showPhantomFix, useLegacyApi31Adb,
+            showBatteryOptFix, showOomTips, -1, availMemBytes, totalMemBytes, telemetry);
     }
 }

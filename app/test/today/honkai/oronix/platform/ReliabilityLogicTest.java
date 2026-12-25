@@ -1,5 +1,9 @@
 package today.honkai.oronix.platform;
 
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.List;
+
 public final class ReliabilityLogicTest {
     private static int passed = 0;
     private static final long MIB = 1024L * 1024L;
@@ -362,6 +366,205 @@ public final class ReliabilityLogicTest {
             ReliabilityLogic.classifyAppExitReason(ReliabilityLogic.EXIT_REASON_USER_STOPPED, 0), "USER_STOPPED -> NONE");
         checkEq(ReliabilityLogic.AppExitHint.NONE,
             ReliabilityLogic.classifyAppExitReason(ReliabilityLogic.EXIT_REASON_CRASH, 0), "CRASH -> NONE");
+
+        /* 3-arg classifyAppExitReason: Honor/Huawei MagicOS/EMUI iAwareF vs real user actions */
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to from pid 3187 (system) iAwareF[SystemManager] 312ms"),
+            "iAwareF[SystemManager] -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to from pid 3187 (system) iAwareF[SystemManagerSwipeUp] 272ms"),
+            "iAwareF[SystemManagerSwipeUp] -> OEM_SWIPE_FORCE_STOP (not OEM_BG_KILL)");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "IAWAREF[SYSTEMMANAGERSWIPEUP]"),
+            "case-insensitive iAwareF[SystemManagerSwipeUp]");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to from pid 3187 (system) iAwareF[PowerGenie] 180ms"),
+            "iAwareF[PowerGenie] -> OEM_BG_KILL");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to from pid 3187 (system) iAwareF[OneKeyClean] 120ms"),
+            "iAwareF[OneKeyClean] -> OEM_SWIPE_FORCE_STOP");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to clear data"),
+            "clear data -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to uninstall"),
+            "uninstall -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to package update"),
+            "package update -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to from pid 1234 (com.android.settings)"),
+            "generic Settings force stop -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "iAwareF[]"),
+            "empty iAwareF[] -> NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0, null),
+            "null description USER_REQUESTED -> NONE");
+    }
+
+    private static void testMainAppProcessAndSelectPreviousAppExit() {
+        final String pkg = "today.honkai.oronix";
+        final String webviewProc =
+            "com.google.android.webview:sandboxed_process0:org.chromium.content.app.SandboxedProcessService0:0";
+        final long maxAge = 24L * 3600_000L;
+
+        /* isMainAppProcess checks */
+        check(ReliabilityLogic.isMainAppProcess(pkg, pkg), "exact package match is main process");
+        check(ReliabilityLogic.isMainAppProcess(pkg, (String) null), "null processName allowed by 2-arg helper");
+        check(ReliabilityLogic.isMainAppProcess(pkg, ""), "empty processName allowed by 2-arg helper");
+        check(!ReliabilityLogic.isMainAppProcess(pkg, webviewProc), "webview sandboxed_process is not main");
+        check(!ReliabilityLogic.isMainAppProcess(pkg, pkg + ":sandboxed_process0"), "pkg:sandboxed_process0 is not main");
+        check(!ReliabilityLogic.isMainAppProcess(pkg, pkg + ":isolated"), "pkg:isolated is not main");
+        check(!ReliabilityLogic.isMainAppProcess(pkg, "com.android.webview"), "webview proc is not main");
+        check(!ReliabilityLogic.isMainAppProcess(pkg, pkg + ":remote"), "other child process is not main");
+        check(!ReliabilityLogic.isMainAppProcess(pkg, "com.other.app"), "other package is not main");
+
+        /* Record-level isolated-not-needed defense even with null or matching processName */
+        check(!ReliabilityLogic.isMainAppProcess(pkg,
+            new ReliabilityLogic.AppExitRecord(null, 1000L, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "[ISOLATED NOT NEEDED] isolated not needed")),
+            "null proc + ISOLATED NOT NEEDED is not main");
+        check(!ReliabilityLogic.isMainAppProcess(pkg,
+            new ReliabilityLogic.AppExitRecord(pkg, 1000L, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "[ISOLATED NOT NEEDED] isolated not needed")),
+            "matching proc + OTHER + ISOLATED NOT NEEDED is not main");
+        check(ReliabilityLogic.isMainAppProcess(pkg,
+            new ReliabilityLogic.AppExitRecord("", 1000L, ReliabilityLogic.EXIT_REASON_LOW_MEMORY, 0, "low memory")),
+            "empty proc + non-isolated description is main");
+
+        /* Exact OX-F72A67 5-record trace */
+        long ts235915 = 1798156755000L; /* 2026-12-24T23:59:15Z */
+        long ts232642 = 1798154802000L; /* 2026-12-24T23:26:42Z */
+        long ts232635 = 1798154795000L; /* 2026-12-24T23:26:35Z */
+        long nowAfterSwipe = ts235915 + 60_000L;
+
+        ReliabilityLogic.AppExitRecord rec0IsoSwipe = new ReliabilityLogic.AppExitRecord(
+            webviewProc, ts235915, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            "[ISOLATED NOT NEEDED] isolated not needed");
+        ReliabilityLogic.AppExitRecord rec1MainSwipe = new ReliabilityLogic.AppExitRecord(
+            pkg, ts235915, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+            "[FORCE STOP] stop today.honkai.oronix due to from pid 3187 (system) iAwareF[SystemManagerSwipeUp] 272ms");
+        ReliabilityLogic.AppExitRecord rec2ClearData = new ReliabilityLogic.AppExitRecord(
+            pkg, ts232642, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+            "[FORCE STOP] stop today.honkai.oronix due to clear data");
+        ReliabilityLogic.AppExitRecord rec3IsoBg = new ReliabilityLogic.AppExitRecord(
+            webviewProc, ts232635, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            "[ISOLATED NOT NEEDED] isolated not needed");
+        ReliabilityLogic.AppExitRecord rec4MainBg = new ReliabilityLogic.AppExitRecord(
+            pkg, ts232635, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+            "[FORCE STOP] stop today.honkai.oronix due to from pid 3187 (system) iAwareF[SystemManager] 312ms");
+
+        List<ReliabilityLogic.AppExitRecord> oxTrace = Arrays.asList(
+            rec0IsoSwipe, rec1MainSwipe, rec2ClearData, rec3IsoBg, rec4MainBg);
+
+        ReliabilityLogic.AppExitSelection selFull = ReliabilityLogic.selectPreviousAppExit(
+            oxTrace, pkg, 0L, nowAfterSwipe, maxAge);
+        checkEq(ts235915, selFull.newestMainExitTs, "OX-F72A67 newestMainExitTs");
+        checkEq(rec1MainSwipe, selFull.selectedRecord, "OX-F72A67 isolated index 0 does not mask SystemManagerSwipeUp");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP, selFull.hint, "OX-F72A67 hint is OEM_SWIPE_FORCE_STOP");
+
+        /* Re-running with lastSeenTs == newestMainExitTs suppresses duplicate reporting */
+        ReliabilityLogic.AppExitSelection selSeen = ReliabilityLogic.selectPreviousAppExit(
+            oxTrace, pkg, ts235915, nowAfterSwipe, maxAge);
+        checkEq(ts235915, selSeen.newestMainExitTs, "already-seen keeps newestMainExitTs");
+        checkEq(null, selSeen.selectedRecord, "already-seen returns null record");
+        checkEq(ReliabilityLogic.AppExitHint.NONE, selSeen.hint, "already-seen returns NONE");
+
+        /* Snapshot right after 23:26:35 iAwareF[SystemManager]: isolated at index 0 must not mask OEM_BG_KILL */
+        ReliabilityLogic.AppExitSelection selBg = ReliabilityLogic.selectPreviousAppExit(
+            Arrays.asList(rec3IsoBg, rec4MainBg), pkg, 0L, ts232635 + 30_000L, maxAge);
+        checkEq(ts232635, selBg.newestMainExitTs, "bg kill newestMainExitTs");
+        checkEq(rec4MainBg, selBg.selectedRecord, "isolated does not mask SystemManager bg kill");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_BG_KILL, selBg.hint, "bg kill hint is OEM_BG_KILL");
+
+        /* Snapshot right after 23:26:42 clear data: newest main exit is benign clear data, suppresses older 23:26:35 kill */
+        ReliabilityLogic.AppExitSelection selClear = ReliabilityLogic.selectPreviousAppExit(
+            Arrays.asList(rec2ClearData, rec3IsoBg, rec4MainBg), pkg, 0L, ts232642 + 30_000L, maxAge);
+        checkEq(ts232642, selClear.newestMainExitTs, "clear data updates newestMainExitTs to 23:26:42");
+        checkEq(null, selClear.selectedRecord, "clear data suppresses older pre-clear-data kill");
+        checkEq(ReliabilityLogic.AppExitHint.NONE, selClear.hint, "clear data hint is NONE");
+
+        /* Isolated exit at same ms or even +50ms later must not mask LOW_MEMORY / SIGNALED(9) or advance newestMainExitTs */
+        long tsKill = 1_700_000_000_000L;
+        ReliabilityLogic.AppExitRecord isoLater = new ReliabilityLogic.AppExitRecord(
+            webviewProc, tsKill + 50L, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            "[ISOLATED NOT NEEDED] isolated not needed");
+        ReliabilityLogic.AppExitRecord mainOom = new ReliabilityLogic.AppExitRecord(
+            pkg, tsKill, ReliabilityLogic.EXIT_REASON_LOW_MEMORY, 0, "low memory");
+        ReliabilityLogic.AppExitSelection selOom = ReliabilityLogic.selectPreviousAppExit(
+            Arrays.asList(isoLater, mainOom), pkg, 0L, tsKill + 10_000L, maxAge);
+        checkEq(tsKill, selOom.newestMainExitTs, "newestMainExitTs ignores +50ms isolated timestamp");
+        checkEq(mainOom, selOom.selectedRecord, "isolated does not mask LOW_MEMORY");
+        checkEq(ReliabilityLogic.AppExitHint.OOM, selOom.hint, "LOW_MEMORY -> OOM");
+
+        ReliabilityLogic.AppExitRecord mainSig9 = new ReliabilityLogic.AppExitRecord(
+            pkg, tsKill, ReliabilityLogic.EXIT_REASON_SIGNALED, 9, "");
+        ReliabilityLogic.AppExitSelection selSig9 = ReliabilityLogic.selectPreviousAppExit(
+            Arrays.asList(isoLater, mainSig9), pkg, 0L, tsKill + 10_000L, maxAge);
+        checkEq(tsKill, selSig9.newestMainExitTs, "SIGNALED(9) newestMainExitTs");
+        checkEq(mainSig9, selSig9.selectedRecord, "isolated does not mask SIGNALED(9)");
+        checkEq(ReliabilityLogic.AppExitHint.BATTERY_OR_FREEZER, selSig9.hint, "SIGNALED(9) -> BATTERY_OR_FREEZER");
+
+        /* Isolated-only list: newestMainExitTs stays 0 so KEY_LAST_SEEN_APP_EXIT_TS is never poisoned */
+        ReliabilityLogic.AppExitSelection selIsoOnly = ReliabilityLogic.selectPreviousAppExit(
+            Collections.singletonList(isoLater), pkg, 0L, tsKill + 10_000L, maxAge);
+        checkEq(0L, selIsoOnly.newestMainExitTs, "isolated-only newestMainExitTs must be 0");
+        checkEq(null, selIsoOnly.selectedRecord, "isolated-only selectedRecord is null");
+        checkEq(ReliabilityLogic.AppExitHint.NONE, selIsoOnly.hint, "isolated-only hint is NONE");
+
+        /* Stale main exit beyond maxAgeMs advances newestMainExitTs but does not trigger incident */
+        ReliabilityLogic.AppExitSelection selStale = ReliabilityLogic.selectPreviousAppExit(
+            Collections.singletonList(mainOom), pkg, 0L, tsKill + maxAge + 1L, maxAge);
+        checkEq(tsKill, selStale.newestMainExitTs, "stale exit still reports newestMainExitTs");
+        checkEq(null, selStale.selectedRecord, "stale exit returns null selectedRecord");
+        checkEq(ReliabilityLogic.AppExitHint.NONE, selStale.hint, "stale exit returns NONE");
+
+        /* Post-mortem Diagnosis builder checks */
+        ReliabilityLogic.Diagnosis dOemBg = ReliabilityLogic.buildAppExitDiagnosis(
+            ReliabilityLogic.AppExitHint.OEM_BG_KILL, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+            36, ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT, true, 4L * GIB, 12L * GIB);
+        checkEq(ReliabilityLogic.Verdict.OEM_BG_KILL, dOemBg.verdict, "OEM_BG_KILL verdict");
+        checkEq(ReliabilityLogic.Confidence.HIGH, dOemBg.confidence, "OEM_BG_KILL HIGH confidence");
+        check(!dOemBg.showPhantomFix && !dOemBg.showBatteryOptFix && !dOemBg.showOomTips,
+            "OEM_BG_KILL with battery unrestricted hides unrelated phantom/battery/oom cards");
+        check(dOemBg.telemetrySummary.contains("exitReason=10 status=0"), "OEM_BG_KILL telemetry summary");
+
+        ReliabilityLogic.Diagnosis dOemSwipe = ReliabilityLogic.buildAppExitDiagnosis(
+            ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+            36, ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT, false, 4L * GIB, 12L * GIB);
+        checkEq(ReliabilityLogic.Verdict.OEM_SWIPE_FORCE_STOP, dOemSwipe.verdict, "OEM_SWIPE_FORCE_STOP verdict");
+        checkEq(ReliabilityLogic.Confidence.HIGH, dOemSwipe.confidence, "OEM_SWIPE_FORCE_STOP HIGH confidence");
+        check(!dOemSwipe.showPhantomFix && dOemSwipe.showBatteryOptFix && !dOemSwipe.showOomTips,
+            "OEM_SWIPE_FORCE_STOP with battery optimized still surfaces battery fix, hides phantom fix");
+
+        ReliabilityLogic.Diagnosis dOom = ReliabilityLogic.buildAppExitDiagnosis(
+            ReliabilityLogic.AppExitHint.OOM, ReliabilityLogic.EXIT_REASON_LOW_MEMORY, 0,
+            34, ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT, false, 300L * MIB, 8L * GIB);
+        checkEq(ReliabilityLogic.Verdict.OOM_LMKD_LIKELY, dOom.verdict, "OOM verdict");
+        check(dOom.showOomTips && dOom.showBatteryOptFix && dOom.showPhantomFix, "OOM action flags");
+        check(dOom.telemetrySummary.contains("lowMem=yes") && dOom.telemetrySummary.contains("exitReason=3 status=0"),
+            "OOM telemetry summary");
     }
 
     private static void testComputeHealthClassification() {
@@ -449,6 +652,7 @@ public final class ReliabilityLogicTest {
         testBatteryGuideGating();
         testGcReclaimMode();
         testAdbCommandsAndTelemetryAndAppExit();
+        testMainAppProcessAndSelectPreviousAppExit();
         testComputeHealthClassification();
         System.out.println("ReliabilityLogicTest: " + passed + " checks passed");
     }
