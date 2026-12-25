@@ -50,6 +50,8 @@ struct ASurfaceTransaction {
     int last_acq_fd;
     AHardwareBuffer *last_ahb;
     float last_hz;
+    int8_t last_fr_compat;
+    int8_t last_fr_strat;
     void *on_complete_ctx;
     ASurfaceTransaction_OnComplete on_complete_fn;
 };
@@ -95,6 +97,8 @@ static struct {
     int last_acq_fd;
     AHardwareBuffer *last_ahb;
     float last_hz;
+    int8_t last_fr_compat;
+    int8_t last_fr_strat;
     pthread_mutex_t mu;
     struct pending_tx pending[MAX_PENDING_TX];
     int pending_head;
@@ -128,6 +132,8 @@ static void mock_reset_stats(void) {
     g_mock.last_acq_fd = -1;
     g_mock.last_ahb = NULL;
     g_mock.last_hz = 0.0f;
+    g_mock.last_fr_compat = -1;
+    g_mock.last_fr_strat = -1;
     pthread_mutex_unlock(&g_mock.mu);
 }
 
@@ -152,20 +158,29 @@ static int mock_pending_count(void) {
     return n;
 }
 
-static int mock_fire_next_tx_complete(int prev_rel_fd) {
+static int mock_fire_tx_complete_at(int offset, int prev_rel_fd) {
     struct pending_tx item;
     pthread_mutex_lock(&g_mock.mu);
-    if (g_mock.pending_head == g_mock.pending_tail) {
+    int n = g_mock.pending_tail - g_mock.pending_head;
+    if (offset < 0 || offset >= n) {
         pthread_mutex_unlock(&g_mock.mu);
         return 0;
     }
-    item = g_mock.pending[g_mock.pending_head % MAX_PENDING_TX];
-    g_mock.pending_head++;
+    item = g_mock.pending[(g_mock.pending_head + offset) % MAX_PENDING_TX];
+    for (int i = offset; i < n - 1; i++) {
+        g_mock.pending[(g_mock.pending_head + i) % MAX_PENDING_TX] =
+            g_mock.pending[(g_mock.pending_head + i + 1) % MAX_PENDING_TX];
+    }
+    g_mock.pending_tail--;
     pthread_mutex_unlock(&g_mock.mu);
 
     ASurfaceTransactionStats stats = { .prev_rel_fd = prev_rel_fd };
     item.fn(item.ctx, &stats);
     return 1;
+}
+
+static int mock_fire_next_tx_complete(int prev_rel_fd) {
+    return mock_fire_tx_complete_at(0, prev_rel_fd);
 }
 
 static AHardwareBuffer *mock_ahb_new(int id) {
@@ -270,7 +285,11 @@ void ASurfaceTransaction_apply(ASurfaceTransaction *tx) {
     if (tx->set_crop_calls) g_mock.last_crop = tx->last_crop;
     if (tx->set_geom_calls) { g_mock.last_geom_src = tx->last_geom_src; g_mock.last_geom_dst = tx->last_geom_dst; }
     if (tx->set_buf_calls) { g_mock.last_acq_fd = tx->last_acq_fd; g_mock.last_ahb = tx->last_ahb; }
-    if (tx->set_fr_calls || tx->set_fr_strat_calls) g_mock.last_hz = tx->last_hz;
+    if (tx->set_fr_calls || tx->set_fr_strat_calls) {
+        g_mock.last_hz = tx->last_hz;
+        g_mock.last_fr_compat = tx->last_fr_compat;
+        g_mock.last_fr_strat = tx->last_fr_strat;
+    }
     if (tx->on_complete_fn) {
         assert(g_mock.pending_tail - g_mock.pending_head < MAX_PENDING_TX);
         g_mock.pending[g_mock.pending_tail % MAX_PENDING_TX] = (struct pending_tx){
@@ -366,15 +385,17 @@ static void mock_tx_set_xform(ASurfaceTransaction *tx, ASurfaceControl *sc, int3
 }
 static void mock_tx_set_fr(ASurfaceTransaction *tx, ASurfaceControl *sc, float hz, int8_t compat) {
     assert(tx && sc);
-    (void)compat;
     tx->set_fr_calls++;
     tx->last_hz = hz;
+    tx->last_fr_compat = compat;
+    tx->last_fr_strat = -1;
 }
 static void mock_tx_set_fr_strat(ASurfaceTransaction *tx, ASurfaceControl *sc, float hz, int8_t compat, int8_t strat) {
     assert(tx && sc);
-    (void)compat; (void)strat;
     tx->set_fr_strat_calls++;
     tx->last_hz = hz;
+    tx->last_fr_compat = compat;
+    tx->last_fr_strat = strat;
 }
 
 static void install_api31_sc_ext(void) {
@@ -747,6 +768,7 @@ static void test_geometry_cursor_move_and_set_rect(void) {
     assert(fnear(g_mock.last_xs, 2.0f) && fnear(g_mock.last_ys, 3.0f));
     assert(g_mock.last_z == 5 && g_mock.last_vis == ASURFACE_TRANSACTION_VISIBILITY_SHOW);
     assert(fnear(g_mock.last_hz, 120.0f));
+    assert(g_mock.last_fr_compat == 0 && g_mock.last_fr_strat == 0);
 
     /* Second commit at same 120Hz must NOT call setFrameRateStrategy again */
     int s1 = try_pick_slot(gw, gen, 0, &rfd);
@@ -829,7 +851,7 @@ static void test_geometry_cursor_move_and_set_rect(void) {
 
     wlgpu_win_lock_op(gw);
     commit_sc_slot(gw, gw->last_slot, -1, 1, &sr1, 0, 0, 64, 64, 1, 90.0f);
-    assert(g_mock.total_set_fr == 1 && fnear(g_mock.last_hz, 90.0f));
+    assert(g_mock.total_set_fr == 1 && fnear(g_mock.last_hz, 90.0f) && g_mock.last_fr_compat == 0);
     wlgpu_win_unlock_op(gw);
 
     while (mock_fire_next_tx_complete(-1)) {}
@@ -1050,6 +1072,114 @@ static void test_stream_stage_meta_pacing_and_gl_rects(void) {
                                       &sc_x, &sc_y, &sc_w, &sc_h, &vp_x, &vp_y, &vp_w, &vp_h) == 0);
 }
 
+/* ---- Test 7: Pipelined max_busy=3 (2 pending tx + cur_slot), out-of-order completion & wake ---- */
+static void test_pipelined_max_busy_3_and_coalesce_wakeup(void) {
+    install_api31_sc_ext();
+    struct wlgpu_win *gw = NULL;
+    assert(wlgpu_win_ensure(&gw) == gw);
+
+    g_wake_check_gw = gw;
+    g_wake_calls = 0;
+    g_wake_lock_was_free = 0;
+    wlgpu_set_wake_cb(test_wake_cb);
+
+    ANativeWindow nw = { 91 };
+    uint32_t gen = wlgpu_win_detach_gen(gw);
+    ARect sr = { 0, 0, 1920, 1080 };
+
+    wlgpu_win_lock_op(gw);
+    assert(ensure_sc_op(gw, gen, &nw, "test-pipe-144hz") == 1);
+
+    /* Frame 1 -> slot 0 (on screen, busy=1, pending=0) */
+    int rfd = -99;
+    int s0 = try_pick_slot(gw, gen, 3, &rfd);
+    assert(s0 == 0 && rfd == -1);
+    gw->slots[s0].ahb = mock_ahb_new(300);
+    commit_sc_slot(gw, s0, -1, 1, &sr, 0, 0, 1920, 1080, 0, 144.0f);
+    assert(gw->cur_slot == 0 && mock_pending_count() == 0);
+    assert(g_mock.total_set_fr_strat == 1 && fnear(g_mock.last_hz, 144.0f));
+    assert(g_mock.last_fr_compat == 0 && g_mock.last_fr_strat == 0);
+
+    /* Frame 2 -> slot 1 (1st pending tx, prev=0, busy=2, pending=1) */
+    int s1 = try_pick_slot(gw, gen, 3, &rfd);
+    assert(s1 == 1 && rfd == -1);
+    gw->slots[s1].ahb = mock_ahb_new(301);
+    commit_sc_slot(gw, s1, -1, 1, &sr, 0, 0, 1920, 1080, 0, 144.0f);
+    assert(gw->cur_slot == 1 && mock_pending_count() == 1);
+
+    /* Frame 3 -> slot 2 MUST succeed with max_busy=3 (2nd pipelined tx, prev=1, slot 3 spare) */
+    int s2 = try_pick_slot(gw, gen, 3, &rfd);
+    assert(s2 == 2 && rfd == -1);
+    gw->slots[s2].ahb = mock_ahb_new(302);
+    commit_sc_slot(gw, s2, -1, 1, &sr, 0, 0, 1920, 1080, 0, 144.0f);
+    assert(gw->cur_slot == 2 && mock_pending_count() == 2);
+    assert(gw->slots[0].sf_busy == 1 && gw->slots[1].sf_busy == 1 &&
+           gw->slots[2].sf_busy == 1 && gw->slots[3].sf_busy == 0);
+
+    /* Frame 4 -> busy == 3 >= max_busy(3): returns SLOT_BUSY and arms want_wake for mailbox */
+    assert(try_pick_slot(gw, gen, 3, &rfd) == SLOT_BUSY);
+    assert(gw->want_wake == 1);
+
+    /* Fire 1st pipelined tx completion (prev=0): frees slot 0, stores rel0_r, wakes mailbox drain */
+    int rel0_r, rel0_w;
+    make_sync_pipe(1, &rel0_r, &rel0_w);
+    assert(mock_fire_next_tx_complete(rel0_r) == 1);
+    assert(gw->slots[0].sf_busy == 0 && gw->slots[0].sf_rel_fd == rel0_r);
+    assert(gw->slots[1].sf_busy == 1 && gw->slots[2].sf_busy == 1);
+    assert(gw->cur_slot == 2 && gw->want_wake == 0);
+    assert(g_wake_calls == 1 && g_wake_lock_was_free == 1);
+
+    /* Mailbox drain submits Frame 4 into spare slot 3 (zero HWC release wait, rfd==-1) */
+    int s3 = try_pick_slot(gw, gen, 3, &rfd);
+    assert(s3 == 3 && rfd == -1);
+    gw->slots[s3].ahb = mock_ahb_new(303);
+    commit_sc_slot(gw, s3, -1, 1, &sr, 0, 0, 1920, 1080, 0, 144.0f);
+    assert(gw->cur_slot == 3 && mock_pending_count() == 2); /* pending: [tx2(prev=1), tx3(prev=2)] */
+
+    /* Frame 5 hits busy==3 -> SLOT_BUSY + want_wake */
+    assert(try_pick_slot(gw, gen, 3, &rfd) == SLOT_BUSY);
+    assert(gw->want_wake == 1);
+
+    /* Out-of-order completion: tx3 (offset=1, prev=2) completes BEFORE tx2 (offset=0, prev=1) */
+    int rel2_r, rel2_w;
+    make_sync_pipe(1, &rel2_r, &rel2_w);
+    assert(mock_fire_tx_complete_at(1, rel2_r) == 1);
+    assert(gw->slots[2].sf_busy == 0 && gw->slots[2].sf_rel_fd == rel2_r);
+    assert(gw->slots[1].sf_busy == 1 && gw->slots[3].sf_busy == 1);
+    assert(gw->cur_slot == 3 && gw->want_wake == 0);
+    assert(g_wake_calls == 2 && g_wake_lock_was_free == 2);
+
+    /* Next pick wraps to slot 0 (next_slot==0) and transfers rel0_r cleanly */
+    uint32_t seq0_before = gw->slots[0].use_seq;
+    int s4 = try_pick_slot(gw, gen, 3, &rfd);
+    assert(s4 == 0 && rfd == rel0_r);
+    assert(gw->slots[0].use_seq == seq0_before + 1);
+    assert(gw->slots[0].sf_rel_fd == -1);
+    close(rel0_r);
+    close(rel0_w);
+    commit_sc_slot(gw, s4, -1, 1, &sr, 0, 0, 1920, 1080, 0, 144.0f);
+    assert(gw->cur_slot == 0 && mock_pending_count() == 2); /* pending: [tx2(prev=1), tx4(prev=3)] */
+
+    /* Now tx2 (prev=1) arrives: releases slot 1 cleanly without disturbing slots 0 or 3 */
+    int rel1_r, rel1_w;
+    make_sync_pipe(1, &rel1_r, &rel1_w);
+    assert(mock_fire_next_tx_complete(rel1_r) == 1);
+    assert(gw->slots[1].sf_busy == 0 && gw->slots[1].sf_rel_fd == rel1_r);
+    assert(gw->slots[0].sf_busy == 1 && gw->slots[3].sf_busy == 1 && gw->cur_slot == 0);
+
+    /* Drain remaining tx4 (prev=3) */
+    assert(mock_fire_next_tx_complete(-1) == 1);
+    assert(gw->slots[3].sf_busy == 0 && gw->slots[0].sf_busy == 1 && gw->cur_slot == 0);
+    assert(mock_pending_count() == 0);
+
+    wlgpu_win_unlock_op(gw);
+    wlgpu_win_destroy(&gw);
+    assert(gw == NULL);
+    assert(fd_is_closed(rel1_r) && fd_is_closed(rel2_r));
+    close(rel1_w);
+    close(rel2_w);
+}
+
 int main(void) {
     printf("Running wlgpu_sc_test...\n");
     RUN_TEST(test_slot_allocation_exhaustion_and_wakeup);
@@ -1058,6 +1188,7 @@ int main(void) {
     RUN_TEST(test_geometry_cursor_move_and_set_rect);
     RUN_TEST(test_detach_destroy_refcount_zero_leaks);
     RUN_TEST(test_stream_stage_meta_pacing_and_gl_rects);
+    RUN_TEST(test_pipelined_max_busy_3_and_coalesce_wakeup);
     printf("wlgpu_sc_test: %d/%d tests passed.\n", g_tests_passed, g_tests_passed);
     return 0;
 }

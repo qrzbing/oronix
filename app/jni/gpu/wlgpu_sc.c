@@ -557,6 +557,14 @@ void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
     ASurfaceTransaction_setZOrder(tx, gw->sc, z_order);
     ASurfaceTransaction_setVisibility(tx, gw->sc, ASURFACE_TRANSACTION_VISIBILITY_SHOW);
     if (target_hz > 0.0f && gw->applied_hz != target_hz) {
+        /*
+         * Intentionally pass COMPATIBILITY_DEFAULT (0) + CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS (0):
+         * - DEFAULT (ExplicitDefault) matches SurfaceFlinger's interactive graphics/game policy;
+         *   FIXED_SOURCE (1) targets fixed-cadence video and can prefer integer divisors (e.g. 72Hz
+         *   for a 144Hz vote on a 120Hz-capped panel), while AT_LEAST (2) is API 36+ UI-only.
+         * - ONLY_IF_SEAMLESS (0) prevents disruptive black-screen mode switches on non-seamless
+         *   and HDMI panels while allowing seamless switches across 60/90/120/144Hz VRR/LTPO modes.
+         */
         if (g_sc.txSetFrameRateStrategy) {
             g_sc.txSetFrameRateStrategy(tx, gw->sc, target_hz, 0, 0);
         } else if (g_sc.txSetFrameRate) {

@@ -292,6 +292,40 @@ public final class ViewportLayoutLogicTest {
         check(negIdOnly.modeId == 0 && Math.abs(negIdOnly.refreshHz - 75f) < 1e-3f,
             "clamps negative current modeId to 0 and uses valid fallback");
 
+        /* 7. Android 15+ (API 35+) ARR View frame-rate voting & power-savings opt-out policy */
+        check(!ViewportLayoutLogic.shouldVoteViewFrameRate(29)
+            && !ViewportLayoutLogic.shouldVoteViewFrameRate(34)
+            && ViewportLayoutLogic.shouldVoteViewFrameRate(35)
+            && ViewportLayoutLogic.shouldVoteViewFrameRate(37),
+            "View.setRequestedFrameRate gated to API 35+");
+        check(!ViewportLayoutLogic.shouldDisableFrameRatePowerSavings(29)
+            && !ViewportLayoutLogic.shouldDisableFrameRatePowerSavings(34)
+            && ViewportLayoutLogic.shouldDisableFrameRatePowerSavings(35)
+            && ViewportLayoutLogic.shouldDisableFrameRatePowerSavings(37),
+            "Window ARR power-savings opt-out gated to API 35+");
+        check(Math.abs(ViewportLayoutLogic.selectViewRequestedFrameRate(144.0f) - 144.0f) < 1e-3f
+            && Math.abs(ViewportLayoutLogic.selectViewRequestedFrameRate(120.0f) - 120.0f) < 1e-3f
+            && Math.abs(ViewportLayoutLogic.selectViewRequestedFrameRate(59.94f) - 59.94f) < 1e-3f,
+            "selectViewRequestedFrameRate preserves valid display refresh rates");
+        check(ViewportLayoutLogic.selectViewRequestedFrameRate(0f) == ViewportLayoutLogic.VIEW_FRAME_RATE_CATEGORY_HIGH
+            && ViewportLayoutLogic.selectViewRequestedFrameRate(-1f) == ViewportLayoutLogic.VIEW_FRAME_RATE_CATEGORY_HIGH
+            && ViewportLayoutLogic.selectViewRequestedFrameRate(10f) == ViewportLayoutLogic.VIEW_FRAME_RATE_CATEGORY_HIGH
+            && ViewportLayoutLogic.selectViewRequestedFrameRate(600f) == ViewportLayoutLogic.VIEW_FRAME_RATE_CATEGORY_HIGH
+            && ViewportLayoutLogic.selectViewRequestedFrameRate(Float.NaN) == ViewportLayoutLogic.VIEW_FRAME_RATE_CATEGORY_HIGH
+            && ViewportLayoutLogic.selectViewRequestedFrameRate(Float.POSITIVE_INFINITY) == ViewportLayoutLogic.VIEW_FRAME_RATE_CATEGORY_HIGH,
+            "selectViewRequestedFrameRate falls back to CATEGORY_HIGH (-4.0f) on invalid/unresolved Hz");
+        check(ViewportLayoutLogic.shouldUpdateFrameRate(0f, 144f, false)
+            && ViewportLayoutLogic.shouldUpdateFrameRate(0f, ViewportLayoutLogic.VIEW_FRAME_RATE_CATEGORY_HIGH, false)
+            && ViewportLayoutLogic.shouldUpdateFrameRate(ViewportLayoutLogic.VIEW_FRAME_RATE_CATEGORY_HIGH, 144f, false)
+            && !ViewportLayoutLogic.shouldUpdateFrameRate(144f, 144.3f, false)
+            && ViewportLayoutLogic.shouldUpdateFrameRate(144f, 144.0f, true)
+            && ViewportLayoutLogic.shouldUpdateFrameRate(144f, 120f, false)
+            && !ViewportLayoutLogic.shouldUpdateFrameRate(144f, 0f, true)
+            && !ViewportLayoutLogic.shouldUpdateFrameRate(144f, Float.NaN, true)
+            && !ViewportLayoutLogic.shouldUpdateFrameRate(144f, Float.POSITIVE_INFINITY, true)
+            && ViewportLayoutLogic.shouldUpdateFrameRate(Float.NaN, 120f, false),
+            "shouldUpdateFrameRate deduplicates within 0.5Hz and guards non-finite/zero targets");
+
         System.out.println("ViewportLayoutLogicTest: " + passed + " checks passed");
     }
 }

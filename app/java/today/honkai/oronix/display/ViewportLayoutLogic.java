@@ -45,6 +45,9 @@ public final class ViewportLayoutLogic {
     static final float MAX_VALID_REFRESH_HZ = 480f;
     static final float MAX_PREFERRED_REFRESH_HZ = 240.5f;
     public static final float DEFAULT_REFRESH_HZ = 60f;
+    /** Matches View.REQUESTED_FRAME_RATE_CATEGORY_HIGH (-4.0f) introduced in Android 15 (API 35). */
+    static final float VIEW_FRAME_RATE_CATEGORY_HIGH = -4.0f;
+    static final int ARR_VIEW_VOTE_MIN_SDK = 35;
 
     static final float TOUCHPAD_CAPTURE_UNITS_PER_MM = 12.0f;
     public static final float TOUCHPAD_DEFAULT_WIDTH_MM = 100.0f;
@@ -371,6 +374,39 @@ public final class ViewportLayoutLogic {
             }
         }
         return new DisplayRefreshChoice(bestModeId, bestHz);
+    }
+
+    /** Android 15+ (API 35+) enables View-level frame-rate voting for Adaptive Refresh Rate (ARR). */
+    static boolean shouldVoteViewFrameRate(int sdkInt) {
+        return sdkInt >= ARR_VIEW_VOTE_MIN_SDK;
+    }
+
+    /**
+     * Android 15+ (API 35+) enables ViewRootImpl Toolkit Frame Rate power-savings balancing by default,
+     * which downclocks windows whose Android View tree is idle (no View redraws / touch input) even
+     * while child ASurfaceControl layers render continuously. Opt Wayland viewport windows out.
+     */
+    static boolean shouldDisableFrameRatePowerSavings(int sdkInt) {
+        return sdkInt >= ARR_VIEW_VOTE_MIN_SDK;
+    }
+
+    /**
+     * Returns the float vote to pass to View.setRequestedFrameRate(float) on API 35+.
+     * Uses the resolved peak display Hz when valid (so OEM ARR tiers that cap CATEGORY_HIGH at
+     * 90/120 Hz still honor 144 Hz panels) and falls back to VIEW_FRAME_RATE_CATEGORY_HIGH (-4.0f).
+     */
+    static float selectViewRequestedFrameRate(float targetRefreshHz) {
+        return isValidRefreshHz(targetRefreshHz) ? targetRefreshHz : VIEW_FRAME_RATE_CATEGORY_HIGH;
+    }
+
+    /**
+     * Deduplicates Surface/View frame-rate votes within a 0.5 Hz tolerance (avoiding redundant
+     * Binder/ViewRootImpl churn and API 35+ View setRequestedFrameRate logcat spam).
+     */
+    static boolean shouldUpdateFrameRate(float appliedRate, float desiredRate, boolean force) {
+        if (!Float.isFinite(desiredRate) || desiredRate == 0f) return false;
+        if (force || !Float.isFinite(appliedRate) || appliedRate == 0f) return true;
+        return Math.abs(appliedRate - desiredRate) > 0.5f;
     }
 
     /**

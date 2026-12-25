@@ -310,8 +310,6 @@ static void drain_win_mailboxes(void) {
         float hz = win_target_refresh_hz(w);
         uint32_t ts_ms = w->mb_ts_ms;
         uint32_t age = (uint32_t)(now_ms() - ts_ms);
-        int has_fcb = w->mb_has_frame_cb;
-        int max_busy = (has_fcb || (s && (s->committed_frame_cb != 0 || s->c_pres_n > 0)) || w->mb_pres_n > 0) ? 3 : 2;
 
         /* Pop mailbox entry under g_lock so concurrent nativeDetachSurface cannot double-release it. */
         struct shm_buf *mb = w->mb_buf;
@@ -323,7 +321,6 @@ static void drain_win_mailboxes(void) {
         w->mb_buf = NULL;
         w->mb_buf_id = 0;
         w->mb_sx = w->mb_sy = w->mb_sw = w->mb_sh = 0;
-        w->mb_has_frame_cb = 0;
         w->mb_ts_ms = 0;
 
         struct dmabuf_present_req req = {
@@ -332,7 +329,7 @@ static void drain_win_mailboxes(void) {
             .dx = dx, .dy = dy, .dw = dw, .dh = dh,
             .z_order = DMABUF_BASE_Z, .hz = hz,
             .sx = sx, .sy = sy, .sw = sw, .sh = sh,
-            .nonblock = (age < 500U), .max_busy = max_busy,
+            .nonblock = (age < 500U), .max_busy = 3,
             .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
             .stream_culled = (w->stream_active && w->stream_culled) ? 1 : 0,
             .flush_on_release = 1, .skip_release_on_busy = 1,
@@ -349,7 +346,6 @@ static void drain_win_mailboxes(void) {
                 w->mb_buf = mb;
                 w->mb_buf_id = mb_id;
                 w->mb_sx = sx; w->mb_sy = sy; w->mb_sw = sw; w->mb_sh = sh;
-                w->mb_has_frame_cb = has_fcb;
                 w->mb_ts_ms = ts_ms;
                 if (mb_pn > 0) {
                     if (win_can_present_vsync(w)) {

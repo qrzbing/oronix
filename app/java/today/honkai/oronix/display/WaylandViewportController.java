@@ -44,8 +44,60 @@ final class WaylandViewportController {
     private Rect railExclusionRect;
     private float targetRefreshHz = 0f;
     private float appliedSurfaceHz = 0f;
+    private float appliedViewFrameRate = 0f;
     private DisplayManager displayManager;
     private boolean displayListenerRegistered = false;
+
+    /**
+     * Isolated API 35+ (Android 15+) ARR / Toolkit Frame Rate helpers.
+     * Kept in a separate nested class because Oronix compiles with d8 --min-api 29 without R8 API outlining.
+     */
+    private static final class Api35 {
+        private Api35() {}
+
+        static boolean disablePowerSavingsBalanced(WindowManager.LayoutParams lp) {
+            if (lp != null && lp.isFrameRatePowerSavingsBalanced()) {
+                lp.setFrameRatePowerSavingsBalanced(false);
+                return true;
+            }
+            return false;
+        }
+
+        static void setRequestedFrameRate(View view, float frameRate) {
+            if (view != null) {
+                view.setRequestedFrameRate(frameRate);
+            }
+        }
+    }
+
+    static boolean disableWindowFrameRatePowerSavings(WindowManager.LayoutParams lp) {
+        if (lp == null || !ViewportLayoutLogic.shouldDisableFrameRatePowerSavings(Build.VERSION.SDK_INT)) {
+            return false;
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            try {
+                return Api35.disablePowerSavingsBalanced(lp);
+            } catch (Throwable ignored) {}
+        }
+        return false;
+    }
+
+    static float applyViewRequestedFrameRate(View view, float targetHz, float prevApplied, boolean force) {
+        if (view == null || !ViewportLayoutLogic.shouldVoteViewFrameRate(Build.VERSION.SDK_INT)) {
+            return prevApplied;
+        }
+        float desired = ViewportLayoutLogic.selectViewRequestedFrameRate(targetHz);
+        if (!ViewportLayoutLogic.shouldUpdateFrameRate(prevApplied, desired, force)) {
+            return prevApplied;
+        }
+        if (Build.VERSION.SDK_INT >= 35) {
+            try {
+                Api35.setRequestedFrameRate(view, desired);
+                return desired;
+            } catch (Throwable ignored) {}
+        }
+        return prevApplied;
+    }
 
     private final Runnable viewportReattachTask = this::runViewportReattach;
     private final Choreographer.FrameCallback viewportReattachFrameCb = this::onViewportReattachFrame;
@@ -369,9 +421,21 @@ final class WaylandViewportController {
         return WaylandServer.queryDisplayRefresh(resolveActivityDisplay());
     }
 
+    void onSurfaceViewCreated(View sv) {
+        appliedViewFrameRate = applyViewRequestedFrameRate(sv, targetRefreshHz, appliedViewFrameRate, true);
+    }
+
     private void applySurfaceFrameRate(Surface s, float hz, boolean force) {
         if (s == null || !s.isValid() || hz <= 0f) return;
-        if (!force && Math.abs(appliedSurfaceHz - hz) <= 0.5f) return;
+        if (!ViewportLayoutLogic.shouldUpdateFrameRate(appliedSurfaceHz, hz, force)) return;
+        /*
+         * Intentionally pass FRAME_RATE_COMPATIBILITY_DEFAULT + CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS:
+         * - DEFAULT (ExplicitDefault) is SurfaceFlinger's interactive graphics/game mode; FIXED_SOURCE
+         *   is for fixed-cadence video and can pick integer divisors (e.g. 72 Hz for 144 Hz on a
+         *   120 Hz-capped panel), while AT_LEAST is API 36+ UI-only.
+         * - ONLY_IF_SEAMLESS prevents black-screen flicker on non-seamless / HDMI panels while still
+         *   switching seamlessly across 60/90/120/144 Hz VRR/LTPO modes.
+         */
         if (Build.VERSION.SDK_INT >= 31) {
             s.setFrameRate(hz, Surface.FRAME_RATE_COMPATIBILITY_DEFAULT,
                            Surface.CHANGE_FRAME_RATE_ONLY_IF_SEAMLESS);
@@ -397,12 +461,17 @@ final class WaylandViewportController {
                 lp.preferredRefreshRate = choice.refreshHz;
                 changed = true;
             }
+            if (disableWindowFrameRatePowerSavings(lp)) {
+                changed = true;
+            }
             if (changed) win.setAttributes(lp);
         }
         if (act.winId > 0) {
             WaylandServer.setWindowRefreshRate(act.winId, targetRefreshHz);
         }
-        if (act.sv != null && Math.abs(appliedSurfaceHz - targetRefreshHz) > 0.5f) {
+        if (act.sv != null) {
+            appliedViewFrameRate = applyViewRequestedFrameRate(
+                act.sv, targetRefreshHz, appliedViewFrameRate, false);
             applySurfaceFrameRate(act.sv.getHolder().getSurface(), targetRefreshHz, false);
         }
     }
@@ -412,6 +481,8 @@ final class WaylandViewportController {
         if (act.winId > 0 && width > 0 && height > 0) {
             requestHighRefreshRate();
             Surface s = holder.getSurface();
+            appliedViewFrameRate = applyViewRequestedFrameRate(
+                act.sv, targetRefreshHz, appliedViewFrameRate, true);
             applySurfaceFrameRate(s, targetRefreshHz, true);
             if (act.hasWindowFocus()) WaylandServer.syncClipboardFromAndroid(act);
             attachSurfaceForSize(s, width, height);

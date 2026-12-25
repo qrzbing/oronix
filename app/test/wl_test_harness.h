@@ -150,6 +150,7 @@ struct wl_test_gpu_state {
     struct wl_test_gpu_call last_move;
     struct wl_test_gpu_call last_set_rect;
     float last_present_hz;
+    int last_max_busy;
 
     /* Wake callback registered via wlgpu_set_wake_cb() */
     void (*wake_cb)(void);

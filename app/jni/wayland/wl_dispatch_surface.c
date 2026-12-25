@@ -212,8 +212,6 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 else { s->c_bw = s->c_bh = 0; }
                 if (pbuf && w->nw) {
                     if (pbuf->is_dmabuf) {
-                        int has_frame_cb = (s->pending_frame_cb != 0 || s->committed_frame_cb != 0 ||
-                                            pn > 0 || s->c_pres_n > 0);
                         if (w->mb_buf) {
                             /* 1-slot Mailbox coalescing hot path: 100% inside g_lock, zero unlock overhead. */
                             uint32_t ts = w->mb_ts_ms;
@@ -223,7 +221,6 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                             w->mb_buf_id = pbuf_id;
                             w->mb_sx = s->c_sx; w->mb_sy = s->c_sy;
                             w->mb_sw = s->c_sw; w->mb_sh = s->c_sh;
-                            w->mb_has_frame_cb = has_frame_cb;
                             w->mb_ts_ms = ts;
                             if (pn > 0) {
                                 if (win_can_present_vsync(w)) {
@@ -240,13 +237,16 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                             int32_t dx, dy, dw, dh;
                             win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
                             int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
+                            /* Allow 3 busy slots (1 on-screen cur_slot + 2 pipelined tx) out of GPU_SLOTS=4
+                             * for both paced and uncapped commits, matching wl_subsurface.c and avoiding
+                             * post-composition on_tx_complete bubbles at 120/144 Hz. */
                             struct dmabuf_present_req req = {
                                 .c = c, .cidx = cidx, .layer = &w->gpu, .nw = w->nw,
                                 .buf = pbuf, .buf_id = pbuf_id,
                                 .dx = dx, .dy = dy, .dw = dw, .dh = dh,
                                 .z_order = DMABUF_BASE_Z, .hz = win_target_refresh_hz(w),
                                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
-                                .nonblock = 1, .max_busy = has_frame_cb ? 3 : 2,
+                                .nonblock = 1, .max_busy = 3,
                                 .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
                                 .stream_culled = (w->stream_active && w->stream_culled) ? 1 : 0,
                                 .flush_on_release = 0, .skip_release_on_busy = 1,
@@ -294,7 +294,6 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                     w->mb_buf_id = pbuf_id;
                                     w->mb_sx = sx; w->mb_sy = sy;
                                     w->mb_sw = sw; w->mb_sh = sh;
-                                    w->mb_has_frame_cb = has_frame_cb;
                                     w->mb_ts_ms = now_ms();
                                     if (pn > 0) {
                                         if (win_can_present_vsync(w)) {

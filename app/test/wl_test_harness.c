@@ -287,11 +287,12 @@ int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeW
                            int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                            int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                            struct wlgpu_buf *b, int mb, int *out_done_fd) {
-    (void)sx; (void)sy; (void)sw; (void)sh; (void)b; (void)mb;
+    (void)sx; (void)sy; (void)sw; (void)sh; (void)b;
     if (out_done_fd) *out_done_fd = -1;
     if (!lock_op_if_valid(gw, expected_gen, "wlgpu_present_rect_try")) return WLGPU_PRESENT_ABORTED;
     __atomic_fetch_add(&g_wl_gpu.cnt_present_try, 1, __ATOMIC_RELAXED);
     g_wl_gpu.last_present_hz = hz;
+    g_wl_gpu.last_max_busy = mb;
     g_wl_gpu.last_rect = (struct wl_test_gpu_call){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = 1, .hz = hz
     };

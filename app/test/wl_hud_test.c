@@ -41,6 +41,18 @@ static void attach_and_commit(int cidx, uint32_t surf_id, uint32_t buf_id) {
     wl_test_attach_commit(cidx, surf_id, buf_id, 0, 0, 1);
 }
 
+/* --- Simulated 3-slot busy counter for uncapped pipelining + mailbox coalescing HUD test --- */
+static int g_sim_busy_slots = 0;
+
+static int hook_sim_busy_pipeline(struct wlgpu_win *gw, uint32_t expected_gen, int *out_done_fd) {
+    (void)gw; (void)expected_gen; (void)out_done_fd;
+    if (g_wl_gpu.last_max_busy > 0 && g_sim_busy_slots >= g_wl_gpu.last_max_busy) {
+        return WLGPU_PRESENT_BUSY;
+    }
+    g_sim_busy_slots++;
+    return 1;
+}
+
 /* --- Helper thread for trylock busy test --- */
 struct lock_hold_ctx {
     int locked;
@@ -178,6 +190,52 @@ int main(void) {
     assert(unpack_top_frames(st) == 3U);
     assert(unpack_top_mode(st) == WL_HUD_MODE_DMABUF);
 
+    /* Uncapped root dmabuf (no wl_surface.frame) pipelines 3 busy slots before coalescing into
+     * w->mb_buf, and HUD excludes coalesced overwrites while counting the drained tail frame. */
+    wl_test_drain_client_out(cidx, peer_fd);
+    wl_test_clear_evs();
+    g_sim_busy_slots = 0;
+    g_wl_gpu.ops.on_present_rect_try = hook_sim_busy_pipeline;
+    int pt_pipe_start = g_wl_gpu.cnt_present_try;
+    attach_and_commit(cidx, SURF, DMA1); /* busy 0 -> 1 */
+    assert(g_wl_gpu.last_max_busy == 3 && g_sim_busy_slots == 1 && w->mb_buf == NULL);
+    attach_and_commit(cidx, SURF, DMA2); /* busy 1 -> 2 */
+    assert(g_wl_gpu.last_max_busy == 3 && g_sim_busy_slots == 2 && w->mb_buf == NULL);
+    attach_and_commit(cidx, SURF, DMA1); /* busy 2 -> 3 (previously hit SLOT_BUSY at max_busy=2!) */
+    assert(g_wl_gpu.last_max_busy == 3 && g_sim_busy_slots == 3 && w->mb_buf == NULL);
+    st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
+    assert(unpack_top_frames(st) == 6U);
+
+    /* 4th uncapped frame hits busy==3 -> enters mailbox; 5th coalesces in g_lock (HUD stays 6) */
+    wl_test_drain_client_out(cidx, peer_fd);
+    wl_test_clear_evs();
+    attach_and_commit(cidx, SURF, DMA1); /* busy==3 -> WLGPU_PRESENT_BUSY -> mb_buf = DMA1 */
+    assert(g_wl_gpu.cnt_present_try == pt_pipe_start + 4);
+    assert(w->mb_buf != NULL && w->mb_buf_id == DMA1);
+    wl_test_drain_client_out(cidx, peer_fd);
+    assert(wl_test_find_ev(DMA1, 0, 0) < 0);
+
+    wl_test_clear_evs();
+    attach_and_commit(cidx, SURF, DMA2); /* coalesces overwrite inside g_lock: zero present_try! */
+    assert(g_wl_gpu.cnt_present_try == pt_pipe_start + 4);
+    assert(w->mb_buf != NULL && w->mb_buf_id == DMA2);
+    wl_test_drain_client_out(cidx, peer_fd);
+    assert(wl_test_find_ev(DMA1, 0, 0) >= 0); /* overwritten DMA1 released immediately */
+    st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
+    assert(unpack_top_frames(st) == 6U);      /* coalesced overwrite excluded from HUD */
+
+    /* Simulate on_tx_complete freeing 1 slot (busy 3 -> 2), then drain mailbox -> counts DMA2 */
+    g_sim_busy_slots = 2;
+    wl_test_clear_evs();
+    run_pending_ops();
+    wl_test_drain_client_out(cidx, peer_fd);
+    assert(g_wl_gpu.last_max_busy == 3 && g_sim_busy_slots == 3 && w->mb_buf == NULL);
+    assert(wl_test_find_ev(DMA2, 0, 0) >= 0);
+    g_wl_gpu.ops.on_present_rect_try = NULL;
+    st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
+    assert(unpack_top_frames(st) == 7U);
+    assert(unpack_top_mode(st) == WL_HUD_MODE_DMABUF);
+
     /* Geometry-only restack (wlgpu_win_set_rect) must NOT count as a frame */
     int sr_before = g_wl_gpu.cnt_set_rect;
     struct msg_buf gm = {.n = 0};
@@ -186,32 +244,32 @@ int main(void) {
     send_req(cidx, SURF, 6, NULL); /* commit without buffer -> restack_and_sync_tree */
     assert(g_wl_gpu.cnt_set_rect > sr_before);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 3U);
+    assert(unpack_top_frames(st) == 7U);
 
     /* === TEST 3: Non-sticky mode switches (DMABUF -> SC_SHM -> DMABUF) === */
     g_wl_gpu.present_shm_rc = 1;
     attach_and_commit(cidx, SURF, SHM1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 4U);
+    assert(unpack_top_frames(st) == 8U);
     assert(unpack_top_mode(st) == WL_HUD_MODE_SC_SHM);
 
     /* SC_SHM ABORTED does not increment */
     g_wl_gpu.present_shm_rc = WLGPU_PRESENT_ABORTED;
     attach_and_commit(cidx, SURF, SHM1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 4U);
+    assert(unpack_top_frames(st) == 8U);
     g_wl_gpu.present_shm_rc = 1;
 
     /* Switch back to DMABUF */
     attach_and_commit(cidx, SURF, DMA1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 5U);
+    assert(unpack_top_frames(st) == 9U);
     assert(unpack_top_mode(st) == WL_HUD_MODE_DMABUF);
 
     /* === TEST 4: Subsurface dmabuf & SC_SHM counted; ABORTED, popup & popup-subsurface excluded === */
     attach_and_commit(cidx, SUB_SURF, DMA1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 5U);
+    assert(unpack_top_frames(st) == 9U);
     assert(unpack_sub_frames(st) == 1U);
     assert(unpack_sub_mode(st) == WL_HUD_MODE_DMABUF);
     assert(unpack_bit(st, 58) == 1);
@@ -219,7 +277,7 @@ int main(void) {
     /* Subsurface non-sticky switch DMABUF -> SC_SHM */
     attach_and_commit(cidx, SUB_SURF, SHM1);
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 5U);
+    assert(unpack_top_frames(st) == 9U);
     assert(unpack_sub_frames(st) == 2U);
     assert(unpack_sub_mode(st) == WL_HUD_MODE_SC_SHM);
 
@@ -292,7 +350,7 @@ int main(void) {
     attach_and_commit(cidx, POP_SUB_SURF, SHM1);
 
     st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win_id);
-    assert(unpack_top_frames(st) == 5U);
+    assert(unpack_top_frames(st) == 9U);
     assert(unpack_sub_frames(st) == 3U);
     assert(unpack_top_mode(st) == WL_HUD_MODE_DMABUF);
     assert(unpack_sub_mode(st) == WL_HUD_MODE_DMABUF);

@@ -425,7 +425,6 @@ struct wl_win {
     struct shm_buf *mb_buf;
     uint32_t mb_buf_id;
     int32_t mb_sx, mb_sy, mb_sw, mb_sh;
-    int mb_has_frame_cb;
     uint32_t mb_ts_ms;
     uint32_t mb_pres_fb[MAX_PRES_FBS];
     int mb_pres_n;
