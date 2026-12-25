@@ -128,6 +128,7 @@ public final class PrefsStore {
     /* --- GPU / Turnip / Compat --- */
     static final String KEY_VK_ICD = "vk_icd";
     static final String KEY_ZINK = "zink";
+    private static final String KEY_EXPERIMENTAL_VGBM = "experimental_vgbm";
     static final String KEY_COMPAT_GLYCIN = "compat_glycin";
     static final String KEY_COMPAT_SANDBOX = "compat_sandbox";
     static final String KEY_ALLOW_DATA_CONTROL = "allow_data_control";
@@ -781,6 +782,8 @@ public final class PrefsStore {
     public static void setVkIcd(Context ctx, String v) { prefs(ctx).edit().putString(KEY_VK_ICD, v != null ? v.trim() : "").apply(); }
     public static boolean isZinkEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_ZINK, true); }
     public static void setZinkEnabled(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_ZINK, v).apply(); }
+    public static boolean isExperimentalVgbmEnabled(Context ctx) { return ctx != null && prefs(ctx).getBoolean(KEY_EXPERIMENTAL_VGBM, false); }
+    public static void setExperimentalVgbmEnabled(Context ctx, boolean on) { if (ctx != null) prefs(ctx).edit().putBoolean(KEY_EXPERIMENTAL_VGBM, on).apply(); }
     public static boolean isCompatGlycin(Context ctx) { return prefs(ctx).getBoolean(KEY_COMPAT_GLYCIN, true); }
     public static void setCompatGlycin(Context ctx, boolean v) { prefs(ctx).edit().putBoolean(KEY_COMPAT_GLYCIN, v).apply(); }
     public static boolean isCompatSandbox(Context ctx) { return prefs(ctx).getBoolean(KEY_COMPAT_SANDBOX, true); }

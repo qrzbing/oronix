@@ -235,6 +235,10 @@ public final class DiagnosticsLogicTest {
         check(report.contains("SM8750P") && report.contains("API 35") && report.contains("6.6.118-android15"), "device/kernel present");
         check(report.contains("TURNIP_ZINK") && report.contains("Turnip dmabuf (UBWC, async sync_fd)"), "GPU state present");
         check(report.contains("Host Circuit Breaker: ok"), "breaker ok");
+        check(report.contains("Chromium/Electron vGBM: disabled (experimental; host dma-heap import: no)\n"),
+            "vGBM default disabled telemetry present");
+        check(report.contains("Guest Present Sync: not needed\n"),
+            "guest present sync default telemetry present");
         check(report.contains("Wayland CLI Clipboard (data_control): disabled (default)"), "data_control default off");
         check(report.contains("Mirror Preset: custom"), "custom mirror sanitized");
         check(report.contains("HTTP Proxy: custom (redacted)"), "proxy summary sanitized");
@@ -277,6 +281,9 @@ public final class DiagnosticsLogicTest {
                 "/dev/kgsl-3d0: missing (ENOENT)",
                 "/dev/mali0: mode=0666 open(O_RDONLY)=ok",
                 "/dev/dma_heap/system: mode=0444 open(O_RDONLY)=ok"))
+            .experimentalVgbmEnabled(true)
+            .hostDmaheapImport(true)
+            .hostNeedsGuestPresentSync(true)
             .build();
         String gpuReport = DiagnosticsLogic.buildReport(gpuSnap);
         check(gpuReport.startsWith(DiagnosticsLogic.REPORT_HEADER_PREFIX), "report starts with CONTRACT_DIAG header");
@@ -285,6 +292,10 @@ public final class DiagnosticsLogicTest {
         check(gpuReport.contains("System Vulkan Probe: dev=Immortalis-G925 api=1.3.296"), "sysvk probe present");
         check(gpuReport.contains("GPU Device Nodes:") && gpuReport.contains("/dev/mali0: mode=0666 open(O_RDONLY)=ok"),
             "device nodes section present");
+        check(gpuReport.contains("Chromium/Electron vGBM: enabled (experimental; host dma-heap import: ok)\n"),
+            "vGBM enabled + dma-heap import ok telemetry present");
+        check(gpuReport.contains("Guest Present Sync: active\n"),
+            "guest present sync active telemetry present");
     }
 
     private static void testDiagUploadContract() {

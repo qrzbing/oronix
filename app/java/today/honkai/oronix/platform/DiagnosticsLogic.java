@@ -204,6 +204,9 @@ public final class DiagnosticsLogic {
         public final List<String> deviceNodeProbes;
         public final boolean globalZinkEnabled;
         public final boolean customVkIcdSet;
+        public final boolean experimentalVgbmEnabled;
+        public final boolean hostDmaheapImport;
+        public final boolean hostNeedsGuestPresentSync;
 
         public final boolean compatGlycinDisabled;
         public final boolean compatSandboxDisabled;
@@ -283,6 +286,9 @@ public final class DiagnosticsLogic {
             this.deviceNodeProbes = immList(b.deviceNodeProbes);
             this.globalZinkEnabled = b.globalZinkEnabled;
             this.customVkIcdSet = b.customVkIcdSet;
+            this.experimentalVgbmEnabled = b.experimentalVgbmEnabled;
+            this.hostDmaheapImport = b.hostDmaheapImport;
+            this.hostNeedsGuestPresentSync = b.hostNeedsGuestPresentSync;
             this.compatGlycinDisabled = b.compatGlycinDisabled;
             this.compatSandboxDisabled = b.compatSandboxDisabled;
             this.allowDataControl = b.allowDataControl;
@@ -362,6 +368,9 @@ public final class DiagnosticsLogic {
             private List<String> deviceNodeProbes;
             private boolean globalZinkEnabled;
             private boolean customVkIcdSet;
+            private boolean experimentalVgbmEnabled;
+            private boolean hostDmaheapImport;
+            private boolean hostNeedsGuestPresentSync;
             private boolean compatGlycinDisabled;
             private boolean compatSandboxDisabled;
             private boolean allowDataControl;
@@ -435,6 +444,9 @@ public final class DiagnosticsLogic {
             public Builder deviceNodeProbes(List<String> v) { this.deviceNodeProbes = v; return this; }
             public Builder globalZinkEnabled(boolean v) { this.globalZinkEnabled = v; return this; }
             public Builder customVkIcdSet(boolean v) { this.customVkIcdSet = v; return this; }
+            public Builder experimentalVgbmEnabled(boolean v) { this.experimentalVgbmEnabled = v; return this; }
+            public Builder hostDmaheapImport(boolean v) { this.hostDmaheapImport = v; return this; }
+            public Builder hostNeedsGuestPresentSync(boolean v) { this.hostNeedsGuestPresentSync = v; return this; }
             public Builder compatGlycinDisabled(boolean v) { this.compatGlycinDisabled = v; return this; }
             public Builder compatSandboxDisabled(boolean v) { this.compatSandboxDisabled = v; return this; }
             public Builder allowDataControl(boolean v) { this.allowDataControl = v; return this; }
@@ -715,6 +727,10 @@ public final class DiagnosticsLogic {
         }
         sb.append("Global Zink: ").append(snap.globalZinkEnabled ? "on" : "off")
             .append(" · Custom VK ICD: ").append(snap.customVkIcdSet ? "yes" : "no").append('\n');
+        sb.append("Chromium/Electron vGBM: ").append(snap.experimentalVgbmEnabled ? "enabled" : "disabled")
+            .append(" (experimental; host dma-heap import: ").append(snap.hostDmaheapImport ? "ok" : "no")
+            .append(")\n");
+        sb.append("Guest Present Sync: ").append(snap.hostNeedsGuestPresentSync ? "active" : "not needed").append('\n');
 
         sb.append("\n[Security & Compatibility]\n");
         sb.append("Glycin Sandbox Disabled: ").append(snap.compatGlycinDisabled ? "yes" : "no").append('\n');

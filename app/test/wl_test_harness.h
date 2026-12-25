@@ -80,6 +80,7 @@ struct wl_test_gpu_state {
     int has_drm_mod;          /* returned by wlgpu_has_drm_mod() when available != 0 */
     int has_afbc;             /* returned by wlgpu_has_afbc() when available != 0 (0 in M1) */
     int needs_guest_sync;     /* returned by wlgpu_needs_guest_present_sync() when available != 0 */
+    int has_dmaheap_import;   /* returned by wlgpu_has_dmaheap_import() when available != 0 */
     int sync_fd_flags;        /* returned by wlgpu_has_sync_fd() when available != 0 */
     int init_target_fail;     /* when 1, mock wlgpu_init_target() fails closed */
     int present_rect_rc;

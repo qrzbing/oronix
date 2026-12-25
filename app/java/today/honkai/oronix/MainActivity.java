@@ -770,6 +770,8 @@ public final class MainActivity extends OronixActivity {
                     PrefsStore.setZinkEnabled(this, on);
                     FlakeAssetSync.syncAllInstalledAsync(this);
                 })
+                .toggle(I18n.t(S.main_set_vgbm), I18n.t(S.main_set_vgbm_sub), PrefsStore.isExperimentalVgbmEnabled(this), on ->
+                    PrefsStore.setExperimentalVgbmEnabled(this, on))
                 .nav(I18n.t(S.main_set_vk_icd),
                     icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, InstanceProvisioner.DEFAULT_VK_ICD_DIR) : icd,
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_VK_ICD))

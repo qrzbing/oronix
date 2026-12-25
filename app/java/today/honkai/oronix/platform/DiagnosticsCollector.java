@@ -316,7 +316,10 @@ public final class DiagnosticsCollector {
             .systemVulkanProbe(sysVkProbe)
             .deviceNodeProbes(probeGpuDeviceNodes())
             .globalZinkEnabled(PrefsStore.isZinkEnabled(app))
-            .customVkIcdSet(!PrefsStore.getVkIcd(app).isEmpty());
+            .customVkIcdSet(!PrefsStore.getVkIcd(app).isEmpty())
+            .experimentalVgbmEnabled(PrefsStore.isExperimentalVgbmEnabled(app))
+            .hostDmaheapImport(WaylandServer.hasDmaheapImport())
+            .hostNeedsGuestPresentSync(WaylandServer.needsGuestPresentSync());
 
         /* Security & Compatibility */
         b.compatGlycinDisabled(PrefsStore.isCompatGlycin(app))

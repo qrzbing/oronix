@@ -52,6 +52,7 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.ShortcutLaunchActivity;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.GuestPathResolver;
+import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.WindowTaskMatcher;
 
 public final class AppCatalog {
@@ -430,7 +431,8 @@ public final class AppCatalog {
         String extraEnv = ov != null ? ov.extraEnv : "";
         return DesktopEntryLogic.buildLaunchScript(
             app.execClean, app.execBase, app.wmClass, app.key, inst.effectiveAppRecipe(app.key, app.recipe),
-            app.workDir, inst.fakeRoot, glycin, sandbox, extraArgs, extraEnv);
+            app.workDir, inst.fakeRoot, glycin, sandbox, extraArgs, extraEnv,
+            PrefsStore.isExperimentalVgbmEnabled(ctx));
     }
 
     public static boolean pinShortcut(Context ctx, Instance inst, LinuxApp app, Bitmap iconBmp) {

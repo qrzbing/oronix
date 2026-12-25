@@ -158,6 +158,8 @@
   "main.set_theme": "Theme",
   "main.set_turnip_installed": "Installed · %s",
   "main.set_turnip_tripped": "Tripped · %s",
+  "main.set_vgbm": "Chromium / Electron HW Compositing (Experimental)",
+  "main.set_vgbm_sub": "Use isolated virtual DRM/GBM (dmabuf) for Electron & Chromium Wayland apps when Host + Guest Vulkan are ready; takes effect on next app launch",
   "main.set_vk_icd": "Vulkan ICD JSON",
   "main.set_vk_icd_auto": "Auto-detect %s",
   "main.set_zink": "Enable Zink (OpenGL / GLES)",

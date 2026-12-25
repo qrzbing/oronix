@@ -396,14 +396,15 @@ int main(void) {
     assert(unpack_sub_mode(st) == WL_HUD_MODE_NONE);
     assert(unpack_bit(st, 58) == 0);
 
-    /* === TEST 9: nativeGpuStatus bits 4..9 & HUD bits 59..61 driver mode encoding === */
+    /* === TEST 9: nativeGpuStatus bits 4..10 & HUD bits 59..61 driver mode encoding === */
     {
-        /* Unavailable GPU: bits 0..2 = 0, bit 3 = 1 (ASurfaceControl), bits 4..9 = 0 */
+        /* Unavailable GPU: bits 0..2 = 0, bit 3 = 1 (ASurfaceControl), bits 4..10 = 0 */
         g_wl_gpu.available = 0;
         g_wl_gpu.driver_mode = WLGPU_MODE_PANVK;
         g_wl_gpu.has_drm_mod = 1;
         g_wl_gpu.has_afbc = 1;
         g_wl_gpu.needs_guest_sync = 1;
+        g_wl_gpu.has_dmaheap_import = 1;
         jint gs = Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls);
         assert(gs == 8);
         st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win2_id);
@@ -424,6 +425,7 @@ int main(void) {
             g_wl_gpu.has_drm_mod = (m != WLGPU_MODE_NONE) ? 1 : 0;
             g_wl_gpu.has_afbc = 0;
             g_wl_gpu.needs_guest_sync = 0;
+            g_wl_gpu.has_dmaheap_import = 0;
 
             gs = Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls);
             assert((gs & 1) == 1);
@@ -434,6 +436,7 @@ int main(void) {
             assert(((gs >> 7) & 1) == g_wl_gpu.has_drm_mod);
             assert(((gs >> 8) & 1) == 0);
             assert(((gs >> 9) & 1) == 0);
+            assert(((gs >> 10) & 1) == 0);
 
             st = Java_today_honkai_oronix_WaylandServer_nativeWindowHudStats(&g_mock_env, g_cls, win2_id);
             assert(st > 0);
@@ -458,6 +461,14 @@ int main(void) {
         g_wl_gpu.needs_guest_sync = 0;
         gs = Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls);
         assert(((gs >> 9) & 1) == 0);
+
+        /* Explicit dma_heap linear dmabuf import bit 10 wiring check */
+        g_wl_gpu.has_dmaheap_import = 1;
+        gs = Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls);
+        assert(((gs >> 10) & 1) == 1);
+        g_wl_gpu.has_dmaheap_import = 0;
+        gs = Java_today_honkai_oronix_WaylandServer_nativeGpuStatus(&g_mock_env, g_cls);
+        assert(((gs >> 10) & 1) == 0);
     }
 
     /* nativeStop() resets g_hud_enabled to 0 */
