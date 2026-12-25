@@ -120,6 +120,7 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 - **零等待精选目录**：打开商店即呈现 **6 分类精选目录**（*推荐*、*浏览与办公*、*开发*、*创作与媒体*、*终端与工具*、*Oronix 特色*），基于内置离线种子并通过后台 `ETag` 自动保持更新。
 - **按属性直探直装**：无需等待下载 10 万+ 条完整 `nixpkgs` 索引，直接输入已知软件包属性名即可检测二进制缓存并安装。
 - **预生成轻量索引与 GitHub Flake 镜像预取**：内置的 **Oronix Packages** 与 **[`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)** 自带预生成轻量索引并支持 GitHub 镜像自动故障转移；同时，`github:` Flake 软件源刷新与客体 GPU 驱动 Flake 安装会优先通过已配置 GitHub 镜像在宿主机预取 archive 并导入共享 `/nix/store` 后本地评估（失败时自动回退至放宽为 15 秒 / 30 秒超时的直连拉取）。
+- **自定义 GitHub 访问令牌（避免 API 速率限制）**：若在共享 IP、代理或频繁执行 `nix flake` 时触发 GitHub 匿名 60 次/小时限流（HTTP 403/429），可前往 **设置 → 网络与代理 → GitHub 访问令牌** 填入无写权限的公开只读 Personal Access Token（经典 PAT 无需勾选任何 scope，细粒度 PAT 仅选 Public Repositories 即可），将限额提升至 **5,000 次/小时**。令牌会以 `0600` 权限同步写入各实例的 `/etc/nix/oronix-access-tokens.conf` 供 Nix 使用，宿主机仅在直连官方 GitHub HTTPS 域名时携带（绝不发往第三方镜像），并支持点击「**验证令牌与剩余配额**」实时查看额度。
 - **批量更新与历史回滚**：在**已安装**页点击**全部更新 (N)**，即可一次性正向升级已装软件包。支持按软件源或按单个软件包回滚历史版本，遇到更新异常可快速还原。
 - **镜像源与二进制缓存**：内置多套镜像预设（**南京大学 NJU**、**校园网联合 CERNET**、**清华 TUNA**、**北外 BFSU**、**中科大 USTC**、**官方上游** `cache.nixos.org` 或自定义镜像地址），默认提供**国内三级二进制缓存自动降级**（`主镜像 → 互备国内镜像 → cache.nixos.org`），并支持添加额外二进制缓存（**Attic** / **Cachix**）。
 - **默认零编译安装**：安装软件包前会先通过 `nix build --dry-run` 探测缓存可用性，默认强制 `--max-jobs 0`（仅走二进制缓存，防止在手机上误触发耗时的本地 C/C++ 编译）。非自由软件（`unfree`）与本地构建均需显式确认放行。
