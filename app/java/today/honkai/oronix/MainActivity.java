@@ -48,6 +48,7 @@ import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.store.NixGcHelper;
 import today.honkai.oronix.store.SourcesActivity;
 import today.honkai.oronix.store.StorePrefs;
+import today.honkai.oronix.template.ConfigSyncStore;
 import today.honkai.oronix.template.TemplateLogic;
 import today.honkai.oronix.template.TemplateStore;
 import today.honkai.oronix.template.TemplatesActivity;
@@ -759,7 +760,10 @@ public final class MainActivity extends OronixActivity {
                 .nav(I18n.t(S.main_set_sources), I18n.t(S.main_set_sources_sub, StorePrefs.sourcesSummary(this)),
                     () -> startActivity(new Intent(this, SourcesActivity.class)))
                 .nav(I18n.t(S.main_set_storage), storageSub,
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_STORAGE)))
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_STORAGE))
+                .nav(I18n.t(S.setsec_backup_title), I18n.t(S.setsec_backup_main_sub),
+                    ConfigSyncStore.summaryForSettingsRow(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BACKUP)))
             /* 4. Graphics & Drivers */
             .section(I18n.t(S.main_sec_gpu), card -> card
                 .nav(I18n.t(S.main_set_guest_turnip), guestTurnipSub,

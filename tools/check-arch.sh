@@ -245,6 +245,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/store/NixStoreLogic.java"
     "$JAVA_ROOT/store/StoreFeaturedLogic.java"
     "$JAVA_ROOT/template/BuiltinTemplates.java"
+    "$JAVA_ROOT/template/ConfigBundleLogic.java"
     "$JAVA_ROOT/template/TemplateLogic.java"
     "$JAVA_ROOT/gpu/TurnipLogic.java"
     "$JAVA_ROOT/platform/AudioFocusLogic.java"

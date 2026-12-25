@@ -65,7 +65,7 @@ public final class NixStoreLogic {
             "oronix-opengl-driver",
             "builder.pl")));
     static final String SOURCE_TYPE_CHANNEL = "channel";
-    static final String SOURCE_TYPE_FLAKE = "flake";
+    public static final String SOURCE_TYPE_FLAKE = "flake";
     /* Keep in sync with app/assets/nix/flake.lock (verified by NixStoreLogicTest). */
     static final String DEFAULT_REV = "39b5f66b5e5b20ccd09f8bb68dfb44126068fe94";
     static final String DEFAULT_NAR_HASH = "sha256-vrZ57D6py3H5lm1PIVOoIsn2MKetRMkXCz/YKuyb19A=";
@@ -89,12 +89,12 @@ public final class NixStoreLogic {
     public static final class SourceSpec {
         public final String id;
         public final String name;
-        final String type;
-        final String flakeUrl;
-        final String indexUrl;
-        final String attrStripPrefix;
+        public final String type;
+        public final String flakeUrl;
+        public final String indexUrl;
+        public final String attrStripPrefix;
         public final String cacheId;
-        final boolean builtin;
+        public final boolean builtin;
 
         public SourceSpec(String id, String name, String type, String flakeUrl,
                    String indexUrl, String attrStripPrefix, String cacheId, boolean builtin) {
@@ -553,7 +553,7 @@ public final class NixStoreLogic {
     }
 
     public static final class InstalledPkg {
-        final String sourceId;
+        public final String sourceId;
         public final String attr;
         final String rev;
         final String storePath;
@@ -562,7 +562,7 @@ public final class NixStoreLogic {
         final String version;
         final String sourceRef;
         final String lockedUrl;
-        final boolean unfree;
+        public final boolean unfree;
         final List<PkgVersion> history;
         public final String manifestAttrPath;
         final String manifestUrl;
@@ -822,7 +822,7 @@ public final class NixStoreLogic {
         return s.getBytes(StandardCharsets.UTF_8);
     }
 
-    static boolean isValidSourceId(String s) {
+    public static boolean isValidSourceId(String s) {
         if (s == null || s.isEmpty() || s.length() > 64) return false;
         for (int i = 0; i < s.length(); i++) {
             char c = s.charAt(i);

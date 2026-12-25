@@ -41,12 +41,12 @@ public final class StorePrefs {
         PrefsStore.prefs(ctx).edit().putStringSet(KEY_BUILD_WHITELIST, clean).apply();
     }
 
-    static List<NixStoreLogic.SourceSpec> getCustomSources(Context ctx) {
+    public static List<NixStoreLogic.SourceSpec> getCustomSources(Context ctx) {
         String raw = PrefsStore.prefs(ctx).getString(KEY_CUSTOM_SOURCES, "");
         return NixStoreLogic.parseCustomSourcesJson(raw);
     }
 
-    static void saveCustomSources(Context ctx, List<NixStoreLogic.SourceSpec> list) {
+    public static void saveCustomSources(Context ctx, List<NixStoreLogic.SourceSpec> list) {
         PrefsStore.prefs(ctx).edit()
             .putString(KEY_CUSTOM_SOURCES, NixStoreLogic.serializeCustomSourcesJson(list)).apply();
     }

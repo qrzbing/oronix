@@ -19,11 +19,19 @@ import today.honkai.oronix.I18nAndroid;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.template.ConfigBundleLogic;
+import today.honkai.oronix.template.ConfigSyncStore;
+import today.honkai.oronix.template.ConfigTransferHelper;
 
 /**
- * App-level settings sections: App Language, About, and Sponsor.
+ * App-level settings sections: App Language, Backup & Sync, About, and Sponsor.
  */
 final class SettingsAppSection implements SettingsSectionActivity.SectionController {
+    private static final int REQ_EXPORT_BACKUP = 320;
+    private static final int REQ_IMPORT_FILE = 321;
+    private static final int REQ_SYNC_PICK_EXISTING = 322;
+    private static final int REQ_SYNC_CREATE_FILE = 323;
+
     private static final String URL_TELEGRAM = "https://t.me/oro_nix";
     private static final String URL_GITHUB = "https://github.com/qrzbing/oronix";
     private static final String URL_AFDIAN = "https://afdian.com/a/qrzbing";
@@ -41,6 +49,9 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
             case SettingsSectionActivity.SECTION_APP_LANG:
                 renderAppLang(form);
                 break;
+            case SettingsSectionActivity.SECTION_BACKUP:
+                renderBackup(form);
+                break;
             case SettingsSectionActivity.SECTION_ABOUT:
                 renderAbout(form);
                 break;
@@ -50,6 +61,149 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
             default:
                 break;
         }
+    }
+
+    @Override
+    public void onActivityResult(String section, int req, int res, Intent data) {
+        if (!SettingsSectionActivity.SECTION_BACKUP.equals(section)) return;
+        if (res != Activity.RESULT_OK || data == null || data.getData() == null) return;
+        Activity act = host.activity();
+        UiKit.Palette p = host.palette();
+        Uri uri = data.getData();
+        if (req == REQ_EXPORT_BACKUP) {
+            ConfigTransferHelper.exportFullBackup(act, p, uri, false, host::render);
+        } else if (req == REQ_IMPORT_FILE) {
+            ConfigTransferHelper.importFromUri(act, p, uri, null, false, this::onImportFinished);
+        } else if (req == REQ_SYNC_PICK_EXISTING) {
+            ConfigSyncStore.saveSafTarget(act, uri, null);
+            Toast.makeText(act,
+                I18n.t(S.setsec_backup_sync_saved_toast, ConfigSyncStore.load(act).displayLabel()),
+                Toast.LENGTH_SHORT).show();
+            host.render();
+        } else if (req == REQ_SYNC_CREATE_FILE) {
+            ConfigSyncStore.saveSafTarget(act, uri, null);
+            ConfigTransferHelper.exportFullBackup(act, p, uri, true, host::render);
+        }
+    }
+
+    /* ======================== BACKUP, RESTORE & SYNC ======================== */
+
+    private void renderBackup(FormBuilder form) {
+        Activity act = host.activity();
+        UiKit.Palette p = host.palette();
+        host.page().setTitle(I18n.t(S.setsec_backup_title));
+        host.page().setSubtitle(I18n.t(S.setsec_backup_sub));
+
+        form.section(I18n.t(S.setsec_backup_sec_transfer), 6, card -> card
+            .nav(I18n.t(S.setsec_backup_export_full_title), I18n.t(S.setsec_backup_export_full_sub),
+                () -> launchSafPicker(
+                    ConfigTransferHelper.createExportDocumentIntent(
+                        ConfigBundleLogic.suggestBackupFilename(System.currentTimeMillis())),
+                    REQ_EXPORT_BACKUP))
+            .nav(I18n.t(S.setsec_backup_import_file_title), I18n.t(S.setsec_backup_import_file_sub),
+                () -> launchSafPicker(ConfigTransferHelper.createOpenDocumentIntent(false), REQ_IMPORT_FILE))
+            .nav(I18n.t(S.setsec_backup_import_url_title), I18n.t(S.setsec_backup_import_url_sub),
+                () -> ConfigTransferHelper.showUrlInputDialog(act, p, false, "", null, this::onImportFinished)));
+
+        ConfigSyncStore.SyncTarget target = ConfigSyncStore.load(act);
+        form.section(I18n.t(S.setsec_backup_sec_sync), card -> {
+            if (target.isConfigured()) {
+                LinearLayout statusBox = new LinearLayout(act);
+                statusBox.setOrientation(LinearLayout.VERTICAL);
+                statusBox.setPadding(host.dpPx(18), host.dpPx(14), host.dpPx(16), host.dpPx(14));
+
+                LinearLayout topRow = new LinearLayout(act);
+                topRow.setOrientation(LinearLayout.HORIZONTAL);
+                topRow.setGravity(Gravity.CENTER_VERTICAL);
+                TextView nameTv = UiKit.text(act, target.displayLabel(), 15f, p.textPrimary, UiKit.SANS_MED);
+                UiKit.ellipsizeSingle(nameTv);
+                LinearLayout.LayoutParams nlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                nlp.setMarginEnd(host.dpPx(8));
+                topRow.addView(nameTv, nlp);
+                topRow.addView(UiKit.pill(act,
+                    I18n.t(target.isSaf() ? S.setsec_backup_sync_saf_badge : S.setsec_backup_sync_url_badge),
+                    p.accentSoft, p.accentText, 0, 22, 11f, 999f));
+                statusBox.addView(topRow, UiKit.lpMatchWrap(act, 0, 0));
+
+                TextView lastTv = UiKit.text(act, ConfigSyncStore.formatLastSync(target.lastSyncMs),
+                    12.5f, p.textSecondary, UiKit.SANS);
+                lastTv.setPadding(0, host.dpPx(4), 0, 0);
+                statusBox.addView(lastTv);
+
+                LinearLayout btnRow = UiKit.buttonRow(act);
+                LinearLayout pullBtn = UiKit.tonalButton(act, I18n.t(S.setsec_backup_sync_pull_btn), 0,
+                    p.accentSoft, p.accentText, p.accentPressed);
+                pullBtn.setOnClickListener(v -> ConfigTransferHelper.pullFromSyncTarget(act, p, this::onImportFinished));
+                btnRow.addView(pullBtn);
+                if (target.isSaf()) {
+                    LinearLayout pushBtn = UiKit.tonalButton(act, I18n.t(S.setsec_backup_sync_push_btn), 0,
+                        p.surfaceMuted, p.textPrimary, p.surfacePressed);
+                    pushBtn.setOnClickListener(v -> ConfigTransferHelper.pushToSyncTarget(act, p, host::render));
+                    btnRow.addView(pushBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+                }
+                statusBox.addView(btnRow, UiKit.lpMatchWrap(act, 12, 0));
+                card.custom(statusBox);
+
+                card.nav(I18n.t(S.setsec_backup_sync_pick_file), I18n.t(S.setsec_backup_sync_pick_file_sub),
+                        this::showPickSyncFileDialog)
+                    .nav(I18n.t(S.setsec_backup_sync_set_url), I18n.t(S.setsec_backup_sync_set_url_sub),
+                        () -> ConfigTransferHelper.showUrlInputDialog(act, p, true,
+                            target.isUrl() ? target.uriOrUrl : "", null, host::render))
+                    .action(I18n.t(S.setsec_backup_sync_clear), I18n.t(S.setsec_backup_sync_clear_sub), true, () -> {
+                        ConfigSyncStore.clear(act);
+                        Toast.makeText(act, I18n.t(S.setsec_backup_sync_cleared_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                    });
+            } else {
+                card.info(I18n.t(S.setsec_backup_sync_none_title), I18n.t(S.setsec_backup_sync_none_sub))
+                    .nav(I18n.t(S.setsec_backup_sync_pick_file), I18n.t(S.setsec_backup_sync_pick_file_sub),
+                        this::showPickSyncFileDialog)
+                    .nav(I18n.t(S.setsec_backup_sync_set_url), I18n.t(S.setsec_backup_sync_set_url_sub),
+                        () -> ConfigTransferHelper.showUrlInputDialog(act, p, true, "", null, host::render));
+            }
+        }).footer(I18n.t(S.setsec_backup_footer));
+    }
+
+    private void showPickSyncFileDialog() {
+        Activity act = host.activity();
+        UiKit.Palette p = host.palette();
+        SelectionDialog.builder(act, p, I18n.t(S.setsec_backup_sync_pick_file))
+            .addOption("create", I18n.t(S.setsec_backup_sync_pick_create),
+                I18n.t(S.setsec_backup_sync_pick_create_sub))
+            .addOption("existing", I18n.t(S.setsec_backup_sync_pick_existing),
+                I18n.t(S.setsec_backup_sync_pick_existing_sub))
+            .onSelect(opt -> {
+                if ("create".equals(opt.key)) {
+                    launchSafPicker(
+                        ConfigTransferHelper.createExportDocumentIntent(
+                            ConfigBundleLogic.suggestBackupFilename(System.currentTimeMillis())),
+                        REQ_SYNC_CREATE_FILE);
+                } else {
+                    launchSafPicker(ConfigTransferHelper.createOpenDocumentIntent(true), REQ_SYNC_PICK_EXISTING);
+                }
+            })
+            .show();
+    }
+
+    @SuppressWarnings("deprecation")
+    private void launchSafPicker(Intent intent, int reqCode) {
+        Activity act = host.activity();
+        try {
+            act.startActivityForResult(intent, reqCode);
+        } catch (Throwable e) {
+            Toast.makeText(act, I18n.t(S.setsec_backup_no_picker), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void onImportFinished() {
+        Activity act = host.activity();
+        if (!host.isAlive()) return;
+        if (UiKit.isDark(act) != host.palette().dark) {
+            act.recreate();
+            return;
+        }
+        host.syncI18n();
+        host.render();
     }
 
     /* ======================== APP LANGUAGE ======================== */

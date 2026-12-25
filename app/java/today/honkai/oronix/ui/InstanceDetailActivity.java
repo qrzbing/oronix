@@ -49,6 +49,8 @@ import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.platform.ReliabilityMonitor;
 import today.honkai.oronix.platform.TerminalActivity;
 import today.honkai.oronix.store.StoreActivity;
+import today.honkai.oronix.template.ConfigBundleLogic;
+import today.honkai.oronix.template.ConfigTransferHelper;
 import today.honkai.oronix.template.TemplateApplyHelper;
 import today.honkai.oronix.template.TemplateLogic;
 import today.honkai.oronix.template.TemplateStore;
@@ -62,6 +64,8 @@ public final class InstanceDetailActivity extends OronixActivity {
     private static final int FILTER_TERM = 2;
     private static final int REQ_IMPORT_TURNIP = 304;
     private static final int REQ_STORAGE = 305;
+    private static final int REQ_EXPORT_INSTANCE = 320;
+    private static final int REQ_IMPORT_CONFIG = 321;
 
     private String instanceId;
     private int lastCols = 1;
@@ -564,10 +568,12 @@ public final class InstanceDetailActivity extends OronixActivity {
             pm.getMenu().add(0, 14, 6, I18n.t(S.inst_menu_update_managed_base));
         }
         pm.getMenu().add(0, 8, 7, I18n.t(S.inst_menu_edit_config));
-        pm.getMenu().add(0, 2, 8, I18n.t(S.tasks_menu_logs));
-        pm.getMenu().add(0, 3, 9, I18n.t(S.inst_menu_shortcut_perm));
-        pm.getMenu().add(0, 4, 10, I18n.t(S.inst_menu_reset));
-        pm.getMenu().add(0, 5, 11, I18n.t(S.inst_menu_delete));
+        pm.getMenu().add(0, 15, 8, I18n.t(S.setsec_backup_inst_export_menu));
+        pm.getMenu().add(0, 16, 9, I18n.t(S.setsec_backup_inst_import_menu));
+        pm.getMenu().add(0, 2, 10, I18n.t(S.tasks_menu_logs));
+        pm.getMenu().add(0, 3, 11, I18n.t(S.inst_menu_shortcut_perm));
+        pm.getMenu().add(0, 4, 12, I18n.t(S.inst_menu_reset));
+        pm.getMenu().add(0, 5, 13, I18n.t(S.inst_menu_delete));
         pm.setOnMenuItemClickListener(item -> {
             int id = item.getItemId();
             if (id == 1) openTerminal(inst.id);
@@ -577,6 +583,8 @@ public final class InstanceDetailActivity extends OronixActivity {
             else if (id == 9) installRuntimeBase(inst);
             else if (id == 14) updateManagedBase(inst);
             else if (id == 8) ConfigEditorActivity.open(this, inst.id, null);
+            else if (id == 15) startExportInstanceConfig(inst);
+            else if (id == 16) showImportConfigDialog(inst);
             else if (id == 2) {
                 Intent i = new Intent(this, LogActivity.class);
                 i.putExtra(LogActivity.EXTRA_INSTANCE_ID, inst.id);
@@ -763,6 +771,48 @@ public final class InstanceDetailActivity extends OronixActivity {
     }
 
     @SuppressWarnings("deprecation")
+    private void startExportInstanceConfig(Instance inst) {
+        try {
+            startActivityForResult(
+                ConfigTransferHelper.createExportDocumentIntent(ConfigBundleLogic.suggestInstanceFilename(inst.id)),
+                REQ_EXPORT_INSTANCE);
+        } catch (Throwable e) {
+            Toast.makeText(this, I18n.t(S.setsec_backup_no_picker), Toast.LENGTH_LONG).show();
+        }
+    }
+
+    @SuppressWarnings("deprecation")
+    private void showImportConfigDialog(Instance inst) {
+        SelectionDialog.builder(this, p, I18n.t(S.setsec_backup_inst_import_menu))
+            .addOption("file", I18n.t(S.setsec_backup_inst_import_from_file),
+                I18n.t(S.setsec_backup_inst_import_from_file_sub))
+            .addOption("url", I18n.t(S.setsec_backup_inst_import_from_url),
+                I18n.t(S.setsec_backup_inst_import_from_url_sub))
+            .onSelect(opt -> {
+                if ("file".equals(opt.key)) {
+                    try {
+                        startActivityForResult(
+                            ConfigTransferHelper.createOpenDocumentIntent(false), REQ_IMPORT_CONFIG);
+                    } catch (Throwable e) {
+                        Toast.makeText(this, I18n.t(S.setsec_backup_no_picker), Toast.LENGTH_LONG).show();
+                    }
+                } else {
+                    ConfigTransferHelper.showUrlInputDialog(this, p, false, "", inst, this::refreshAfterConfigImport);
+                }
+            })
+            .show();
+    }
+
+    private void refreshAfterConfigImport() {
+        Instance cur = InstanceStore.find(this, instanceId);
+        if (cur == null || !isAlive()) return;
+        AppCatalog.invalidate(cur.id);
+        iconMap.clear();
+        refreshHero();
+        scanApps(true);
+    }
+
+    @SuppressWarnings("deprecation")
     private void openInstanceTurnip(Instance inst) {
         startActivityForResult(TurnipActivity.intent(this, false, inst.id), REQ_IMPORT_TURNIP);
     }
@@ -775,6 +825,12 @@ public final class InstanceDetailActivity extends OronixActivity {
             gpuVariantMismatch = TurnipLogic.VariantMismatch.NONE;
             refreshHero();
             refreshGpuMismatchAsync();
+        } else if (req == REQ_EXPORT_INSTANCE && res == RESULT_OK && data != null && data.getData() != null) {
+            Instance cur = InstanceStore.find(this, instanceId);
+            if (cur != null) ConfigTransferHelper.exportInstanceShare(this, p, cur, data.getData());
+        } else if (req == REQ_IMPORT_CONFIG && res == RESULT_OK && data != null && data.getData() != null) {
+            Instance cur = InstanceStore.find(this, instanceId);
+            ConfigTransferHelper.importFromUri(this, p, data.getData(), cur, this::refreshAfterConfigImport);
         }
     }
 

@@ -42,6 +42,7 @@ public final class SettingsSectionActivity extends OronixActivity {
     public static final String SECTION_STORAGE = "storage";
     public static final String SECTION_AUDIO = "audio";
     public static final String SECTION_RELIABILITY = "reliability";
+    public static final String SECTION_BACKUP = "backup";
     public static final String SECTION_ABOUT = "about";
     static final String SECTION_SPONSOR = "sponsor";
 
@@ -67,6 +68,7 @@ public final class SettingsSectionActivity extends OronixActivity {
         default void onDestroy(String section) {}
         default void onConfigurationChanged(String section) {}
         default void onRequestPermissionsResult(String section, int req, String[] perms, int[] grants) {}
+        default void onActivityResult(String section, int req, int res, Intent data) {}
     }
 
     public static Intent intent(Context ctx, String section) {
@@ -162,6 +164,7 @@ public final class SettingsSectionActivity extends OronixActivity {
             case SECTION_RELIABILITY:
                 return new SettingsSystemSection(host);
             case SECTION_APP_LANG:
+            case SECTION_BACKUP:
             case SECTION_ABOUT:
             case SECTION_SPONSOR:
                 return new SettingsAppSection(host);
@@ -196,6 +199,13 @@ public final class SettingsSectionActivity extends OronixActivity {
     public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
         if (controller != null) controller.onRequestPermissionsResult(section, req, perms, grants);
+    }
+
+    @SuppressWarnings("deprecation")
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (controller != null) controller.onActivityResult(section, req, res, data);
     }
 
     private void render() {

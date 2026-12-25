@@ -164,7 +164,7 @@ public final class MirrorLogic {
         return null;
     }
 
-    static String extractUrlHost(String rawUrl) {
+    public static String extractUrlHost(String rawUrl) {
         if (rawUrl == null || rawUrl.isEmpty()) return "";
         try {
             String h = new URL(rawUrl).getHost();
@@ -174,7 +174,7 @@ public final class MirrorLogic {
         }
     }
 
-    static boolean isLoopbackOrUnspecifiedHost(String rawHost) {
+    public static boolean isLoopbackOrUnspecifiedHost(String rawHost) {
         if (rawHost == null) return true;
         String h = rawHost.trim();
         if (h.startsWith("[") && h.endsWith("]") && h.length() >= 2) {
@@ -514,7 +514,7 @@ public final class MirrorLogic {
         }
     }
 
-    static boolean isBuiltinExtraCacheId(String id) {
+    public static boolean isBuiltinExtraCacheId(String id) {
         if (id == null || id.isEmpty()) return false;
         for (ExtraCacheSpec b : BUILTIN_EXTRA_CACHES) if (b.id.equals(id)) return true;
         return false;
