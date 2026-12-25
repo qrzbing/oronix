@@ -2,6 +2,28 @@
  * Path, filesystem, metadata, socket, and ioctl syscall dispatch sub-handlers.
  */
 
+static long __attribute__((noinline)) host_copy_fd_rw(int in_fd, int out_fd) {
+    char cbuf[4096];
+    for (;;) {
+        long nr = sc3(__NR_read, in_fd, (long)cbuf, sizeof(cbuf));
+        if (nr == 0) return 0;
+        if (nr < 0) {
+            if (nr == -EINTR) continue;
+            return nr;
+        }
+        long off = 0;
+        while (off < nr) {
+            long nw = sc3(__NR_write, out_fd, (long)(cbuf + off), nr - off);
+            if (nw < 0) {
+                if (nw == -EINTR) continue;
+                return nw;
+            }
+            if (nw == 0) return -EIO;
+            off += nw;
+        }
+    }
+}
+
 /* Android untrusted_app SELinux denies hard links (linkat -> EACCES/EPERM); fall back to copy. */
 static long __attribute__((noinline)) host_linkat_or_copy(const char *src, const char *dst, long flags) {
     long r = sc5(__NR_linkat, AT_FDCWD, (long)src, AT_FDCWD, (long)dst, flags);
@@ -35,28 +57,36 @@ static long __attribute__((noinline)) host_linkat_or_copy(const char *src, const
         sc1(__NR_close, in_fd);
         return out_fd;
     }
-    char cbuf[4096];
+
     long err = 0;
-    for (;;) {
-        long nr = sc3(__NR_read, in_fd, (long)cbuf, sizeof(cbuf));
-        if (nr == 0) break;
-        if (nr < 0) {
-            if (nr == -EINTR) continue;
-            err = nr;
-            break;
-        }
-        long off = 0;
-        while (off < nr) {
-            long nw = sc3(__NR_write, out_fd, (long)(cbuf + off), nr - off);
-            if (nw < 0) {
-                if (nw == -EINTR) continue;
-                err = nw;
+    if (!(S_ISREG(st.st_mode) && st.st_size == 0)) {
+        int fallback_rw = __atomic_load_n(&g_cfr_nosys, __ATOMIC_ACQUIRE);
+        if (!fallback_rw) {
+            /* Kernel-side copy avoids 4 KiB user/kernel round-trips (bounded 16 MiB chunks). */
+            for (;;) {
+                long nr = sc6(__NR_copy_file_range, in_fd, 0, out_fd, 0, (1L << 24), 0);
+                if (nr == 0) break;
+                if (nr > 0) continue;
+                if (nr == -EINTR) continue;
+                if (nr == -ENOSYS) {
+                    __atomic_store_n(&g_cfr_nosys, 1, __ATOMIC_RELEASE);
+                    fallback_rw = 1;
+                    break;
+                }
+                if (nr == -EXDEV || nr == -EINVAL || nr == -EOPNOTSUPP ||
+                    nr == -EPERM || nr == -EACCES || nr == -EBADF) {
+                    fallback_rw = 1;
+                    break;
+                }
+                err = nr;
                 break;
             }
-            off += nw;
         }
-        if (err < 0) break;
+        if (fallback_rw) {
+            err = host_copy_fd_rw(in_fd, out_fd);
+        }
     }
+
     sc1(__NR_close, in_fd);
     sc1(__NR_close, out_fd);
     if (err < 0) {

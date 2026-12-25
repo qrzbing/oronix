@@ -40,6 +40,18 @@
 
 ---
 
+## 包管理器与 `linkat` 专项基准测试（`git`、`npm`、`pnpm`、`bun`、`pip`、`uv`）
+
+在同台 **OPD2413**（`SM8750P`、Android 16 / API 36、`f2fs`）双超大核锁定 `3.072 GHz`（`taskset 0xc0`，全部 `300/300` 次计时 **0 次频率漂移**）并忠实还原 Android `untrusted_app` SELinux `linkat → EACCES` 的条件下实测（`janux` 与 `tawcroot` 经 `linkat_eacces_wrap` 拦截；Termux `proot 5.1.107.105` 直接运行 `--link2symlink`）：
+
+- **端到端全线领先：** 启用 `copy_file_range(2)` 后，`janux` 在 `npm`、`pnpm`、`bun`、`uv`、`pip` 与 `git` 6 大工具上领先 Termux `proot --link2symlink` **`1.95×–15.14×`**，领先 `tawcroot`（`dbbb002`）**`1.05×–3.00×`**。
+- **`copy_file_range` 优化收益：** `host_linkat_or_copy` 在 `≥ 64 KiB` 文件上提速 **`1.35×–2.08×`**（吞吐达 `2,310–2,491 MiB/s`），带动 `uv` 端到端提速 **`1.14×`**（`209.9 → 183.5 ms`）、`bun` 提速 **`1.08×`**（`180.6 → 167.6 ms`）。
+- **磁盘空间与配置权衡：** 拷贝回退在 `pnpm`/`uv` 上以多项目磁盘空间换取了小文件速度，而 `bun install --backend=symlink` 可兼得全场最快（`158.8 ms`）与原生一致的 `+3.0 MiB`/项目磁盘增量；`pnpm config set package-import-method copy` 可将 `pnpm` 降至 `300.1 ms`，`git clone --no-hardlinks` 可绕过 Git 的 CVE-2022-39253 硬链接 inode 校验（`242.2 ms`）。
+
+完整实测矩阵、方法论、多项目磁盘去重数据与可复现脚本请参阅 [包管理器与 `linkat` 专项基准测试](./package-manager-benchmarks.md)。
+
+---
+
 ## GPU 硬件加速（Adreno 830 / Turnip + Zink）
 
 以下数据同样实测于 **OPD2413**（`SM8750P` / Adreno 830 / Android 16）。驱动安装与呈现模式配置请参阅 [GPU 硬件加速](./gpu-acceleration.md)。

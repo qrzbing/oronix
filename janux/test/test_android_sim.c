@@ -70,6 +70,13 @@
 #ifndef O_PATH
 #define O_PATH 010000000
 #endif
+#ifndef SYS_copy_file_range
+#if defined(__aarch64__)
+#define SYS_copy_file_range 285
+#else
+#define SYS_copy_file_range 326
+#endif
+#endif
 
 struct sim_termios2 {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
@@ -181,13 +188,97 @@ static int run_proc_fallback(void) {
     return 0;
 }
 
-static int run_linkat_fallback(void) {
-    /* Exercised under wrap_android_eacces --deny-linkat where host linkat() returns -EACCES. */
-    enum { PAYLOAD_LEN = 10000 };
-    unsigned char payload[PAYLOAD_LEN], verify[PAYLOAD_LEN];
-    for (size_t i = 0; i < PAYLOAD_LEN; i++) {
-        payload[i] = (unsigned char)((i * 37U + 13U) & 0xFFU);
+static void fill_pattern(unsigned char *buf, size_t len, unsigned int seed) {
+    for (size_t i = 0; i < len; i++) {
+        buf[i] = (unsigned char)(((i * 37U + (i >> 8) * 17U + seed) ^ (i >> 16)) & 0xFFU);
     }
+}
+
+static void write_all_fd(int fd, const unsigned char *buf, size_t len) {
+    size_t off = 0;
+    while (off < len) {
+        ssize_t n = write(fd, buf + off, len - off);
+        TEST_ASSERT(n > 0);
+        off += (size_t)n;
+    }
+}
+
+static void verify_file_exact(const char *path, const unsigned char *expected, size_t len) {
+    int fd = open(path, O_RDONLY);
+    TEST_ASSERT(fd >= 0);
+    unsigned char chunk[8192];
+    size_t off = 0;
+    while (off < len) {
+        size_t want = len - off;
+        if (want > sizeof(chunk)) want = sizeof(chunk);
+        ssize_t n = read(fd, chunk, want);
+        TEST_ASSERT(n > 0);
+        TEST_ASSERT(memcmp(chunk, expected + off, (size_t)n) == 0);
+        off += (size_t)n;
+    }
+    unsigned char extra = 0;
+    TEST_ASSERT(read(fd, &extra, 1) == 0);
+    close(fd);
+}
+
+static void verify_linkat_copy_case(const char *src, const char *dst, size_t len,
+                                    unsigned int seed, mode_t mode, int use_link_sc) {
+    (void)unlink(src);
+    (void)unlink(dst);
+
+    unsigned char *buf = len > 0 ? (unsigned char *)malloc(len) : NULL;
+    if (len > 0) {
+        TEST_ASSERT(buf != NULL);
+        fill_pattern(buf, len, seed);
+    }
+
+    int fd = open(src, O_CREAT | O_WRONLY | O_TRUNC, mode);
+    TEST_ASSERT(fd >= 0);
+    if (len > 0) write_all_fd(fd, buf, len);
+    close(fd);
+
+    if (use_link_sc) {
+        TEST_ASSERT(link(src, dst) == 0);
+    } else {
+        TEST_ASSERT(linkat(AT_FDCWD, src, AT_FDCWD, dst, 0) == 0);
+    }
+
+    struct stat st_src, st_dst;
+    TEST_ASSERT(stat(src, &st_src) == 0);
+    TEST_ASSERT(stat(dst, &st_dst) == 0);
+    /* Different inodes prove the Android copy fallback ran rather than a kernel hard link */
+    TEST_ASSERT(st_dst.st_ino != st_src.st_ino);
+    TEST_ASSERT(st_dst.st_size == (off_t)len);
+    TEST_ASSERT((st_dst.st_mode & 0777) == ((st_src.st_mode & 0777) | 0600));
+    verify_file_exact(dst, buf, len);
+
+    free(buf);
+    (void)unlink(src);
+    (void)unlink(dst);
+}
+
+static int run_linkat_fallback(int expect_cfr_errno) {
+    /* Exercised under wrap_android_eacces --deny-linkat* where host linkat() returns -EACCES. */
+    if (expect_cfr_errno != 0) {
+        /* Positive control: prove parent seccomp blocks copy_file_range with the expected errno. */
+        (void)unlink("/tmp/cfr_probe_in");
+        (void)unlink("/tmp/cfr_probe_out");
+        int pfd_in = open("/tmp/cfr_probe_in", O_CREAT | O_RDWR | O_TRUNC, 0644);
+        int pfd_out = open("/tmp/cfr_probe_out", O_CREAT | O_RDWR | O_TRUNC, 0644);
+        TEST_ASSERT(pfd_in >= 0 && pfd_out >= 0);
+        TEST_ASSERT(write(pfd_in, "probe", 5) == 5);
+        TEST_ASSERT(lseek(pfd_in, 0, SEEK_SET) == 0);
+        TEST_ASSERT_ERRNO(syscall(SYS_copy_file_range, pfd_in, NULL, pfd_out, NULL, 5, 0),
+                          expect_cfr_errno);
+        close(pfd_in);
+        close(pfd_out);
+        (void)unlink("/tmp/cfr_probe_in");
+        (void)unlink("/tmp/cfr_probe_out");
+    }
+
+    enum { PAYLOAD_LEN = 10000 };
+    unsigned char payload[PAYLOAD_LEN];
+    fill_pattern(payload, PAYLOAD_LEN, 13U);
 
     (void)unlink("/tmp/link_src.bin");
     (void)unlink("/tmp/link_dst1.bin");
@@ -199,7 +290,7 @@ static int run_linkat_fallback(void) {
 
     int fd = open("/tmp/link_src.bin", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     TEST_ASSERT(fd >= 0);
-    TEST_ASSERT(write(fd, payload, PAYLOAD_LEN) == PAYLOAD_LEN);
+    write_all_fd(fd, payload, PAYLOAD_LEN);
     close(fd);
 
     /* 1. Regular file copy fallback via both link() and linkat() */
@@ -213,11 +304,8 @@ static int run_linkat_fallback(void) {
     /* Different inodes prove the Android copy fallback ran rather than a kernel hard link */
     TEST_ASSERT(st_dst1.st_ino != st_src.st_ino && st_dst2.st_ino != st_src.st_ino);
     TEST_ASSERT(st_dst1.st_size == PAYLOAD_LEN && st_dst2.st_size == PAYLOAD_LEN);
-
-    fd = open("/tmp/link_dst1.bin", O_RDONLY);
-    TEST_ASSERT(fd >= 0 && read(fd, verify, PAYLOAD_LEN) == PAYLOAD_LEN);
-    close(fd);
-    TEST_ASSERT(memcmp(verify, payload, PAYLOAD_LEN) == 0);
+    verify_file_exact("/tmp/link_dst1.bin", payload, PAYLOAD_LEN);
+    verify_file_exact("/tmp/link_dst2.bin", payload, PAYLOAD_LEN);
 
     /* Mutating source must not affect copied destination */
     fd = open("/tmp/link_src.bin", O_WRONLY);
@@ -229,6 +317,13 @@ static int run_linkat_fallback(void) {
     unsigned char first = 0;
     TEST_ASSERT(fd >= 0 && read(fd, &first, 1) == 1 && first == payload[0]);
     close(fd);
+
+    /* 1b. Empty (0 B), small (<4 KiB with exec bit), and multi-MB (>2 MiB) files */
+    verify_linkat_copy_case("/tmp/link_empty.bin", "/tmp/link_empty_dst1.bin", 0, 0U, 0644, 1);
+    verify_linkat_copy_case("/tmp/link_empty.bin", "/tmp/link_empty_dst2.bin", 0, 0U, 0644, 0);
+    verify_linkat_copy_case("/tmp/link_small.bin", "/tmp/link_small_dst.bin", 137, 71U, 0755, 0);
+    verify_linkat_copy_case("/tmp/link_big.bin", "/tmp/link_big_dst.bin",
+                            (2U * 1024U * 1024U) + 4099U, 199U, 0644, 0);
 
     /* 2. Existing destination must fail with -EEXIST */
     TEST_ASSERT_ERRNO(linkat(AT_FDCWD, "/tmp/link_src.bin", AT_FDCWD, "/tmp/link_dst1.bin", 0), EEXIST);
@@ -261,6 +356,32 @@ static int run_linkat_fallback(void) {
                       ENOENT);
 
     printf("LINKAT_FALLBACK_OK\n");
+    return 0;
+}
+
+static int run_linkat_cfr_eio(void) {
+    /* Exercised under wrap_android_eacces --deny-linkat-cfr-eio where linkat -> -EACCES and
+     * copy_file_range -> -EIO. Proves host_linkat_or_copy invokes copy_file_range, aborts on
+     * genuine I/O errors without falling back to read/write, unlinks partial dst, and still
+     * handles 0-byte regular files cleanly. */
+    (void)unlink("/tmp/link_eio_src.bin");
+    (void)unlink("/tmp/link_eio_dst.bin");
+    int fd = open("/tmp/link_eio_src.bin", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    TEST_ASSERT(fd >= 0);
+    unsigned char buf[8192];
+    fill_pattern(buf, sizeof(buf), 53U);
+    write_all_fd(fd, buf, sizeof(buf));
+    close(fd);
+
+    TEST_ASSERT_ERRNO(linkat(AT_FDCWD, "/tmp/link_eio_src.bin", AT_FDCWD, "/tmp/link_eio_dst.bin", 0), EIO);
+    struct stat st;
+    TEST_ASSERT_ERRNO(lstat("/tmp/link_eio_dst.bin", &st), ENOENT);
+    (void)unlink("/tmp/link_eio_src.bin");
+
+    /* Zero-byte regular file skips copy_file_range and succeeds cleanly */
+    verify_linkat_copy_case("/tmp/link_eio_zero.bin", "/tmp/link_eio_zero_dst.bin", 0, 0U, 0644, 0);
+
+    printf("LINKAT_CFR_EIO_OK\n");
     return 0;
 }
 
@@ -2018,7 +2139,10 @@ static int run_memfd_nosys_fallback(void) {
 
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--proc-fallback") == 0) return run_proc_fallback();
-    if (argc >= 2 && strcmp(argv[1], "--linkat-fallback") == 0) return run_linkat_fallback();
+    if (argc >= 2 && strcmp(argv[1], "--linkat-fallback") == 0) return run_linkat_fallback(0);
+    if (argc >= 2 && strcmp(argv[1], "--linkat-fallback-cfr-enosys") == 0) return run_linkat_fallback(ENOSYS);
+    if (argc >= 2 && strcmp(argv[1], "--linkat-fallback-cfr-exdev") == 0) return run_linkat_fallback(EXDEV);
+    if (argc >= 2 && strcmp(argv[1], "--linkat-cfr-eio") == 0) return run_linkat_cfr_eio();
     if (argc >= 2 && strcmp(argv[1], "--tcgets2-fallback") == 0) return run_tcgets2_fallback();
     if (argc >= 2 && strcmp(argv[1], "--netlink-fallback") == 0) return run_netlink_fallback();
     if (argc >= 2 && strcmp(argv[1], "--netlink-getlink32") == 0) return run_netlink_getlink32();

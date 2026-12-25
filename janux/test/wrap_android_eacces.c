@@ -50,6 +50,13 @@
 #ifndef SYS_faccessat2
 #define SYS_faccessat2 439
 #endif
+#ifndef SYS_copy_file_range
+#if defined(__aarch64__)
+#define SYS_copy_file_range 285
+#else
+#define SYS_copy_file_range 326
+#endif
+#endif
 #ifndef PR_CAPBSET_DROP
 #define PR_CAPBSET_DROP 24
 #endif
@@ -750,7 +757,21 @@ int main(int argc, char **argv) {
         return run_android_sandbox(argc, argv, 1);
     }
 
-    if (strcmp(argv[1], "--deny-linkat") == 0) {
+    if (strcmp(argv[1], "--deny-linkat") == 0 ||
+        strcmp(argv[1], "--deny-linkat-cfr-enosys") == 0 ||
+        strcmp(argv[1], "--deny-linkat-cfr-exdev") == 0 ||
+        strcmp(argv[1], "--deny-linkat-cfr-trap") == 0 ||
+        strcmp(argv[1], "--deny-linkat-cfr-eio") == 0) {
+        uint32_t cfr_action = SECCOMP_RET_ALLOW;
+        if (strcmp(argv[1], "--deny-linkat-cfr-enosys") == 0) {
+            cfr_action = SECCOMP_RET_ERRNO | ENOSYS;
+        } else if (strcmp(argv[1], "--deny-linkat-cfr-exdev") == 0) {
+            cfr_action = SECCOMP_RET_ERRNO | EXDEV;
+        } else if (strcmp(argv[1], "--deny-linkat-cfr-trap") == 0) {
+            cfr_action = SECCOMP_RET_TRAP;
+        } else if (strcmp(argv[1], "--deny-linkat-cfr-eio") == 0) {
+            cfr_action = SECCOMP_RET_ERRNO | EIO;
+        }
         struct sock_filter flt[] = {
             BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_AUDIT_ARCH, 1, 0),
@@ -761,6 +782,8 @@ int main(int argc, char **argv) {
 #endif
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_linkat, 0, 1),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EACCES),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_copy_file_range, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, cfr_action),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
         };
         int rc = install_filter(flt, sizeof(flt) / sizeof(flt[0]));

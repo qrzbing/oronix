@@ -77,7 +77,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 - **Virtual resolution (`800×600@fit`)**: `796 FPS` on `terrain` via hardware upscaling, `-27°C` peak GPU temp.
 - **Verified apps**: `vscode`, `zed`, `blender`, `krita`, `wps`, `ghidra`, `musescore`, `rnote`, `kitty`, `foot`, `osu!`, `veloren`, and CLI toolchains.
 
-[Full benchmarks & methodology →](docs/benchmarks.md)
+[Full benchmarks & methodology →](docs/benchmarks.md) · [Package manager & `linkat` benchmarks →](docs/package-manager-benchmarks.md)
 
 ---
 
@@ -91,6 +91,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 | [Desktop & Casting](docs/desktop-and-casting.md) | Wayland/X11, input/IME/DnD, audio/gamepad/portals, external display, Tablet Mode, Aquicast |
 | [Keyboard, IME & KeyBridge](docs/keyboard-and-ime.md) | Soft-keyboard modifier shortcuts, customizable shortcuts & remaps, optional zero-network KeyBridge companion APK |
 | [Benchmarks](docs/benchmarks.md) | Full 10-row CPU table, Adreno 830 GPU results, verified apps |
+| [Package Manager Benchmarks](docs/package-manager-benchmarks.md) | `git`, `npm`, `pnpm`, `bun`, `pip`, `uv` & `linkat` vs `tawcroot`/`proot` |
 | [Security & Limitations](docs/security-and-limitations.md) | Security model, `--no-sandbox` toggles, Aquicast caveats, Known Limitations |
 | [Architecture](docs/architecture.md) | Diagram, subsystems, Wayland protocols, repo layout |
 | [Building from Source](docs/building.md) | Gradle-free APK build, signing, standalone Linux `janux` CLI, tests |

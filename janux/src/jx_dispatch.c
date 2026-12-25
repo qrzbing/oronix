@@ -625,6 +625,11 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
             if (__builtin_expect(__atomic_load_n(&g_guest_bpf, __ATOMIC_ACQUIRE) != NULL, 0)) {
                 if (check_guest_bpf_trap(sig, info, (ucontext_t *)ucontext)) return;
             }
+        } else if (uc_get_nr((const ucontext_t *)ucontext) == __NR_copy_file_range) {
+            /* Android <14 Zygote seccomp traps copy_file_range; silently return -ENOSYS so
+             * host_linkat_or_copy caches unavailability and falls back to read/write. */
+            uc_set_ret((ucontext_t *)ucontext, -ENOSYS);
+            return;
         }
     }
     sigsys_dispatch(sig, info, ucontext);

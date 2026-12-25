@@ -151,6 +151,13 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define __NR_memfd_create 319
 #endif
 #endif
+#ifndef __NR_copy_file_range
+#if defined(__aarch64__)
+#define __NR_copy_file_range 285
+#else
+#define __NR_copy_file_range 326
+#endif
+#endif
 #ifndef __NR_set_robust_list
 #if defined(__aarch64__)
 #define __NR_set_robust_list 99
