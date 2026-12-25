@@ -107,7 +107,7 @@ HOST_MOCK_DTNEEDED_SO := build/host/libmock_dtneeded_ctor.so
 HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(WLGPU_VK_HOST_OBJS:.o=.d) $(ZINK_TEST_OBJ:.o=.d) $(VGBM_TEST_OBJ:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
 .SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(WLGPU_VK_HOST_OBJS) $(ZINK_TEST_OBJ) $(VGBM_TEST_OBJ) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
-.PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk clean
+.PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk keybridge-apk clean
 
 all: janux
 
@@ -344,6 +344,7 @@ test-java:
 			app/java/today/honkai/oronix/input/GamepadLogic.java \
 			app/java/today/honkai/oronix/input/GraphicsTabletLogic.java \
 			app/java/today/honkai/oronix/input/ImePolicyLogic.java \
+			app/java/today/honkai/oronix/input/KeyBridgeLogic.java \
 			app/java/today/honkai/oronix/input/KeybindingLogic.java \
 			app/java/today/honkai/oronix/input/ModifierRailLogic.java \
 			app/java/today/honkai/oronix/input/TrackpadLogic.java \
@@ -378,6 +379,7 @@ test-java:
 			app/test/today/honkai/oronix/input/GamepadLogicTest.java \
 			app/test/today/honkai/oronix/input/GraphicsTabletLogicTest.java \
 			app/test/today/honkai/oronix/input/ImePolicyLogicTest.java \
+			app/test/today/honkai/oronix/input/KeyBridgeLogicTest.java \
 			app/test/today/honkai/oronix/input/KeybindingLogicTest.java \
 			app/test/today/honkai/oronix/input/ModifierRailLogicTest.java \
 			app/test/today/honkai/oronix/input/TrackpadLogicTest.java \
@@ -412,6 +414,7 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.GamepadLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.GraphicsTabletLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.ImePolicyLogicTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.KeyBridgeLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.KeybindingLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.ModifierRailLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.input.TrackpadLogicTest && \
@@ -503,7 +506,73 @@ apk: android-bins
 	JAVA_HOME="$(JAVA_HOME)" \
 	BUILD_TOOLS="$(BUILD_TOOLS)" \
 		./tools/sign-apk.sh build/aligned.apk build/oronix.apk
+	@set -e; \
+	perms="$$("$(BUILD_TOOLS)/aapt2" dump permissions build/oronix.apk)"; \
+	manifest="$$("$(BUILD_TOOLS)/aapt2" dump xmltree build/oronix.apk --file AndroidManifest.xml)"; \
+	if printf '%s\n' "$$perms" | grep -q 'BIND_ACCESSIBILITY_SERVICE' || \
+	   printf '%s\n' "$$manifest" | grep -qE 'BIND_ACCESSIBILITY_SERVICE|AccessibilityService'; then \
+		echo "ERROR: build/oronix.apk must not contain BIND_ACCESSIBILITY_SERVICE or AccessibilityService"; exit 1; \
+	fi
 	@ls -lh build/oronix.apk
+
+keybridge-apk:
+	@rm -rf build/keybridge build/oronix-keybridge.apk
+	@mkdir -p build/keybridge/classes build/keybridge/dex build/keybridge/gen
+	"$(BUILD_TOOLS)/aapt2" compile --dir keybridge/res -o build/keybridge/res.zip
+	"$(BUILD_TOOLS)/aapt2" link -o build/keybridge/base.apk -I "$(ANDROID_JAR)" \
+		--manifest keybridge/AndroidManifest.xml --java build/keybridge/gen build/keybridge/res.zip
+	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
+		-classpath "$(ANDROID_JAR)" -d build/keybridge/classes \
+		app/java/today/honkai/oronix/input/KeyBridgeLogic.java \
+		app/java/today/honkai/oronix/input/KeyBridgeVerifier.java \
+		app/java/today/honkai/oronix/input/KeyBridgeProtocol.java \
+		$$(find keybridge/java -name '*.java' | sort) \
+		build/keybridge/gen/today/honkai/oronix/keybridge/R.java
+	@rm -f build/keybridge/classes/today/honkai/oronix/keybridge/R.class build/keybridge/classes/today/honkai/oronix/keybridge/R\$$*.class
+	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" $(D8_MODE_FLAGS) --min-api 29 \
+		--lib "$(ANDROID_JAR)" --output build/keybridge/dex $$(find build/keybridge/classes -name '*.class' | sort)
+	python3 -c 'import os, sys, zipfile; \
+		base, dex = sys.argv[1:3]; \
+		tmp = base + ".tmp"; \
+		zin = zipfile.ZipFile(base, "r"); \
+		zout = zipfile.ZipFile(tmp, "w"); \
+		[zout.writestr(zipfile.ZipInfo(i.filename, (1980,1,1,0,0,0)), zin.read(i.filename), compress_type=i.compress_type, compresslevel=(9 if i.compress_type == zipfile.ZIP_DEFLATED else None)) for i in zin.infolist() if i.filename != "classes.dex" and not i.filename.startswith("lib/")]; \
+		zout.writestr(zipfile.ZipInfo("classes.dex", (1980,1,1,0,0,0)), open(dex, "rb").read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9); \
+		zin.close(); zout.close(); os.replace(tmp, base)' \
+		build/keybridge/base.apk build/keybridge/dex/classes.dex
+	"$(BUILD_TOOLS)/zipalign" $(ZIPALIGN_FLAGS) build/keybridge/base.apk build/keybridge/aligned.apk
+	@KEYSTORE_PROPERTIES="$(KEYSTORE_PROPERTIES)" \
+	KEYSTORE="$(KEYSTORE)" \
+	KEY_ALIAS="$(KEY_ALIAS)" \
+	JAVA_HOME="$(JAVA_HOME)" \
+	BUILD_TOOLS="$(BUILD_TOOLS)" \
+		./tools/sign-apk.sh build/keybridge/aligned.apk build/oronix-keybridge.apk
+	@set -e; \
+	perms="$$("$(BUILD_TOOLS)/aapt2" dump permissions build/oronix-keybridge.apk)"; \
+	if printf '%s\n' "$$perms" | grep -q 'uses-permission'; then \
+		echo "ERROR: build/oronix-keybridge.apk must declare ZERO uses-permission"; \
+		printf '%s\n' "$$perms"; exit 1; \
+	fi; \
+	a11y_xml="$$("$(BUILD_TOOLS)/aapt2" dump xmltree build/oronix-keybridge.apk --file res/xml/key_bridge_accessibility.xml)"; \
+	if ! printf '%s\n' "$$a11y_xml" | grep -qE 'canRetrieveWindowContent.*=false'; then \
+		echo "ERROR: build/oronix-keybridge.apk must have canRetrieveWindowContent=false"; \
+		printf '%s\n' "$$a11y_xml"; exit 1; \
+	fi; \
+	if ! printf '%s\n' "$$a11y_xml" | grep -qE 'canRequestFilterKeyEvents.*=true'; then \
+		echo "ERROR: build/oronix-keybridge.apk must have canRequestFilterKeyEvents=true"; \
+		printf '%s\n' "$$a11y_xml"; exit 1; \
+	fi
+	@python3 -c 'import os, sys, zipfile; \
+		p = sys.argv[1]; \
+		sz = os.path.getsize(p); \
+		z = zipfile.ZipFile(p, "r"); \
+		libs = [n for n in z.namelist() if n.startswith("lib/")]; \
+		z.close(); \
+		assert not libs, f"ERROR: unexpected lib/ entries in {p}: {libs}"; \
+		assert sz <= 51200, f"ERROR: {p} size {sz} exceeds 51200 bytes"; \
+		print(f"KeyBridge APK verified: {sz} bytes, 0 lib/ entries")' \
+		build/oronix-keybridge.apk
+	@ls -lh build/oronix-keybridge.apk
 
 clean:
 	rm -rf build

@@ -1,9 +1,14 @@
 package today.honkai.oronix.ui;
 
 import android.app.Activity;
+import android.content.ComponentName;
 import android.content.Context;
+import android.content.Intent;
 import android.hardware.input.InputManager;
+import android.view.Gravity;
+import android.view.ViewGroup;
 import android.widget.LinearLayout;
+import android.widget.TextView;
 import android.widget.Toast;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -14,8 +19,11 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.input.KeyBridgeClient;
+import today.honkai.oronix.input.KeyBridgeLogic;
 import today.honkai.oronix.input.KeybindingLogic;
 
 /**
@@ -28,12 +36,17 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
     private final SettingsSectionActivity.Host host;
 
     private boolean gamepadListenerRegistered;
+    private boolean keyBridgeListenerRegistered;
+    private KeyBridgeClient.CompanionState lastKbState;
+    private int lastKbRequestedScope = -1;
+    private int lastKbEffectiveScope = -1;
     private final InputManager.InputDeviceListener gamepadInputListener = new InputManager.InputDeviceListener() {
         @Override public void onInputDeviceAdded(int deviceId) { refreshGamepadSection(); }
         @Override public void onInputDeviceRemoved(int deviceId) { refreshGamepadSection(); }
         @Override public void onInputDeviceChanged(int deviceId) { refreshGamepadSection(); }
     };
     private final Runnable gamepadServerListener = this::refreshGamepadSection;
+    private final Runnable keyBridgeStatusListener = this::refreshKeyBridgeSection;
 
     SettingsInputSection(SettingsSectionActivity.Host host) {
         this.host = host;
@@ -45,18 +58,46 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             registerGamepadListeners();
             host.render();
         } else if (SettingsSectionActivity.SECTION_KEYBINDINGS.equals(section)) {
-            host.render();
+            registerKeyBridgeListener();
+            KeyBridgeClient.getInstance().refreshStatus(host.activity());
+            refreshKeyBridgeSection();
         }
     }
 
     @Override
     public void onPause(String section) {
         unregisterGamepadListeners();
+        unregisterKeyBridgeListener();
     }
 
     @Override
     public void onDestroy(String section) {
         unregisterGamepadListeners();
+        unregisterKeyBridgeListener();
+    }
+
+    private void registerKeyBridgeListener() {
+        if (keyBridgeListenerRegistered) return;
+        keyBridgeListenerRegistered = true;
+        KeyBridgeClient.getInstance().addStatusListener(host.activity(), keyBridgeStatusListener);
+    }
+
+    private void unregisterKeyBridgeListener() {
+        if (!keyBridgeListenerRegistered) return;
+        keyBridgeListenerRegistered = false;
+        KeyBridgeClient.getInstance().removeStatusListener(keyBridgeStatusListener);
+    }
+
+    private void refreshKeyBridgeSection() {
+        if (!host.isAlive()) return;
+        KeyBridgeClient.StatusSnapshot snap =
+            KeyBridgeClient.getInstance().getStatusSnapshot(host.activity());
+        if (snap.state == lastKbState
+                && snap.requestedScope == lastKbRequestedScope
+                && snap.effectiveScope == lastKbEffectiveScope) {
+            return;
+        }
+        host.render();
     }
 
     private void registerGamepadListeners() {
@@ -308,7 +349,155 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
     private void saveKeybindings(KeybindingLogic.Config nextCfg) {
         Activity act = host.activity();
         PrefsStore.setKeybindings(act, nextCfg);
+        KeyBridgeClient.getInstance().onConfigChanged(act);
         host.render();
+    }
+
+    private void openKeyBridgeCompanion(Activity act) {
+        try {
+            Intent intent = new Intent();
+            intent.setComponent(new ComponentName(
+                KeyBridgeLogic.COMPANION_PACKAGE, KeyBridgeLogic.COMPANION_SETUP_ACTIVITY_CLASS));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            act.startActivity(intent);
+        } catch (Throwable ignored) {
+            Toast.makeText(act, I18n.t(S.setsec_kb_open_failed), Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    private static String keyBridgeScopeLabel(int scopeId) {
+        switch (scopeId) {
+            case KeyBridgeLogic.SCOPE_OFF:       return I18n.t(S.setsec_kb_scope_off_title);
+            case KeyBridgeLogic.SCOPE_EXTENDED:  return I18n.t(S.setsec_kb_scope_ext_title);
+            case KeyBridgeLogic.SCOPE_ALL:       return I18n.t(S.setsec_kb_scope_all_title);
+            case KeyBridgeLogic.SCOPE_SHORTCUTS:
+            default:                             return I18n.t(S.setsec_kb_scope_short_title);
+        }
+    }
+
+    private void renderKeyBridgeSection(FormBuilder form, Activity act, UiKit.Palette p) {
+        KeyBridgeClient.StatusSnapshot snap = KeyBridgeClient.getInstance().getStatusSnapshot(act);
+        lastKbState = snap.state;
+        lastKbRequestedScope = snap.requestedScope;
+        lastKbEffectiveScope = snap.effectiveScope;
+        int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+        int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+
+        String pillLabel;
+        int pillBg;
+        int pillFg;
+        String desc;
+        switch (snap.state) {
+            case CONNECTED:
+                pillLabel = I18n.t(S.setsec_kb_state_connected);
+                pillBg = p.greenPill;
+                pillFg = p.greenPillText;
+                desc = I18n.t(S.setsec_kb_state_connected_sub);
+                break;
+            case CONNECTING:
+                pillLabel = I18n.t(S.setsec_kb_state_connecting);
+                pillBg = p.accentSoft;
+                pillFg = p.accentText;
+                desc = I18n.t(S.setsec_kb_state_connecting_sub);
+                break;
+            case DISABLED_IN_ORONIX:
+                pillLabel = I18n.t(S.setsec_kb_state_disabled);
+                pillBg = p.surfaceMuted;
+                pillFg = p.textSecondary;
+                desc = I18n.t(S.setsec_kb_state_disabled_sub);
+                break;
+            case SIGNATURE_MISMATCH:
+                pillLabel = I18n.t(S.setsec_kb_state_mismatch);
+                pillBg = p.dangerSoft;
+                pillFg = p.danger;
+                desc = I18n.t(S.setsec_kb_state_mismatch_sub);
+                break;
+            case NOT_ENABLED:
+                pillLabel = I18n.t(S.setsec_kb_state_not_enabled);
+                pillBg = amberBg;
+                pillFg = amberFg;
+                desc = I18n.t(S.setsec_kb_state_not_enabled_sub);
+                break;
+            case NOT_INSTALLED:
+            default:
+                pillLabel = I18n.t(S.setsec_kb_state_not_installed);
+                pillBg = p.surfaceMuted;
+                pillFg = p.textSecondary;
+                desc = I18n.t(S.setsec_kb_state_not_installed_sub);
+                break;
+        }
+
+        form.header(I18n.t(S.setsec_kb_sec_companion));
+        form.surfaceCard(0, card -> {
+            LinearLayout head = new LinearLayout(act);
+            head.setOrientation(LinearLayout.HORIZONTAL);
+            head.setGravity(Gravity.CENTER_VERTICAL);
+            head.addView(UiKit.text(act, I18n.t(S.setsec_kb_companion_title), 14.5f, p.textPrimary, UiKit.SANS_BOLD),
+                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            head.addView(UiKit.pill(act, pillLabel, pillBg, pillFg, 0, 24, 11.5f, 999f));
+            card.addView(head);
+
+            TextView subTv = UiKit.text(act, desc, 13f, p.textSecondary, UiKit.SANS);
+            subTv.setLineSpacing(host.dpPx(2), 1f);
+            subTv.setPadding(0, host.dpPx(6), 0, 0);
+            card.addView(subTv);
+
+            if (snap.state == KeyBridgeClient.CompanionState.CONNECTED
+                    && snap.effectiveScope > KeyBridgeLogic.SCOPE_OFF
+                    && snap.requestedScope > snap.effectiveScope) {
+                TextView clampHint = UiKit.bannerBox(
+                    act,
+                    I18n.t(S.setsec_kb_scope_clamped_hint, keyBridgeScopeLabel(snap.effectiveScope)),
+                    amberBg,
+                    amberFg);
+                clampHint.setLineSpacing(host.dpPx(2), 1f);
+                card.addView(clampHint, UiKit.lpMatchWrap(act, 10, 0));
+            }
+
+            if (snap.installed && snap.signatureValid) {
+                LinearLayout btns = UiKit.buttonRow(act);
+                LinearLayout a11yBtn = UiKit.tonalButton(act, I18n.t(S.setsec_kb_btn_a11y_settings), 0,
+                    snap.serviceEnabledInSettings ? p.surfaceMuted : p.accentSoft,
+                    snap.serviceEnabledInSettings ? p.textPrimary : p.accentText,
+                    snap.serviceEnabledInSettings ? p.surfacePressed : p.accentPressed);
+                a11yBtn.setOnClickListener(v -> SystemSettingsIntents.openAccessibilitySettings(act));
+                btns.addView(a11yBtn);
+
+                LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_kb_btn_open_companion), 0,
+                    p.surfaceMuted, p.textSecondary, p.surfacePressed);
+                openBtn.setOnClickListener(v -> openKeyBridgeCompanion(act));
+                btns.addView(openBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+
+                card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
+            }
+        });
+
+        List<FormBuilder.RadioOption> scopeOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(KeyBridgeLogic.SCOPE_KEY_OFF,
+                I18n.t(S.setsec_kb_scope_off_title), I18n.t(S.setsec_kb_scope_off_sub)),
+            FormBuilder.RadioOption.of(KeyBridgeLogic.SCOPE_KEY_SHORTCUTS,
+                I18n.t(S.setsec_kb_scope_short_title), I18n.t(S.setsec_kb_scope_short_sub)),
+            FormBuilder.RadioOption.of(KeyBridgeLogic.SCOPE_KEY_EXTENDED,
+                I18n.t(S.setsec_kb_scope_ext_title), I18n.t(S.setsec_kb_scope_ext_sub)),
+            FormBuilder.RadioOption.of(KeyBridgeLogic.SCOPE_KEY_ALL,
+                I18n.t(S.setsec_kb_scope_all_title), I18n.t(S.setsec_kb_scope_all_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_kb_scope_sec), scopeOpts, snap.scope, key -> {
+            if (KeyBridgeLogic.SCOPE_KEY_ALL.equals(key)) {
+                UiKit.styledConfirmDialog(act, p,
+                    I18n.t(S.setsec_kb_scope_all_confirm_title),
+                    I18n.t(S.setsec_kb_scope_all_confirm_msg),
+                    I18n.t(S.setsec_kb_scope_all_confirm_btn), false, () -> {
+                        PrefsStore.setKeyBridgeScope(act, key);
+                        KeyBridgeClient.getInstance().onConfigChanged(act);
+                        host.render();
+                    });
+                return;
+            }
+            PrefsStore.setKeyBridgeScope(act, key);
+            KeyBridgeClient.getInstance().onConfigChanged(act);
+            host.render();
+        });
     }
 
     private void renderKeybindings(FormBuilder form) {
@@ -363,7 +552,10 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             }
         });
 
-        /* 3. Reset */
+        /* 3. KeyBridge Companion Status & Scope */
+        renderKeyBridgeSection(form, act, p);
+
+        /* 4. Reset */
         form.section(I18n.t(S.setsec_kbd_sec_reset), card -> card
             .action(I18n.t(S.setsec_kbd_reset_title), I18n.t(S.setsec_kbd_reset_sub), true, () -> {
                 if (cfg.isDefault()) {
@@ -375,6 +567,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                     I18n.t(S.setsec_kbd_reset_confirm_msg),
                     I18n.t(S.common_reset), true, () -> {
                         PrefsStore.resetKeybindings(act);
+                        KeyBridgeClient.getInstance().onConfigChanged(act);
                         Toast.makeText(act, I18n.t(S.setsec_kbd_reset_done), Toast.LENGTH_SHORT).show();
                         host.render();
                     });

@@ -5,6 +5,7 @@ import android.view.Gravity;
 import android.view.HapticFeedbackConstants;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
+import android.view.View;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.Toast;
@@ -106,6 +107,32 @@ public final class WaylandInputController {
         @Override public int getKeyContextFlags() {
             return pointer.isPointerLockedOrCaptured() ? KeybindingLogic.CTX_POINTER_LOCKED : 0;
         }
+        @Override public boolean isKeyHostActive() {
+            return act.isKeyBridgeActive();
+        }
+    };
+
+    private final KeyBridgeHost keyBridgeHost = new KeyBridgeHost() {
+        @Override public int getKeyBridgeRole() { return KeyBridgeLogic.HOST_ROLE_WAYLAND; }
+        @Override public int getKeyBridgeHostFlags() {
+            int flags = 0;
+            if (act.isKeyBridgeActive()) flags |= KeyBridgeLogic.HOST_FLAG_ACTIVE;
+            if (act.isInMultiWindowMode()) flags |= KeyBridgeLogic.HOST_FLAG_MULTI_WINDOW;
+            if (pointer.isPointerLockedOrCaptured()
+                    || (act.winId > 0 && WaylandServer.hasActivePointerConstraint(act.winId))) {
+                flags |= KeyBridgeLogic.HOST_FLAG_POINTER_LOCKED;
+            }
+            return flags;
+        }
+        @Override public View getKeyBridgeAnchorView() {
+            return act.getWindow() != null ? act.getWindow().getDecorView() : act.root;
+        }
+        @Override public boolean onBridgedKeyEvent(KeyEvent ev, boolean syntheticRelease) {
+            return keyboard.dispatchBridgedKeyEvent(ev, syntheticRelease);
+        }
+        @Override public void onKeyBridgeDisconnected() {
+            keyboard.onKeyBridgeDisconnected();
+        }
     };
 
     public WaylandInputController(WaylandActivity act) {
@@ -192,9 +219,12 @@ public final class WaylandInputController {
 
     public void onResume() {
         pointer.onResume();
+        /* KeyBridge host attach happens exclusively in onWindowFocusGained(), which WaylandActivity
+         * invokes from both onResume() (when already focused) and onWindowFocusChanged(true). */
     }
 
     public void onPause() {
+        KeyBridgeClient.getInstance().detachHost(keyBridgeHost);
         keyboard.resetEscapeState();
         if (railView != null) railView.cancelPendingTimers();
         /* Silent reset: let nativeSetFocus(false) -> send_keyboard_leave clear Virtual Alt without menu popups. */
@@ -203,6 +233,7 @@ public final class WaylandInputController {
     }
 
     public void onWindowFocusLost() {
+        KeyBridgeClient.getInstance().detachHost(keyBridgeHost);
         keyboard.resetEscapeState();
         if (railView != null) railView.cancelPendingTimers();
         railLogic.onFocusLost();
@@ -215,6 +246,17 @@ public final class WaylandInputController {
             WaylandServer.setVirtualModifiers(act.winId, mask);
         }
         pointer.onWindowFocusGained();
+        if (act.isKeyBridgeActive()) {
+            KeyBridgeClient.getInstance().attachHost(act, keyBridgeHost);
+        }
+    }
+
+    public void onMultiWindowModeChanged() {
+        KeyBridgeClient.getInstance().updateHost(act, keyBridgeHost);
+    }
+
+    public void detachKeyBridge() {
+        KeyBridgeClient.getInstance().detachHost(keyBridgeHost);
     }
 
     public void onSurfaceChanged() {
@@ -222,6 +264,7 @@ public final class WaylandInputController {
     }
 
     public void onDestroy() {
+        KeyBridgeClient.getInstance().detachHost(keyBridgeHost);
         keyboard.resetEscapeState();
         if (railView != null) {
             railView.cleanup();
@@ -252,6 +295,7 @@ public final class WaylandInputController {
 
     public void onPointerLockChanged(boolean locked) {
         pointer.onPointerLockChanged(locked);
+        KeyBridgeClient.getInstance().updateHost(act, keyBridgeHost);
     }
 
     public void syncPointerCapture() {
@@ -260,6 +304,7 @@ public final class WaylandInputController {
 
     public void handlePointerCaptureChange(boolean hasCapture) {
         pointer.handlePointerCaptureChange(hasCapture);
+        KeyBridgeClient.getInstance().updateHost(act, keyBridgeHost);
     }
 
     public boolean handleCapturedPointer(MotionEvent ev) {

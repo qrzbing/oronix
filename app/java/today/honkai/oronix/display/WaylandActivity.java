@@ -269,6 +269,7 @@ public final class WaylandActivity extends Activity
         }
         viewport.applyWindowChrome(newConfig, true);
         if (root != null) root.requestApplyInsets();
+        input.onMultiWindowModeChanged();
     }
 
     @Override
@@ -372,6 +373,10 @@ public final class WaylandActivity extends Activity
 
     boolean hasBeenResumed() { return hasBeenResumed; }
 
+    public boolean isKeyBridgeActive() {
+        return resumed && hasWindowFocus() && !detachedForProjection && !isFinishing() && !isDestroyed();
+    }
+
     void markHandoffPending() {
         handoffPending = true;
         closedByServer = true;
@@ -391,6 +396,7 @@ public final class WaylandActivity extends Activity
     void detachForExternalProjection() {
         if (detachedForProjection) return;
         detachedForProjection = true;
+        input.detachKeyBridge();
         dismissExtQuickPill();
         int oldId = winId;
         handoffPending = false;

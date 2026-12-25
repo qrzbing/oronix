@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Oronix KeyBridge</string>
+    <string name="a11y_service_label">Oronix KeyBridge</string>
+    <string name="a11y_service_desc">Zero-network hardware keyboard bridge for Oronix. Only intercepts selected physical shortcuts while Oronix is confirmed in the foreground; cannot read screen content or access the network.</string>
+
+    <string name="setup_subtitle">Zero-network hardware keyboard bridge for Oronix</string>
+    <string name="status_section">Status</string>
+    <string name="status_a11y_title">Accessibility Service</string>
+    <string name="status_a11y_active">Active</string>
+    <string name="status_a11y_active_sub">Service is connected and ready for foreground Oronix windows.</string>
+    <string name="status_a11y_enabled">Enabled</string>
+    <string name="status_a11y_enabled_sub">Enabled in Android settings; waiting for system service bind.</string>
+    <string name="status_a11y_off">Not enabled</string>
+    <string name="status_a11y_off_sub">Enable \"Oronix KeyBridge\" in Android Accessibility Settings to forward system-intercepted shortcuts (Alt+Tab, Super/Win, Esc, F1–F12) to Oronix.</string>
+
+    <string name="status_host_title">Oronix App</string>
+    <string name="status_host_verified">Verified</string>
+    <string name="status_host_verified_sub">Installed and signature matches this companion APK.</string>
+    <string name="status_host_mismatch">Mismatch</string>
+    <string name="status_host_mismatch_sub">Installed Oronix signing certificate does not match KeyBridge. Install matching builds signed with the same key.</string>
+    <string name="status_host_missing">Not installed</string>
+    <string name="status_host_missing_sub">Install Oronix (today.honkai.oronix) signed with the same key.</string>
+
+    <string name="scope_ceiling_title">Maximum Allowed Scope</string>
+    <string name="scope_ceiling_sub">Enforced locally by KeyBridge; Oronix cannot raise this limit via IPC.</string>
+    <string name="scope_opt_shortcuts_title">System Shortcuts (Default)</string>
+    <string name="scope_opt_shortcuts_sub">Only OS-hijacked shortcuts (Super/Win, Alt+Tab/F4/Space/Esc/`, Ctrl+Esc, Ctrl+Alt+Del) and valid custom shortcuts. Plain typing is never intercepted.</string>
+    <string name="scope_opt_extended_title">Extended Desktop Keys</string>
+    <string name="scope_opt_extended_sub">Also allows Esc, Ctrl+Space, F1–F12, CapsLock, Menu, SysRq, Pause, ScrollLock, Search, and Alt+*.</string>
+    <string name="scope_opt_all_title">All Hardware Keys</string>
+    <string name="scope_opt_all_sub">Opt-in required. Because canRetrieveWindowContent=\"false\" precludes window-bounds inspection, this trusts Oronix in split-screen when fullscreen is reported. Permanent system keys remain untouched.</string>
+
+    <string name="privacy_title">Privacy &amp; Isolation Guarantees</string>
+    <string name="privacy_body">• Zero Android permissions (no INTERNET, no storage, no overlay).\n• canRetrieveWindowContent is permanently false — cannot read screen text, passwords, or view trees.\n• Only communicates with signature-verified Oronix while Oronix is confirmed in the foreground.\n• Volume, Power, Home, Back, Recents, Media, and Brightness keys are never intercepted.</string>
+
+    <string name="btn_open_a11y">Open Accessibility Settings</string>
+    <string name="btn_open_oronix">Open Oronix</string>
+    <string name="btn_open_app_info">App Info (Restricted Settings)</string>
+
+    <string name="restricted_note">Android 13+ sideloaded APK note: if the Accessibility switch is greyed out, tap \"App Info (Restricted Settings)\" above, open the top-right ⋮ menu, and tap \"Allow restricted settings\", then return to Accessibility Settings.</string>
+    <string name="err_open_settings">Could not open system settings</string>
+    <string name="err_open_oronix">Could not launch Oronix</string>
+</resources>

@@ -655,6 +655,41 @@ public final class KeybindingLogic {
         return ValidationResult.OK_RESULT;
     }
 
+    /**
+     * Packs up to {@link KeyBridgeLogic#MAX_CUSTOM_RULES} configured host shortcuts from
+     * {@link Action#values()} for KeyBridge companion IPC, skipping disabled or invalid chords.
+     */
+    public static int[] packCustomRules(Config cfg) {
+        Config effective = cfg != null ? cfg : Config.DEFAULT;
+        int[] tmp = new int[KeyBridgeLogic.MAX_CUSTOM_RULES];
+        int count = 0;
+        for (Action action : Action.values()) {
+            if (count >= KeyBridgeLogic.MAX_CUSTOM_RULES) break;
+            KeyChord chord = effective.chordFor(action);
+            if (chord == null || chord.isDisabled()) continue;
+            int kc = KeyBridgeLogic.evdevToAndroidKeyCode(chord.evdev);
+            if (kc <= 0 || KeyBridgeLogic.isPermanentSystemKey(kc)) continue;
+            int mods = 0;
+            if ((chord.mods & MOD_SHIFT) != 0) mods |= KeyBridgeLogic.RULE_MOD_SHIFT;
+            if ((chord.mods & MOD_CTRL) != 0)  mods |= KeyBridgeLogic.RULE_MOD_CTRL;
+            if ((chord.mods & MOD_ALT) != 0)   mods |= KeyBridgeLogic.RULE_MOD_ALT;
+            if ((chord.mods & MOD_SUPER) != 0) mods |= KeyBridgeLogic.RULE_MOD_META;
+            int packed = KeyBridgeLogic.packRule(kc, mods, action.supportsShiftReverse);
+            if (packed == 0) continue;
+            boolean dup = false;
+            for (int i = 0; i < count; i++) {
+                if (tmp[i] == packed) {
+                    dup = true;
+                    break;
+                }
+            }
+            if (!dup) tmp[count++] = packed;
+        }
+        int[] out = new int[count];
+        System.arraycopy(tmp, 0, out, 0, count);
+        return out;
+    }
+
     public static final class Config {
         private static final Action[] ACTIONS_BY_ID;
         private static final RemapSlot[] SLOTS_BY_SRC;
@@ -1050,6 +1085,34 @@ public final class KeybindingLogic {
             }
         }
 
+        public int computeCurrentEffectiveDepressed(Config config, int rawSideMods) {
+            Config cfg = config != null ? config : Config.DEFAULT;
+            return computeEffectiveDepressed(cfg, rawSideMods, EVDEV_NONE, EVDEV_NONE);
+        }
+
+        public int computeCurrentEffectiveLocked(Config config, int rawLockMods) {
+            Config cfg = config != null ? config : Config.DEFAULT;
+            return computeEffectiveLocked(cfg, rawLockMods);
+        }
+
+        private int computeEffectiveLocked(Config cfg, int rawLockMods) {
+            int effLock = rawLockMods & (LOCK_CAPS | LOCK_NUM);
+            if (cfg.isRemapped(EVDEV_CAPS_LOCK)) {
+                effLock &= ~LOCK_CAPS;
+                if (cfg.hasAnyCapsLockRemapTarget() && syntheticCapsLock) {
+                    effLock |= LOCK_CAPS;
+                }
+            } else if (cfg.hasAnyCapsLockRemapTarget()) {
+                boolean rawCaps = (effLock & LOCK_CAPS) != 0;
+                if (rawCaps ^ syntheticCapsLock) {
+                    effLock |= LOCK_CAPS;
+                } else {
+                    effLock &= ~LOCK_CAPS;
+                }
+            }
+            return effLock;
+        }
+
         private int computeEffectiveDepressed(Config cfg, int rawSideMods, int releasedRaw, int releasedEff) {
             int strippedRaw = rawSideMods;
             for (RemapSlot slot : RemapSlot.values()) {
@@ -1069,6 +1132,17 @@ public final class KeybindingLogic {
             for (int i = 0; i < pressedCount; i++) {
                 if (pressedEmitted[i] != pressedRaw[i] || cfg.isRemapped(pressedRaw[i])) {
                     effDep |= modifierBitForEvdev(pressedEmitted[i]);
+                }
+            }
+            /* Cross-channel race recovery: if a remapped side modifier's raw bit is already set in
+             * rawSideMods (e.g., Tab DOWN arrived via Binder before Right Alt DOWN via InputChannel),
+             * synthesize the remapped target modifier bit until its DOWN is tracked in pressedRaw[]. */
+            for (RemapSlot slot : RemapSlot.values()) {
+                if (cfg.isRemapped(slot.srcEvdev) && slot.srcEvdev != releasedRaw) {
+                    int rawBit = rawSideModBitForEvdev(slot.srcEvdev);
+                    if (rawBit != 0 && (rawSideMods & rawBit) != 0 && indexOfPressed(slot.srcEvdev) < 0) {
+                        effDep |= modifierBitForEvdev(cfg.remapFor(slot.srcEvdev));
+                    }
                 }
             }
             return effDep;
@@ -1177,20 +1251,7 @@ public final class KeybindingLogic {
             );
 
             /* 5. Reconstruct effective lock mask (stripping/synthesizing CapsLock as configured). */
-            int effLock = rawLockMods & (LOCK_CAPS | LOCK_NUM);
-            if (cfg.isRemapped(EVDEV_CAPS_LOCK)) {
-                effLock &= ~LOCK_CAPS;
-                if (cfg.hasAnyCapsLockRemapTarget() && syntheticCapsLock) {
-                    effLock |= LOCK_CAPS;
-                }
-            } else if (cfg.hasAnyCapsLockRemapTarget()) {
-                boolean rawCaps = (effLock & LOCK_CAPS) != 0;
-                if (rawCaps ^ syntheticCapsLock) {
-                    effLock |= LOCK_CAPS;
-                } else {
-                    effLock &= ~LOCK_CAPS;
-                }
-            }
+            int effLock = computeEffectiveLocked(cfg, rawLockMods);
 
             /* 6. Match host actions on initial key-down using remapped effective evdev & modifiers. */
             if (matchHostActions && isDown && repeatCount == 0 && effEvdev > 0) {
