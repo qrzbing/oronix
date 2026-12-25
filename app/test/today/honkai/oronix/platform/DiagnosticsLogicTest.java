@@ -444,6 +444,29 @@ public final class DiagnosticsLogicTest {
         check(DiagnosticsLogic.extractBoundedTailLines(null, 15, 240).isEmpty(), "null tail -> empty");
         check(DiagnosticsLogic.extractBoundedTailLines("  \r\n\t ", 15, 240).isEmpty(), "blank tail -> empty");
         check(DiagnosticsLogic.extractBoundedTailLines("abc", 0, 240).isEmpty(), "zero maxLines -> empty");
+
+        /* GPU variant mismatch + isolated process exit tag rendering */
+        DiagnosticsLogic.Snapshot mismatchSnap = DiagnosticsLogic.Snapshot.builder()
+            .gpuRenderer("Adreno (TM) 720")
+            .recommendedTurnipVariant("turnip/710-720-Test")
+            .gpuVariantWarning("HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test)")
+            .recentAppExits(Arrays.asList(
+                new DiagnosticsLogic.ExitSummary("2026-12-24T23:59:15Z", 13, 0, "[ISOLATED NOT NEEDED]", "isolated"),
+                new DiagnosticsLogic.ExitSummary("2026-12-24T23:59:15Z", 10, 0, "iAwareF[SystemManagerSwipeUp]")))
+            .instances(Collections.singletonList(new DiagnosticsLogic.InstanceSummary(
+                "Nix", "janux", false, true, true, "TURNIP_ZINK", "v27.0.0 · Standard",
+                4, -1L, 2, false, false, "global",
+                "HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test)")))
+            .build();
+        String mismatchReport = DiagnosticsLogic.buildReport(mismatchSnap);
+        check(mismatchReport.contains("GPU Variant Warning: HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test)\n"),
+            "top-level GPU Variant Warning line rendered");
+        check(mismatchReport.contains(" · variantWarn=HOST_GUEST_AND_RECOMMENDED_MISMATCH (host=710-720-Test, guest=Standard, rec=710-720-Test) · apps=4"),
+            "per-instance variantWarn rendered");
+        check(mismatchReport.contains("[2026-12-24T23:59:15Z] [isolated] OTHER (reason=13, status=0): [ISOLATED NOT NEEDED]"),
+            "isolated exit tag rendered");
+        check(mismatchReport.contains("[2026-12-24T23:59:15Z] USER_REQUESTED (reason=10, status=0): iAwareF[SystemManagerSwipeUp]"),
+            "main process exit omits tag");
     }
 
     public static void main(String[] args) {

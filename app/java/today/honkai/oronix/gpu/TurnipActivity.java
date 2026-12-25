@@ -575,7 +575,7 @@ public final class TurnipActivity extends OronixActivity {
                 return;
             }
             for (TurnipLogic.VariantRelease vr : guestVars) {
-                boolean isRec = vr.variant.equals(famRecVar);
+                boolean isRec = famRecVar != null && !famRecVar.isEmpty() && vr.variant.equalsIgnoreCase(famRecVar);
                 boolean matchesHost = !hostFam.isEmpty() && !hostVar.isEmpty()
                     && fam.id.equals(hostFam) && vr.variant.equalsIgnoreCase(hostVar);
                 String rowTitle = isRec ? I18n.t(S.turnip_chip_rec, vr.variant) : vr.variant;

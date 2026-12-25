@@ -115,11 +115,21 @@ public final class DiagnosticsLogic {
         public final boolean sharedSsh;
         public final boolean customProxy;
         public final String mirrorMode;
+        public final String gpuVariantWarning;
 
         public InstanceSummary(String distroLabel, String backend, boolean fakeRoot, boolean zinkEnabled,
                                boolean running, String gpuState, String guestTurnip,
                                int appCount, long cachedSizeBytes, int bindCount,
                                boolean sharedSsh, boolean customProxy, String mirrorMode) {
+            this(distroLabel, backend, fakeRoot, zinkEnabled, running, gpuState, guestTurnip,
+                appCount, cachedSizeBytes, bindCount, sharedSsh, customProxy, mirrorMode, "");
+        }
+
+        public InstanceSummary(String distroLabel, String backend, boolean fakeRoot, boolean zinkEnabled,
+                               boolean running, String gpuState, String guestTurnip,
+                               int appCount, long cachedSizeBytes, int bindCount,
+                               boolean sharedSsh, boolean customProxy, String mirrorMode,
+                               String gpuVariantWarning) {
             this.distroLabel = nn(distroLabel, "Nix");
             this.backend = nn(backend, "janux");
             this.fakeRoot = fakeRoot;
@@ -133,6 +143,7 @@ public final class DiagnosticsLogic {
             this.sharedSsh = sharedSsh;
             this.customProxy = customProxy;
             this.mirrorMode = nn(mirrorMode, "global");
+            this.gpuVariantWarning = nn(gpuVariantWarning, "");
         }
     }
 
@@ -141,12 +152,18 @@ public final class DiagnosticsLogic {
         public final int reason;
         public final int status;
         public final String description;
+        public final String processTag;
 
         public ExitSummary(String timestampUtc, int reason, int status, String description) {
+            this(timestampUtc, reason, status, description, "");
+        }
+
+        public ExitSummary(String timestampUtc, int reason, int status, String description, String processTag) {
             this.timestampUtc = nn(timestampUtc, "");
             this.reason = reason;
             this.status = status;
             this.description = nn(description, "");
+            this.processTag = nn(processTag, "");
         }
     }
 
@@ -176,6 +193,7 @@ public final class DiagnosticsLogic {
         public final String globalGpuStateLabel;
         public final String waylandGpuStatusDetail;
         public final String hostTurnipVersion;
+        public final String gpuVariantWarning;
         public final String hostTurnipBreakerError;
         public final String hostGpuMode;
         public final String hostSysVkBreakerError;
@@ -245,6 +263,7 @@ public final class DiagnosticsLogic {
             this.globalGpuStateLabel = nn(b.globalGpuStateLabel, "unknown");
             this.waylandGpuStatusDetail = nn(b.waylandGpuStatusDetail, "unknown");
             this.hostTurnipVersion = nn(b.hostTurnipVersion, "");
+            this.gpuVariantWarning = nn(b.gpuVariantWarning, "");
             this.hostTurnipBreakerError = nn(b.hostTurnipBreakerError, "");
             this.hostGpuMode = nn(b.hostGpuMode, "");
             this.hostSysVkBreakerError = nn(b.hostSysVkBreakerError, "");
@@ -314,6 +333,7 @@ public final class DiagnosticsLogic {
             private String globalGpuStateLabel = "";
             private String waylandGpuStatusDetail = "";
             private String hostTurnipVersion = "";
+            private String gpuVariantWarning = "";
             private String hostTurnipBreakerError = "";
             private String hostGpuMode = "";
             private String hostSysVkBreakerError = "";
@@ -377,6 +397,7 @@ public final class DiagnosticsLogic {
             public Builder globalGpuStateLabel(String v) { this.globalGpuStateLabel = v; return this; }
             public Builder waylandGpuStatusDetail(String v) { this.waylandGpuStatusDetail = v; return this; }
             public Builder hostTurnipVersion(String v) { this.hostTurnipVersion = v; return this; }
+            public Builder gpuVariantWarning(String v) { this.gpuVariantWarning = v; return this; }
             public Builder hostTurnipBreakerError(String v) { this.hostTurnipBreakerError = v; return this; }
             public Builder hostGpuMode(String v) { this.hostGpuMode = v; return this; }
             public Builder hostSysVkBreakerError(String v) { this.hostSysVkBreakerError = v; return this; }
@@ -631,6 +652,9 @@ public final class DiagnosticsLogic {
         if (!snap.hostGpuMode.isEmpty()) {
             sb.append("Host GPU Mode: ").append(snap.hostGpuMode).append('\n');
         }
+        if (!snap.gpuVariantWarning.isEmpty()) {
+            sb.append("GPU Variant Warning: ").append(snap.gpuVariantWarning).append('\n');
+        }
         if (!snap.hostSysVkBreakerError.isEmpty()) {
             sb.append("Host SysVk Circuit Breaker: TRIPPED (").append(snap.hostSysVkBreakerError).append(")\n");
         }
@@ -675,6 +699,7 @@ public final class DiagnosticsLogic {
                 if (ex == null) continue;
                 sb.append("  - ");
                 if (!ex.timestampUtc.isEmpty()) sb.append('[').append(ex.timestampUtc).append("] ");
+                if (!ex.processTag.isEmpty()) sb.append('[').append(ex.processTag).append("] ");
                 sb.append(exitReasonLabel(ex.reason))
                     .append(" (reason=").append(ex.reason)
                     .append(", status=").append(ex.status).append(')');
@@ -716,8 +741,11 @@ public final class DiagnosticsLogic {
                 .append(" · user=").append(inst.fakeRoot ? "fake-root" : "non-root")
                 .append(" · zink=").append(inst.zinkEnabled ? "on" : "off")
                 .append(" · gpu=").append(inst.gpuState)
-                .append(" · guestTurnip=").append(inst.guestTurnip)
-                .append(" · apps=").append(inst.appCount >= 0 ? Integer.toString(inst.appCount) : "?")
+                .append(" · guestTurnip=").append(inst.guestTurnip);
+            if (!inst.gpuVariantWarning.isEmpty()) {
+                sb.append(" · variantWarn=").append(inst.gpuVariantWarning);
+            }
+            sb.append(" · apps=").append(inst.appCount >= 0 ? Integer.toString(inst.appCount) : "?")
                 .append(" · size=").append(formatBytes(inst.cachedSizeBytes))
                 .append(" · binds=").append(inst.bindCount)
                 .append(" · sharedSsh=").append(inst.sharedSsh ? "yes" : "no")

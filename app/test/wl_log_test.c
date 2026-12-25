@@ -168,7 +168,7 @@ static void test_truncation_and_sanitization(void) {
     assert(lines[1][strlen(lines[1]) - 1] != ' ');
 
     /* Line 2: valid BMP UTF-8 kept, invalid & 4-byte replaced with '?' */
-    assert(strstr(lines[2], "ok-中文-??-emoji-?-tail") != NULL);
+    assert(strstr(lines[2], "ok-中文-?\?-emoji-?-tail") != NULL);
 
     /* Line 3: truncated UTF-8 contains zero orphan lead/continuation bytes */
     size_t l3 = strlen(lines[3]);
