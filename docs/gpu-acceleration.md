@@ -16,7 +16,7 @@ On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so O
 
 | Layer | Driver | Role |
 | :--- | :--- | :--- |
-| **Android Host** | **Host Turnip / PanVK (Android Bionic)** or **System Vulkan (Mode 2A)** | Imports guest `dmabuf` buffers and presents them directly to Android `ASurfaceControl` (Turnip uses UBWC + async `sync_fd`; PanVK & System Vulkan Mode 2A use `DRM_FORMAT_MOD_LINEAR` with a 1×1 AHB self-test, startup `EXPORT_SYNC_FILE` & 64×64 linear `dma_heap` import probes, and dynamic `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF alignment pre-checks). |
+| **Android Host** | **Host Turnip / PanVK (Android Bionic)** or **System Vulkan (Mode 2A)** | Imports guest `dmabuf` buffers and presents them directly to Android `ASurfaceControl` (Turnip uses UBWC + async `sync_fd`; System Vulkan Mode 2A probes pure-GPU AFBC AHBs with automatic `CPU_READ_OFTEN` fallback + async `sync_fd`; Host PanVK uses `DRM_FORMAT_MOD_LINEAR` with lock-free `sync_file` wait shielding to avoid upstream `panvk-kbase` host FD leaks; all backends run 1×1 AHB self-tests, startup `EXPORT_SYNC_FILE` & 64×64 linear `dma_heap` import probes, and dynamic `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF alignment pre-checks). |
 | **Linux Guest (per instance)** | **Guest Turnip** (`libvulkan_freedreno.so`) or **Guest PanVK-kbase** (`libvulkan_panfrost.so`) + **`libzinkkopper.so`** / opt-in **`libvgbm.so`** | Provides hardware Vulkan inside Nix instances and drives **OpenGL / GLES** through **Zink** (`libzinkkopper.so` handles Zink/Kopper EGL, `VK_KHR_display` filtering, and Linux `< 6.0` present sync via `/run/user/0/wl-dmabuf-nosync`; opt-in `libvgbm.so` adds isolated Chromium/Electron `dmabuf` compositing when `/run/user/0/wl-dmabuf-heap` is present). On PanVK, `PANVK_KBASE_DRI3=1` is toggled dynamically via `/run/user/0/wl-dmabuf`. |
 | **Fallback** | **`wl_shm` CPU rendering** | Unsupported GPUs or instances without drivers configured run silently in `wl_shm` software mode with no setup required. |
 
@@ -26,7 +26,7 @@ On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so O
 
 1. **Configure Host GPU Driver (Android)**
    - Open **Settings → Host GPU Driver (Android)** under **Graphics & Drivers** (or tap the GPU banner on the Home screen or Instance Detail page).
-   - **Host GPU Mode**: `Auto` (default — Adreno uses installed Host Turnip; supported Mali devices prefer an installed Host PanVK ICD and otherwise try Android System Vulkan Mode 2A), `System Vulkan`, `Custom ICD`, or `Off (wl_shm)`.
+   - **Host GPU Mode**: `Auto` (default — Adreno uses installed Host Turnip first; supported Mali devices try Android **System Vulkan Mode 2A** first for OEM async sync and AFBC AHBs, falling back to an installed Host PanVK ICD if System Vulkan fails or trips), `System Vulkan`, `Custom ICD`, or `Off (wl_shm)`.
    - Select a build from the SHA-256-verified [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` catalog (supports both `Turnip` and `PanVK` families with GPU/SoC/OneUI recommendations and incompatible-GPU guards), or import a local Android Bionic `.so` / AdrenoTools `.zip` file (Oronix verifies ARM64 Bionic ELF headers and dynamic host page alignment).
 
 2. **Install or Switch Guest GPU Driver (Linux glibc)**
@@ -52,6 +52,7 @@ On non-rooted Android, unprivileged apps cannot open `/dev/dri/renderD128`, so O
 - **Quick checks when GPU acceleration isn't active**:
   - **HUD shows `wl_shm`**: Verify the Host backend (Turnip / PanVK / System Vulkan) and Guest driver are active, and confirm neither circuit breaker is tripped. On Mali devices, `/dev/mali0` and `/dev/dma_heap/system` must be accessible by the app sandbox.
   - **App fails to render or crashes under Vulkan / Zink**: Verify that Host and Guest drivers use the same device-recommended variant (for example, Adreno 710/720 requires `710-720-Test` on **both** Host and Guest rather than `Standard`), or temporarily disable Zink on that instance.
+  - **Mali PanVK `vkAcquireNextImageKHR: ErrorOutOfHostMemory` or FPS degradation over time on Linux `>= 6.0`**: Upstream unpatched `panvk-kbase` (`v26.3.1` / unpatched `v27.0.0`) has a per-wait `sync_file` FD leak in `kbase_cpu_sync_wait_one` (upstream PR #66). Keep Host GPU Mode on `Auto` or `System Vulkan` (so the Android host uses OEM `SysVk` rather than Host PanVK), run `oronix-doctor` inside the instance to inspect whether the active Guest `libvulkan_panfrost.so` is affected, and update Guest PanVK once a PR #66-patched build is published in `oronix-packages`.
   - **Unsupported GPU**: Mali-G2 v15 (XRing O3), PowerVR, Maleoon, and Xclipse stay on `wl_shm` software rendering by default.
 
 ---

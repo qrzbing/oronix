@@ -16,7 +16,7 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 
 | 层级 | 驱动 | 职责 |
 | :--- | :--- | :--- |
-| **Android 宿主侧** | **宿主 Turnip / PanVK（Android Bionic）** 或 **系统 Vulkan（Mode 2A）** | 导入客体传来的 `dmabuf` 缓冲并直接提交给 Android `ASurfaceControl`（Turnip 支持 UBWC 与异步 `sync_fd`；PanVK 与系统 Vulkan Mode 2A 使用 `DRM_FORMAT_MOD_LINEAR`，启动期执行 1×1 AHB 导入自检、`EXPORT_SYNC_FILE` 与 64×64 线性 `dma_heap` 导入探测，以及动态 `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF 页对齐预检）。 |
+| **Android 宿主侧** | **宿主 Turnip / PanVK（Android Bionic）** 或 **系统 Vulkan（Mode 2A）** | 导入客体传来的 `dmabuf` 缓冲并直接提交给 Android `ASurfaceControl`（Turnip 支持 UBWC 与异步 `sync_fd`；系统 Vulkan Mode 2A 优先探测纯 GPU AFBC AHB 并在需要时自动回退 `CPU_READ_OFTEN`，支持硬件异步 `sync_fd`；宿主 PanVK 采用 `DRM_FORMAT_MOD_LINEAR` 并内置锁外 `sync_file` 等待防护以规避上游 `panvk-kbase` 宿主 FD 泄漏；全后端启动期执行 1×1 AHB 导入自检、`EXPORT_SYNC_FILE` 与 64×64 线性 `dma_heap` 导入探测以及动态 `sysconf(_SC_PAGESIZE)` 4 KB / 16 KB ELF 页对齐预检）。 |
 | **Linux 客体侧（按实例）** | **客体 Turnip**（`libvulkan_freedreno.so`）或 **客体 PanVK-kbase**（`libvulkan_panfrost.so`）+ **`libzinkkopper.so`** / 可选 **`libvgbm.so`** | 为 Nix 实例提供硬件 Vulkan 并通过 **Zink** 驱动 **OpenGL / GLES**（`libzinkkopper.so` 负责 Zink/Kopper EGL、`VK_KHR_display` 过滤及经 `/run/user/0/wl-dmabuf-nosync` 触发的 Linux `< 6.0` 呈现同步；默认关闭的独立 `libvgbm.so` 在 `/run/user/0/wl-dmabuf-heap` 就绪时按需为 Chromium/Electron 解锁零拷贝 `dmabuf` 合成）。PanVK 侧由 `/run/user/0/wl-dmabuf` 动态控制 `PANVK_KBASE_DRI3=1`。 |
 | **软渲染回退** | **`wl_shm` CPU 软渲染** | 暂不支持的 GPU 或未配置驱动的实例无需任何设置即可自动静默运行在 `wl_shm` 软件渲染模式下。 |
 
@@ -26,7 +26,7 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 
 1. **配置宿主 GPU 驱动（Android）**
    - 打开 **设置 → 宿主 GPU 驱动（Android）**（位于**图形与驱动**分组下，或点击主页、实例详情页的 GPU 横幅）。
-   - **宿主 GPU 模式**：支持 `自动`（默认：Adreno 保持与已安装 Host Turnip 联动；受支持的 Mali 设备优先使用已安装的 Host PanVK，否则自动尝试系统 Vulkan Mode 2A）、`系统 Vulkan`、`自定义 ICD` 与 `关闭 (wl_shm)`。
+   - **宿主 GPU 模式**：支持 `自动`（默认：Adreno 保持优先加载已安装 Host Turnip；受支持的 Mali 设备优先尝试 Android **系统 Vulkan Mode 2A** 以获得原厂异步同步与 AFBC AHB，失败或熔断时再自动回退至已安装的 Host PanVK）、`系统 Vulkan`、`自定义 ICD` 与 `关闭 (wl_shm)`。
    - 从强制 SHA-256 校验的 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` 目录选择构建版本（同时支持 `Turnip` 与 `PanVK` 家族，按 GPU、SoC 与 OneUI 自动推荐并拦截不兼容机型），或导入本地 Android Bionic `.so` / AdrenoTools `.zip`（自动校验 ARM64 Bionic ELF 与宿主机页对齐）。
 
 2. **安装或切换客体 GPU 驱动（Linux glibc）**
@@ -51,6 +51,7 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 - **硬件加速未生效时的快速排查**：
   - **性能浮窗显示 `wl_shm`**：检查宿主后端（Turnip / PanVK / 系统 Vulkan）与客体驱动是否均已生效，并确认熔断器未触发。在 Mali 设备上需确保应用沙盒可打开 `/dev/mali0` 与 `/dev/dma_heap/system`。
   - **应用在 Vulkan / Zink 下渲染异常或闪退**：检查宿主与客体是否使用同一款本机推荐变体（例如 Adreno 710/720 需在宿主与客体**双侧**均安装 `710-720-Test` 而非 `Standard`），或在该实例内临时关闭 Zink 排查。
+  - **Mali PanVK 在 Linux `>= 6.0` 下触发 `vkAcquireNextImageKHR: ErrorOutOfHostMemory` 或长时掉帧**：上游未打补丁的 `panvk-kbase`（`v26.3.1` / 未合入 PR #66 的 `v27.0.0`）在 `kbase_cpu_sync_wait_one` 中存在每帧 `sync_file` FD 泄漏。建议宿主模式保持「自动」或「系统 Vulkan」（优先使用原厂 `SysVk`），在实例内运行 `oronix-doctor` 核查当前客体 `libvulkan_panfrost.so` 是否受影响，并在 `oronix-packages` 发布含 PR #66 修复的 PanVK 构建后及时更新客体驱动。
   - **暂不支持的 GPU**：玄戒 O3（Mali-G2 v15）、PowerVR、Maleoon 与 Xclipse 默认保持 `wl_shm` 软渲染属于预期行为。
 
 ---
