@@ -86,6 +86,22 @@ public final class TurnipStore {
         }
     }
 
+    public static final class InstalledHostInfo {
+        public final String family;
+        public final String variant;
+        public final String tag;
+
+        public InstalledHostInfo(String family, String variant, String tag) {
+            this.family = family != null ? family.trim().toLowerCase(Locale.US) : "";
+            this.variant = variant != null ? variant.trim() : "";
+            this.tag = tag != null ? tag.trim() : "";
+        }
+
+        public boolean hasVariant() {
+            return !family.isEmpty() && !variant.isEmpty();
+        }
+    }
+
     public static final class HostTurnipAttempt {
         public final String path;
         public final String sha;
@@ -181,6 +197,44 @@ public final class TurnipStore {
         TurnipMeta meta = getHostTurnipMeta(ctx, f);
         if (meta != null && !meta.family.isEmpty()) return meta.family;
         return TurnipLogic.inferFamilyFromFileName(f.getName());
+    }
+
+    /**
+     * Reads installed Host GPU driver family/variant/tag metadata from disk + prefs.
+     * Returns {@code null} when no host driver file exists; for custom local imports or
+     * unindexed files, {@link InstalledHostInfo#variant} is empty.
+     */
+    public static InstalledHostInfo readInstalledHostDriver(Context ctx) {
+        if (ctx == null) return null;
+        File f = hostTurnipFile(ctx);
+        if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return null;
+        TurnipMeta meta = getHostTurnipMeta(ctx, f);
+        String fam = (meta != null && !meta.family.isEmpty())
+            ? meta.family : TurnipLogic.inferFamilyFromFileName(f.getName());
+        String variant = meta != null ? meta.variant : "";
+        String tag = meta != null ? meta.tag : "";
+        return new InstalledHostInfo(fam, variant, tag);
+    }
+
+    /**
+     * Reads installed Host driver metadata only when Host GPU mode uses the custom host .so
+     * ({@code auto} or {@code custom}); returns {@code null} in {@code off} or {@code system} mode.
+     */
+    public static InstalledHostInfo readActiveHostDriver(Context ctx) {
+        if (ctx == null) return null;
+        String mode = PrefsStore.getHostGpuMode(ctx);
+        if (!GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(mode)
+                && !GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(mode)) {
+            return null;
+        }
+        return readInstalledHostDriver(ctx);
+    }
+
+    /** Reads the disk-cached {@code drivers.json} catalog (call off the UI thread). */
+    public static TurnipLogic.DriverCatalog readCachedCatalog(Context ctx) {
+        if (ctx == null) return null;
+        TurnipRepo.CachedCatalog cc = TurnipRepo.readCachedCatalog(ctx);
+        return cc != null ? cc.catalog : null;
     }
 
     private static void writeActiveHostTurnipName(File dir, String fileName) throws IOException {
@@ -843,6 +897,41 @@ public final class TurnipStore {
             if (panFb != null && panFb.isFile()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
         }
         return TurnipLogic.GuestTurnipSource.NONE;
+    }
+
+    public static TurnipLogic.VariantMismatch evaluateInstanceVariantMismatch(
+            Context ctx, Instance inst, TurnipLogic.DeviceRecommendation rec) {
+        return evaluateInstanceVariantMismatch(ctx, inst, rec, null);
+    }
+
+    /**
+     * Evaluates Host/Guest/recommended variant mismatch for an instance.
+     * Never acquires {@link SharedNixStore#NIX_LOCK} (maintains lock ordering).
+     */
+    public static TurnipLogic.VariantMismatch evaluateInstanceVariantMismatch(
+            Context ctx, Instance inst,
+            TurnipLogic.DeviceRecommendation rec,
+            TurnipLogic.DriverCatalog catalog) {
+        if (ctx == null) return TurnipLogic.VariantMismatch.NONE;
+        InstalledHostInfo host = readActiveHostDriver(ctx);
+        String hostFam = host != null ? host.family : "";
+        String hostVar = host != null ? host.variant : "";
+        String guestFam = "";
+        String guestVar = "";
+        if (inst != null) {
+            String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(ctx)).trim();
+            if (customIcd.isEmpty()) {
+                TurnipLogic.InstalledGuestInfo gi = readInstalledGuestTurnip(ctx, inst);
+                if (gi != null) {
+                    String gv = gi.variantName(catalog);
+                    if (!gv.isEmpty()) {
+                        guestFam = gi.family;
+                        guestVar = gv;
+                    }
+                }
+            }
+        }
+        return TurnipLogic.evaluateVariantMismatch(rec, hostFam, hostVar, guestFam, guestVar);
     }
 
     public static TurnipLogic.GpuState classifyInstanceGpu(Context ctx, Instance inst) {

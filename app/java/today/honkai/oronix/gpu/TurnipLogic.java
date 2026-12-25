@@ -673,6 +673,10 @@ public final class TurnipLogic {
             return Collections.unmodifiableList(out);
         }
 
+        List<VariantRelease> orderedGuestVariants(String recommendedVariant, String installedVariant) {
+            return TurnipLogic.orderGuestVariants(guestVariants(), recommendedVariant, installedVariant);
+        }
+
         DriverAsset findHostUpdate(String installedRepo, String installedTag, String installedVariant) {
             if (installedTag == null || installedTag.isEmpty() || installedVariant == null || installedVariant.isEmpty()) {
                 return null;
@@ -685,7 +689,7 @@ public final class TurnipLogic {
         }
     }
 
-    static final class DriverCatalog {
+    public static final class DriverCatalog {
         final int schemaVersion;
         final int catalogRevision;
         final String upstreamRepo, generatedAt;
@@ -812,6 +816,10 @@ public final class TurnipLogic {
         List<VariantRelease> guestVariants() {
             DriverFamily f = family(FAMILY_TURNIP);
             return f != null ? f.guestVariants() : Collections.emptyList();
+        }
+
+        List<VariantRelease> orderedGuestVariants(String recommendedVariant, String installedVariant) {
+            return TurnipLogic.orderGuestVariants(guestVariants(), recommendedVariant, installedVariant);
         }
 
         DriverAsset findHostUpdate(String installedRepo, String installedTag, String installedVariant) {
@@ -1356,6 +1364,276 @@ public final class TurnipLogic {
             installedVariant, recommendedVariant, availableVariants);
     }
 
+    /**
+     * Orders Guest Flake variants for display without mutating {@code variants}:
+     * pins {@code recommendedVariant} first when non-empty and present (falling back to
+     * {@code installedVariant} only when no recommended variant matched), keeping original
+     * relative order for all remaining entries.
+     */
+    static List<VariantRelease> orderGuestVariants(List<VariantRelease> variants,
+                                                   String recommendedVariant,
+                                                   String installedVariant) {
+        if (variants == null || variants.isEmpty()) return Collections.emptyList();
+        String rec = nn(recommendedVariant).trim();
+        String inst = nn(installedVariant).trim();
+        int pinIdx = -1;
+        if (!rec.isEmpty()) {
+            for (int i = 0; i < variants.size(); i++) {
+                VariantRelease vr = variants.get(i);
+                if (vr != null && rec.equalsIgnoreCase(vr.variant)) {
+                    pinIdx = i;
+                    break;
+                }
+            }
+        }
+        if (pinIdx < 0 && !inst.isEmpty()) {
+            for (int i = 0; i < variants.size(); i++) {
+                VariantRelease vr = variants.get(i);
+                if (vr != null && inst.equalsIgnoreCase(vr.variant)) {
+                    pinIdx = i;
+                    break;
+                }
+            }
+        }
+        List<VariantRelease> out = new ArrayList<>(variants.size());
+        if (pinIdx >= 0) out.add(variants.get(pinIdx));
+        for (int i = 0; i < variants.size(); i++) {
+            if (i == pinIdx) continue;
+            VariantRelease vr = variants.get(i);
+            if (vr != null) out.add(vr);
+        }
+        return Collections.unmodifiableList(out);
+    }
+
+    /* ======================== 4b. HOST / GUEST / RECOMMENDED VARIANT MISMATCH ======================== */
+
+    public enum VariantMismatchKind {
+        NONE,
+        HOST_GUEST_MISMATCH,
+        GUEST_NOT_RECOMMENDED,
+        HOST_NOT_RECOMMENDED,
+        BOTH_NOT_RECOMMENDED,
+        HOST_GUEST_AND_RECOMMENDED_MISMATCH
+    }
+
+    public static final class VariantMismatch {
+        public static final VariantMismatch NONE = new VariantMismatch(
+            VariantMismatchKind.NONE, false, false, false, "", "", "", "", "", "");
+
+        public final VariantMismatchKind kind;
+        public final boolean hostGuestMismatch;
+        public final boolean hostNotRecommended;
+        public final boolean guestNotRecommended;
+        public final String recommendedFamily;
+        public final String recommendedVariant;
+        public final String hostFamily;
+        public final String hostVariant;
+        public final String guestFamily;
+        public final String guestVariant;
+
+        public VariantMismatch(VariantMismatchKind kind,
+                               boolean hostGuestMismatch,
+                               boolean hostNotRecommended,
+                               boolean guestNotRecommended,
+                               String recommendedFamily,
+                               String recommendedVariant,
+                               String hostFamily,
+                               String hostVariant,
+                               String guestFamily,
+                               String guestVariant) {
+            this.kind = kind != null ? kind : VariantMismatchKind.NONE;
+            this.hostGuestMismatch = hostGuestMismatch;
+            this.hostNotRecommended = hostNotRecommended;
+            this.guestNotRecommended = guestNotRecommended;
+            this.recommendedFamily = nn(recommendedFamily);
+            this.recommendedVariant = nn(recommendedVariant);
+            this.hostFamily = nn(hostFamily);
+            this.hostVariant = nn(hostVariant);
+            this.guestFamily = nn(guestFamily);
+            this.guestVariant = nn(guestVariant);
+        }
+
+        public boolean hasMismatch() {
+            return kind != VariantMismatchKind.NONE;
+        }
+
+        public boolean sameAs(VariantMismatch o) {
+            if (this == o) return true;
+            if (o == null) return false;
+            return kind == o.kind
+                && hostGuestMismatch == o.hostGuestMismatch
+                && hostNotRecommended == o.hostNotRecommended
+                && guestNotRecommended == o.guestNotRecommended
+                && recommendedFamily.equals(o.recommendedFamily)
+                && recommendedVariant.equals(o.recommendedVariant)
+                && hostFamily.equals(o.hostFamily)
+                && hostVariant.equals(o.hostVariant)
+                && guestFamily.equals(o.guestFamily)
+                && guestVariant.equals(o.guestVariant);
+        }
+    }
+
+    /**
+     * Evaluates installed Host and Guest driver variants against each other (within the same family)
+     * and against the device's recommended variant (when {@code rec.isSupported()}).
+     * Empty variants (custom local host imports, unset/stock-Mesa guest, custom VK_DRIVER_FILES)
+     * and unsupported/unknown recommendations never trigger false positives.
+     */
+    public static VariantMismatch evaluateVariantMismatch(DeviceRecommendation rec,
+                                                          String hostFamily, String hostVariant,
+                                                          String guestFamily, String guestVariant) {
+        boolean hasRec = rec != null && rec.isSupported()
+            && !rec.family.trim().isEmpty() && !rec.variant.trim().isEmpty();
+        String recFam = hasRec ? rec.family.trim().toLowerCase(Locale.US) : "";
+        String recVar = hasRec ? rec.variant.trim() : "";
+
+        String hFam = nn(hostFamily).trim().toLowerCase(Locale.US);
+        String hVar = nn(hostVariant).trim();
+        String gFam = nn(guestFamily).trim().toLowerCase(Locale.US);
+        String gVar = nn(guestVariant).trim();
+
+        boolean hasHost = !hFam.isEmpty() && !hVar.isEmpty();
+        boolean hasGuest = !gFam.isEmpty() && !gVar.isEmpty();
+
+        boolean hostGuestMismatch = hasHost && hasGuest && hFam.equals(gFam) && !hVar.equalsIgnoreCase(gVar);
+        boolean hostNotRec = hasRec && hasHost && recFam.equals(hFam) && !recVar.equalsIgnoreCase(hVar);
+        boolean guestNotRec = hasRec && hasGuest && recFam.equals(gFam) && !recVar.equalsIgnoreCase(gVar);
+
+        return buildVariantMismatch(hostGuestMismatch, hostNotRec, guestNotRec,
+            recFam, recVar, hasHost ? hFam : "", hasHost ? hVar : "",
+            hasGuest ? gFam : "", hasGuest ? gVar : "");
+    }
+
+    /**
+     * Evaluates a single-side install candidate (Host or Guest) against both the device's recommended
+     * variant (same family) and the already-installed counterpart (Host when installing Guest, or Guest
+     * when installing Host).
+     */
+    public static VariantMismatch evaluateInstallVariantWarning(DeviceRecommendation rec,
+                                                                boolean isHost,
+                                                                String famId,
+                                                                String chosenVariant,
+                                                                String counterpartFamily,
+                                                                String counterpartVariant) {
+        String fam = nn(famId).trim().toLowerCase(Locale.US);
+        String chosen = nn(chosenVariant).trim();
+        if (fam.isEmpty() || chosen.isEmpty()) return VariantMismatch.NONE;
+
+        boolean hasRec = rec != null && rec.isSupported()
+            && !rec.family.trim().isEmpty() && !rec.variant.trim().isEmpty();
+        String recFam = hasRec ? rec.family.trim().toLowerCase(Locale.US) : "";
+        String recVar = hasRec ? rec.variant.trim() : "";
+
+        String cpFam = nn(counterpartFamily).trim().toLowerCase(Locale.US);
+        String cpVar = nn(counterpartVariant).trim();
+        boolean hasCp = !cpFam.isEmpty() && !cpVar.isEmpty();
+
+        boolean chosenNotRec = hasRec && recFam.equals(fam) && !recVar.equalsIgnoreCase(chosen);
+        boolean hostGuestMismatch = hasCp && cpFam.equals(fam) && !cpVar.equalsIgnoreCase(chosen);
+
+        String hFam = isHost ? fam : (hasCp ? cpFam : "");
+        String hVar = isHost ? chosen : (hasCp ? cpVar : "");
+        String gFam = isHost ? (hasCp ? cpFam : "") : fam;
+        String gVar = isHost ? (hasCp ? cpVar : "") : chosen;
+
+        return buildVariantMismatch(hostGuestMismatch,
+            isHost && chosenNotRec, !isHost && chosenNotRec,
+            recFam, recVar, hFam, hVar, gFam, gVar);
+    }
+
+    private static VariantMismatch buildVariantMismatch(boolean hostGuestMismatch,
+                                                        boolean hostNotRec,
+                                                        boolean guestNotRec,
+                                                        String recFam, String recVar,
+                                                        String hFam, String hVar,
+                                                        String gFam, String gVar) {
+        if (!hostGuestMismatch && !hostNotRec && !guestNotRec) return VariantMismatch.NONE;
+        VariantMismatchKind kind;
+        if (hostGuestMismatch && (hostNotRec || guestNotRec)) {
+            kind = VariantMismatchKind.HOST_GUEST_AND_RECOMMENDED_MISMATCH;
+        } else if (hostGuestMismatch) {
+            kind = VariantMismatchKind.HOST_GUEST_MISMATCH;
+        } else if (hostNotRec && guestNotRec) {
+            kind = VariantMismatchKind.BOTH_NOT_RECOMMENDED;
+        } else if (guestNotRec) {
+            kind = VariantMismatchKind.GUEST_NOT_RECOMMENDED;
+        } else {
+            kind = VariantMismatchKind.HOST_NOT_RECOMMENDED;
+        }
+        return new VariantMismatch(kind, hostGuestMismatch, hostNotRec, guestNotRec,
+            recFam, recVar, hFam, hVar, gFam, gVar);
+    }
+
+    /** Formats a localized user-facing banner summary for an installed-state {@link VariantMismatch}. */
+    public static String formatMismatchSummary(VariantMismatch m) {
+        if (m == null || !m.hasMismatch()) return "";
+        switch (m.kind) {
+            case HOST_GUEST_AND_RECOMMENDED_MISMATCH:
+                if (m.guestNotRecommended && !m.hostNotRecommended) {
+                    return I18n.t(S.turnip_variant_mismatch_guest_vs_host_rec, m.hostVariant, m.guestVariant);
+                }
+                if (m.hostNotRecommended && !m.guestNotRecommended) {
+                    return I18n.t(S.turnip_variant_mismatch_host_vs_guest_rec, m.guestVariant, m.hostVariant);
+                }
+                return I18n.t(S.turnip_variant_mismatch_host_guest_rec,
+                    m.hostVariant, m.guestVariant, m.recommendedVariant);
+            case HOST_GUEST_MISMATCH:
+                return I18n.t(S.turnip_variant_mismatch_host_guest, m.hostVariant, m.guestVariant);
+            case BOTH_NOT_RECOMMENDED:
+                return I18n.t(S.turnip_variant_mismatch_both_not_rec, m.guestVariant, m.recommendedVariant);
+            case GUEST_NOT_RECOMMENDED:
+                return I18n.t(S.turnip_variant_mismatch_guest_not_rec, m.guestVariant, m.recommendedVariant);
+            case HOST_NOT_RECOMMENDED:
+                return I18n.t(S.turnip_variant_mismatch_host_not_rec, m.hostVariant, m.recommendedVariant);
+            case NONE:
+            default:
+                return "";
+        }
+    }
+
+    /** Formats a localized install-confirmation warning for a candidate Host or Guest variant. */
+    public static String formatInstallVariantWarning(VariantMismatch m, boolean isHost) {
+        if (m == null || !m.hasMismatch()) return "";
+        String chosen = isHost ? m.hostVariant : m.guestVariant;
+        String cpVar = isHost ? m.guestVariant : m.hostVariant;
+        boolean chosenNotRec = isHost ? m.hostNotRecommended : m.guestNotRecommended;
+        String cpSide = I18n.t(isHost ? S.turnip_side_guest_short : S.turnip_side_host_short);
+        if (chosenNotRec && m.hostGuestMismatch) {
+            if (!m.recommendedVariant.isEmpty() && m.recommendedVariant.equalsIgnoreCase(cpVar)) {
+                return I18n.t(S.turnip_variant_warn_install_both_same, chosen, cpSide, cpVar);
+            }
+            return I18n.t(S.turnip_variant_warn_install_both, chosen, m.recommendedVariant, cpSide, cpVar);
+        }
+        if (chosenNotRec) {
+            return I18n.t(S.turnip_variant_warn_install_not_rec, chosen, m.recommendedVariant);
+        }
+        if (m.hostGuestMismatch) {
+            return I18n.t(S.turnip_variant_warn_install_counterpart, chosen, cpSide, cpVar);
+        }
+        return "";
+    }
+
+    /** Formats a concise locale-independent diagnostic token string for reports/logs. */
+    public static String formatMismatchDiagnostic(VariantMismatch m) {
+        if (m == null || !m.hasMismatch()) return "";
+        StringBuilder sb = new StringBuilder(m.kind.name()).append(" (");
+        boolean first = true;
+        if (!m.hostVariant.isEmpty()) {
+            sb.append("host=").append(m.hostVariant);
+            first = false;
+        }
+        if (!m.guestVariant.isEmpty()) {
+            if (!first) sb.append(", ");
+            sb.append("guest=").append(m.guestVariant);
+            first = false;
+        }
+        if (!m.recommendedVariant.isEmpty()) {
+            if (!first) sb.append(", ");
+            sb.append("rec=").append(m.recommendedVariant);
+        }
+        return sb.append(')').toString();
+    }
+
     private static boolean containsIgnoreCase(String haystack, String needle) {
         return haystack != null && haystack.toLowerCase(Locale.US).contains(needle.toLowerCase(Locale.US));
     }
@@ -1472,7 +1750,7 @@ public final class TurnipLogic {
             return FAMILY_PANVK.equals(family) ? FAMILY_PANVK : FAMILY_TURNIP;
         }
 
-        String variantName(DriverCatalog catalog) {
+        public String variantName(DriverCatalog catalog) {
             if (slug.isEmpty()) return "";
             if (catalog != null) {
                 VariantInfo vi = catalog.findVariantAcrossFamilies(family, slug);

@@ -43,6 +43,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.distro.SharedNixStore;
+import today.honkai.oronix.gpu.GpuDeviceProbe;
 import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipStore;
@@ -77,6 +78,8 @@ public final class InstanceDetailActivity extends OronixActivity {
 
     private List<AppCatalog.LinuxApp> allApps = new ArrayList<>();
     private final Map<String, Bitmap> iconMap = new HashMap<>();
+    private TurnipLogic.VariantMismatch gpuVariantMismatch = TurnipLogic.VariantMismatch.NONE;
+    private int gpuMismatchGen;
     private final Runnable stateListener = this::refreshHero;
     private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
         @Override public void onWindowOpened(int winId, String title, String appId, String instanceId) {}
@@ -213,6 +216,7 @@ public final class InstanceDetailActivity extends OronixActivity {
             }
         }
         refreshHero();
+        refreshGpuMismatchAsync();
         if (!AppCatalog.isCached(instanceId)) scanApps(false);
     }
 
@@ -347,6 +351,54 @@ public final class InstanceDetailActivity extends OronixActivity {
             });
             heroHost.addView(banner, UiKit.lpMatchWrap(this, 10, 0));
         }
+
+        if (gpuVariantMismatch != null && gpuVariantMismatch.hasMismatch()) {
+            LinearLayout banner = new LinearLayout(this);
+            banner.setOrientation(LinearLayout.VERTICAL);
+            banner.setBackground(UiKit.rippleRound(this, p.dangerSoft, p.surfacePressed, 16f));
+            banner.setPadding(dp(16), dp(12), dp(16), dp(12));
+            banner.setClickable(true);
+            banner.setFocusable(true);
+            banner.addView(UiKit.text(this, I18n.t(S.turnip_variant_mismatch_title),
+                14f, p.danger, UiKit.SANS_BOLD));
+            TextView sub = UiKit.text(this, TurnipLogic.formatMismatchSummary(gpuVariantMismatch),
+                12.5f, p.textSecondary, UiKit.SANS);
+            sub.setPadding(0, dp(2), 0, 0);
+            banner.addView(sub);
+            boolean openHost = gpuVariantMismatch.kind == TurnipLogic.VariantMismatchKind.HOST_NOT_RECOMMENDED
+                || (gpuVariantMismatch.hostNotRecommended && !gpuVariantMismatch.guestNotRecommended);
+            banner.setOnClickListener(v -> {
+                if (openHost) startActivity(TurnipActivity.intent(this, true, null));
+                else openInstanceTurnip(inst);
+            });
+            heroHost.addView(banner, UiKit.lpMatchWrap(this, 10, 0));
+        }
+    }
+
+    private void refreshGpuMismatchAsync() {
+        Instance inst = InstanceStore.find(this, instanceId);
+        if (inst == null || !"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) {
+            if (gpuVariantMismatch != null && gpuVariantMismatch.hasMismatch()) {
+                gpuVariantMismatch = TurnipLogic.VariantMismatch.NONE;
+                refreshHero();
+            }
+            return;
+        }
+        final int gen = ++gpuMismatchGen;
+        final Context app = getApplicationContext();
+        AsyncActionRunner.runAsync(this, () -> {
+            String gpu = GpuDeviceProbe.probeGpuRenderer();
+            TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(app, gpu);
+            TurnipLogic.DriverCatalog cat = TurnipStore.readCachedCatalog(app);
+            return TurnipStore.evaluateInstanceVariantMismatch(app, inst, rec, cat);
+        }, mismatch -> {
+            if (gen != gpuMismatchGen || !isAlive()) return;
+            TurnipLogic.VariantMismatch next = mismatch != null ? mismatch : TurnipLogic.VariantMismatch.NONE;
+            if (!next.sameAs(gpuVariantMismatch)) {
+                gpuVariantMismatch = next;
+                refreshHero();
+            }
+        }, null);
     }
 
     private void showCustomFlakeUpdateDialog(Instance inst) {
@@ -652,6 +704,7 @@ public final class InstanceDetailActivity extends OronixActivity {
             @Override public void onSaved(boolean userChanged) {
                 if (userChanged) scanApps(true);
                 refreshHero();
+                refreshGpuMismatchAsync();
             }
         });
     }
@@ -740,7 +793,9 @@ public final class InstanceDetailActivity extends OronixActivity {
     protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req == REQ_IMPORT_TURNIP && res == RESULT_OK) {
+            gpuVariantMismatch = TurnipLogic.VariantMismatch.NONE;
             refreshHero();
+            refreshGpuMismatchAsync();
         }
     }
 
