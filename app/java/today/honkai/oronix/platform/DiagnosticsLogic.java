@@ -25,6 +25,9 @@ public final class DiagnosticsLogic {
     public static final int MIN_UPLOAD_BYTES = 128;
     public static final String REPORT_HEADER_PREFIX = "=== Oronix Diagnostics";
     public static final String DIAG_USER_AGENT = "Oronix-Diag/1";
+    public static final int PROBE_UNPROBED = -1;
+    public static final int PROBE_MISSING = 0;
+    public static final int PROBE_OK = 1;
     private static final Pattern DIAG_CODE_PATTERN = Pattern.compile("^OX-[0-9A-F]{4,8}$");
 
     private static final Set<String> BUILTIN_MIRROR_IDS = Collections.unmodifiableSet(
@@ -107,6 +110,31 @@ public final class DiagnosticsLogic {
 
     /* ======================== 2. DIAGNOSTICS DATA MODEL ======================== */
 
+    public static final class RuntimeProbe {
+        public final boolean hasManagedRtDir;
+        public final boolean rtDirExists;
+        public final boolean xwaylandExpected;
+        public final boolean xwaylandDisplayExists;
+        public final boolean portalExpected;
+        public final boolean dbusSocketExists;
+        public final boolean dmabufExpected;
+        public final boolean dmabufMarkerExists;
+
+        public RuntimeProbe(boolean hasManagedRtDir, boolean rtDirExists,
+                            boolean xwaylandExpected, boolean xwaylandDisplayExists,
+                            boolean portalExpected, boolean dbusSocketExists,
+                            boolean dmabufExpected, boolean dmabufMarkerExists) {
+            this.hasManagedRtDir = hasManagedRtDir;
+            this.rtDirExists = rtDirExists;
+            this.xwaylandExpected = xwaylandExpected;
+            this.xwaylandDisplayExists = xwaylandDisplayExists;
+            this.portalExpected = portalExpected;
+            this.dbusSocketExists = dbusSocketExists;
+            this.dmabufExpected = dmabufExpected;
+            this.dmabufMarkerExists = dmabufMarkerExists;
+        }
+    }
+
     public static final class InstanceSummary {
         public final String distroLabel;
         public final String backend;
@@ -122,13 +150,14 @@ public final class DiagnosticsLogic {
         public final boolean customProxy;
         public final String mirrorMode;
         public final String gpuVariantWarning;
+        public final RuntimeProbe runtimeProbe;
 
         public InstanceSummary(String distroLabel, String backend, boolean fakeRoot, boolean zinkEnabled,
                                boolean running, String gpuState, String guestTurnip,
                                int appCount, long cachedSizeBytes, int bindCount,
                                boolean sharedSsh, boolean customProxy, String mirrorMode) {
             this(distroLabel, backend, fakeRoot, zinkEnabled, running, gpuState, guestTurnip,
-                appCount, cachedSizeBytes, bindCount, sharedSsh, customProxy, mirrorMode, "");
+                appCount, cachedSizeBytes, bindCount, sharedSsh, customProxy, mirrorMode, "", null);
         }
 
         public InstanceSummary(String distroLabel, String backend, boolean fakeRoot, boolean zinkEnabled,
@@ -136,6 +165,15 @@ public final class DiagnosticsLogic {
                                int appCount, long cachedSizeBytes, int bindCount,
                                boolean sharedSsh, boolean customProxy, String mirrorMode,
                                String gpuVariantWarning) {
+            this(distroLabel, backend, fakeRoot, zinkEnabled, running, gpuState, guestTurnip,
+                appCount, cachedSizeBytes, bindCount, sharedSsh, customProxy, mirrorMode, gpuVariantWarning, null);
+        }
+
+        public InstanceSummary(String distroLabel, String backend, boolean fakeRoot, boolean zinkEnabled,
+                               boolean running, String gpuState, String guestTurnip,
+                               int appCount, long cachedSizeBytes, int bindCount,
+                               boolean sharedSsh, boolean customProxy, String mirrorMode,
+                               String gpuVariantWarning, RuntimeProbe runtimeProbe) {
             this.distroLabel = nn(distroLabel, "Nix");
             this.backend = nn(backend, "janux");
             this.fakeRoot = fakeRoot;
@@ -150,6 +188,7 @@ public final class DiagnosticsLogic {
             this.customProxy = customProxy;
             this.mirrorMode = nn(mirrorMode, "global");
             this.gpuVariantWarning = nn(gpuVariantWarning, "");
+            this.runtimeProbe = runtimeProbe;
         }
     }
 
@@ -236,6 +275,7 @@ public final class DiagnosticsLogic {
         public final boolean extraCachesEnabled;
 
         public final boolean waylandRunning;
+        public final int waylandSocketState;
         public final boolean pulseRunning;
         public final boolean micPrefEnabled;
         public final boolean recordAudioGranted;
@@ -315,6 +355,7 @@ public final class DiagnosticsLogic {
             this.githubTokenConfigured = b.githubTokenConfigured;
             this.extraCachesEnabled = b.extraCachesEnabled;
             this.waylandRunning = b.waylandRunning;
+            this.waylandSocketState = b.waylandSocketState;
             this.pulseRunning = b.pulseRunning;
             this.micPrefEnabled = b.micPrefEnabled;
             this.recordAudioGranted = b.recordAudioGranted;
@@ -398,6 +439,7 @@ public final class DiagnosticsLogic {
             private boolean githubTokenConfigured;
             private boolean extraCachesEnabled;
             private boolean waylandRunning;
+            private int waylandSocketState = PROBE_UNPROBED;
             private boolean pulseRunning;
             private boolean micPrefEnabled;
             private boolean recordAudioGranted;
@@ -475,6 +517,7 @@ public final class DiagnosticsLogic {
             public Builder githubTokenConfigured(boolean v) { this.githubTokenConfigured = v; return this; }
             public Builder extraCachesEnabled(boolean v) { this.extraCachesEnabled = v; return this; }
             public Builder waylandRunning(boolean v) { this.waylandRunning = v; return this; }
+            public Builder waylandSocketState(int v) { this.waylandSocketState = v; return this; }
             public Builder pulseRunning(boolean v) { this.pulseRunning = v; return this; }
             public Builder micPrefEnabled(boolean v) { this.micPrefEnabled = v; return this; }
             public Builder recordAudioGranted(boolean v) { this.recordAudioGranted = v; return this; }
@@ -658,6 +701,31 @@ public final class DiagnosticsLogic {
         return "unknown (API " + sdkInt + ")";
     }
 
+    public static String formatWaylandServiceState(boolean running, int socketState) {
+        if (!running) return "stopped";
+        if (socketState == PROBE_OK) return "running (socket ok)";
+        if (socketState == PROBE_MISSING) return "running (SOCKET MISSING!)";
+        return "running";
+    }
+
+    public static String formatInstanceRuntimeProbe(RuntimeProbe p) {
+        if (p == null) return "";
+        if (!p.hasManagedRtDir) return "custom-rt";
+        if (!p.rtDirExists) return "MISSING(rtDir)";
+        List<String> missing = new ArrayList<>(3);
+        if (p.xwaylandExpected && !p.xwaylandDisplayExists) missing.add("xwayland-display");
+        if (p.portalExpected && !p.dbusSocketExists) missing.add("bus");
+        if (p.dmabufExpected && !p.dmabufMarkerExists) missing.add("wl-dmabuf");
+        if (!missing.isEmpty()) {
+            return "MISSING(" + String.join(",", missing) + ")";
+        }
+        List<String> present = new ArrayList<>(3);
+        if (p.xwaylandDisplayExists) present.add("xwl");
+        if (p.dbusSocketExists) present.add("bus");
+        if (p.dmabufMarkerExists) present.add("dmabuf");
+        return present.isEmpty() ? "ok" : ("ok(" + String.join(",", present) + ")");
+    }
+
     public static String formatBytes(long bytes) {
         if (bytes < 0L) return "unknown";
         if (bytes < 1024L) return bytes + " B";
@@ -792,7 +860,7 @@ public final class DiagnosticsLogic {
             .append(" · Extra Binary Caches: ").append(snap.extraCachesEnabled ? "enabled" : "disabled").append('\n');
 
         sb.append("\n[Runtime & Instances]\n");
-        sb.append("Services: Wayland=").append(snap.waylandRunning ? "running" : "stopped")
+        sb.append("Services: Wayland=").append(formatWaylandServiceState(snap.waylandRunning, snap.waylandSocketState))
             .append(" · PulseAudio=").append(snap.pulseRunning ? "running" : "stopped")
             .append(" · Gamepad=").append(snap.gamepadRunning ? "running" : "stopped")
             .append(" (").append(snap.connectedGamepadCount).append(" connected)")
@@ -821,8 +889,14 @@ public final class DiagnosticsLogic {
             if (inst == null) continue;
             sb.append("  - #").append(i + 1)
                 .append(" [").append(inst.distroLabel).append(" · ").append(inst.backend).append("]")
-                .append(" running=").append(inst.running ? "yes" : "no")
-                .append(" · user=").append(inst.fakeRoot ? "fake-root" : "non-root")
+                .append(" running=").append(inst.running ? "yes" : "no");
+            if (inst.running && inst.runtimeProbe != null) {
+                String rtLabel = formatInstanceRuntimeProbe(inst.runtimeProbe);
+                if (!rtLabel.isEmpty()) {
+                    sb.append(" · rt=").append(rtLabel);
+                }
+            }
+            sb.append(" · user=").append(inst.fakeRoot ? "fake-root" : "non-root")
                 .append(" · zink=").append(inst.zinkEnabled ? "on" : "off")
                 .append(" · gpu=").append(inst.gpuState)
                 .append(" · guestTurnip=").append(inst.guestTurnip);

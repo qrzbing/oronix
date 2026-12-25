@@ -1755,19 +1755,17 @@ public final class TurnipLogic {
      */
     private static String buildOpenGlDriverGcCmd(String safeId, String buildTarget, boolean forceRelaxTimeouts) {
         String gcDir = GuestConfigLogic.shQuote(MirrorLogic.NIX_GCROOTS_ROOT + "/" + safeId);
-        boolean isLocalPath = buildTarget != null
-            && (buildTarget.startsWith("path:") || buildTarget.startsWith("'path:"));
-        String timeoutOpts = (!isLocalPath || forceRelaxTimeouts)
-            ? (" --option connect-timeout " + NixCommonLogic.FLAKE_FETCH_CONNECT_TIMEOUT_SEC
-                + " --option stalled-download-timeout " + NixCommonLogic.FLAKE_FETCH_STALLED_TIMEOUT_SEC)
-            : "";
+        /* Always relax binary-cache timeouts even for prefetched path: targets: --dry-run and
+         * nix-store -r still query remote substituters (e.g. honkai.cachix.org, cache.nixos.org). */
+        String timeoutOpts = NixCommonLogic.relaxedFetchTimeoutOpts();
         return "set -eu\n"
             + "set -f\n"
             + NixCommonLogic.NIX_ENV_PREFIX + "\n"
             + "GC=" + gcDir + "\n"
             + "mkdir -p \"$GC\"\n"
             + "DRY=$(nix build --dry-run --no-link --option flake-registry ''"
-            + " --option always-allow-substitutes true" + timeoutOpts + " " + buildTarget + " 2>&1)\n"
+            + " --option always-allow-substitutes true" + timeoutOpts + " " + buildTarget + " 2>&1)"
+            + " || { rc=$?; printf '%s\\n' \"$DRY\" >&2; exit \"$rc\"; }\n"
             + "MODE=none\n"
             + "FETCH_LIST=\"\"\n"
             + "NL='\n'\n"
@@ -1786,7 +1784,8 @@ public final class TurnipLogic {
             + "        NAME=${BASE#*-}\n"
             + "        case \"$NAME\" in\n"
             + "          oronix-opengl-driver.drv|oronix-opengl-driver-turnip-*.drv|oronix-opengl-driver-panvk-*.drv|builder.pl.drv) ;;\n"
-            + "          *) echo \"refusing on-device compilation of $P (prebuilt cache miss; enable Honkai Cachix or check mirrors)\" >&2; exit 1 ;;\n"
+            + "          *) " + NixCommonLogic.dryDiagStderrSnippet()
+            + "; echo \"refusing on-device compilation of $P (prebuilt cache miss; enable Honkai Cachix or check mirrors)\" >&2; exit 1 ;;\n"
             + "        esac\n"
             + "      elif [ \"$MODE\" = fetch ]; then\n"
             + "        FETCH_LIST=\"$FETCH_LIST$P$NL\"\n"
@@ -1805,7 +1804,8 @@ public final class TurnipLogic {
             + "  done\n"
             + "  IFS=$OLD_IFS\n"
             + "  if [ \"$#\" -gt 0 ]; then\n"
-            + "    nix-store -r --option max-jobs 0 --option always-allow-substitutes true \"$@\" >/dev/null\n"
+            + "    nix-store -r --option max-jobs 0 --option always-allow-substitutes true"
+            + timeoutOpts + " \"$@\" >/dev/null\n"
             + "  fi\n"
             + "fi\n"
             + "OUT=$(nix build --max-jobs 1 --offline --no-link --print-out-paths --option flake-registry '' " + buildTarget + ")\n"

@@ -34,6 +34,25 @@ public final class NixCommonLogic {
     public static final int FLAKE_FETCH_CONNECT_TIMEOUT_SEC = 15;
     public static final int FLAKE_FETCH_STALLED_TIMEOUT_SEC = 30;
 
+    /** Relaxed remote binary-cache / flake timeout flags (overrides {@code nix.conf}'s 5s default). */
+    public static String relaxedFetchTimeoutOpts() {
+        return " --option connect-timeout " + FLAKE_FETCH_CONNECT_TIMEOUT_SEC
+            + " --option stalled-download-timeout " + FLAKE_FETCH_STALLED_TIMEOUT_SEC;
+    }
+
+    /**
+     * POSIX {@code sh} snippet emitting up to 6 {@code warning:}/{@code error:} lines from {@code $DRY}
+     * to stderr (safe under {@code set -eu} and {@code set -f}) so cache timeouts remain visible on refusal.
+     */
+    public static String dryDiagStderrSnippet() {
+        return "W_CNT=0; IFS=$NL; for WLINE in $DRY; do "
+            + "case \"$WLINE\" in "
+            + "warning:*|error:*|Warning:*|Error:*|*\"warning:\"*|*\"error:\"*) "
+            + "printf '%s\\n' \"$WLINE\" >&2; W_CNT=$((W_CNT + 1)); "
+            + "if [ \"$W_CNT\" -ge 6 ]; then break; fi ;; "
+            + "esac; done; IFS=$OLD_IFS";
+    }
+
     private static final String NIX32_ALPHABET = "0123456789abcdfghijklmnpqrsvwxyz";
 
     public static final class PrefetchResult {

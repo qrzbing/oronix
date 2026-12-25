@@ -5,6 +5,7 @@ import android.content.res.Configuration;
 import today.honkai.oronix.distro.AppCompatStore;
 import today.honkai.oronix.distro.SharedNixStore;
 import today.honkai.oronix.platform.ReliabilityMonitor;
+import today.honkai.oronix.platform.SessionManager;
 
 public final class OronixApp extends Application {
     @Override
@@ -14,6 +15,7 @@ public final class OronixApp extends Application {
         ReliabilityMonitor.init(this);
         SharedNixStore.sharedNixDir(this);
         AppCompatStore.ensureLoaded(this);
+        SessionManager.cleanupStaleRuntimeDirsAsync(this);
     }
 
     @Override

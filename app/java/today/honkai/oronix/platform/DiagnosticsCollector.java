@@ -372,12 +372,15 @@ public final class DiagnosticsCollector {
             long sz = cachedSizes.containsKey(inst.id) ? cachedSizes.get(inst.id) : -1L;
             String mirrorMode = (inst.mirrorId == null || inst.mirrorId.isEmpty())
                 ? "global" : DiagnosticsLogic.sanitizeMirrorId(inst.mirrorId);
+            boolean instRunning = LinuxService.isRunning(inst.id);
+            DiagnosticsLogic.RuntimeProbe rtProbe = instRunning
+                ? SessionManager.probeInstanceRuntime(inst.id) : null;
             instSummaries.add(new DiagnosticsLogic.InstanceSummary(
                 inst.distroLabel(),
                 "janux",
                 inst.fakeRoot,
                 inst.effectiveZink(app),
-                LinuxService.isRunning(inst.id),
+                instRunning,
                 igpu.name(),
                 guestLabel,
                 inst.cachedAppCount,
@@ -386,7 +389,8 @@ public final class DiagnosticsCollector {
                 inst.sharedSsh,
                 inst.proxy != null && !inst.proxy.trim().isEmpty(),
                 mirrorMode,
-                instVariantWarn));
+                instVariantWarn,
+                rtProbe));
         }
         if (!topVariantWarn.isEmpty()) {
             b.gpuVariantWarning(topVariantWarn);
@@ -399,7 +403,13 @@ public final class DiagnosticsCollector {
             ? ("cached (" + DiagnosticsLogic.formatBytes(bootstrapTar.length())
                 + (PosixFs.isValidGzipFile(bootstrapTar) ? ", valid gzip)" : ", invalid)"))
             : "not cached";
-        b.waylandRunning(WaylandServer.isRunning())
+        boolean wlRunning = WaylandServer.isRunning();
+        int wlSocketState = wlRunning
+            ? (SessionManager.isWaylandSocketPresent(app)
+                ? DiagnosticsLogic.PROBE_OK : DiagnosticsLogic.PROBE_MISSING)
+            : DiagnosticsLogic.PROBE_UNPROBED;
+        b.waylandRunning(wlRunning)
+            .waylandSocketState(wlSocketState)
             .pulseRunning(PulseServer.isRunning())
             .micPrefEnabled(PrefsStore.isMicEnabled(app))
             .recordAudioGranted(SystemSettingsIntents.hasRecordAudioPermission(app))

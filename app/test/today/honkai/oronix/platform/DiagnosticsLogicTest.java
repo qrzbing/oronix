@@ -538,12 +538,113 @@ public final class DiagnosticsLogicTest {
             "Bootstrap Cache line rendered");
     }
 
+    private static void testRuntimeProbeDiagnostics() {
+        /* Wayland service socket state formatting */
+        checkEq("stopped",
+            DiagnosticsLogic.formatWaylandServiceState(false, DiagnosticsLogic.PROBE_UNPROBED),
+            "stopped Wayland ignores unprobed");
+        checkEq("stopped",
+            DiagnosticsLogic.formatWaylandServiceState(false, DiagnosticsLogic.PROBE_MISSING),
+            "stopped Wayland ignores missing socket");
+        checkEq("running",
+            DiagnosticsLogic.formatWaylandServiceState(true, DiagnosticsLogic.PROBE_UNPROBED),
+            "running Wayland unprobed stays concise");
+        checkEq("running (socket ok)",
+            DiagnosticsLogic.formatWaylandServiceState(true, DiagnosticsLogic.PROBE_OK),
+            "running Wayland with live socket");
+        checkEq("running (SOCKET MISSING!)",
+            DiagnosticsLogic.formatWaylandServiceState(true, DiagnosticsLogic.PROBE_MISSING),
+            "running Wayland with missing socket flagged clearly");
+
+        /* Per-instance RuntimeProbe formatting */
+        checkEq("", DiagnosticsLogic.formatInstanceRuntimeProbe(null), "null probe -> empty");
+        checkEq("custom-rt",
+            DiagnosticsLogic.formatInstanceRuntimeProbe(
+                new DiagnosticsLogic.RuntimeProbe(false, false, false, false, false, false, false, false)),
+            "unmanaged custom rt bind -> custom-rt");
+        checkEq("MISSING(rtDir)",
+            DiagnosticsLogic.formatInstanceRuntimeProbe(
+                new DiagnosticsLogic.RuntimeProbe(true, false, true, false, true, false, true, false)),
+            "missing rtDir reports MISSING(rtDir)");
+        checkEq("ok(xwl,bus,dmabuf)",
+            DiagnosticsLogic.formatInstanceRuntimeProbe(
+                new DiagnosticsLogic.RuntimeProbe(true, true, true, true, true, true, true, true)),
+            "all healthy desktop markers");
+        checkEq("ok(xwl,bus)",
+            DiagnosticsLogic.formatInstanceRuntimeProbe(
+                new DiagnosticsLogic.RuntimeProbe(true, true, true, true, true, true, false, false)),
+            "healthy wl_shm desktop without dmabuf");
+        checkEq("ok",
+            DiagnosticsLogic.formatInstanceRuntimeProbe(
+                new DiagnosticsLogic.RuntimeProbe(true, true, false, false, false, false, false, false)),
+            "healthy minimal CLI instance");
+        checkEq("MISSING(xwayland-display)",
+            DiagnosticsLogic.formatInstanceRuntimeProbe(
+                new DiagnosticsLogic.RuntimeProbe(true, true, true, false, true, true, true, true)),
+            "missing xwayland-display surfaced");
+        checkEq("MISSING(bus,wl-dmabuf)",
+            DiagnosticsLogic.formatInstanceRuntimeProbe(
+                new DiagnosticsLogic.RuntimeProbe(true, true, true, true, true, false, true, false)),
+            "missing bus and wl-dmabuf surfaced");
+        checkEq("MISSING(xwayland-display,bus,wl-dmabuf)",
+            DiagnosticsLogic.formatInstanceRuntimeProbe(
+                new DiagnosticsLogic.RuntimeProbe(true, true, true, false, true, false, true, false)),
+            "all three missing markers surfaced");
+
+        /* End-to-end report rendering: healthy vs broken vs stopped */
+        DiagnosticsLogic.Snapshot healthySnap = DiagnosticsLogic.Snapshot.builder()
+            .waylandRunning(true)
+            .waylandSocketState(DiagnosticsLogic.PROBE_OK)
+            .pulseRunning(true)
+            .runningInstanceCount(1)
+            .instances(Collections.singletonList(new DiagnosticsLogic.InstanceSummary(
+                "Nix", "janux", false, true, true, "TURNIP_ZINK", "v27.0.0 · Standard",
+                5, 1024L * 1024L, 2, false, false, "global", "",
+                new DiagnosticsLogic.RuntimeProbe(true, true, true, true, true, true, true, true))))
+            .build();
+        String healthyReport = DiagnosticsLogic.buildReport(healthySnap);
+        check(healthyReport.contains("Services: Wayland=running (socket ok) · PulseAudio=running"),
+            "healthy report shows Wayland socket ok: " + healthyReport);
+        check(healthyReport.contains("running=yes · rt=ok(xwl,bus,dmabuf) · user=non-root"),
+            "healthy running instance renders concise rt=ok(xwl,bus,dmabuf)");
+
+        DiagnosticsLogic.Snapshot brokenSnap = DiagnosticsLogic.Snapshot.builder()
+            .waylandRunning(true)
+            .waylandSocketState(DiagnosticsLogic.PROBE_MISSING)
+            .pulseRunning(true)
+            .runningInstanceCount(2)
+            .instances(Arrays.asList(
+                new DiagnosticsLogic.InstanceSummary(
+                    "Nix", "janux", false, true, true, "TURNIP_ZINK", "v27.0.0 · Standard",
+                    5, -1L, 2, false, false, "global", "",
+                    new DiagnosticsLogic.RuntimeProbe(true, false, true, false, true, false, true, false)),
+                new DiagnosticsLogic.InstanceSummary(
+                    "Nix", "janux", true, false, true, "SW_SHM", "none",
+                    2, -1L, 1, false, false, "global", "",
+                    new DiagnosticsLogic.RuntimeProbe(true, true, true, false, true, true, true, false)),
+                new DiagnosticsLogic.InstanceSummary(
+                    "Nix", "janux", true, false, false, "SW_SHM", "none",
+                    0, -1L, 0, false, false, "global", "",
+                    new DiagnosticsLogic.RuntimeProbe(true, false, true, false, false, false, false, false))))
+            .build();
+        String brokenReport = DiagnosticsLogic.buildReport(brokenSnap);
+        check(brokenReport.contains("Services: Wayland=running (SOCKET MISSING!) · PulseAudio=running"),
+            "broken report flags SOCKET MISSING!");
+        check(brokenReport.contains("#1 [Nix · janux] running=yes · rt=MISSING(rtDir) · user=non-root"),
+            "broken #1 flags MISSING(rtDir)");
+        check(brokenReport.contains("#2 [Nix · janux] running=yes · rt=MISSING(xwayland-display,wl-dmabuf) · user=fake-root"),
+            "broken #2 flags MISSING(xwayland-display,wl-dmabuf)");
+        check(brokenReport.contains("#3 [Nix · janux] running=no · user=fake-root"),
+            "stopped #3 omits rt probe field cleanly");
+    }
+
     public static void main(String[] args) {
         testTermWsOriginValidation();
         testRedactionRules();
         testReportBuildingAndHelpers();
         testDiagUploadContract();
         testDedicatedTerminalsNativeRingAndTailExtraction();
+        testRuntimeProbeDiagnostics();
         System.out.println("DiagnosticsLogicTest: " + passed + " checks passed");
     }
 }

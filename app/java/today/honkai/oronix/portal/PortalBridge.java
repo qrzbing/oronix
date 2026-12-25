@@ -152,6 +152,10 @@ public final class PortalBridge {
             return dbus.awaitReady(timeoutMs);
         }
 
+        public boolean isReady() {
+            return dbus.isReady();
+        }
+
         public void close() {
             if (!dbus.markClosed()) return;
             SESSIONS.remove(dbus.instanceId, this);

@@ -251,6 +251,10 @@ final class PortalDbusSession {
         return closed.get();
     }
 
+    boolean isReady() {
+        return ready && !closed.get();
+    }
+
     boolean markClosed() {
         if (!closed.compareAndSet(false, true)) return false;
         ready = false;

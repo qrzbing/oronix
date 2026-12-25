@@ -856,10 +856,9 @@ public final class MirrorLogic {
         boolean isCli = GuestConfigLogic.BASE_PROFILE_CLI.equals(profile);
         String gcDir = GuestConfigLogic.shQuote(NIX_GCROOTS_ROOT + "/" + safeId);
         String flakeBase = "path:" + oronixPackagesStorePath;
-        String timeoutOpts = needNetwork
-            ? (" --option connect-timeout " + NixCommonLogic.FLAKE_FETCH_CONNECT_TIMEOUT_SEC
-                + " --option stalled-download-timeout " + NixCommonLogic.FLAKE_FETCH_STALLED_TIMEOUT_SEC)
-            : "";
+        /* Always relax binary-cache timeouts even when flake inputs are already local:
+         * --dry-run and nix-store -r still query remote substituters for binary packages. */
+        String timeoutOpts = NixCommonLogic.relaxedFetchTimeoutOpts();
 
         StringBuilder sb = new StringBuilder();
         sb.append("set -eu\n")
@@ -916,7 +915,8 @@ public final class MirrorLogic {
             .append("        NAME=${BASE#*-}\n")
             .append("        case \"$NAME\" in\n")
             .append("          oronix-runtime-desktop.drv|oronix-config-desktop.drv|oronix-runtime-cli.drv|oronix-config-cli.drv|oronix-fonts.conf.drv|oronix-opengl-driver.drv|oronix-nix-ld-libraries.drv|oronix-alsa-pulse.drv|builder.pl.drv) ;;\n")
-            .append("          *) echo \"refusing on-device compilation of $P (prebuilt cache miss; check mirrors)\" >&2; exit 1 ;;\n")
+            .append("          *) ").append(NixCommonLogic.dryDiagStderrSnippet())
+            .append("; echo \"refusing on-device compilation of $P (prebuilt cache miss; check mirrors)\" >&2; exit 1 ;;\n")
             .append("        esac\n")
             .append("      elif [ \"$MODE\" = fetch ]; then\n")
             .append("        FETCH_LIST=\"$FETCH_LIST$P$NL\"\n")

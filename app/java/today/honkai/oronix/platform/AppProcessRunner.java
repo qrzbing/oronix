@@ -174,7 +174,7 @@ public final class AppProcessRunner {
 
     public static void launchApp(Context ctx, SessionManager.InstanceSession sess,
                           Instance inst, AppCatalog.LinuxApp app, int token) {
-        sess.ensureXwaylandReady(1500);
+        sess.ensureRuntimeHealthy(ctx, 1500);
         GuestFsSync.syncGuestTimezone(ctx, new File(sess.rootfs));
 
         String script = AppCatalog.buildLaunchScript(ctx, inst, app);

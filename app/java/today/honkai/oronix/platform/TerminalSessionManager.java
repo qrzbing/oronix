@@ -269,6 +269,7 @@ public final class TerminalSessionManager {
                 if (s.ptyFd >= 0) { PtyBridge.closeFd(s.ptyFd); s.ptyFd = -1; }
 
                 Context appCtx = ctx.getApplicationContext();
+                sess.ensureRuntimeHealthy(appCtx, 1500);
                 GuestFsSync.syncGuestTimezone(appCtx, new File(sess.rootfs));
                 String janux = appCtx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
                 int[] res = PtyBridge.spawn(
@@ -512,112 +513,123 @@ public final class TerminalSessionManager {
                 if (ui != null) ui.onStartFailed(status, toast);
                 return;
             }
-            try {
-                String[] binds = SessionManager.sessionBinds(inst.id);
-                if (binds == null) {
-                    List<String> sysBinds = new ArrayList<>(2);
-                    String nixBind = SharedNixStore.sharedNixBindSpec(appCtx, inst.rootfsDir());
-                    if (nixBind != null) sysBinds.add(nixBind);
-                    String sshBind = InstanceProvisioner.sharedSshBindSpec(appCtx, inst);
-                    if (sshBind != null) sysBinds.add(sshBind);
-                    binds = GuestConfigLogic.mergeBinds(sysBinds, inst.effectiveBinds(appCtx));
-                }
-                String janux = appCtx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
-                int[] res = PtyBridge.spawn(
-                    janux, inst.rootfsPath, inst.shell, script, binds, inst.fakeRoot, inst.effectiveUsername(), 80, 24);
-                if (res == null || res.length < 2 || res[0] < 0) {
-                    String status = I18n.t(S.term_start_failed);
+            Thread spawner = new Thread(() -> {
+                if (sess.cleaned.get()) return;
+                try {
+                    SessionManager.InstanceSession runningSess = SessionManager.getRunningSession(inst.id);
+                    if (runningSess != null) {
+                        runningSess.ensureRuntimeHealthy(appCtx, 1500);
+                    }
+                    if (sess.cleaned.get()) return;
+                    GuestFsSync.syncGuestTimezone(appCtx, new File(inst.rootfsPath));
+                    String[] binds = SessionManager.sessionBinds(inst.id);
+                    if (binds == null) {
+                        List<String> sysBinds = new ArrayList<>(2);
+                        String nixBind = SharedNixStore.sharedNixBindSpec(appCtx, inst.rootfsDir());
+                        if (nixBind != null) sysBinds.add(nixBind);
+                        String sshBind = InstanceProvisioner.sharedSshBindSpec(appCtx, inst);
+                        if (sshBind != null) sysBinds.add(sshBind);
+                        binds = GuestConfigLogic.mergeBinds(sysBinds, inst.effectiveBinds(appCtx));
+                    }
+                    String janux = appCtx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
+                    int[] res = PtyBridge.spawn(
+                        janux, inst.rootfsPath, inst.shell, script, binds, inst.fakeRoot, inst.effectiveUsername(), 80, 24);
+                    if (res == null || res.length < 2 || res[0] < 0) {
+                        String status = I18n.t(S.term_start_failed);
+                        synchronized (sess.lock) {
+                            sess.exited = true;
+                            sess.startError = status;
+                        }
+                        AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                            "Dedicated terminal spawn failed: " + srcLabel);
+                        SessionManager.notifyStateChanged();
+                        DedicatedTerminalUi ui = sess.currentAliveUi();
+                        if (ui != null) ui.onStartFailed(status, null);
+                        return;
+                    }
+
+                    int fd = res[0];
+                    int pid = res[1];
+                    final TermServer ts;
+                    synchronized (sess.lock) {
+                        if (sess.cleaned.get()) {
+                            PtyBridge.killGroup(pid, true);
+                            PtyBridge.closeFd(fd);
+                            return;
+                        }
+                        ts = new TermServer(appCtx.getAssets(), fd);
+                        sess.fd = fd;
+                        sess.pid = pid;
+                        sess.server = ts;
+                        sess.pageUrl = ts.pageUrl();
+                        sess.reaped.set(false);
+                        sess.userStopped = false;
+                    }
+
+                    AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                        "Opened dedicated terminal: " + srcLabel + " (pid=" + pid + ")");
+                    ts.setOnExit(() -> {
+                        int fdToClose = -1;
+                        TermServer srvToClose = null;
+                        synchronized (sess.lock) {
+                            sess.exited = true;
+                            if (sess.server == ts) {
+                                srvToClose = sess.server;
+                                sess.server = null;
+                                fdToClose = sess.fd;
+                                sess.fd = -1;
+                            }
+                        }
+                        if (srvToClose != null) srvToClose.close();
+                        long detailed = (sess.reaped.compareAndSet(false, true) && pid > 0)
+                            ? PtyBridge.waitPidDetailed(pid) : 0L;
+                        if (fdToClose >= 0) PtyBridge.closeFd(fdToClose);
+                        int rc = PtyBridge.exitCodeOf(detailed);
+                        boolean userStop = sess.userStopped || ReliabilityMonitor.wasRecentlyUserKilled(pid);
+                        AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                            "Dedicated terminal exited: " + srcLabel + " (code=" + rc
+                            + (userStop ? ", userStopped" : "") + ")");
+                        if (rc != 0 && !userStop) {
+                            List<String> tailLines = DiagnosticsLogic.extractBoundedTailLines(
+                                ts.recentTextTail(1024), 15, 240);
+                            for (String line : tailLines) {
+                                AppLogStore.append(inst.id, AppLogStore.CAT_APP, srcLabel, line);
+                            }
+                        }
+                        ReliabilityMonitor.Incident inc = null;
+                        if (rc == 137 && !userStop) {
+                            inc = ReliabilityMonitor.recordSigkill(
+                                appCtx, srcLabel, inst.id, detailed, true, false, ts.recentTextTail(2048));
+                        }
+                        synchronized (sess.lock) { sess.sigkillIncident = inc; }
+                        SessionManager.notifyStateChanged();
+                        DedicatedTerminalUi curUi = sess.currentAliveUi();
+                        if (curUi != null) {
+                            curUi.onExited(inc);
+                        }
+                    });
+
+                    SessionManager.notifyStateChanged();
+                    DedicatedTerminalUi ui = sess.currentAliveUi();
+                    if (ui != null && !sess.exited) ui.onReady(inst.id, sess.pageUrl);
+                } catch (Throwable t) {
+                    Log.e(TAG, "startDedicatedScript failed for " + srcLabel, t);
+                    String errMsg = (t.getMessage() != null && !t.getMessage().isEmpty())
+                        ? t.getMessage() : t.getClass().getSimpleName();
+                    AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
+                        "Dedicated terminal start failed (" + srcLabel + "): " + errMsg);
+                    String status = I18n.t(S.term_start_failed_detail, t.getMessage());
                     synchronized (sess.lock) {
                         sess.exited = true;
                         sess.startError = status;
                     }
-                    AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
-                        "Dedicated terminal spawn failed: " + srcLabel);
                     SessionManager.notifyStateChanged();
                     DedicatedTerminalUi ui = sess.currentAliveUi();
                     if (ui != null) ui.onStartFailed(status, null);
-                    return;
                 }
-
-                int fd = res[0];
-                int pid = res[1];
-                final TermServer ts;
-                synchronized (sess.lock) {
-                    if (sess.cleaned.get()) {
-                        PtyBridge.killGroup(pid, true);
-                        PtyBridge.closeFd(fd);
-                        return;
-                    }
-                    ts = new TermServer(appCtx.getAssets(), fd);
-                    sess.fd = fd;
-                    sess.pid = pid;
-                    sess.server = ts;
-                    sess.pageUrl = ts.pageUrl();
-                    sess.reaped.set(false);
-                    sess.userStopped = false;
-                }
-
-                AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
-                    "Opened dedicated terminal: " + srcLabel + " (pid=" + pid + ")");
-                ts.setOnExit(() -> {
-                    int fdToClose = -1;
-                    TermServer srvToClose = null;
-                    synchronized (sess.lock) {
-                        sess.exited = true;
-                        if (sess.server == ts) {
-                            srvToClose = sess.server;
-                            sess.server = null;
-                            fdToClose = sess.fd;
-                            sess.fd = -1;
-                        }
-                    }
-                    if (srvToClose != null) srvToClose.close();
-                    long detailed = (sess.reaped.compareAndSet(false, true) && pid > 0)
-                        ? PtyBridge.waitPidDetailed(pid) : 0L;
-                    if (fdToClose >= 0) PtyBridge.closeFd(fdToClose);
-                    int rc = PtyBridge.exitCodeOf(detailed);
-                    boolean userStop = sess.userStopped || ReliabilityMonitor.wasRecentlyUserKilled(pid);
-                    AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
-                        "Dedicated terminal exited: " + srcLabel + " (code=" + rc
-                        + (userStop ? ", userStopped" : "") + ")");
-                    if (rc != 0 && !userStop) {
-                        List<String> tailLines = DiagnosticsLogic.extractBoundedTailLines(
-                            ts.recentTextTail(1024), 15, 240);
-                        for (String line : tailLines) {
-                            AppLogStore.append(inst.id, AppLogStore.CAT_APP, srcLabel, line);
-                        }
-                    }
-                    ReliabilityMonitor.Incident inc = null;
-                    if (rc == 137 && !userStop) {
-                        inc = ReliabilityMonitor.recordSigkill(
-                            appCtx, srcLabel, inst.id, detailed, true, false, ts.recentTextTail(2048));
-                    }
-                    synchronized (sess.lock) { sess.sigkillIncident = inc; }
-                    SessionManager.notifyStateChanged();
-                    DedicatedTerminalUi curUi = sess.currentAliveUi();
-                    if (curUi != null) {
-                        curUi.onExited(inc);
-                    }
-                });
-
-                SessionManager.notifyStateChanged();
-                DedicatedTerminalUi ui = sess.currentAliveUi();
-                if (ui != null && !sess.exited) ui.onReady(inst.id, sess.pageUrl);
-            } catch (Throwable t) {
-                Log.e(TAG, "startDedicatedScript failed for " + srcLabel, t);
-                String errMsg = (t.getMessage() != null && !t.getMessage().isEmpty())
-                    ? t.getMessage() : t.getClass().getSimpleName();
-                AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "terminal",
-                    "Dedicated terminal start failed (" + srcLabel + "): " + errMsg);
-                String status = I18n.t(S.term_start_failed_detail, t.getMessage());
-                synchronized (sess.lock) {
-                    sess.exited = true;
-                    sess.startError = status;
-                }
-                SessionManager.notifyStateChanged();
-                DedicatedTerminalUi ui = sess.currentAliveUi();
-                if (ui != null) ui.onStartFailed(status, null);
-            }
+            }, "StartDedicatedTerm-" + sess.termId);
+            spawner.setDaemon(true);
+            spawner.start();
         });
     }
 

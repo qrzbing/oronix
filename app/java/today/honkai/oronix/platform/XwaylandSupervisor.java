@@ -3,6 +3,7 @@ package today.honkai.oronix.platform;
 import android.content.Context;
 import android.os.SystemClock;
 import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 import java.io.File;
 import java.io.FileOutputStream;
@@ -47,6 +48,7 @@ final class XwaylandSupervisor {
         volatile String display;
         volatile boolean exited;
         volatile boolean userStopped;
+        volatile boolean needsRespawn;
 
         ProcessState(Context appCtx, String instanceId, File rootfs, File rtDir, File displayFile, int pid) {
             this.appCtx = appCtx;
@@ -84,6 +86,10 @@ final class XwaylandSupervisor {
         }
 
         void writeDisplayFile(String disp) {
+            if (rtDir != null && !rtDir.isDirectory()) {
+                rtDir.mkdirs();
+                try { Os.chmod(rtDir.getPath(), 0700); } catch (Throwable ignored) {}
+            }
             File tmp = new File(rtDir, XWL_DISPLAY_FILE + ".tmp");
             try (FileOutputStream fos = new FileOutputStream(tmp)) {
                 fos.write((disp + "\n").getBytes(StandardCharsets.UTF_8));
@@ -182,6 +188,15 @@ final class XwaylandSupervisor {
         return end > p + 1 ? line.substring(p, end) : null;
     }
 
+    private static boolean isUnixSocketPresent(String path) {
+        if (path == null || path.isEmpty()) return false;
+        try {
+            return OsConstants.S_ISSOCK(Os.lstat(path).st_mode);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
     boolean hadSpawnAttempt() {
         return spawnedAny;
     }
@@ -192,15 +207,51 @@ final class XwaylandSupervisor {
 
     boolean ensureReady(long timeoutMs) {
         if (closed || rtDir == null) return false;
+        boolean skipBackoff = false;
         ProcessState cur = current;
-        if (cur != null && !cur.isDead()) {
-            return cur.awaitReady(timeoutMs);
+        if (cur != null && !cur.isDead() && !cur.needsRespawn) {
+            if (!cur.awaitReady(timeoutMs)) return false;
+            if (!cur.needsRespawn) {
+                String disp = cur.display;
+                if (disp == null || disp.isEmpty()) return false;
+                String sockPath = cur.socketPath();
+                if (!isUnixSocketPresent(sockPath)) {
+                    Log.w(TAG, "Xwayland socket missing on host (" + disp + ", " + sockPath
+                        + ") for " + instanceId + "; respawning xwayland-satellite");
+                    AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "xwayland",
+                        "Xwayland socket missing on host (" + disp + "); respawning xwayland-satellite");
+                    synchronized (lock) {
+                        if (closed) return false;
+                        if (current == cur) {
+                            cur.close();
+                            current = null;
+                            consecutiveCrashes = 0;
+                            nextRestartAllowedElapsedMs = 0L;
+                        }
+                    }
+                    skipBackoff = true;
+                } else {
+                    if (!cur.displayFile.isFile() || cur.displayFile.length() < 2L) {
+                        cur.writeDisplayFile(disp);
+                        Log.w(TAG, "Restored missing xwayland-display (" + disp + ") for " + instanceId);
+                        AppLogStore.append(instanceId, AppLogStore.CAT_EVENT, "xwayland",
+                            "Restored missing xwayland-display (" + disp + ")");
+                    }
+                    return true;
+                }
+            } else {
+                skipBackoff = true;
+            }
+        } else if (cur != null && cur.needsRespawn) {
+            skipBackoff = true;
         }
 
-        long backoffWaitMs;
-        synchronized (lock) {
-            if (closed) return false;
-            backoffWaitMs = nextRestartAllowedElapsedMs - SystemClock.elapsedRealtime();
+        long backoffWaitMs = 0L;
+        if (!skipBackoff) {
+            synchronized (lock) {
+                if (closed) return false;
+                backoffWaitMs = nextRestartAllowedElapsedMs - SystemClock.elapsedRealtime();
+            }
         }
         long remainingMs = timeoutMs;
         if (backoffWaitMs > 0L && remainingMs > 0L) {
@@ -218,9 +269,15 @@ final class XwaylandSupervisor {
         ProcessState started;
         synchronized (lock) {
             if (closed) return false;
-            if (current != null && !current.isDead()) {
+            if (current != null && !current.isDead() && !current.needsRespawn) {
                 started = current;
             } else {
+                if (current != null && current.needsRespawn) {
+                    current.close();
+                    current = null;
+                    consecutiveCrashes = 0;
+                    nextRestartAllowedElapsedMs = 0L;
+                }
                 started = spawnLocked();
                 current = started;
             }
@@ -233,6 +290,10 @@ final class XwaylandSupervisor {
         String xwl = sat != null ? findGuestBin(rootfs, "Xwayland") : null;
         if (sat == null || xwl == null) return null;
 
+        if (!rtDir.isDirectory()) {
+            rtDir.mkdirs();
+            try { Os.chmod(rtDir.getPath(), 0700); } catch (Throwable ignored) {}
+        }
         File displayFile = new File(rtDir, XWL_DISPLAY_FILE);
         displayFile.delete();
         cleanStaleSockets(rtDir);
@@ -327,8 +388,15 @@ final class XwaylandSupervisor {
     }
 
     void markUserStoppedForRestart() {
-        ProcessState cur = current;
-        if (cur != null) cur.markUserStopped();
+        synchronized (lock) {
+            consecutiveCrashes = 0;
+            nextRestartAllowedElapsedMs = 0L;
+            ProcessState cur = current;
+            if (cur != null) {
+                cur.markUserStopped();
+                cur.needsRespawn = true;
+            }
+        }
     }
 
     void respawnAfterWaylandRestart(long timeoutMs) {
@@ -338,6 +406,10 @@ final class XwaylandSupervisor {
             nextRestartAllowedElapsedMs = 0L;
             ProcessState old = current;
             if (old != null) {
+                if (!old.needsRespawn && !old.isDead()) {
+                    /* Already freshly respawned by a concurrent ensureReady() after Wayland restart. */
+                    return;
+                }
                 old.close();
                 current = null;
             }

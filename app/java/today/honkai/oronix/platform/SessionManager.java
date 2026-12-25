@@ -4,13 +4,17 @@ import android.content.Context;
 import android.os.Handler;
 import android.os.Looper;
 import android.system.Os;
+import android.system.OsConstants;
 import android.util.Log;
 import java.io.File;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
@@ -59,6 +63,7 @@ public final class SessionManager {
         final boolean fakeRoot;
         final String username;
         final String[] binds;
+        final String runtimeId;
         final File rtDir;
         final File vinputDir;
         final boolean waylandAcquired;
@@ -69,7 +74,7 @@ public final class SessionManager {
         final XwaylandSupervisor xwayland;
         volatile boolean closed;
 
-        InstanceSession(Instance inst, String[] binds, File rtDir, File vinputDir,
+        InstanceSession(Instance inst, String[] binds, String runtimeId, File rtDir, File vinputDir,
                         boolean waylandAcquired, boolean pulseAcquired,
                         boolean gamepadAcquired, boolean gamepadRegistered,
                         PortalBridge.Session portal, XwaylandSupervisor xwayland) {
@@ -80,6 +85,7 @@ public final class SessionManager {
             this.fakeRoot = inst.fakeRoot;
             this.username = inst.effectiveUsername();
             this.binds = binds;
+            this.runtimeId = runtimeId;
             this.rtDir = rtDir;
             this.vinputDir = vinputDir;
             this.waylandAcquired = waylandAcquired;
@@ -95,9 +101,57 @@ public final class SessionManager {
                 xwayland.ensureReady(timeoutMs);
             }
         }
+
+        /**
+         * Lightweight pre-spawn health check and self-healing for host Wayland socket,
+         * per-instance {@code rtDir} / dmabuf / vgbm markers, and {@code xwayland-satellite}.
+         */
+        void ensureRuntimeHealthy(Context ctx, long xwlTimeoutMs) {
+            if (closed || ctx == null) return;
+            Context appCtx = ctx.getApplicationContext();
+            boolean restartedWayland = false;
+            if (waylandAcquired) {
+                String sockPath = WaylandServer.socketPath();
+                File sockFile = (sockPath != null && !sockPath.isEmpty())
+                    ? new File(sockPath) : waylandSocketFile(appCtx);
+                if (!WaylandServer.isRunning() || !isUnixSocketPresent(sockFile)) {
+                    restartedWayland = WaylandServer.restartIfUnhealthy(appCtx, id);
+                }
+            }
+            if (rtDir != null) {
+                boolean rtWasMissing = !rtDir.isDirectory() || PosixFs.isSymlink(rtDir);
+                if (rtWasMissing) {
+                    Log.w(TAG, "Runtime dir missing on host for " + id + " (" + rtDir + "); recreating");
+                    AppLogStore.append(id, AppLogStore.CAT_EVENT, "instance",
+                        "Runtime dir missing on host; recreating");
+                    ensurePrivateRuntimeDir(rtDir);
+                } else {
+                    try { Os.chmod(rtDir.getPath(), 0700); } catch (Throwable ignored) {}
+                }
+                boolean gpuAvail = waylandAcquired && WaylandServer.isGpuAvailable();
+                boolean needsSync = gpuAvail && WaylandServer.needsGuestPresentSync();
+                boolean hasDmaheap = gpuAvail && WaylandServer.hasDmaheapImport();
+                boolean needSyncMarkers = rtWasMissing || restartedWayland
+                    || (gpuAvail && !new File(rtDir, GuestConfigLogic.WL_DMABUF_MARKER).isFile())
+                    || (needsSync && !new File(rtDir, GuestConfigLogic.WL_DMABUF_NOSYNC_MARKER).isFile())
+                    || (hasDmaheap && !new File(rtDir, GuestConfigLogic.WL_DMABUF_HEAP_MARKER).isFile());
+                if (needSyncMarkers) {
+                    syncDmabufMarker(rtDir, gpuAvail, needsSync, hasDmaheap);
+                }
+                if (waylandAcquired && (rtWasMissing
+                        || !new File(new File(rtDir, "bin"), GuestConfigLogic.VGBM_WRAPPER_NAME).isFile())) {
+                    syncVgbmWrapper(rtDir, true);
+                }
+            }
+            if (xwlTimeoutMs >= 0L) {
+                ensureXwaylandReady(xwlTimeoutMs);
+            }
+        }
     }
 
     private static final Map<String, InstanceSession> SESSIONS = new LinkedHashMap<>();
+    private static final Object RUNTIME_FS_LOCK = new Object();
+    private static final Map<String, Integer> ACTIVE_RUNTIME_IDS = new HashMap<>();
     private static final CopyOnWriteArrayList<Runnable> STATE_LISTENERS = new CopyOnWriteArrayList<>();
     private static final Map<String, List<Consumer<String>>> PENDING_TERMS = new LinkedHashMap<>();
     private static final Map<String, List<Consumer<Boolean>>> PENDING_STARTS = new LinkedHashMap<>();
@@ -257,6 +311,150 @@ public final class SessionManager {
         for (Consumer<Boolean> cb : cbs) MAIN.post(() -> cb.accept(ok));
     }
 
+    /* ---------------- Runtime IPC Directory Management & Probes ---------------- */
+
+    private static File runtimeRoot(Context ctx) {
+        Context app = ctx.getApplicationContext();
+        File base = app.getNoBackupFilesDir();
+        return base != null ? base : app.getFilesDir();
+    }
+
+    private static File waylandDir(Context ctx) {
+        return new File(runtimeRoot(ctx), "wl");
+    }
+
+    private static File waylandSocketFile(Context ctx) {
+        return new File(waylandDir(ctx), "wayland-0");
+    }
+
+    private static File rtRootDir(Context ctx) {
+        return new File(runtimeRoot(ctx), "rt");
+    }
+
+    private static File vinputRootDir(Context ctx) {
+        return new File(runtimeRoot(ctx), "in");
+    }
+
+    private static boolean isUnixSocketPresent(File f) {
+        if (f == null) return false;
+        try {
+            return OsConstants.S_ISSOCK(Os.lstat(f.getPath()).st_mode);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static boolean ensurePrivateRuntimeDir(File dir) {
+        if (dir == null) return false;
+        if (PosixFs.ensurePrivateDirNoFollow(dir, 0700)) return true;
+        if (PosixFs.existsLstat(dir)) {
+            PosixFs.deleteRecursive(dir);
+            if (PosixFs.ensurePrivateDirNoFollow(dir, 0700)) return true;
+        }
+        dir.mkdirs();
+        try { Os.chmod(dir.getPath(), 0700); } catch (Throwable ignored) {}
+        return dir.isDirectory() && !PosixFs.isSymlink(dir);
+    }
+
+    private static void acquireRuntimeId(String runtimeId) {
+        if (runtimeId == null || runtimeId.isEmpty()) return;
+        synchronized (RUNTIME_FS_LOCK) {
+            Integer cur = ACTIVE_RUNTIME_IDS.get(runtimeId);
+            ACTIVE_RUNTIME_IDS.put(runtimeId, cur != null ? (cur + 1) : 1);
+        }
+    }
+
+    private static void releaseRuntimeId(String runtimeId) {
+        if (runtimeId == null || runtimeId.isEmpty()) return;
+        synchronized (RUNTIME_FS_LOCK) {
+            Integer cur = ACTIVE_RUNTIME_IDS.get(runtimeId);
+            if (cur == null || cur <= 1) ACTIVE_RUNTIME_IDS.remove(runtimeId);
+            else ACTIVE_RUNTIME_IDS.put(runtimeId, cur - 1);
+        }
+    }
+
+    /**
+     * Removes legacy {@code cache/{wl,rt,in}} directories and stale {@code no_backup/{rt,in,wl}}
+     * remnants from prior crashed processes without touching any active or starting sessions.
+     */
+    public static void cleanupStaleRuntimeDirsAsync(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        Thread t = new Thread(() -> cleanupStaleRuntimeDirs(app), "OronixRtCleanup");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    static void cleanupStaleRuntimeDirs(Context ctx) {
+        if (ctx == null) return;
+        Context app = ctx.getApplicationContext();
+        synchronized (RUNTIME_FS_LOCK) {
+            /* Legacy cache/{wl,rt,in} are never used by active sessions and are always safe to prune. */
+            File cacheDir = app.getCacheDir();
+            if (cacheDir != null) {
+                for (String sub : new String[]{ "wl", "rt", "in" }) {
+                    File legacy = new File(cacheDir, sub);
+                    if (PosixFs.existsLstat(legacy)) {
+                        PosixFs.deleteRecursive(legacy);
+                    }
+                }
+            }
+            Set<String> activeIds = new HashSet<>(ACTIVE_RUNTIME_IDS.keySet());
+            synchronized (SESSIONS) {
+                for (InstanceSession s : SESSIONS.values()) {
+                    if (s.runtimeId != null && !s.runtimeId.isEmpty()) activeIds.add(s.runtimeId);
+                    if (s.rtDir != null) activeIds.add(s.rtDir.getName());
+                    if (s.vinputDir != null) activeIds.add(s.vinputDir.getName());
+                }
+            }
+            pruneInactiveChildren(rtRootDir(app), activeIds);
+            pruneInactiveChildren(vinputRootDir(app), activeIds);
+            if (activeIds.isEmpty() && !WaylandServer.isRunning() && !PulseServer.isRunning()) {
+                File wl = waylandDir(app);
+                File[] kids = (wl.isDirectory() && !PosixFs.isSymlink(wl)) ? wl.listFiles() : null;
+                if (kids != null) {
+                    for (File k : kids) PosixFs.deleteRecursive(k);
+                }
+            }
+        }
+    }
+
+    private static void pruneInactiveChildren(File root, Set<String> activeIds) {
+        if (root == null || !root.isDirectory() || PosixFs.isSymlink(root)) return;
+        File[] kids = root.listFiles();
+        if (kids == null) return;
+        for (File child : kids) {
+            if (!activeIds.contains(child.getName())) {
+                PosixFs.deleteRecursive(child);
+            }
+        }
+    }
+
+    static boolean isWaylandSocketPresent(Context ctx) {
+        if (ctx == null) return false;
+        String sockPath = WaylandServer.socketPath();
+        File f = (sockPath != null && !sockPath.isEmpty())
+            ? new File(sockPath) : waylandSocketFile(ctx);
+        return isUnixSocketPresent(f);
+    }
+
+    static DiagnosticsLogic.RuntimeProbe probeInstanceRuntime(String instId) {
+        InstanceSession sess = getRunningSession(instId);
+        if (sess == null) return null;
+        if (sess.rtDir == null) {
+            return new DiagnosticsLogic.RuntimeProbe(false, false, false, false, false, false, false, false);
+        }
+        boolean rtExists = sess.rtDir.isDirectory() && !PosixFs.isSymlink(sess.rtDir);
+        boolean xwlExpected = sess.xwayland != null && sess.xwayland.display() != null;
+        boolean xwlDisplayExists = rtExists && new File(sess.rtDir, XwaylandSupervisor.XWL_DISPLAY_FILE).isFile();
+        boolean portalExpected = sess.portal != null && sess.portal.isReady();
+        boolean busExists = rtExists && isUnixSocketPresent(new File(sess.rtDir, "bus"));
+        boolean dmabufExpected = sess.waylandAcquired && WaylandServer.isGpuAvailable();
+        boolean dmabufExists = rtExists && new File(sess.rtDir, GuestConfigLogic.WL_DMABUF_MARKER).isFile();
+        return new DiagnosticsLogic.RuntimeProbe(
+            true, rtExists, xwlExpected, xwlDisplayExists, portalExpected, busExists, dmabufExpected, dmabufExists);
+    }
+
     /* ---------------- Instance Session Lifecycle ---------------- */
 
     private static void syncRuntimeFlagFile(File rtDir, String name, boolean active) {
@@ -306,7 +504,7 @@ public final class SessionManager {
         return false;
     }
 
-    private static String shortVinputId(String instId) {
+    private static String shortRuntimeId(String instId) {
         String raw = instId != null ? instId : "";
         String safe = InstanceStore.sanitizeId(raw);
         if (!safe.isEmpty() && safe.length() <= 20 && safe.equals(raw)) {
@@ -376,35 +574,33 @@ public final class SessionManager {
         XwaylandSupervisor xwl = null;
         File rtDir = null;
         File vinputDir = null;
+        String runtimeId = shortRuntimeId(inst.id);
+        acquireRuntimeId(runtimeId);
         try {
             File rootDir = inst.rootfsDir();
             if (!rootDir.isDirectory()) throw new IllegalStateException(I18n.t(S.svc_err_root_missing));
             GuestFsSync.syncRuntimeConfig(ctx, inst);
-            File wlDir = new File(ctx.getCacheDir(), "wl");
-            wlDir.mkdirs();
-            try { Os.chmod(wlDir.getPath(), 0700); } catch (Throwable ignored) {}
+            File wlDir = waylandDir(ctx);
+            ensurePrivateRuntimeDir(wlDir);
             wlOk = WaylandServer.acquire(ctx, new File(wlDir, "wayland-0").getAbsolutePath());
             PulseServer.setMicConfig(
                 PrefsStore.isMicEffectivelyEnabled(ctx),
                 AudioFocusLogic.micPresetNativeCode(PrefsStore.getMicPreset(ctx)));
             paOk = wlOk && PulseServer.acquire(wlDir) > 0;
-            File inRoot = new File(ctx.getCacheDir(), "in");
-            inRoot.mkdirs();
-            try { Os.chmod(inRoot.getPath(), 0700); } catch (Throwable ignored) {}
-            vinputDir = new File(inRoot, shortVinputId(inst.id));
+            File inRoot = vinputRootDir(ctx);
+            ensurePrivateRuntimeDir(inRoot);
+            vinputDir = new File(inRoot, runtimeId);
             PosixFs.deleteRecursive(vinputDir);
-            vinputDir.mkdirs();
-            try { Os.chmod(vinputDir.getPath(), 0700); } catch (Throwable ignored) {}
+            ensurePrivateRuntimeDir(vinputDir);
             new File(rootDir, "run/udev/data").mkdirs();
             gpAcquired = GamepadServer.acquire(ctx);
             gpRegistered = gpAcquired && GamepadServer.registerInstance(ctx, inst.id, vinputDir);
             String[] userBinds = inst.effectiveBinds(ctx);
             if (!hasRuntimeBind(userBinds)) {
-                String safeId = InstanceStore.sanitizeId(inst.id);
-                if (safeId.isEmpty()) safeId = Integer.toHexString(inst.id.hashCode());
-                rtDir = new File(new File(ctx.getCacheDir(), "rt"), safeId);
-                rtDir.mkdirs();
-                try { Os.chmod(rtDir.getPath(), 0700); } catch (Throwable ignored) {}
+                File rtRoot = rtRootDir(ctx);
+                ensurePrivateRuntimeDir(rtRoot);
+                rtDir = new File(rtRoot, runtimeId);
+                ensurePrivateRuntimeDir(rtDir);
                 XwaylandSupervisor.cleanRuntimeFiles(rtDir);
                 PosixFs.deleteRecursive(new File(rtDir, ".sysv"));
                 PosixFs.deleteRecursive(new File(rtDir, "dnd"));
@@ -424,7 +620,7 @@ public final class SessionManager {
             }
             boolean xwlOk = xwl != null && xwl.startAndAwait(1500);
             boolean portalOk = portal != null && portal.awaitReady(1000);
-            InstanceSession sess = new InstanceSession(inst, binds, rtDir, vinputDir,
+            InstanceSession sess = new InstanceSession(inst, binds, runtimeId, rtDir, vinputDir,
                 wlOk, paOk, gpAcquired, gpRegistered, portal, xwl);
             synchronized (SESSIONS) {
                 if (!canCommit.getAsBoolean()) {
@@ -450,8 +646,10 @@ public final class SessionManager {
                 PtyBridge.killInstanceProcesses(
                     inst.rootfsPath, rtDir != null ? rtDir.getAbsolutePath() : null);
             }
+            if (rtDir != null) PosixFs.deleteRecursive(rtDir);
             if (gpRegistered) GamepadServer.unregisterInstance(inst.id);
             if (vinputDir != null) PosixFs.deleteRecursive(vinputDir);
+            releaseRuntimeId(runtimeId);
             if (gpAcquired) GamepadServer.release();
             if (paOk) PulseServer.release();
             if (wlOk) WaylandServer.release();
@@ -560,9 +758,11 @@ public final class SessionManager {
             XwaylandSupervisor.cleanRuntimeFiles(sess.rtDir);
             PosixFs.deleteRecursive(new File(sess.rtDir, ".sysv"));
             PosixFs.deleteRecursive(new File(sess.rtDir, "dnd"));
+            PosixFs.deleteRecursive(sess.rtDir);
         }
         if (sess.gamepadRegistered) GamepadServer.unregisterInstance(sess.id);
         if (sess.vinputDir != null) PosixFs.deleteRecursive(sess.vinputDir);
+        releaseRuntimeId(sess.runtimeId);
         if (sess.gamepadAcquired) GamepadServer.release();
         if (sess.pulseAcquired) PulseServer.release();
         if (sess.waylandAcquired) WaylandServer.release();
@@ -580,8 +780,10 @@ public final class SessionManager {
         for (InstanceSession sess : sessions) {
             if (sess.closed) continue;
             if (sess.rtDir != null) {
+                ensurePrivateRuntimeDir(sess.rtDir);
                 boolean instGpu = sess.waylandAcquired && gpuAvail;
                 syncDmabufMarker(sess.rtDir, instGpu, instGpu && needsGuestSync, instGpu && hasDmaheapImport);
+                syncVgbmWrapper(sess.rtDir, sess.waylandAcquired);
             }
             if (!sess.waylandAcquired || sess.xwayland == null) continue;
             sess.xwayland.markUserStoppedForRestart();

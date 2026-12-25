@@ -70,11 +70,15 @@ public final class MirrorLogicTest {
             Path gcDir = tmp.resolve("gc");
             Path logFile = tmp.resolve("nix-args.log");
             Path dryFile = tmp.resolve("dry.txt");
+            Path dryRcFile = tmp.resolve("dry.rc");
 
             String nixStub = "#!/bin/sh\n"
                 + "printf 'nix %s\\n' \"$*\" >> " + GuestConfigLogic.shQuote(logFile.toString()) + "\n"
                 + "case \"$*\" in\n"
-                + "  *--dry-run*) cat " + GuestConfigLogic.shQuote(dryFile.toString()) + " ;;\n"
+                + "  *--dry-run*)\n"
+                + "    cat " + GuestConfigLogic.shQuote(dryFile.toString()) + "\n"
+                + "    if [ -f " + GuestConfigLogic.shQuote(dryRcFile.toString()) + " ]; then exit \"$(cat " + GuestConfigLogic.shQuote(dryRcFile.toString()) + ")\"; fi\n"
+                + "    ;;\n"
                 + "  *)\n"
                 + "    for arg in \"$@\"; do\n"
                 + "      case \"$arg\" in\n"
@@ -129,13 +133,15 @@ public final class MirrorLogicTest {
                     Files.readSymbolicLink(gcDir.resolve("opengl-driver")).toString()),
                 "fresh desktop links runtime, config, fonts-conf, and opengl-driver");
             String log1 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
-            check(log1.contains("nix-store -r --option max-jobs 0")
+            String relaxedOpts = "--option connect-timeout 15 --option stalled-download-timeout 30";
+            check(log1.contains("nix build --dry-run")
+                && log1.contains("nix-store -r --option max-jobs 0 --option always-allow-substitutes true " + relaxedOpts)
                 && log1.contains("nix build --max-jobs 1 --offline")
                 && log1.contains("#bases.desktop.runtime")
                 && log1.contains("#bases.desktop.config")
                 && log1.contains("#bases.desktop.fonts-conf")
                 && log1.contains("#bases.desktop.opengl-driver"),
-                "fresh desktop runs two-phase guard on all 4 desktop targets");
+                "fresh desktop runs two-phase guard with 15s/30s timeouts even when needNetwork=false: " + log1);
 
             /* Branch 2: desktop with external Turnip opengl-driver -> preserves opengl-driver and builds 3 targets */
             String extTurnipTarget = "/nix/store/99999999999999999999999999999999-oronix-opengl-driver-turnip-standard-v27.0.0";
@@ -188,16 +194,41 @@ public final class MirrorLogicTest {
                 && !log4.contains("#bases.desktop."),
                 "cli build targets bases.cli.* with relaxed timeouts when needNetwork=true");
 
-            /* Branch 5: non-allowlisted drv refused BEFORE offline build */
+            /* Branch 5: non-allowlisted drv refused BEFORE offline build and passes bounded warning/error lines to stderr */
             Files.deleteIfExists(logFile);
             Files.write(dryFile, (
-                "this derivation will be built:\n"
+                "warning: unable to download 'https://honkai.cachix.org/xyz.narinfo': Timeout was reached (28)\n"
+                + "error: substituter 'https://honkai.cachix.org' failed\n"
+                + "warning: line 3\n"
+                + "warning: line 4\n"
+                + "warning: line 5\n"
+                + "warning: line 6\n"
+                + "warning: line 7 omitted\n"
+                + "this derivation will be built:\n"
                 + "  /nix/store/cccccccccccccccccccccccccccccccc-gcc-14.2.0.drv\n"
             ).getBytes(StandardCharsets.UTF_8));
-            int badRc = runTestShellRc(deskScript, binDir);
-            check(badRc != 0, "refuses on-device build of non-allowlisted drv");
+            StringBuilder out5 = new StringBuilder();
+            int badRc = runTestShellRc(deskScript, binDir, out5);
+            check(badRc == 1, "refuses on-device build of non-allowlisted drv");
+            String err5 = out5.toString();
+            check(err5.contains("warning: unable to download 'https://honkai.cachix.org/xyz.narinfo': Timeout was reached (28)")
+                && err5.contains("error: substituter 'https://honkai.cachix.org' failed")
+                && err5.contains("warning: line 6")
+                && !err5.contains("line 7 omitted")
+                && err5.contains("refusing on-device compilation of /nix/store/cccccccccccccccccccccccccccccccc-gcc-14.2.0.drv"),
+                "managed base refusal emits bounded $DRY diagnostics to stderr: " + err5);
             String log5 = new String(Files.readAllBytes(logFile), StandardCharsets.UTF_8);
             check(!log5.contains("--offline"), "refused non-allowlisted drv never reaches offline build");
+
+            /* Branch 6: dry-run non-zero failure preserves $DRY output on stderr and exact exit code */
+            Files.deleteIfExists(logFile);
+            Files.write(dryFile, "error: mock dry-run failure\n".getBytes(StandardCharsets.UTF_8));
+            Files.write(dryRcFile, "137\n".getBytes(StandardCharsets.UTF_8));
+            StringBuilder out6 = new StringBuilder();
+            int failRc = runTestShellRc(deskScript, binDir, out6);
+            check(failRc == 137 && out6.toString().contains("error: mock dry-run failure"),
+                "managed base dry-run preserves stderr and exit code 137: rc=" + failRc + " out=" + out6);
+            Files.deleteIfExists(dryRcFile);
         } catch (Exception e) {
             throw new AssertionError("FAIL: managed base install branch test: " + e.getMessage(), e);
         } finally {
@@ -205,18 +236,19 @@ public final class MirrorLogicTest {
         }
     }
 
-    private static int runTestShellRc(String script, Path binDir) throws Exception {
+    private static int runTestShellRc(String script, Path binDir, StringBuilder outBuf) throws Exception {
         ProcessBuilder pb = new ProcessBuilder("/bin/sh", "-c", script);
         String oldPath = pb.environment().getOrDefault("PATH", "/usr/bin:/bin");
         pb.environment().put("PATH", binDir.toString() + ":" + oldPath);
         pb.redirectErrorStream(true);
         Process p = pb.start();
-        p.getInputStream().readAllBytes();
+        byte[] bytes = p.getInputStream().readAllBytes();
+        if (outBuf != null) outBuf.append(new String(bytes, StandardCharsets.UTF_8));
         return p.waitFor();
     }
 
     private static void runTestShell(String script, Path binDir) throws Exception {
-        int rc = runTestShellRc(script, binDir);
+        int rc = runTestShellRc(script, binDir, null);
         check(rc == 0, "managed base install script exited " + rc);
     }
 
@@ -466,19 +498,22 @@ public final class MirrorLogicTest {
         check(!MirrorLogic.isOnlyBaseGlueBuilds(Collections.singletonList("bad-path.drv")), "rejects invalid store path");
 
         String baseStore = "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source";
+        String relaxedOpts = "--option connect-timeout 15 --option stalled-download-timeout 30";
         String deskCmd = MirrorLogic.buildManagedBaseInstallCmd("nix-2", baseStore, "desktop", false);
+        int deskDryIdx = deskCmd.indexOf(relaxedOpts);
+        int deskStoreIdx = deskCmd.indexOf(relaxedOpts, deskDryIdx + 1);
         check(deskCmd.contains("nix build --dry-run")
-            && deskCmd.contains("nix-store -r --option max-jobs 0")
+            && deskCmd.contains("nix-store -r --option max-jobs 0 --option always-allow-substitutes true " + relaxedOpts)
             && deskCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
             && !deskCmd.contains("--option fallback true")
-            && !deskCmd.contains("--option connect-timeout 15")
+            && deskDryIdx > 0 && deskStoreIdx > deskDryIdx
             && deskCmd.contains("path:" + baseStore + "#bases.desktop.runtime")
             && deskCmd.contains("path:" + baseStore + "#bases.desktop.config")
             && deskCmd.contains("path:" + baseStore + "#bases.desktop.fonts-conf")
             && deskCmd.contains("path:" + baseStore + "#bases.desktop.opengl-driver")
             && deskCmd.contains(MirrorLogic.EXTERNAL_TURNIP_GL_TOKEN)
             && deskCmd.contains(MirrorLogic.EXTERNAL_PANVK_GL_TOKEN),
-            "desktop managed base install command structure");
+            "desktop managed base install command structure always relaxes binary-cache timeouts");
         String cliCmd = MirrorLogic.buildManagedBaseInstallCmd("nix-2", baseStore, "cli", true);
         check(cliCmd.contains("path:" + baseStore + "#bases.cli.runtime")
             && cliCmd.contains("path:" + baseStore + "#bases.cli.config")

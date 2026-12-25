@@ -6,7 +6,10 @@ import android.graphics.Bitmap;
 import android.hardware.display.DisplayManager;
 import android.os.Handler;
 import android.os.Looper;
+import android.system.Os;
+import android.system.OsConstants;
 import android.util.DisplayMetrics;
+import android.util.Log;
 import android.view.Display;
 import android.view.Surface;
 import android.view.WindowManager;
@@ -16,6 +19,7 @@ import java.util.Collections;
 import java.util.List;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.GuestConfigLogic;
+import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.display.WaylandActivity;
@@ -112,7 +116,7 @@ public final class WaylandServer {
     private static volatile boolean started = false;
     private static volatile int lastGpuFlags = -1;
     private static int refCount = 0;
-    private static String lastSocketPath;
+    private static volatile String lastSocketPath;
 
     private static volatile boolean nativeLoaded = false;
 
@@ -151,6 +155,29 @@ public final class WaylandServer {
 
     static float targetRefreshHz() { return targetRefreshHz; }
     public static boolean isRunning() { return started; }
+    public static String socketPath() { return lastSocketPath; }
+
+    private static boolean isUnixSocketPresent(File f) {
+        if (f == null) return false;
+        try {
+            return OsConstants.S_ISSOCK(Os.lstat(f.getPath()).st_mode);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private static void ensureSocketParentDir(String socketPath) {
+        if (socketPath == null || socketPath.isEmpty()) return;
+        File parent = new File(socketPath).getParentFile();
+        if (parent == null) return;
+        if (PosixFs.ensurePrivateDirNoFollow(parent, 0700)) return;
+        if (PosixFs.existsLstat(parent)) {
+            PosixFs.deleteRecursive(parent);
+            if (PosixFs.ensurePrivateDirNoFollow(parent, 0700)) return;
+        }
+        parent.mkdirs();
+        try { Os.chmod(parent.getPath(), 0700); } catch (Throwable ignored) {}
+    }
 
     public static ViewportLayoutLogic.DisplayRefreshChoice queryDisplayRefresh(Display d) {
         if (d == null) {
@@ -355,6 +382,32 @@ public final class WaylandServer {
         return ok;
     }
 
+    /**
+     * Atomically checks under {@code WaylandServer.class} whether the compositor is stopped or its
+     * host Unix socket file is missing while {@code refCount > 0}; restarts at most once if unhealthy.
+     */
+    public static boolean restartIfUnhealthy(Context ctx, String instId) {
+        boolean didRestart = false;
+        boolean ok = false;
+        synchronized (WaylandServer.class) {
+            if (refCount <= 0 || lastSocketPath == null || lastSocketPath.isEmpty()) return false;
+            boolean socketMissing = !isUnixSocketPresent(new File(lastSocketPath));
+            if (started && !socketMissing) return false;
+            didRestart = true;
+            String reason = !started
+                ? "Wayland compositor stopped unexpectedly; restarting"
+                : "Wayland socket missing on host; restarting Wayland compositor";
+            Log.w(TAG, reason + " (" + lastSocketPath + ")");
+            AppLogStore.append(instId != null ? instId : "", AppLogStore.CAT_EVENT, "wayland", reason);
+            stopInternal();
+            ok = startInternal(ctx, lastSocketPath);
+            AppLogStore.append(instId != null ? instId : "", AppLogStore.CAT_EVENT, "wayland",
+                ok ? "Wayland compositor restarted" : "Wayland compositor restart failed");
+        }
+        if (didRestart && ok) LinuxService.onWaylandRestarted();
+        return didRestart && ok;
+    }
+
     public static Activity foregroundActivity() {
         return WaylandTaskController.foregroundActivity();
     }
@@ -412,7 +465,8 @@ public final class WaylandServer {
             }
         }
 
-        /* Step 3: Start Wayland compositor reusing nativeInitGpu() result (legacyTurnipPath=null) */
+        /* Step 3: Ensure socket parent dir exists (0700) and start Wayland compositor */
+        ensureSocketParentDir(socketPath);
         try {
             ok = nativeStart(socketPath, w, h, mmW, mmH, s120, refreshMhz, null);
         } finally {
