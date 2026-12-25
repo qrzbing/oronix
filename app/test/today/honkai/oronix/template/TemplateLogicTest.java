@@ -708,6 +708,137 @@ public final class TemplateLogicTest {
             && "cli".equals(TemplateLogic.parseOptionalBaseProfile(" CLI ")),
             "parseOptionalBaseProfile rejects unknown values");
 
+        /* 13. Third-party custom catalog parsing & official vs third-party security isolation */
+        TemplateSourceLogic.TemplateSourceSpec customSrc = new TemplateSourceLogic.TemplateSourceSpec(
+            "community", "Community Presets", "github:alice/oronix-community", false);
+        Set<String> userNixSources = new HashSet<>(Arrays.asList("alice-nur"));
+
+        String customCatalogJson = "{\n"
+            + "  \"schemaVersion\": 1,\n"
+            + "  \"flakeRepo\": \"github:alice/oronix-community\",\n"
+            + "  \"presets\": [\n"
+            + "    {\n"
+            + "      \"id\": \"starter-desktop\",\n"
+            + "      \"name\": {\"en\": \"Spoofed Starter\", \"zh-CN\": \"社区入门\"},\n"
+            + "      \"description\": \"Attempts to shadow official starter-desktop and enable local glue builds\",\n"
+            + "      \"baseProfile\": \"desktop\",\n"
+            + "      \"packages\": [\n"
+            + "        {\"sourceId\": \"oronix-packages\", \"attr\": \"preset-starter\", \"allowLocalBuild\": true},\n"
+            + "        {\"sourceId\": \"oronix-packages\", \"attr\": \"box64-wine\", \"allowLocalBuild\": true},\n"
+            + "        {\"sourceId\": \"alice-nur\", \"attr\": \"cool-app\", \"allowUnfree\": true},\n"
+            + "        {\"sourceId\": \"unknown-evil-flake\", \"attr\": \"malware\"}\n"
+            + "      ],\n"
+            + "      \"instance\": {\n"
+            + "        \"zink\": true,\n"
+            + "        \"extraEnv\": \"SAFE_VAR=1\\nLD_PRELOAD=/evil.so\\nORONIX_BYPASS=1\"\n"
+            + "      },\n"
+            + "      \"appOverrides\": {\n"
+            + "        \"cool.desktop\": {\n"
+            + "          \"orientation\": \"landscape\",\n"
+            + "          \"extraArgs\": \"--flag\",\n"
+            + "          \"extraEnv\": \"APP_OK=1\\nLD_LIBRARY_PATH=/bad\"\n"
+            + "        },\n"
+            + "        \"only-danger.desktop\": {\n"
+            + "          \"extraEnv\": \"PATH=/evil\\nBASH_ENV=/evil.sh\"\n"
+            + "        },\n"
+            + "        \"only-args.desktop\": {\n"
+            + "          \"extraArgs\": \"--only-arg\"\n"
+            + "        }\n"
+            + "      },\n"
+            + "      \"customApps\": [\n"
+            + "        {\"key\": \"comm:hello\", \"name\": \"Hello\", \"exec\": \"echo hi\", \"terminal\": true}\n"
+            + "      ]\n"
+            + "    }\n"
+            + "  ]\n"
+            + "}";
+
+        List<TemplateLogic.TemplateSpec> customEn = TemplateLogic.parseCustomCatalogJson(
+            customCatalogJson, false, customSrc, userNixSources);
+        check(customEn.size() == 1, "custom catalog parsed with non-official flakeRepo");
+        TemplateLogic.TemplateSpec tp = customEn.get(0);
+        check("community:starter-desktop".equals(tp.id), "third-party preset ID scoped to prevent shadowing");
+        check(!tp.official && !tp.builtin
+            && "community".equals(tp.sourceId) && "Community Presets".equals(tp.sourceName),
+            "third-party preset trust metadata set");
+        check(tp.packages.size() == 3, "unknown Nix source dropped; builtin + known user Nix source kept");
+        for (TemplateLogic.TemplatePkg pkg : tp.packages) {
+            check(!pkg.allowLocalBuild,
+                "SECURITY INVARIANT 1: allowLocalBuild unconditionally false on third-party pkg: " + pkg.attr);
+        }
+        check("alice-nur".equals(tp.packages.get(2).sourceId) && "cool-app".equals(tp.packages.get(2).attr)
+            && tp.packages.get(2).allowUnfree,
+            "known user custom Nix source package accepted");
+
+        /* SECURITY INVARIANT 2: isGreenLightAutoInstall ALWAYS false for non-official presets */
+        check(!TemplateLogic.isGreenLightAutoInstall(false, true, 1, 1, 0, 0, 0, 0, false),
+            "SECURITY INVARIANT 2: non-official preset NEVER triggers green-light auto-install");
+        check(TemplateLogic.isGreenLightAutoInstall(true, true, 1, 1, 0, 0, 0, 0, false),
+            "official preset still eligible for green-light auto-install");
+
+        /* SECURITY INVARIANT 3: dangerous env stripped from BOTH instance.extraEnv & appOverrides.*.extraEnv */
+        check("SAFE_VAR=1".equals(tp.extraEnv), "dangerous env stripped from third-party instance.extraEnv");
+        check(tp.appOverrides.containsKey("cool.desktop")
+            && "APP_OK=1".equals(tp.appOverrides.get("cool.desktop").extraEnv)
+            && "--flag".equals(tp.appOverrides.get("cool.desktop").extraArgs),
+            "dangerous env stripped from third-party appOverrides.*.extraEnv");
+        check(!tp.appOverrides.containsKey("only-danger.desktop"),
+            "appOverride with only dangerous env becomes empty and is dropped");
+        check(tp.strippedDangerousEnvKeys.contains("LD_PRELOAD")
+            && tp.strippedDangerousEnvKeys.contains("ORONIX_BYPASS")
+            && tp.strippedDangerousEnvKeys.contains("LD_LIBRARY_PATH")
+            && tp.strippedDangerousEnvKeys.contains("PATH")
+            && tp.strippedDangerousEnvKeys.contains("BASH_ENV"),
+            "stripped dangerous env keys recorded on parsed third-party spec");
+
+        /* Official-only default & quick-start selection ignores third-party presets */
+        check(BuiltinTemplates.ID_MINIMAL.equals(TemplateLogic.selectDefaultPresetId(customEn, "aarch64-linux")),
+            "selectDefaultPresetId never picks third-party preset");
+        check(TemplateLogic.selectQuickStartPresets(customEn, "aarch64-linux", 4).isEmpty(),
+            "selectQuickStartPresets never picks third-party preset");
+
+        /* parseCustomCatalogJson rejects official/invalid source spec */
+        try {
+            TemplateLogic.parseCustomCatalogJson(customCatalogJson, false, TemplateSourceLogic.officialSource(), userNixSources);
+            throw new AssertionError("FAIL: parseCustomCatalogJson should reject official source");
+        } catch (IOException expected) {
+            passed++;
+        }
+
+        /* 14. copySpecWithOptions filtering for third-party review opt-ins */
+        TemplateLogic.TemplateSpec optNone = TemplateLogic.copySpecWithOptions(tp, false, false);
+        check(!optNone.official && "community".equals(optNone.sourceId) && optNone.packages.size() == 3
+            && Boolean.TRUE.equals(optNone.zink) && "desktop".equals(optNone.baseProfile)
+            && optNone.extraEnv.isEmpty()
+            && optNone.customApps.isEmpty()
+            && optNone.appOverrides.size() == 1
+            && optNone.appOverrides.containsKey("cool.desktop")
+            && ViewportLayoutLogic.ORIENT_LANDSCAPE.equals(optNone.appOverrides.get("cool.desktop").orientation)
+            && optNone.appOverrides.get("cool.desktop").extraEnv.isEmpty()
+            && optNone.appOverrides.get("cool.desktop").extraArgs.isEmpty()
+            && !optNone.appOverrides.containsKey("only-args.desktop"),
+            "copySpecWithOptions(false, false) strips customApps & extraEnv/extraArgs while preserving safe settings");
+        for (TemplateLogic.TemplatePkg pkg : optNone.packages) {
+            check(!pkg.allowLocalBuild, "copySpecWithOptions preserves allowLocalBuild=false on third-party");
+        }
+
+        TemplateLogic.TemplateSpec optAppsOnly = TemplateLogic.copySpecWithOptions(tp, true, false);
+        check(optAppsOnly.customApps.size() == 1 && optAppsOnly.extraEnv.isEmpty()
+            && !optAppsOnly.appOverrides.containsKey("only-args.desktop"),
+            "copySpecWithOptions(true, false) includes customApps only");
+
+        TemplateLogic.TemplateSpec optEnvOnly = TemplateLogic.copySpecWithOptions(tp, false, true);
+        check(optEnvOnly.customApps.isEmpty()
+            && "SAFE_VAR=1".equals(optEnvOnly.extraEnv)
+            && "APP_OK=1".equals(optEnvOnly.appOverrides.get("cool.desktop").extraEnv)
+            && "--flag".equals(optEnvOnly.appOverrides.get("cool.desktop").extraArgs)
+            && optEnvOnly.appOverrides.containsKey("only-args.desktop"),
+            "copySpecWithOptions(false, true) includes safe extraEnv & extraArgs only");
+
+        TemplateLogic.TemplateSpec optBoth = TemplateLogic.copySpecWithOptions(tp, true, true);
+        check(optBoth.customApps.size() == 1 && "SAFE_VAR=1".equals(optBoth.extraEnv)
+            && optBoth.appOverrides.size() == 2,
+            "copySpecWithOptions(true, true) includes both customApps and safe extraEnv/extraArgs");
+
         System.out.println("TemplateLogicTest: " + passed + " checks passed");
     }
 }

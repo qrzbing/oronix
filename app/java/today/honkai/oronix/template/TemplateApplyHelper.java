@@ -40,10 +40,11 @@ import today.honkai.oronix.store.NixStoreRepo;
 import today.honkai.oronix.ui.UiKit;
 
 /**
- * Applies an official preset to a newly created or existing Nix instance:
+ * Applies an official or third-party preset to a newly created or existing Nix instance:
+ * 0. Mandatory Security Review dialog for non-official presets (opt-in default-unchecked customApps/extraEnv/extraArgs).
  * 1. One-tap re-enable prompt if a linked built-in binary cache (e.g. Honkai Cachix) is disabled.
  * 2. Portable instance settings / appOverrides / customApps merge (incremental, never uninstalling packages).
- * 3. System filtering, dry-run preflight (with verified Oronix glue local build & unfree consent),
+ * 3. System filtering, dry-run preflight (with verified Oronix glue local build for official presets only & unfree consent),
  *    two-phase installation with progress, and summary dialog with one-tap retry & SIGKILL diagnostics.
  */
 public final class TemplateApplyHelper {
@@ -120,7 +121,202 @@ public final class TemplateApplyHelper {
             done.accept(false);
             return;
         }
+        if (!template.official) {
+            showThirdPartySecurityReviewDialog(act, p, inst, template, isNewInstance, done);
+            return;
+        }
         stepCheckLinkedCaches(act, p, inst, template, isNewInstance, done);
+    }
+
+    /* ======================== STEP 0: MANDATORY THIRD-PARTY SECURITY REVIEW ======================== */
+
+    private static void showThirdPartySecurityReviewDialog(Activity act, UiKit.Palette p, Instance inst,
+                                                           TemplateLogic.TemplateSpec template,
+                                                           boolean isNewInstance,
+                                                           Consumer<Boolean> done) {
+        int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+        int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+        String srcName = (template.sourceName != null && !template.sourceName.isEmpty())
+            ? template.sourceName : template.sourceId;
+
+        LinearLayout body = new LinearLayout(act);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout badgeRow = UiKit.buttonRow(act);
+        badgeRow.addView(UiKit.pill(act, I18n.t(S.tpl_badge_third_party_source, srcName),
+            amberBg, amberFg, 0, 22, 11f, 999f));
+        body.addView(badgeRow);
+
+        TextView warnBox = UiKit.text(act, I18n.t(S.tapply_tp_warning_banner), 12.5f, amberFg, UiKit.SANS_MED);
+        warnBox.setLineSpacing(dp(act, 2), 1f);
+        warnBox.setBackground(UiKit.roundRect(act, amberBg, 12f));
+        warnBox.setPadding(dp(act, 12), dp(act, 10), dp(act, 12), dp(act, 10));
+        body.addView(warnBox, UiKit.lpMatchWrap(act, 10, 0));
+
+        TextView metaTv = UiKit.text(act, I18n.t(S.tapply_meta_line, template.name, inst.name),
+            13f, p.textSecondary, UiKit.SANS);
+        metaTv.setPadding(dp(act, 2), dp(act, 10), dp(act, 2), 0);
+        body.addView(metaTv);
+
+        /* Package summary */
+        if (!template.packages.isEmpty()) {
+            StringBuilder pkgSb = new StringBuilder();
+            for (int i = 0; i < template.packages.size(); i++) {
+                TemplateLogic.TemplatePkg pkg = template.packages.get(i);
+                if (i > 0) pkgSb.append('\n');
+                pkgSb.append("• ").append(pkg.sourceId).append('#').append(pkg.attr);
+                if (pkg.allowUnfree) pkgSb.append(" [unfree]");
+                if (!NixStoreLogic.isBuiltinSourceId(pkg.sourceId)) {
+                    pkgSb.append(" [").append(I18n.t(S.tapply_tp_custom_source_tag)).append(']');
+                }
+            }
+            addReviewCodeBlock(act, p, body, I18n.t(S.tapply_tp_sec_packages, template.packages.size()),
+                pkgSb.toString(), p.textPrimary);
+        } else {
+            TextView noPkgTv = UiKit.text(act, I18n.t(S.tpl_no_extra_pkgs), 12.5f, p.textTertiary, UiKit.SANS);
+            noPkgTv.setPadding(dp(act, 2), dp(act, 6), dp(act, 2), 0);
+            body.addView(noPkgTv);
+        }
+
+        /* Safe portable base & non-env/non-args settings summary */
+        TemplateLogic.TemplateSpec safeOnly = TemplateLogic.copySpecWithOptions(template, false, false);
+        String safeDesc = safeOnly != null ? describePortableSettings(safeOnly, true, true) : "";
+        if (!safeDesc.isEmpty()) {
+            addReviewTextBlock(act, p, body, I18n.t(S.tapply_tp_sec_base_settings), safeDesc, p.textSecondary);
+        }
+
+        TemplateSourceLogic.PresetRiskSummary risk = TemplateSourceLogic.inspectRisks(template);
+
+        if (risk.hasStrippedDangerousEnvKeys()) {
+            String blockedText = I18n.t(S.tapply_tp_blocked_env_notice,
+                String.join(", ", risk.strippedDangerousEnvKeys));
+            TextView blkTv = UiKit.text(act, blockedText, 12f, p.danger, UiKit.SANS_MED);
+            blkTv.setLineSpacing(dp(act, 2), 1f);
+            blkTv.setBackground(UiKit.roundRect(act, p.dangerSoft, 10f));
+            blkTv.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
+            body.addView(blkTv, UiKit.lpMatchWrap(act, 10, 0));
+        }
+
+        if (risk.hasUnfreePackages()) {
+            addReviewTextBlock(act, p, body, I18n.t(S.tapply_tp_sec_unfree),
+                I18n.t(S.tapply_tp_unfree_note, String.join(", ", risk.unfreePackages)), amberFg);
+        }
+
+        if (risk.hasCustomSourcePackages()) {
+            addReviewTextBlock(act, p, body, I18n.t(S.tapply_tp_sec_custom_sources),
+                I18n.t(S.tapply_tp_custom_sources_note, String.join(", ", risk.customSourcePackages)), amberFg);
+        }
+
+        final CheckBox customAppsCb;
+        if (risk.hasCustomApps()) {
+            StringBuilder caSb = new StringBuilder();
+            for (int i = 0; i < risk.customApps.size(); i++) {
+                TemplateSourceLogic.CustomAppRisk ca = risk.customApps.get(i);
+                if (i > 0) caSb.append('\n');
+                caSb.append("• ").append(ca.name);
+                if (ca.terminal) caSb.append(" [terminal]");
+                caSb.append("\n  $ ").append(ca.exec);
+                if (!ca.workDir.isEmpty()) caSb.append("\n  cwd: ").append(ca.workDir);
+            }
+            addReviewCodeBlock(act, p, body, I18n.t(S.tapply_tp_sec_custom_apps, risk.customApps.size()),
+                caSb.toString(), p.textPrimary);
+
+            customAppsCb = new CheckBox(act);
+            int caCount = risk.customApps.size();
+            customAppsCb.setText(I18n.p(S.tapply_tp_cb_custom_apps_one, S.tapply_tp_cb_custom_apps_other,
+                caCount, caCount));
+            customAppsCb.setTextColor(p.textPrimary);
+            customAppsCb.setTextSize(13f);
+            customAppsCb.setChecked(false);
+            body.addView(customAppsCb, UiKit.lpMatchWrap(act, 6, 0));
+        } else {
+            customAppsCb = null;
+        }
+
+        final CheckBox envArgsCb;
+        if (risk.hasExtraEnvOrArgs()) {
+            StringBuilder eaSb = new StringBuilder();
+            for (String line : risk.extraEnvLines) {
+                if (eaSb.length() > 0) eaSb.append('\n');
+                eaSb.append("env: ").append(line);
+            }
+            for (String entry : risk.extraArgsEntries) {
+                if (eaSb.length() > 0) eaSb.append('\n');
+                eaSb.append("args: ").append(entry);
+            }
+            addReviewCodeBlock(act, p, body, I18n.t(S.tapply_tp_sec_env_args), eaSb.toString(), p.textPrimary);
+
+            envArgsCb = new CheckBox(act);
+            envArgsCb.setText(I18n.t(S.tapply_tp_cb_env_args));
+            envArgsCb.setTextColor(p.textPrimary);
+            envArgsCb.setTextSize(13f);
+            envArgsCb.setChecked(false);
+            body.addView(envArgsCb, UiKit.lpMatchWrap(act, 6, 0));
+        } else {
+            envArgsCb = null;
+        }
+
+        ScrollView sv = UiKit.cappedScrollView(act, 0.58f);
+        sv.addView(body);
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.tapply_tp_review_title), sv);
+        sd.dialog.setCancelable(false);
+        sd.addAction(I18n.t(isNewInstance ? S.tapply_skip_template : S.common_cancel),
+            p.surfaceMuted, p.textSecondary, p.surfacePressed, () -> {
+                sd.dismiss();
+                done.accept(false);
+            });
+
+        final LinearLayout[] continueBtnRef = { null };
+        Runnable syncContinue = () -> {
+            boolean incApps = customAppsCb != null && customAppsCb.isChecked();
+            boolean incEnvArgs = envArgsCb != null && envArgsCb.isChecked();
+            TemplateLogic.TemplateSpec preview = TemplateLogic.copySpecWithOptions(template, incApps, incEnvArgs);
+            boolean canProceed = preview != null && preview.hasAnythingToApply();
+            LinearLayout btn = continueBtnRef[0];
+            if (btn == null) return;
+            TextView tv = (TextView) btn.getChildAt(btn.getChildCount() - 1);
+            tv.setText(I18n.t(canProceed ? S.tapply_tp_continue_btn : S.tapply_tp_nothing_selected));
+            btn.setEnabled(canProceed);
+            btn.setAlpha(canProceed ? 1f : 0.5f);
+        };
+
+        continueBtnRef[0] = sd.addAction(I18n.t(S.tapply_tp_continue_btn),
+            p.accentSoft, p.accentText, p.accentPressed, () -> {
+                boolean incApps = customAppsCb != null && customAppsCb.isChecked();
+                boolean incEnvArgs = envArgsCb != null && envArgsCb.isChecked();
+                TemplateLogic.TemplateSpec approved = TemplateLogic.copySpecWithOptions(template, incApps, incEnvArgs);
+                if (approved == null || !approved.hasAnythingToApply()) return;
+                sd.dismiss();
+                stepCheckLinkedCaches(act, p, inst, approved, isNewInstance, done);
+            });
+        if (customAppsCb != null) customAppsCb.setOnCheckedChangeListener((b, c) -> syncContinue.run());
+        if (envArgsCb != null) envArgsCb.setOnCheckedChangeListener((b, c) -> syncContinue.run());
+        syncContinue.run();
+        sd.show();
+    }
+
+    private static void addReviewCodeBlock(Activity act, UiKit.Palette p, LinearLayout parent,
+                                           String title, String content, int textColor) {
+        TextView hdr = UiKit.text(act, title, 12.5f, p.textPrimary, UiKit.SANS_BOLD);
+        hdr.setPadding(dp(act, 2), dp(act, 12), dp(act, 2), dp(act, 4));
+        parent.addView(hdr);
+        TextView tv = UiKit.text(act, content, 12f, textColor, Typeface.MONOSPACE);
+        tv.setBackground(UiKit.roundRect(act, p.bg, 10f));
+        tv.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
+        parent.addView(tv, UiKit.lpMatchWrap(act, 0, 0));
+    }
+
+    private static void addReviewTextBlock(Activity act, UiKit.Palette p, LinearLayout parent,
+                                           String title, String content, int textColor) {
+        TextView hdr = UiKit.text(act, title, 12.5f, p.textPrimary, UiKit.SANS_BOLD);
+        hdr.setPadding(dp(act, 2), dp(act, 10), dp(act, 2), dp(act, 4));
+        parent.addView(hdr);
+        TextView tv = UiKit.text(act, content, 12.5f, textColor, UiKit.SANS);
+        tv.setLineSpacing(dp(act, 2), 1f);
+        tv.setBackground(UiKit.roundRect(act, p.bg, 10f));
+        tv.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
+        parent.addView(tv, UiKit.lpMatchWrap(act, 0, 0));
     }
 
     /* ======================== STEP 1: BUILT-IN LINKED CACHE CHECK ======================== */
@@ -138,7 +334,9 @@ public final class TemplateApplyHelper {
 
         LinearLayout body = new LinearLayout(act);
         body.setOrientation(LinearLayout.VERTICAL);
-        TextView msg = UiKit.text(act, I18n.t(S.tapply_enable_cache_msg), 13.5f, p.textSecondary, UiKit.SANS);
+        TextView msg = UiKit.text(act,
+            I18n.t(template.official ? S.tapply_enable_cache_msg : S.tapply_enable_cache_msg_tp),
+            13.5f, p.textSecondary, UiKit.SANS);
         msg.setLineSpacing(dp(act, 2), 1f);
         body.addView(msg);
 
@@ -477,7 +675,7 @@ public final class TemplateApplyHelper {
                             plan = NixStoreRepo.probePackage(
                                 app, inst, spec, src, flakeRef, pkg.attr, true, cancel, onStepLine);
                         }
-                        items.add(classifyPreflight(pkg, spec, src, plan, needsUnfree));
+                        items.add(classifyPreflight(template.official, pkg, spec, src, plan, needsUnfree));
                     } catch (HttpClient.CancelledException ce) {
                         throw ce;
                     } catch (Throwable t) {
@@ -497,8 +695,9 @@ public final class TemplateApplyHelper {
                         else errorCnt++;
                     }
                     boolean hasBlockingWarnings = !missRes.alreadyInstalled.isEmpty();
-                    if (TemplateLogic.isGreenLightAutoInstall(isNewInstance, items.size(), greenReadyCnt,
-                            unfreeCnt, needsBuildCnt, errorCnt, sysRes.skippedUnsupported.size(), hasBlockingWarnings)) {
+                    if (TemplateLogic.isGreenLightAutoInstall(template.official, isNewInstance, items.size(),
+                            greenReadyCnt, unfreeCnt, needsBuildCnt, errorCnt,
+                            sysRes.skippedUnsupported.size(), hasBlockingWarnings)) {
                         executeBatchInstall(act, p, inst, template, items, new ArrayList<>(),
                             new ArrayList<>(), settingsApplied, template.hasAppCustomizations(), false,
                             missRes.alreadyInstalled.size(), false, true, done);
@@ -529,7 +728,8 @@ public final class TemplateApplyHelper {
         worker.start();
     }
 
-    private static PreflightItem classifyPreflight(TemplateLogic.TemplatePkg pkg, NixStoreLogic.SourceSpec spec,
+    private static PreflightItem classifyPreflight(boolean official, TemplateLogic.TemplatePkg pkg,
+                                                   NixStoreLogic.SourceSpec spec,
                                                    NixStoreLogic.SourceState src, NixStoreLogic.DryRunPlan plan,
                                                    boolean needsUnfree) {
         if (!plan.error.isEmpty()) {
@@ -542,7 +742,7 @@ public final class TemplateApplyHelper {
         }
         if (!plan.toBuild.isEmpty()) {
             int bn = plan.toBuild.size();
-            if (pkg.allowLocalBuild && NixStoreRepo.canBuildVerifiedOronixGlue(spec, pkg.attr, plan)) {
+            if (official && pkg.allowLocalBuild && NixStoreRepo.canBuildVerifiedOronixGlue(spec, pkg.attr, plan)) {
                 int fn = plan.toFetch.size();
                 String sz = fn == 0 ? I18n.t(S.tapply_in_shared_store_nodl)
                     : (plan.fetchSummary.isEmpty()
@@ -594,6 +794,11 @@ public final class TemplateApplyHelper {
 
         StringBuilder meta = new StringBuilder();
         meta.append(I18n.t(S.tapply_meta_line, template.name, inst.name));
+        if (!template.official) {
+            String srcName = (template.sourceName != null && !template.sourceName.isEmpty())
+                ? template.sourceName : template.sourceId;
+            meta.append('\n').append(I18n.t(S.tpl_badge_third_party_source, srcName));
+        }
         meta.append('\n').append(I18n.t(S.tapply_meta_ready, readyCnt));
         if (unfreeCnt > 0) meta.append(I18n.t(S.tapply_meta_unfree, unfreeCnt));
         if (!alreadyInstalled.isEmpty()) meta.append(I18n.t(S.tapply_meta_installed, alreadyInstalled.size()));
@@ -822,7 +1027,7 @@ public final class TemplateApplyHelper {
                 try {
                     NixStoreLogic.SourceState effSrc = it.src;
                     NixStoreLogic.DryRunPlan effPlan = it.plan;
-                    boolean effAllowLocal = it.allowLocalBuild;
+                    boolean effAllowLocal = template.official && it.allowLocalBuild;
                     String flakeRef = NixStoreRepo.resolveFlakeRef(app, it.spec, effSrc);
 
                     if (reprobeBeforeInstall) {
@@ -839,7 +1044,8 @@ public final class TemplateApplyHelper {
                             continue;
                         }
                         if (!effPlan.toBuild.isEmpty()) {
-                            if (it.pkg.allowLocalBuild && NixStoreRepo.canBuildVerifiedOronixGlue(it.spec, it.pkg.attr, effPlan)) {
+                            if (template.official && it.pkg.allowLocalBuild
+                                    && NixStoreRepo.canBuildVerifiedOronixGlue(it.spec, it.pkg.attr, effPlan)) {
                                 effAllowLocal = true;
                             } else {
                                 int bn = effPlan.toBuild.size();

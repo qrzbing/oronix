@@ -52,12 +52,20 @@ public final class TemplateLogic {
         final List<String> systems;
 
         TemplatePkg(String sourceId, String attr, boolean allowUnfree, boolean allowLocalBuild, List<String> systems) {
+            this(sourceId, attr, allowUnfree, allowLocalBuild, systems, false);
+        }
+
+        TemplatePkg(String sourceId, String attr, boolean allowUnfree, boolean allowLocalBuild,
+                    List<String> systems, boolean allowCustomSourceId) {
             String sid = sourceId != null ? sourceId.trim() : "";
-            this.sourceId = NixStoreLogic.isBuiltinSourceId(sid) ? sid : "";
+            boolean isBuiltin = NixStoreLogic.isBuiltinSourceId(sid);
+            boolean allowed = isBuiltin || (allowCustomSourceId && TemplateSourceLogic.isValidPackageSourceId(sid));
+            this.sourceId = allowed ? sid : "";
             String rawAttr = attr != null ? attr.trim() : "";
             this.attr = NixStoreLogic.stripSystemAttrPrefix(rawAttr);
             this.allowUnfree = allowUnfree;
             this.allowLocalBuild = allowLocalBuild
+                && isBuiltin
                 && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(this.sourceId)
                 && NixStoreLogic.isTrustedOronixGlueAttr(this.attr);
             this.systems = sanitizeSystems(systems);
@@ -65,7 +73,7 @@ public final class TemplateLogic {
 
         boolean isValid() {
             return !sourceId.isEmpty()
-                && NixStoreLogic.isBuiltinSourceId(sourceId)
+                && TemplateSourceLogic.isValidPackageSourceId(sourceId)
                 && NixStoreLogic.isValidAttr(attr);
         }
 
@@ -134,8 +142,12 @@ public final class TemplateLogic {
         public String sizeTier = "";
         String flakeAttr = "";
         boolean builtin;
+        public String sourceId = TemplateSourceLogic.OFFICIAL_SOURCE_ID;
+        public String sourceName = "";
+        public boolean official = true;
         public final List<String> systems = new ArrayList<>();
         final List<TemplatePkg> packages = new ArrayList<>();
+        final List<String> strippedDangerousEnvKeys = new ArrayList<>();
 
         /* Optional portable instance settings. */
         public String baseProfile = "";
@@ -329,7 +341,7 @@ public final class TemplateLogic {
         String firstSupported = "";
         if (presets != null) {
             for (TemplateSpec spec : presets) {
-                if (spec == null || spec.id.isEmpty() || BuiltinTemplates.isMinimalId(spec.id)) continue;
+                if (spec == null || !spec.official || spec.id.isEmpty() || BuiltinTemplates.isMinimalId(spec.id)) continue;
                 if (!spec.supportsSystem(nixSystem)) continue;
                 if (PRESET_ID_STARTER.equals(spec.id)) return spec.id;
                 if (firstSupported.isEmpty()) firstSupported = spec.id;
@@ -347,7 +359,7 @@ public final class TemplateLogic {
         if (presets == null || presets.isEmpty() || limit <= 0) return Collections.emptyList();
         Map<String, TemplateSpec> byId = new LinkedHashMap<>();
         for (TemplateSpec spec : presets) {
-            if (spec == null || spec.id.isEmpty() || BuiltinTemplates.isMinimalId(spec.id)) continue;
+            if (spec == null || !spec.official || spec.id.isEmpty() || BuiltinTemplates.isMinimalId(spec.id)) continue;
             if (!spec.supportsSystem(nixSystem)) continue;
             byId.putIfAbsent(spec.id, spec);
         }
@@ -382,8 +394,29 @@ public final class TemplateLogic {
 
     /**
      * Determines whether a preset installation can skip the intermediate preflight confirmation dialog
-     * and proceed directly into installation.
+     * and proceed directly into installation. Non-official presets NEVER auto-install.
      */
+    public static boolean isGreenLightAutoInstall(boolean isOfficial,
+                                                  boolean isNewInstance,
+                                                  int totalToInstall,
+                                                  int greenLightReadyCount,
+                                                  int unfreeCount,
+                                                  int needsBuildCount,
+                                                  int errorCount,
+                                                  int skippedUnsupportedCount,
+                                                  boolean hasBlockingWarnings) {
+        return isOfficial
+            && isNewInstance
+            && totalToInstall > 0
+            && greenLightReadyCount == totalToInstall
+            && unfreeCount == 0
+            && needsBuildCount == 0
+            && errorCount == 0
+            && skippedUnsupportedCount == 0
+            && !hasBlockingWarnings;
+    }
+
+    /** Official-preset convenience overload for {@link #isGreenLightAutoInstall(boolean, boolean, int, int, int, int, int, int, boolean)}. */
     public static boolean isGreenLightAutoInstall(boolean isNewInstance,
                                                   int totalToInstall,
                                                   int greenLightReadyCount,
@@ -392,14 +425,8 @@ public final class TemplateLogic {
                                                   int errorCount,
                                                   int skippedUnsupportedCount,
                                                   boolean hasBlockingWarnings) {
-        return isNewInstance
-            && totalToInstall > 0
-            && greenLightReadyCount == totalToInstall
-            && unfreeCount == 0
-            && needsBuildCount == 0
-            && errorCount == 0
-            && skippedUnsupportedCount == 0
-            && !hasBlockingWarnings;
+        return isGreenLightAutoInstall(true, isNewInstance, totalToInstall, greenLightReadyCount,
+            unfreeCount, needsBuildCount, errorCount, skippedUnsupportedCount, hasBlockingWarnings);
     }
 
     /**
@@ -583,13 +610,110 @@ public final class TemplateLogic {
         return I18n.p(S.tpl_summary_some_one, S.tpl_summary_some_other, n, n, listStr);
     }
 
-    /* ======================== OFFICIAL CATALOG JSON PARSER ======================== */
+    /**
+     * Creates a filtered copy of {@code src}, optionally omitting custom app launchers and/or
+     * custom environment variables &amp; CLI arguments (used after third-party preset security review).
+     */
+    public static TemplateSpec copySpecWithOptions(TemplateSpec src,
+                                                   boolean includeCustomApps,
+                                                   boolean includeExtraEnvAndArgs) {
+        if (src == null) return null;
+        TemplateSpec dst = new TemplateSpec();
+        dst.schemaVersion = src.schemaVersion;
+        dst.id = src.id;
+        dst.name = src.name;
+        dst.description = src.description;
+        dst.author = src.author;
+        dst.suggestedName = src.suggestedName;
+        dst.sizeTier = src.sizeTier;
+        dst.flakeAttr = src.flakeAttr;
+        dst.builtin = src.builtin;
+        dst.sourceId = src.sourceId;
+        dst.sourceName = src.sourceName;
+        dst.official = src.official;
+        dst.systems.addAll(src.systems);
+        for (TemplatePkg pkg : src.packages) {
+            if (pkg == null || !pkg.isValid()) continue;
+            dst.packages.add(new TemplatePkg(
+                pkg.sourceId, pkg.attr, pkg.allowUnfree,
+                src.official && pkg.allowLocalBuild, pkg.systems, !src.official));
+        }
+        dst.strippedDangerousEnvKeys.addAll(src.strippedDangerousEnvKeys);
+
+        dst.baseProfile = src.baseProfile;
+        dst.extraEnv = includeExtraEnvAndArgs
+            ? GuestConfigLogic.filterSafeExtraEnv(src.extraEnv) : "";
+        dst.username = src.username;
+        dst.fakeRoot = src.fakeRoot;
+        dst.lang = src.lang;
+        dst.zink = src.zink;
+        dst.compatGlycin = src.compatGlycin;
+        dst.compatSandbox = src.compatSandbox;
+        dst.shell = src.shell;
+        dst.scale120 = src.scale120;
+
+        for (Map.Entry<String, TemplateAppOverride> e : src.appOverrides.entrySet()) {
+            String appKey = e.getKey();
+            TemplateAppOverride ov = e.getValue();
+            if (appKey == null || appKey.isEmpty() || ov == null) continue;
+            TemplateAppOverride copy = new TemplateAppOverride();
+            copy.extraArgs = includeExtraEnvAndArgs && ov.extraArgs != null ? ov.extraArgs : "";
+            copy.extraEnv = includeExtraEnvAndArgs
+                ? (src.official ? (ov.extraEnv != null ? ov.extraEnv : "") : GuestConfigLogic.filterSafeExtraEnv(ov.extraEnv))
+                : "";
+            copy.compatGlycin = ov.compatGlycin;
+            copy.compatSandbox = ov.compatSandbox;
+            copy.scale120 = ov.scale120;
+            copy.orientation = ov.orientation;
+            copy.imeMode = ov.imeMode;
+            copy.disableAutoIme = ov.disableAutoIme;
+            copy.backMode = ov.backMode;
+            copy.windowSize = ov.windowSize;
+            copy.recipe = ov.recipe;
+            copy.hidden = ov.hidden;
+            if (!copy.isEmpty()) dst.appOverrides.put(appKey, copy);
+        }
+
+        if (includeCustomApps) {
+            for (TemplateCustomApp ca : src.customApps) {
+                if (ca != null && ca.isValid()) {
+                    dst.customApps.add(new TemplateCustomApp(ca.key, ca.name, ca.exec, ca.terminal, ca.workDir));
+                }
+            }
+        }
+        return dst;
+    }
+
+    /* ======================== OFFICIAL & CUSTOM CATALOG JSON PARSERS ======================== */
 
     /**
      * Parses {@code presets-index.json} from official {@code github:qrzbing/oronix-packages}
      * into validated {@link TemplateSpec} entries localized for {@code preferChinese}.
      */
     static List<TemplateSpec> parseCatalogJson(String json, boolean preferChinese) throws IOException {
+        return parseCatalogInternal(json, preferChinese, null, null);
+    }
+
+    /**
+     * Parses a third-party template catalog JSON under strict security isolation:
+     * scoped preset IDs ({@code <sourceId>:<rawId>}), {@code official = false},
+     * unconditional {@code allowLocalBuild = false}, dangerous env stripping across both
+     * {@code instance.extraEnv} and {@code appOverrides.*.extraEnv}, and package {@code sourceId}
+     * restricted to built-in sources plus user-configured {@code knownSourceIds}.
+     */
+    public static List<TemplateSpec> parseCustomCatalogJson(String json, boolean preferChinese,
+                                                            TemplateSourceLogic.TemplateSourceSpec source,
+                                                            Set<String> knownSourceIds) throws IOException {
+        if (source == null || !source.isValidCustom()) {
+            throw new IOException(I18n.t(S.tpl_err_custom_catalog_invalid));
+        }
+        return parseCatalogInternal(json, preferChinese, source, knownSourceIds);
+    }
+
+    private static List<TemplateSpec> parseCatalogInternal(String json, boolean preferChinese,
+                                                           TemplateSourceLogic.TemplateSourceSpec customSource,
+                                                           Set<String> knownSourceIds) throws IOException {
+        boolean official = customSource == null;
         if (json == null || json.trim().isEmpty()) throw new IOException(I18n.t(S.tpl_err_json_empty));
         byte[] bytes = json.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_CATALOG_JSON_BYTES) throw new IOException(I18n.t(S.tpl_err_json_too_large));
@@ -597,7 +721,6 @@ public final class TemplateLogic {
         NixStoreLogic.JsonStream js = new NixStoreLogic.JsonStream(new ByteArrayInputStream(bytes));
         js.expect('{');
         int schemaVer = -1;
-        String flakeRepo = "";
         boolean hasPresets = false;
         List<TemplateSpec> presets = new ArrayList<>();
 
@@ -607,17 +730,21 @@ public final class TemplateLogic {
             if ("schemaVersion".equals(k)) {
                 schemaVer = (int) js.readLongOrSkip();
             } else if ("flakeRepo".equals(k)) {
-                if (js.peekNonWs() == '"') {
-                    flakeRepo = NixStoreLogic.normalizeFlakeUrl(js.readString());
-                    if (!NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL.equals(flakeRepo)) {
+                if (official) {
+                    if (js.peekNonWs() == '"') {
+                        String flakeRepo = NixStoreLogic.normalizeFlakeUrl(js.readString());
+                        if (!NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL.equals(flakeRepo)) {
+                            throw new IOException(I18n.t(S.tpl_err_catalog_invalid));
+                        }
+                    } else {
                         throw new IOException(I18n.t(S.tpl_err_catalog_invalid));
                     }
                 } else {
-                    throw new IOException(I18n.t(S.tpl_err_catalog_invalid));
+                    js.skipValue(0);
                 }
             } else if ("presets".equals(k) && js.peekNonWs() == '[') {
                 hasPresets = true;
-                readCatalogPresets(js, preferChinese, presets);
+                readCatalogPresets(js, preferChinese, customSource, knownSourceIds, presets);
             } else {
                 js.skipValue(0);
             }
@@ -627,7 +754,7 @@ public final class TemplateLogic {
             }
         }
         if (js.peekNonWs() >= 0) {
-            throw new IOException(I18n.t(S.tpl_err_catalog_invalid));
+            throw new IOException(I18n.t(official ? S.tpl_err_catalog_invalid : S.tpl_err_custom_catalog_invalid));
         }
         if (schemaVer != SCHEMA_VERSION) {
             throw new IOException(schemaVer < 0
@@ -635,18 +762,20 @@ public final class TemplateLogic {
                 : I18n.t(S.tpl_err_schema_unsupported, schemaVer));
         }
         if (!hasPresets || presets.isEmpty()) {
-            throw new IOException(I18n.t(S.tpl_err_catalog_invalid));
+            throw new IOException(I18n.t(official ? S.tpl_err_catalog_invalid : S.tpl_err_custom_catalog_invalid));
         }
         return presets;
     }
 
     private static void readCatalogPresets(NixStoreLogic.JsonStream js, boolean preferChinese,
+                                           TemplateSourceLogic.TemplateSourceSpec customSource,
+                                           Set<String> knownSourceIds,
                                            List<TemplateSpec> out) throws IOException {
         js.expect('[');
         Set<String> seenIds = new HashSet<>();
         while (!js.tryConsume(']')) {
             if (js.peekNonWs() == '{' && out.size() < MAX_CATALOG_PRESETS) {
-                TemplateSpec spec = readCatalogPreset(js, preferChinese);
+                TemplateSpec spec = readCatalogPreset(js, preferChinese, customSource, knownSourceIds);
                 if (spec != null && !spec.id.isEmpty() && !BuiltinTemplates.isMinimalId(spec.id)
                         && seenIds.add(spec.id)) {
                     out.add(spec);
@@ -658,12 +787,19 @@ public final class TemplateLogic {
         }
     }
 
-    private static TemplateSpec readCatalogPreset(NixStoreLogic.JsonStream js, boolean preferChinese) throws IOException {
+    private static TemplateSpec readCatalogPreset(NixStoreLogic.JsonStream js, boolean preferChinese,
+                                                  TemplateSourceLogic.TemplateSourceSpec customSource,
+                                                  Set<String> knownSourceIds) throws IOException {
+        boolean official = customSource == null;
         js.expect('{');
         TemplateSpec spec = new TemplateSpec();
-        spec.author = OFFICIAL_AUTHOR;
-        spec.builtin = true;
+        spec.official = official;
+        spec.builtin = official;
+        spec.sourceId = official ? TemplateSourceLogic.OFFICIAL_SOURCE_ID : customSource.id;
+        spec.sourceName = official ? TemplateSourceLogic.OFFICIAL_SOURCE_NAME : customSource.name;
+        spec.author = official ? OFFICIAL_AUTHOR : customSource.name;
         boolean validId = false;
+        String rawSafeId = "";
         int[] pkgRawCount = { 0 };
         List<TemplatePkg> rawPkgs = new ArrayList<>();
 
@@ -674,11 +810,14 @@ public final class TemplateLogic {
                 String raw = js.readString().trim();
                 String safe = safeTemplateId(raw);
                 validId = !safe.isEmpty() && safe.equals(raw) && !BuiltinTemplates.isMinimalId(safe);
-                spec.id = validId ? safe : "";
+                rawSafeId = validId ? safe : "";
             } else if ("name".equals(k)) {
                 spec.name = sanitizeShortText(readLocalizedText(js, preferChinese), 200);
             } else if ("description".equals(k)) {
                 spec.description = sanitizeShortText(readLocalizedText(js, preferChinese), 1000);
+            } else if ("author".equals(k) && !official && js.peekNonWs() == '"') {
+                String a = sanitizeShortText(js.readString(), 80);
+                if (!a.isEmpty()) spec.author = a;
             } else if ("suggestedName".equals(k) && js.peekNonWs() == '"') {
                 spec.suggestedName = sanitizeShortText(js.readString(), 64);
             } else if ("sizeTier".equals(k) && js.peekNonWs() == '"') {
@@ -693,11 +832,11 @@ public final class TemplateLogic {
                 String attr = NixStoreLogic.stripSystemAttrPrefix(js.readString().trim());
                 if (NixStoreLogic.isValidAttr(attr)) spec.flakeAttr = attr;
             } else if ("packages".equals(k) && js.peekNonWs() == '[') {
-                readPackages(js, rawPkgs, pkgRawCount);
+                readPackages(js, rawPkgs, pkgRawCount, official, knownSourceIds);
             } else if ("instance".equals(k) && js.peekNonWs() == '{') {
-                readInstanceFields(js, spec);
+                readInstanceFields(js, spec, official);
             } else if ("appOverrides".equals(k) && js.peekNonWs() == '{') {
-                readAppOverrides(js, spec.appOverrides);
+                readAppOverrides(js, spec, official);
             } else if ("customApps".equals(k) && js.peekNonWs() == '[') {
                 readCustomApps(js, spec.customApps);
             } else {
@@ -707,17 +846,20 @@ public final class TemplateLogic {
         }
 
         if (!validId) return null;
+        spec.id = official ? rawSafeId : TemplateSourceLogic.scopePresetId(customSource.id, rawSafeId);
+        if (spec.id.isEmpty()) return null;
         if (pkgRawCount[0] > 0 && rawPkgs.isEmpty()) return null;
 
         for (TemplatePkg pkg : rawPkgs) {
             if (pkg.systems.isEmpty() && !spec.systems.isEmpty()) {
-                spec.packages.add(new TemplatePkg(pkg.sourceId, pkg.attr, pkg.allowUnfree, pkg.allowLocalBuild, spec.systems));
+                spec.packages.add(new TemplatePkg(pkg.sourceId, pkg.attr, pkg.allowUnfree,
+                    official && pkg.allowLocalBuild, spec.systems, !official));
             } else {
                 spec.packages.add(pkg);
             }
         }
         if (!spec.hasAnythingToApply()) return null;
-        if (spec.name.isEmpty()) spec.name = spec.id;
+        if (spec.name.isEmpty()) spec.name = rawSafeId;
         return spec;
     }
 
@@ -774,7 +916,8 @@ public final class TemplateLogic {
         return null;
     }
 
-    private static void readInstanceFields(NixStoreLogic.JsonStream js, TemplateSpec spec) throws IOException {
+    private static void readInstanceFields(NixStoreLogic.JsonStream js, TemplateSpec spec,
+                                           boolean official) throws IOException {
         js.expect('{');
         while (!js.tryConsume('}')) {
             String k = js.readString();
@@ -785,7 +928,11 @@ public final class TemplateLogic {
                 String bp = parseOptionalBaseProfile(js.readString());
                 if (!bp.isEmpty()) spec.baseProfile = bp;
             } else if ("extraEnv".equals(k) && js.peekNonWs() == '"') {
-                spec.extraEnv = GuestConfigLogic.filterSafeExtraEnv(js.readString());
+                String rawEnv = js.readString();
+                if (!official) {
+                    TemplateSourceLogic.collectDangerousEnvKeys(rawEnv, spec.strippedDangerousEnvKeys);
+                }
+                spec.extraEnv = GuestConfigLogic.filterSafeExtraEnv(rawEnv);
             } else if ("fakeRoot".equals(k)) {
                 spec.fakeRoot = readNullableBool(js);
             } else if ("lang".equals(k) && js.peekNonWs() == '"') {
@@ -808,7 +955,8 @@ public final class TemplateLogic {
     }
 
     private static void readPackages(NixStoreLogic.JsonStream js, List<TemplatePkg> out,
-                                     int[] rawCount) throws IOException {
+                                     int[] rawCount, boolean official,
+                                     Set<String> knownSourceIds) throws IOException {
         js.expect('[');
         Set<String> seen = new HashSet<>();
         while (!js.tryConsume(']')) {
@@ -838,11 +986,19 @@ public final class TemplateLogic {
                     }
                     if (!js.tryConsume(',')) { js.expect('}'); break; }
                 }
+                boolean isBuiltinSid = NixStoreLogic.isBuiltinSourceId(sid);
+                boolean allowCustomSid = !official && !isBuiltinSid
+                    && knownSourceIds != null && knownSourceIds.contains(sid)
+                    && TemplateSourceLogic.isValidPackageSourceId(sid);
                 String normAttr = NixStoreLogic.stripSystemAttrPrefix(attr != null ? attr.trim() : "");
-                boolean localBuild = NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(sid)
+                /* SECURITY INVARIANT 1: allowLocalBuild is UNCONDITIONALLY false for non-official catalogs. */
+                boolean localBuild = official
+                    && NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID.equals(sid)
                     && NixStoreLogic.isTrustedOronixGlueAttr(normAttr);
-                TemplatePkg pkg = new TemplatePkg(sid, attr, unfree, localBuild, systems);
-                if (pkg.isValid() && seen.add(pkg.sourceId + "#" + pkg.attr)) out.add(pkg);
+                if (isBuiltinSid || allowCustomSid) {
+                    TemplatePkg pkg = new TemplatePkg(sid, attr, unfree, localBuild, systems, allowCustomSid);
+                    if (pkg.isValid() && seen.add(pkg.sourceId + "#" + pkg.attr)) out.add(pkg);
+                }
             } else {
                 js.skipValue(0);
             }
@@ -850,8 +1006,9 @@ public final class TemplateLogic {
         }
     }
 
-    private static void readAppOverrides(NixStoreLogic.JsonStream js,
-                                         Map<String, TemplateAppOverride> out) throws IOException {
+    private static void readAppOverrides(NixStoreLogic.JsonStream js, TemplateSpec spec,
+                                         boolean official) throws IOException {
+        Map<String, TemplateAppOverride> out = spec.appOverrides;
         js.expect('{');
         while (!js.tryConsume('}')) {
             String appKey = js.readString().trim();
@@ -862,9 +1019,18 @@ public final class TemplateLogic {
                 while (!js.tryConsume('}')) {
                     String fk = js.readString();
                     js.expect(':');
-                    if ("extraArgs".equals(fk) && js.peekNonWs() == '"') ov.extraArgs = js.readString();
-                    else if ("extraEnv".equals(fk) && js.peekNonWs() == '"') ov.extraEnv = js.readString();
-                    else if ("compatGlycin".equals(fk)) ov.compatGlycin = readNullableBool(js);
+                    if ("extraArgs".equals(fk) && js.peekNonWs() == '"') {
+                        String rawArgs = js.readString();
+                        ov.extraArgs = official ? rawArgs : sanitizeShortText(rawArgs, 512);
+                    } else if ("extraEnv".equals(fk) && js.peekNonWs() == '"') {
+                        String rawEnv = js.readString();
+                        if (!official) {
+                            TemplateSourceLogic.collectDangerousEnvKeys(rawEnv, spec.strippedDangerousEnvKeys);
+                            ov.extraEnv = GuestConfigLogic.filterSafeExtraEnv(rawEnv);
+                        } else {
+                            ov.extraEnv = rawEnv;
+                        }
+                    } else if ("compatGlycin".equals(fk)) ov.compatGlycin = readNullableBool(js);
                     else if ("compatSandbox".equals(fk)) ov.compatSandbox = readNullableBool(js);
                     else if ("scale120".equals(fk)) ov.scale120 = ViewportLayoutLogic.clampScale120((int) js.readLongOrSkip());
                     else if ("orientation".equals(fk) && js.peekNonWs() == '"') ov.orientation = ViewportLayoutLogic.normalizeOrientation(js.readString());
@@ -896,10 +1062,10 @@ public final class TemplateLogic {
                 while (!js.tryConsume('}')) {
                     String fk = js.readString();
                     js.expect(':');
-                    if ("key".equals(fk) && js.peekNonWs() == '"') key = js.readString();
-                    else if ("name".equals(fk) && js.peekNonWs() == '"') name = js.readString();
-                    else if ("exec".equals(fk) && js.peekNonWs() == '"') exec = js.readString();
-                    else if ("workDir".equals(fk) && js.peekNonWs() == '"') workDir = js.readString();
+                    if ("key".equals(fk) && js.peekNonWs() == '"') key = sanitizeShortText(js.readString(), 128);
+                    else if ("name".equals(fk) && js.peekNonWs() == '"') name = sanitizeShortText(js.readString(), 128);
+                    else if ("exec".equals(fk) && js.peekNonWs() == '"') exec = sanitizeShortText(js.readString(), 512);
+                    else if ("workDir".equals(fk) && js.peekNonWs() == '"') workDir = sanitizeShortText(js.readString(), 256);
                     else if ("terminal".equals(fk)) terminal = js.readBooleanOrSkip();
                     else js.skipValue(0);
                     if (!js.tryConsume(',')) { js.expect('}'); break; }

@@ -483,7 +483,12 @@ public final class CreateInstanceActivity extends OronixActivity {
 
     private View buildTemplateOptionRow(TemplateLogic.TemplateSpec spec, boolean selected) {
         String tier = TemplateLogic.formatSizeTierLabel(spec.sizeTier);
-        String meta = (!tier.isEmpty() ? (tier + " · ") : "") + TemplateLogic.formatPackageSummary(spec);
+        String sourceTag = !spec.official
+            ? ((spec.sourceName != null && !spec.sourceName.isEmpty()) ? spec.sourceName : I18n.t(S.tpl_badge_third_party))
+            : "";
+        String meta = (!sourceTag.isEmpty() ? (sourceTag + " · ") : "")
+            + (!tier.isEmpty() ? (tier + " · ") : "")
+            + TemplateLogic.formatPackageSummary(spec);
         String sub = meta + (!spec.description.isEmpty() ? ("\n" + spec.description) : "");
         Runnable onPick = () -> {
             if (!spec.id.equals(selectedTemplateId)) {
@@ -519,7 +524,16 @@ public final class CreateInstanceActivity extends OronixActivity {
         titleRow.addView(titleTv, titleLp);
         String currentSys = NixStoreRepo.currentSystem();
         boolean arm64Only = spec.systems.size() == 1 && "aarch64-linux".equals(spec.systems.get(0));
-        if (!spec.supportsSystem(currentSys)) {
+        if (!spec.official) {
+            int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+            int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+            titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_third_party),
+                amberBg, amberFg, 0, 20, 10.5f, 999f));
+            if (!spec.supportsSystem(currentSys)) {
+                titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_unsupported_arch),
+                    p.dangerSoft, p.danger, 0, 20, 10.5f, 999f), UiKit.lpWrap(this, 4, 0, 0, 0));
+            }
+        } else if (!spec.supportsSystem(currentSys)) {
             titleRow.addView(UiKit.pill(this, I18n.t(S.tpl_badge_unsupported_arch),
                 p.dangerSoft, p.danger, 0, 20, 10.5f, 999f));
         } else if (arm64Only) {
