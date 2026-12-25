@@ -274,6 +274,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/display/HudLogic.java"
     "$JAVA_ROOT/display/ViewportLayoutLogic.java"
     "$JAVA_ROOT/display/WindowTaskMatcher.java"
+    "$JAVA_ROOT/ui/SettingsSearchLogic.java"
 )
 c5_err=0
 EXISTING_PURE_JVM=()

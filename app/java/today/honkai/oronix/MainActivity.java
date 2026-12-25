@@ -1,22 +1,23 @@
 package today.honkai.oronix;
 
-import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
-import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
-import android.os.Process;
-import android.system.Os;
-import android.system.StructUtsname;
 import android.text.TextUtils;
 import android.view.Gravity;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
+import android.view.WindowInsets;
+import android.view.inputmethod.EditorInfo;
+import android.view.inputmethod.InputMethodManager;
+import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
@@ -32,7 +33,6 @@ import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.WindowTaskMatcher;
-import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
@@ -61,13 +61,15 @@ import today.honkai.oronix.ui.LogActivity;
 import today.honkai.oronix.ui.MirrorsActivity;
 import today.honkai.oronix.ui.OronixActivity;
 import today.honkai.oronix.ui.RunningTasksDialog;
+import today.honkai.oronix.ui.SelectionDialog;
+import today.honkai.oronix.ui.SettingsSearchLogic;
 import today.honkai.oronix.ui.SettingsSectionActivity;
 import today.honkai.oronix.ui.UiKit;
 
 public final class MainActivity extends OronixActivity {
-    private static final int REQ_NOTIF = 302;
     private static final int REQ_STORAGE = 303;
     private static final String STATE_TAB = "active_tab";
+    private static final String STATE_SEARCH_QUERY = "settings_search_query";
 
     private int activeTab = 0;
     private int lastCols = 1;
@@ -75,6 +77,13 @@ public final class MainActivity extends OronixActivity {
     private ImageView topAddBtn;
     private ScrollView scrollView;
     private FrameLayout scrollHost;
+    private String settingsSearchQuery = "";
+    private LinearLayout settingsTabRoot;
+    private EditText settingsSearchEt;
+    private ImageView settingsSearchClearBtn;
+    private LinearLayout settingsListHost;
+    private List<SettingsSearchLogic.Entry> settingsSearchCatalog;
+    private int settingsCatalogI18nVer = -1;
     private final LinearLayout[] navItems = new LinearLayout[2];
     private final ImageView[] navIcons = new ImageView[2];
     private final TextView[] navLabels = new TextView[2];
@@ -118,7 +127,10 @@ public final class MainActivity extends OronixActivity {
     protected void onOronixConfigurationChanged(Configuration newConfig) {
         if (activeTab == 1 && getWindow() != null) {
             getWindow().getDecorView().post(() -> {
-                if (isAlive() && activeTab == 1) renderCurrentTab();
+                if (isAlive() && activeTab == 1) {
+                    refreshSettingsColumnPadding();
+                    renderCurrentTab();
+                }
             });
         }
     }
@@ -126,12 +138,17 @@ public final class MainActivity extends OronixActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (savedInstanceState != null) activeTab = Math.min(1, Math.max(0, savedInstanceState.getInt(STATE_TAB, 0)));
+        if (savedInstanceState != null) {
+            activeTab = Math.min(1, Math.max(0, savedInstanceState.getInt(STATE_TAB, 0)));
+            String savedQuery = savedInstanceState.getString(STATE_SEARCH_QUERY, "");
+            settingsSearchQuery = savedQuery != null ? savedQuery : "";
+        }
         lastCols = UiKit.gridColumns(this);
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(p.bg);
+        root.setFocusableInTouchMode(true);
 
         /* --- Top Header Bar --- */
         FrameLayout topBar = new FrameLayout(this);
@@ -204,15 +221,46 @@ public final class MainActivity extends OronixActivity {
 
         setContentView(root);
 
-        UiKit.applySystemBarInsets(root, (l, t, r, b) -> {
-            topBar.setPadding(l + dp(4), t + dp(4), r + dp(4), dp(4));
-            navWrap.setPadding(l, 0, r, b);
-            scrollView.setPadding(l, 0, r, dp(8));
-        });
+        applyMainWindowInsets(root, topBar, navWrap);
 
         selectTab(activeTab);
         syncRecommendedTurnip(true);
         ReliabilityMonitor.inspectPreviousAppExit(this);
+    }
+
+    @SuppressWarnings("deprecation")
+    private void applyMainWindowInsets(View root, View topBar, View navWrap) {
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            final int left, top, right, barBottom, imeBottom;
+            if (Build.VERSION.SDK_INT >= 30) {
+                Insets bars = insets.getInsets(
+                    WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout());
+                Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                left = bars.left;
+                top = bars.top;
+                right = bars.right;
+                barBottom = bars.bottom;
+                imeBottom = ime.bottom;
+            } else {
+                left = insets.getSystemWindowInsetLeft();
+                top = insets.getSystemWindowInsetTop();
+                right = insets.getSystemWindowInsetRight();
+                int sysBottom = insets.getSystemWindowInsetBottom();
+                barBottom = Math.min(sysBottom, insets.getStableInsetBottom());
+                imeBottom = sysBottom > barBottom ? sysBottom : 0;
+            }
+            int oldNavPadBottom = navWrap.getPaddingBottom();
+            int navContentH = navWrap.getHeight() > 0
+                ? Math.max(0, navWrap.getHeight() - oldNavPadBottom)
+                : dp(58);
+            topBar.setPadding(left + dp(4), top + dp(4), right + dp(4), dp(4));
+            navWrap.setPadding(left, 0, right, barBottom);
+            int navH = navContentH + barBottom;
+            int imeOverlap = Math.max(0, imeBottom - navH);
+            scrollView.setPadding(left, 0, right, dp(8) + imeOverlap);
+            return insets;
+        });
+        root.requestApplyInsets();
     }
 
     private boolean isArm64() {
@@ -253,6 +301,7 @@ public final class MainActivity extends OronixActivity {
     protected void onSaveInstanceState(Bundle out) {
         super.onSaveInstanceState(out);
         out.putInt(STATE_TAB, activeTab);
+        out.putString(STATE_SEARCH_QUERY, settingsSearchQuery);
     }
 
     @Override
@@ -308,6 +357,11 @@ public final class MainActivity extends OronixActivity {
     }
 
     private void selectTab(int idx) {
+        if (activeTab == 1 && idx != 1) {
+            hideKeyboard();
+            settingsSearchQuery = "";
+            detachSettingsTabViews();
+        }
         activeTab = idx;
         int[] offIcons = { R.drawable.ic_home, R.drawable.ic_settings };
         int[] onIcons = { R.drawable.ic_home_filled, R.drawable.ic_settings_filled };
@@ -330,9 +384,45 @@ public final class MainActivity extends OronixActivity {
     }
 
     private void renderCurrentTab() {
-        scrollHost.removeAllViews();
-        if (activeTab == 0) scrollHost.addView(buildHomeTab());
-        else scrollHost.addView(buildSettingsTab());
+        if (activeTab == 0) {
+            detachSettingsTabViews();
+            scrollHost.removeAllViews();
+            scrollHost.addView(buildHomeTab());
+            return;
+        }
+        if (settingsTabRoot == null || settingsTabRoot.getParent() != scrollHost) {
+            scrollHost.removeAllViews();
+            buildSettingsTabRoot();
+            scrollHost.addView(settingsTabRoot);
+        }
+        renderSettingsList();
+    }
+
+    private void detachSettingsTabViews() {
+        settingsTabRoot = null;
+        settingsSearchEt = null;
+        settingsSearchClearBtn = null;
+        settingsListHost = null;
+    }
+
+    private void hideKeyboard() {
+        View target = getCurrentFocus();
+        if (target == null) target = settingsSearchEt;
+        if (target != null) {
+            target.clearFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null && target.getWindowToken() != null) {
+                imm.hideSoftInputFromWindow(target.getWindowToken(), 0);
+            }
+        }
+    }
+
+    private void refreshSettingsColumnPadding() {
+        if (settingsTabRoot == null) return;
+        int swPx = getResources().getDisplayMetrics().widthPixels;
+        int maxPx = UiKit.maxContentWidthPx(this, false);
+        int side = dp(16) + Math.max(0, (swPx - maxPx) / 2);
+        settingsTabRoot.setPadding(side, 0, side, dp(24));
     }
 
     /* ======================== TAB 0: HOME ======================== */
@@ -630,9 +720,272 @@ public final class MainActivity extends OronixActivity {
 
     /* ======================== TAB 1: SETTINGS ======================== */
 
-    private View buildSettingsTab() {
+    private List<SettingsSearchLogic.Entry> ensureSettingsSearchCatalog() {
+        int curVer = I18n.version();
+        if (settingsSearchCatalog == null || settingsCatalogI18nVer != curVer) {
+            settingsSearchCatalog = SettingsSearchLogic.buildDefaultCatalog(
+                Build.VERSION.SDK_INT >= 31, Build.VERSION.SDK_INT >= 33);
+            settingsCatalogI18nVer = curVer;
+        }
+        return settingsSearchCatalog;
+    }
+
+    private void buildSettingsTabRoot() {
+        ensureSettingsSearchCatalog();
         LinearLayout col = UiKit.centeredColumn(this, false);
 
+        /* Top Search Pill */
+        LinearLayout searchBar = new LinearLayout(this);
+        searchBar.setOrientation(LinearLayout.HORIZONTAL);
+        searchBar.setGravity(Gravity.CENTER_VERTICAL);
+        searchBar.setBackground(UiKit.roundRect(this, p.surfaceMuted, 16f));
+        searchBar.setMinimumHeight(dp(46));
+        searchBar.setPadding(dp(14), dp(4), dp(8), dp(4));
+        searchBar.setClickable(true);
+        searchBar.setOnClickListener(v -> {
+            if (settingsSearchEt == null) return;
+            settingsSearchEt.requestFocus();
+            InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) imm.showSoftInput(settingsSearchEt, 0);
+        });
+
+        ImageView sIcon = new ImageView(this);
+        sIcon.setImageResource(R.drawable.ic_search);
+        sIcon.setImageTintList(ColorStateList.valueOf(p.textTertiary));
+        searchBar.addView(sIcon, new LinearLayout.LayoutParams(dp(18), dp(18)));
+
+        settingsSearchEt = new EditText(this);
+        settingsSearchEt.setBackground(null);
+        settingsSearchEt.setSingleLine(true);
+        settingsSearchEt.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        settingsSearchEt.setHint(I18n.t(S.main_set_search_hint));
+        settingsSearchEt.setHintTextColor(p.textTertiary);
+        settingsSearchEt.setTextColor(p.textPrimary);
+        settingsSearchEt.setTextSize(14.5f);
+        settingsSearchEt.setTypeface(UiKit.SANS);
+        settingsSearchEt.setPadding(dp(10), dp(6), dp(6), dp(6));
+        if (!settingsSearchQuery.isEmpty()) {
+            settingsSearchEt.setText(settingsSearchQuery);
+            settingsSearchEt.setSelection(settingsSearchQuery.length());
+        }
+        settingsSearchEt.setOnEditorActionListener((v, actionId, event) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH
+                    || actionId == EditorInfo.IME_ACTION_DONE
+                    || (event != null && event.getKeyCode() == KeyEvent.KEYCODE_ENTER
+                        && event.getAction() == KeyEvent.ACTION_DOWN)) {
+                hideKeyboard();
+                return true;
+            }
+            return false;
+        });
+        UiKit.watchText(settingsSearchEt, s -> {
+            settingsSearchQuery = s;
+            if (settingsSearchClearBtn != null) {
+                settingsSearchClearBtn.setVisibility(s.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+            if (scrollView != null && scrollView.getScrollY() != 0) {
+                scrollView.scrollTo(0, 0);
+            }
+            renderSettingsList();
+        });
+        searchBar.addView(settingsSearchEt, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        settingsSearchClearBtn = UiKit.iconButton(
+            this, p, R.drawable.ic_close, p.textTertiary, I18n.t(S.inst_cd_clear_search));
+        settingsSearchClearBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        settingsSearchClearBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        settingsSearchClearBtn.setVisibility(settingsSearchQuery.isEmpty() ? View.GONE : View.VISIBLE);
+        settingsSearchClearBtn.setOnClickListener(v -> {
+            if (settingsSearchEt != null) settingsSearchEt.setText("");
+        });
+        searchBar.addView(settingsSearchClearBtn);
+        col.addView(searchBar, UiKit.lpMatchWrap(this, 4, 10));
+
+        settingsListHost = new LinearLayout(this);
+        settingsListHost.setOrientation(LinearLayout.VERTICAL);
+        col.addView(settingsListHost, UiKit.lpMatchWrap(this, 0, 0));
+
+        settingsTabRoot = col;
+    }
+
+    private void renderSettingsList() {
+        if (settingsListHost == null) return;
+        settingsListHost.removeAllViews();
+        if (!SettingsSearchLogic.normalizeQuery(settingsSearchQuery).isEmpty()) {
+            renderSettingsSearchResults();
+        } else {
+            renderSettingsSections();
+        }
+    }
+
+    private void renderSettingsSearchResults() {
+        List<SettingsSearchLogic.Entry> hits = SettingsSearchLogic.search(
+            settingsSearchQuery, ensureSettingsSearchCatalog());
+        if (hits.isEmpty()) {
+            settingsListHost.addView(
+                UiKit.emptyStateCard(this, p, R.drawable.ic_search,
+                    I18n.t(S.main_set_search_empty_title), I18n.t(S.main_set_search_empty_sub),
+                    null, 0, null),
+                UiKit.lpMatchWrap(this, 4, 0));
+            return;
+        }
+        FormBuilder.into(this, p, settingsListHost).card(4, card -> {
+            for (SettingsSearchLogic.Entry hit : hits) {
+                card.nav(
+                    hit.title,
+                    SettingsSearchLogic.formatBreadcrumb(hit.groupTitle, hit.subtitle),
+                    () -> openSettingsSearchTarget(hit.targetId));
+            }
+        });
+    }
+
+    private void showThemePickerDialog() {
+        String curTheme = PrefsStore.getTheme(this);
+        SelectionDialog.builder(this, p, I18n.t(S.main_set_theme))
+            .addOption(PrefsStore.THEME_SYSTEM, I18n.t(S.common_follow_system), null)
+            .addOption(PrefsStore.THEME_LIGHT, I18n.t(S.distro_theme_light), null)
+            .addOption(PrefsStore.THEME_DARK, I18n.t(S.distro_theme_dark), null)
+            .selectedKey(curTheme)
+            .onSelect(opt -> {
+                if (opt == null || opt.key.equals(curTheme)) return;
+                PrefsStore.setTheme(this, opt.key);
+                PortalBridge.notifyThemeChanged(this, null);
+                recreate();
+            })
+            .show();
+    }
+
+    private void openAllLogs() {
+        Intent i = new Intent(this, LogActivity.class);
+        i.putExtra(LogActivity.EXTRA_INSTANCE_ID, "");
+        startActivity(i);
+    }
+
+    private void confirmRestartWayland() {
+        if (!WaylandServer.isRunning()) {
+            Toast.makeText(this, I18n.t(S.main_wl_not_running), Toast.LENGTH_SHORT).show();
+            return;
+        }
+        UiKit.styledConfirmDialog(this, p, I18n.t(S.main_restart_wl_title),
+            I18n.t(S.main_restart_wl_msg),
+            I18n.t(S.main_restart_btn), true, () -> {
+                WaylandServer.restart(this);
+                renderCurrentTab();
+            });
+    }
+
+    private void openSettingsSearchTarget(String targetId) {
+        if (targetId == null) return;
+        hideKeyboard();
+        switch (targetId) {
+            case SettingsSearchLogic.TARGET_THEME:
+                showThemePickerDialog();
+                break;
+            case SettingsSearchLogic.TARGET_APP_LANG:
+                openSettingsSection(SettingsSectionActivity.SECTION_APP_LANG);
+                break;
+            case SettingsSearchLogic.TARGET_STATUS_BAR:
+                openSettingsSection(SettingsSectionActivity.SECTION_STATUS_BAR);
+                break;
+            case SettingsSearchLogic.TARGET_CUTOUT:
+                openSettingsSection(SettingsSectionActivity.SECTION_CUTOUT);
+                break;
+            case SettingsSearchLogic.TARGET_EXT_DISPLAY:
+                openSettingsSection(SettingsSectionActivity.SECTION_EXT_DISPLAY);
+                break;
+            case SettingsSearchLogic.TARGET_AQUICAST:
+                openSettingsSection(SettingsSectionActivity.SECTION_AQUICAST);
+                break;
+            case SettingsSearchLogic.TARGET_INPUT_CONTROLS:
+                openSettingsSection(SettingsSectionActivity.SECTION_INPUT_CONTROLS);
+                break;
+            case SettingsSearchLogic.TARGET_KEYBINDINGS:
+                openSettingsSection(SettingsSectionActivity.SECTION_KEYBINDINGS);
+                break;
+            case SettingsSearchLogic.TARGET_IME_MODE:
+                openSettingsSection(SettingsSectionActivity.SECTION_IME_MODE);
+                break;
+            case SettingsSearchLogic.TARGET_BACK_MODE:
+                openSettingsSection(SettingsSectionActivity.SECTION_BACK_MODE);
+                break;
+            case SettingsSearchLogic.TARGET_GAMEPAD:
+                openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD);
+                break;
+            case SettingsSearchLogic.TARGET_BINDS:
+                openSettingsSection(SettingsSectionActivity.SECTION_BINDS);
+                break;
+            case SettingsSearchLogic.TARGET_LANG:
+                openSettingsSection(SettingsSectionActivity.SECTION_LANG);
+                break;
+            case SettingsSearchLogic.TARGET_NETWORK:
+                openSettingsSection(SettingsSectionActivity.SECTION_NETWORK);
+                break;
+            case SettingsSearchLogic.TARGET_FILE_DIALOG:
+                openSettingsSection(SettingsSectionActivity.SECTION_FILE_DIALOG);
+                break;
+            case SettingsSearchLogic.TARGET_TEMPLATES:
+                startActivity(new Intent(this, TemplatesActivity.class));
+                break;
+            case SettingsSearchLogic.TARGET_MIRRORS:
+                startActivity(new Intent(this, MirrorsActivity.class));
+                break;
+            case SettingsSearchLogic.TARGET_SOURCES:
+                startActivity(new Intent(this, SourcesActivity.class));
+                break;
+            case SettingsSearchLogic.TARGET_STORAGE:
+                openSettingsSection(SettingsSectionActivity.SECTION_STORAGE);
+                break;
+            case SettingsSearchLogic.TARGET_BACKUP:
+                openSettingsSection(SettingsSectionActivity.SECTION_BACKUP);
+                break;
+            case SettingsSearchLogic.TARGET_GUEST_TURNIP:
+                startActivity(TurnipActivity.intent(this, false, null));
+                break;
+            case SettingsSearchLogic.TARGET_HOST_TURNIP:
+                startActivity(TurnipActivity.intent(this, true, null));
+                break;
+            case SettingsSearchLogic.TARGET_HUD:
+                openSettingsSection(SettingsSectionActivity.SECTION_HUD);
+                break;
+            case SettingsSearchLogic.TARGET_COMPAT:
+                openSettingsSection(SettingsSectionActivity.SECTION_COMPAT);
+                break;
+            case SettingsSearchLogic.TARGET_VK_ICD:
+                openSettingsSection(SettingsSectionActivity.SECTION_VK_ICD);
+                break;
+            case SettingsSearchLogic.TARGET_TASKS: {
+                RunningTasksDialog.Snapshot snap = RunningTasksDialog.collectSnapshot(null);
+                if (LinuxService.runningCount() > 0 || snap.totalCount() > 0) {
+                    RunningTasksDialog.show(this, null);
+                } else {
+                    Toast.makeText(this, I18n.t(S.desktop_status_idle), Toast.LENGTH_SHORT).show();
+                }
+                break;
+            }
+            case SettingsSearchLogic.TARGET_AUDIO:
+                openSettingsSection(SettingsSectionActivity.SECTION_AUDIO);
+                break;
+            case SettingsSearchLogic.TARGET_PERMISSIONS:
+                openSettingsSection(SettingsSectionActivity.SECTION_PERMISSIONS);
+                break;
+            case SettingsSearchLogic.TARGET_RELIABILITY:
+                openSettingsSection(SettingsSectionActivity.SECTION_RELIABILITY);
+                break;
+            case SettingsSearchLogic.TARGET_LOGS:
+                openAllLogs();
+                break;
+            case SettingsSearchLogic.TARGET_RESTART_WL:
+                confirmRestartWayland();
+                break;
+            case SettingsSearchLogic.TARGET_ABOUT:
+                openSettingsSection(SettingsSectionActivity.SECTION_ABOUT);
+                break;
+            default:
+                break;
+        }
+    }
+
+    private void renderSettingsSections() {
         String[] themeKeys = { PrefsStore.THEME_SYSTEM, PrefsStore.THEME_LIGHT, PrefsStore.THEME_DARK };
         String[] themeLabels = { I18n.t(S.common_follow_system), I18n.t(S.distro_theme_light), I18n.t(S.distro_theme_dark) };
         String curTheme = PrefsStore.getTheme(this);
@@ -641,7 +994,7 @@ public final class MainActivity extends OronixActivity {
         final int initThemeSel = themeSel;
 
         String cutHint = UiKit.detectCutoutHint(this);
-        String cutSub = cutHint.isEmpty() ? I18n.t(S.main_set_cutout_sub) : I18n.t(S.main_set_cutout_sub_cur, cutHint);
+        String cutSub = cutHint.isEmpty() ? null : I18n.t(S.main_set_cutout_cur_short, cutHint);
 
         String[] defBinds = PrefsStore.parseBinds(PrefsStore.getBindsRaw(this));
         int bindCount = defBinds.length;
@@ -696,179 +1049,130 @@ public final class MainActivity extends OronixActivity {
         } else {
             hostTurnipSub = I18n.t(S.main_set_host_turnip_empty);
         }
-        String icd = PrefsStore.getVkIcd(this);
 
         int runCnt = LinuxService.runningCount();
         RunningTasksDialog.Snapshot snap = RunningTasksDialog.collectSnapshot(null);
         boolean canOpenTasks = runCnt > 0 || snap.totalCount() > 0;
         String connSub = WindowTaskMatcher.formatConnectionStatusSubtitle(
             runCnt, snap.windows.size(), snap.terminalCount(), snap.backgroundApps.size());
-        StructUtsname uts = Os.uname();
-        boolean battIgnored = SystemSettingsIntents.isIgnoringBatteryOptimizations(this);
+        int pendingPerms = SettingsSectionActivity.pendingPermissionsCount(this);
 
-        FormBuilder.into(this, p, col)
-            /* 1. Appearance & Window */
-            .section(I18n.t(S.main_sec_appearance), 4, card -> card
+        FormBuilder.into(this, p, settingsListHost)
+            /* 1. Appearance */
+            .section(I18n.t(S.main_sec_appearance_only), 4, card -> card
                 .segmented(I18n.t(S.main_set_theme), themeLabels, initThemeSel, idx -> {
                     PrefsStore.setTheme(this, themeKeys[idx]);
                     PortalBridge.notifyThemeChanged(this, null);
                     recreate();
                 })
-                .nav(I18n.t(S.main_set_app_lang), I18n.t(S.main_set_app_lang_sub),
-                    PrefsStore.appLangLabel(this), () -> openSettingsSection(SettingsSectionActivity.SECTION_APP_LANG))
-                .nav(I18n.t(S.main_set_status_bar), I18n.t(S.main_set_status_bar_sub),
+                .nav(I18n.t(S.main_set_app_lang), null,
+                    PrefsStore.appLangLabel(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_APP_LANG)))
+            /* 2. Window & Display */
+            .section(I18n.t(S.main_sec_window_display), card -> card
+                .nav(I18n.t(S.main_set_status_bar), null,
                     PrefsStore.statusBarModeLabel(PrefsStore.getStatusBarMode(this)),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_STATUS_BAR))
                 .nav(I18n.t(S.main_set_cutout), cutSub,
                     PrefsStore.cutoutMaxDpLabel(PrefsStore.getCutoutMaxDp(this)),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_CUTOUT))
-                .nav(I18n.t(S.main_set_ime_mode), I18n.t(S.main_set_ime_mode_sub),
-                    PrefsStore.imeModeLabel(PrefsStore.getImeMode(this)),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_IME_MODE))
-                .nav(I18n.t(S.main_set_back_mode), I18n.t(S.main_set_back_mode_sub),
-                    PrefsStore.backModeLabel(PrefsStore.getBackMode(this)),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BACK_MODE))
-                .nav(I18n.t(S.main_set_input_controls), I18n.t(S.main_set_input_controls_sub),
-                    PrefsStore.inputControlsSummary(this),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_INPUT_CONTROLS))
-                .nav(I18n.t(S.main_set_keybindings), I18n.t(S.main_set_keybindings_sub),
-                    SettingsSectionActivity.keybindingsSummary(this),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_KEYBINDINGS))
-                .nav(I18n.t(S.main_set_gamepad), I18n.t(S.main_set_gamepad_sub),
-                    PrefsStore.gamepadSummary(this),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD))
-                .nav(I18n.t(S.main_set_file_dialog), I18n.t(S.main_set_file_dialog_sub),
-                    PrefsStore.fileDialogModeLabel(PrefsStore.getFileDialogMode(this)),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_FILE_DIALOG))
-                .nav(I18n.t(S.main_set_ext_display), I18n.t(S.main_set_ext_display_sub),
+                .nav(I18n.t(S.main_set_ext_display), I18n.t(S.main_set_ext_display_short),
                     extDisplaySummary(),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_EXT_DISPLAY))
-                .nav(I18n.t(S.main_set_aquicast), I18n.t(S.main_set_aquicast_sub),
+                .nav(I18n.t(S.main_set_aquicast), I18n.t(S.main_set_aquicast_short),
                     aquicastSummary(),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_AQUICAST)))
-            /* 2. Instance Defaults */
+            /* 3. Input & Keyboard */
+            .section(I18n.t(S.main_sec_input_keyboard), card -> card
+                .nav(I18n.t(S.main_set_input_controls), null,
+                    PrefsStore.inputControlsSummary(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_INPUT_CONTROLS))
+                .nav(I18n.t(S.main_set_keybindings), I18n.t(S.main_set_keybindings_short),
+                    SettingsSectionActivity.keybindingsSummary(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_KEYBINDINGS))
+                .nav(I18n.t(S.main_set_ime_mode), null,
+                    PrefsStore.imeModeLabel(PrefsStore.getImeMode(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_IME_MODE))
+                .nav(I18n.t(S.main_set_back_mode), null,
+                    PrefsStore.backModeLabel(PrefsStore.getBackMode(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BACK_MODE))
+                .nav(I18n.t(S.main_set_gamepad), null,
+                    PrefsStore.gamepadSummary(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_GAMEPAD)))
+            /* 4. Instance Defaults */
             .section(I18n.t(S.main_sec_defaults), card -> card
-                .nav(I18n.t(S.main_set_binds), bindSub, () -> openSettingsSection(SettingsSectionActivity.SECTION_BINDS))
-                .nav(I18n.t(S.main_set_lang),
-                    lang.isEmpty() ? I18n.t(S.main_set_lang_default, GuestConfigLogic.DEFAULT_LANG) : lang,
+                .nav(I18n.t(S.main_set_binds), bindSub,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_BINDS))
+                .nav(I18n.t(S.main_set_lang), null,
+                    lang.isEmpty() ? GuestConfigLogic.DEFAULT_LANG : lang,
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_LANG))
-                .nav(I18n.t(S.main_set_network), netSub, () -> openSettingsSection(SettingsSectionActivity.SECTION_NETWORK))
+                .nav(I18n.t(S.main_set_network), netSub,
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_NETWORK))
+                .nav(I18n.t(S.main_set_file_dialog), null,
+                    PrefsStore.fileDialogModeLabel(PrefsStore.getFileDialogMode(this)),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_FILE_DIALOG))
                 .nav(I18n.t(S.main_set_templates),
                     I18n.p(S.main_set_templates_sub_one, S.main_set_templates_sub_other, tplCount),
                     () -> startActivity(new Intent(this, TemplatesActivity.class))))
-            /* 3. Mirrors, Sources & Storage */
+            /* 5. Mirrors, Sources & Backup */
             .section(I18n.t(S.main_sec_repos), card -> card
-                .nav(I18n.t(S.main_set_mirrors), I18n.t(S.main_set_mirrors_sub, PrefsStore.mirrorLabel(this)),
+                .nav(I18n.t(S.main_set_mirrors), null,
+                    PrefsStore.mirrorLabel(this),
                     () -> startActivity(new Intent(this, MirrorsActivity.class)))
-                .nav(I18n.t(S.main_set_sources), I18n.t(S.main_set_sources_sub, StorePrefs.sourcesSummary(this)),
+                .nav(I18n.t(S.main_set_sources), null,
+                    StorePrefs.sourcesSummary(this),
                     () -> startActivity(new Intent(this, SourcesActivity.class)))
                 .nav(I18n.t(S.main_set_storage), storageSub,
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_STORAGE))
-                .nav(I18n.t(S.setsec_backup_title), I18n.t(S.setsec_backup_main_sub),
+                .nav(I18n.t(S.setsec_backup_title), null,
                     ConfigSyncStore.summaryForSettingsRow(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_BACKUP)))
-            /* 4. Graphics & Drivers */
-            .section(I18n.t(S.main_sec_gpu), card -> card
+            /* 6. Graphics & Compatibility */
+            .section(I18n.t(S.main_sec_gpu_compat), card -> card
                 .nav(I18n.t(S.main_set_guest_turnip), guestTurnipSub,
                     () -> startActivity(TurnipActivity.intent(this, false, null)))
                 .nav(I18n.t(S.main_set_host_turnip), hostTurnipSub,
                     () -> startActivity(TurnipActivity.intent(this, true, null)))
-                .toggle(I18n.t(S.main_set_zink), I18n.t(S.main_set_zink_sub), PrefsStore.isZinkEnabled(this), on -> {
-                    PrefsStore.setZinkEnabled(this, on);
-                    FlakeAssetSync.syncAllInstalledAsync(this);
-                })
-                .toggle(I18n.t(S.main_set_vgbm), I18n.t(S.main_set_vgbm_sub), PrefsStore.isExperimentalVgbmEnabled(this), on ->
-                    PrefsStore.setExperimentalVgbmEnabled(this, on))
-                .nav(I18n.t(S.main_set_vk_icd),
-                    icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, InstanceProvisioner.DEFAULT_VK_ICD_DIR) : icd,
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_VK_ICD))
-                .nav(I18n.t(S.main_set_hud), I18n.t(S.main_set_hud_sub),
+                .nav(I18n.t(S.main_set_hud), null,
                     PrefsStore.isHudEnabled(this)
                         ? PrefsStore.hudPositionLabel(PrefsStore.getHudPosition(this))
                         : I18n.t(S.common_disabled),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_HUD)))
-            /* 5. Compatibility & Security */
-            .section(I18n.t(S.main_sec_compat), card -> card
-                .toggle(I18n.t(S.main_set_glycin), I18n.t(S.main_set_glycin_sub), PrefsStore.isCompatGlycin(this), on -> {
-                    PrefsStore.setCompatGlycin(this, on);
-                    FlakeAssetSync.syncAllInstalledAsync(this);
-                })
-                .toggle(I18n.t(S.main_set_sandbox), I18n.t(S.main_set_sandbox_sub), PrefsStore.isCompatSandbox(this), on -> {
-                    PrefsStore.setCompatSandbox(this, on);
-                    FlakeAssetSync.syncAllInstalledAsync(this);
-                })
-                .toggle(I18n.t(S.setsec_compat_data_control_title), I18n.t(S.setsec_compat_data_control_sub),
-                    PrefsStore.isAllowDataControl(this), on -> {
-                        PrefsStore.setAllowDataControl(this, on);
-                        WaylandServer.setAllowDataControl(on);
-                    }))
-            /* 6. Service & Reliability */
-            .section(I18n.t(S.main_sec_service), card -> {
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_HUD))
+                .nav(I18n.t(S.main_set_compat_render), I18n.t(S.main_set_compat_render_sub),
+                    SettingsSectionActivity.compatSummary(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_COMPAT)))
+            /* 7. Service, Permissions & About */
+            .section(I18n.t(S.main_sec_service_about), card -> {
                 if (canOpenTasks) {
-                    card.nav(I18n.t(S.main_set_conn_status), connSub, "PID " + Process.myPid(),
+                    card.nav(I18n.t(S.main_set_conn_status), connSub, WaylandServer.gpuShortLabel(this),
                         () -> RunningTasksDialog.show(this, null));
                 } else {
                     card.info(I18n.t(S.main_set_conn_status), connSub,
-                        UiKit.text(this, "PID " + Process.myPid(), 13.5f, p.textSecondary, UiKit.SANS_MED));
+                        UiKit.text(this, WaylandServer.gpuShortLabel(this), 13.5f, p.textSecondary, UiKit.SANS_MED));
                 }
-                card.info(I18n.t(S.main_set_gfx_runtime), WaylandServer.gpuStatusLabel(this),
-                        UiKit.text(this, "Janux", 13.5f, p.textSecondary, UiKit.SANS_MED))
-                    .info(I18n.t(S.main_set_host_kernel),
-                        uts.release + " · " + uts.machine + " · API " + Build.VERSION.SDK_INT,
-                        UiKit.text(this, uts.sysname, 13.5f, p.textSecondary, UiKit.SANS_MED))
-                    .nav(I18n.t(S.main_set_audio), I18n.t(S.main_set_audio_sub),
+                card.nav(I18n.t(S.main_set_audio), null,
                         PrefsStore.audioSettingsSummary(this),
                         () -> openSettingsSection(SettingsSectionActivity.SECTION_AUDIO))
-                    .action(I18n.t(S.main_set_restart_wl), I18n.t(S.main_set_restart_wl_sub), false, () -> {
-                        if (!WaylandServer.isRunning()) {
-                            Toast.makeText(this, I18n.t(S.main_wl_not_running), Toast.LENGTH_SHORT).show();
-                            return;
-                        }
-                        UiKit.styledConfirmDialog(this, p, I18n.t(S.main_restart_wl_title),
-                            I18n.t(S.main_restart_wl_msg),
-                            I18n.t(S.main_restart_btn), true, () -> {
-                                WaylandServer.restart(this);
-                                renderCurrentTab();
-                            });
-                    })
-                    .nav(I18n.t(S.main_set_all_logs), I18n.t(S.main_set_all_logs_sub), () -> {
-                        Intent i = new Intent(this, LogActivity.class);
-                        i.putExtra(LogActivity.EXTRA_INSTANCE_ID, "");
-                        startActivity(i);
-                    })
-                    .nav(I18n.t(S.main_set_all_files),
-                        storageGranted ? I18n.t(S.main_set_all_files_on) : I18n.t(S.main_set_all_files_off),
-                        storageGranted ? I18n.t(S.common_enabled) : I18n.t(S.common_disabled),
-                        this::openStoragePermissionSettings);
-                if (Build.VERSION.SDK_INT >= 33) {
-                    boolean notifOk = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED;
-                    card.nav(I18n.t(S.main_set_notif_perm),
-                        notifOk ? I18n.t(S.main_set_notif_on) : I18n.t(S.main_set_notif_off),
-                        notifOk ? I18n.t(S.main_granted) : I18n.t(S.main_not_granted),
-                        () -> requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF));
-                }
-                card.nav(I18n.t(S.rel_set_battery_title),
-                        battIgnored ? I18n.t(S.rel_set_battery_on) : I18n.t(S.rel_set_battery_off),
-                        battIgnored ? I18n.t(S.rel_battery_unrestricted) : I18n.t(S.rel_battery_optimized),
-                        this::openBatterySettings)
-                    .nav(I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom : S.rel_page_title),
-                        I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom_sub : S.rel_page_sub),
-                        ReliabilityUi.phantomShortStatusLabel(this),
-                        () -> openSettingsSection(SettingsSectionActivity.SECTION_RELIABILITY));
-            })
-            /* 7. About */
-            .section(I18n.t(S.main_sec_about), card -> card
-                .nav(I18n.t(S.main_set_about), I18n.t(S.main_set_about_sub),
-                    "v" + appVersionName(), () -> openSettingsSection(SettingsSectionActivity.SECTION_ABOUT)));
-
-        return col;
+                    .nav(I18n.t(S.main_set_permissions),
+                        pendingPerms > 0
+                            ? I18n.t(S.main_set_permissions_sub_pending, pendingPerms)
+                            : I18n.t(S.main_set_permissions_sub_ok),
+                        SettingsSectionActivity.permissionsSummary(this),
+                        () -> openSettingsSection(SettingsSectionActivity.SECTION_PERMISSIONS))
+                    .nav(I18n.t(S.main_set_all_logs), I18n.t(S.main_set_all_logs_short), this::openAllLogs)
+                    .action(I18n.t(S.main_set_restart_wl), I18n.t(S.main_set_restart_wl_short), false,
+                        this::confirmRestartWayland)
+                    .nav(I18n.t(S.main_set_about), I18n.t(S.main_set_about_short),
+                        "v" + appVersionName(),
+                        () -> openSettingsSection(SettingsSectionActivity.SECTION_ABOUT));
+            });
     }
 
     @Override
     public void onRequestPermissionsResult(int req, String[] perms, int[] grants) {
         super.onRequestPermissionsResult(req, perms, grants);
-        if (req == REQ_NOTIF || req == REQ_STORAGE) {
-            if (req == REQ_STORAGE && pendingStorageCheck) {
+        if (req == REQ_STORAGE) {
+            if (pendingStorageCheck) {
                 pendingStorageCheck = false;
                 if (SystemSettingsIntents.hasAllFilesAccess(this)) {
                     Toast.makeText(this, I18n.t(S.main_storage_granted_legacy), Toast.LENGTH_SHORT).show();

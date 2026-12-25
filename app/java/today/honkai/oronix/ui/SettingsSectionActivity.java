@@ -1,8 +1,11 @@
 package today.honkai.oronix.ui;
 
+import android.Manifest;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.content.res.Configuration;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -10,6 +13,7 @@ import android.widget.Toast;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.KeybindingLogic;
@@ -41,6 +45,8 @@ public final class SettingsSectionActivity extends OronixActivity {
     public static final String SECTION_HUD = "hud";
     public static final String SECTION_STORAGE = "storage";
     public static final String SECTION_AUDIO = "audio";
+    public static final String SECTION_COMPAT = "compat";
+    public static final String SECTION_PERMISSIONS = "permissions";
     public static final String SECTION_RELIABILITY = "reliability";
     public static final String SECTION_BACKUP = "backup";
     public static final String SECTION_ABOUT = "about";
@@ -100,6 +106,34 @@ public final class SettingsSectionActivity extends OronixActivity {
         return I18n.p(S.setsec_kbd_summary_custom_one, S.setsec_kbd_summary_custom_other, cfg.customCount());
     }
 
+    public static String compatSummary(Context ctx) {
+        return I18n.t(PrefsStore.isZinkEnabled(ctx)
+            ? S.setsec_compat_summary_zink_on
+            : S.setsec_compat_summary_zink_off);
+    }
+
+    public static int pendingPermissionsCount(Context ctx) {
+        if (ctx == null) return 0;
+        int cnt = 0;
+        if (!SystemSettingsIntents.hasAllFilesAccess(ctx)
+                && PrefsStore.usesExternalStorageBinds(ctx, null)) {
+            cnt++;
+        }
+        if (Build.VERSION.SDK_INT >= 33
+                && ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            cnt++;
+        }
+        if (!SystemSettingsIntents.isIgnoringBatteryOptimizations(ctx)) cnt++;
+        return cnt;
+    }
+
+    public static String permissionsSummary(Context ctx) {
+        int cnt = pendingPermissionsCount(ctx);
+        return cnt == 0
+            ? I18n.t(S.setsec_perm_summary_ready)
+            : I18n.t(S.setsec_perm_summary_pending, cnt);
+    }
+
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final Host host = new Host() {
         @Override public SettingsSectionActivity activity() { return SettingsSectionActivity.this; }
@@ -118,6 +152,7 @@ public final class SettingsSectionActivity extends OronixActivity {
     private String section = SECTION_STATUS_BAR;
     private String instanceId;
     private SectionController controller;
+    private int pendingScrollY = -1;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -161,6 +196,8 @@ public final class SettingsSectionActivity extends OronixActivity {
             case SECTION_BINDS:
             case SECTION_STORAGE:
             case SECTION_AUDIO:
+            case SECTION_COMPAT:
+            case SECTION_PERMISSIONS:
             case SECTION_RELIABILITY:
                 return new SettingsSystemSection(host);
             case SECTION_APP_LANG:
@@ -210,12 +247,24 @@ public final class SettingsSectionActivity extends OronixActivity {
 
     private void render() {
         if (page == null || controller == null) return;
+        final int savedScrollY = pendingScrollY >= 0 ? pendingScrollY : page.scroll.getScrollY();
+        pendingScrollY = savedScrollY;
         page.col.removeAllViews();
         controller.render(section, FormBuilder.into(this, p, page.col));
+        if (savedScrollY > 0) {
+            page.scroll.post(() -> {
+                int targetY = pendingScrollY;
+                pendingScrollY = -1;
+                if (targetY > 0 && isAlive() && page != null) {
+                    page.scroll.scrollTo(0, targetY);
+                }
+            });
+        } else {
+            pendingScrollY = -1;
+        }
     }
 
     private void syncAllAsync() {
-        Context app = getApplicationContext();
-        AsyncActionRunner.runBackground(() -> FlakeAssetSync.syncAllInstalled(app));
+        FlakeAssetSync.syncAllInstalledAsync(this);
     }
 }

@@ -3,7 +3,9 @@ package today.honkai.oronix.ui;
 import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.graphics.Color;
+import android.os.Build;
 import android.os.Environment;
 import android.os.Handler;
 import android.os.Looper;
@@ -22,6 +24,7 @@ import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.PulseServer;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
@@ -36,11 +39,13 @@ import today.honkai.oronix.platform.ReliabilityUi;
 import today.honkai.oronix.store.NixGcHelper;
 
 /**
- * System & runtime settings sections: Bind Mounts, Storage & Cache, Audio & Microphone, and Reliability.
+ * System & runtime settings sections: Bind Mounts, Storage & Cache, Audio & Microphone,
+ * Rendering & Compatibility, Permissions & Background Protection, and Reliability.
  */
 final class SettingsSystemSection implements SettingsSectionActivity.SectionController {
     private static final int REQ_STORAGE = 310;
     private static final int REQ_MIC = 311;
+    private static final int REQ_NOTIF = 312;
 
     private final SettingsSectionActivity.Host host;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
@@ -51,6 +56,7 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
     private String bindHostDraft = "";
     private String bindGuestDraft = "";
     private boolean pendingStorageCheck;
+    private boolean pendingBatteryCheck;
     private boolean pendingMicPermCheck;
     private boolean skipNextAudioResumeSync;
     private boolean recordListenerRegistered;
@@ -88,12 +94,21 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 Toast.makeText(act, msg, Toast.LENGTH_LONG).show();
             }
         }
+        if (pendingBatteryCheck) {
+            pendingBatteryCheck = false;
+            if (SystemSettingsIntents.isIgnoringBatteryOptimizations(act)) {
+                Toast.makeText(act, I18n.t(S.rel_battery_granted_toast), Toast.LENGTH_SHORT).show();
+            }
+        }
         boolean grantedNow = SystemSettingsIntents.hasAllFilesAccess(act);
         if (SettingsSectionActivity.SECTION_BINDS.equals(section) && grantedNow != lastStorageGranted) {
             lastStorageGranted = grantedNow;
             host.render();
         } else if (SettingsSectionActivity.SECTION_STORAGE.equals(section)
-                || SettingsSectionActivity.SECTION_RELIABILITY.equals(section)) {
+                || SettingsSectionActivity.SECTION_RELIABILITY.equals(section)
+                || SettingsSectionActivity.SECTION_COMPAT.equals(section)
+                || SettingsSectionActivity.SECTION_PERMISSIONS.equals(section)) {
+            lastStorageGranted = grantedNow;
             host.render();
         } else if (SettingsSectionActivity.SECTION_AUDIO.equals(section)) {
             if (!recordListenerRegistered) {
@@ -147,7 +162,14 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                     Toast.LENGTH_LONG).show();
             }
             lastStorageGranted = SystemSettingsIntents.hasAllFilesAccess(act);
-            if (SettingsSectionActivity.SECTION_BINDS.equals(section)) host.render();
+            if (SettingsSectionActivity.SECTION_BINDS.equals(section)
+                    || SettingsSectionActivity.SECTION_PERMISSIONS.equals(section)) {
+                host.render();
+            }
+        } else if (req == REQ_NOTIF) {
+            if (SettingsSectionActivity.SECTION_PERMISSIONS.equals(section)) {
+                host.render();
+            }
         } else if (req == REQ_MIC) {
             boolean granted = SystemSettingsIntents.hasRecordAudioPermission(act);
             if (granted) {
@@ -176,6 +198,12 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
                 break;
             case SettingsSectionActivity.SECTION_AUDIO:
                 renderAudio(form);
+                break;
+            case SettingsSectionActivity.SECTION_COMPAT:
+                renderCompat(form);
+                break;
+            case SettingsSectionActivity.SECTION_PERMISSIONS:
+                renderPermissions(form);
                 break;
             case SettingsSectionActivity.SECTION_RELIABILITY:
                 ReliabilityUi.renderReliabilitySection(host.activity(), host.palette(), host.page(), host::render);
@@ -628,6 +656,89 @@ final class SettingsSystemSection implements SettingsSectionActivity.SectionCont
             PrefsStore.setMicPreset(act, key);
             host.render();
         }).footer(I18n.t(S.setsec_audio_mic_footer));
+    }
+
+    /* ======================== RENDERING & COMPATIBILITY ======================== */
+
+    private void renderCompat(FormBuilder form) {
+        Activity act = host.activity();
+        host.page().setTitle(I18n.t(S.main_set_compat_render));
+        host.page().setSubtitle(I18n.t(S.setsec_compat_page_sub));
+
+        String icd = PrefsStore.getVkIcd(act);
+
+        form.section(I18n.t(S.setsec_compat_sec_render), 6, card -> card
+            .toggle(I18n.t(S.main_set_zink), I18n.t(S.main_set_zink_sub), PrefsStore.isZinkEnabled(act), on -> {
+                PrefsStore.setZinkEnabled(act, on);
+                host.syncAllAsync();
+            })
+            .toggle(I18n.t(S.main_set_vgbm), I18n.t(S.main_set_vgbm_sub), PrefsStore.isExperimentalVgbmEnabled(act), on ->
+                PrefsStore.setExperimentalVgbmEnabled(act, on))
+            .nav(I18n.t(S.main_set_vk_icd),
+                icd.isEmpty() ? I18n.t(S.main_set_vk_icd_auto, InstanceProvisioner.DEFAULT_VK_ICD_DIR) : icd,
+                () -> act.startActivity(SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_VK_ICD))))
+            .section(I18n.t(S.main_sec_compat), card -> card
+                .toggle(I18n.t(S.main_set_glycin), I18n.t(S.main_set_glycin_sub), PrefsStore.isCompatGlycin(act), on -> {
+                    PrefsStore.setCompatGlycin(act, on);
+                    host.syncAllAsync();
+                })
+                .toggle(I18n.t(S.main_set_sandbox), I18n.t(S.main_set_sandbox_sub), PrefsStore.isCompatSandbox(act), on -> {
+                    PrefsStore.setCompatSandbox(act, on);
+                    host.syncAllAsync();
+                })
+                .toggle(I18n.t(S.setsec_compat_data_control_title), I18n.t(S.setsec_compat_data_control_sub),
+                    PrefsStore.isAllowDataControl(act), on -> {
+                        PrefsStore.setAllowDataControl(act, on);
+                        WaylandServer.setAllowDataControl(on);
+                    }));
+    }
+
+    /* ======================== PERMISSIONS & BACKGROUND PROTECTION ======================== */
+
+    private void renderPermissions(FormBuilder form) {
+        Activity act = host.activity();
+        host.page().setTitle(I18n.t(S.main_set_permissions));
+        host.page().setSubtitle(I18n.t(S.setsec_perm_page_sub));
+
+        boolean storageGranted = SystemSettingsIntents.hasAllFilesAccess(act);
+        boolean battIgnored = SystemSettingsIntents.isIgnoringBatteryOptimizations(act);
+
+        form.section(I18n.t(S.setsec_perm_sec_android), 6, card -> {
+            card.nav(I18n.t(S.main_set_all_files),
+                storageGranted ? I18n.t(S.main_set_all_files_on) : I18n.t(S.main_set_all_files_off),
+                storageGranted ? I18n.t(S.common_enabled) : I18n.t(S.common_disabled),
+                () -> {
+                    pendingStorageCheck = !SystemSettingsIntents.hasAllFilesAccess(act);
+                    SystemSettingsIntents.openAllFilesAccessSettings(act, REQ_STORAGE);
+                });
+            if (Build.VERSION.SDK_INT >= 33) {
+                boolean notifOk = act.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    == PackageManager.PERMISSION_GRANTED;
+                card.nav(I18n.t(S.main_set_notif_perm),
+                    notifOk ? I18n.t(S.main_set_notif_on) : I18n.t(S.main_set_notif_off),
+                    notifOk ? I18n.t(S.main_granted) : I18n.t(S.main_not_granted),
+                    () -> {
+                        if (notifOk) {
+                            SystemSettingsIntents.openNotificationSettings(act);
+                        } else {
+                            act.requestPermissions(new String[]{ Manifest.permission.POST_NOTIFICATIONS }, REQ_NOTIF);
+                        }
+                    });
+            }
+            card.nav(I18n.t(S.inst_menu_shortcut_perm), I18n.t(S.setsec_perm_shortcut_sub),
+                () -> SystemSettingsIntents.openAppDetailsSettings(act));
+        }).section(I18n.t(S.setsec_perm_sec_bg), card -> card
+            .nav(I18n.t(S.rel_set_battery_title),
+                battIgnored ? I18n.t(S.rel_set_battery_on) : I18n.t(S.rel_set_battery_off),
+                battIgnored ? I18n.t(S.rel_battery_unrestricted) : I18n.t(S.rel_battery_optimized),
+                () -> {
+                    pendingBatteryCheck = !SystemSettingsIntents.isIgnoringBatteryOptimizations(act);
+                    SystemSettingsIntents.openBatteryOptimizationSettings(act);
+                })
+            .nav(I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom : S.rel_page_title),
+                I18n.t(Build.VERSION.SDK_INT >= 31 ? S.main_set_phantom_sub : S.rel_page_sub),
+                ReliabilityUi.phantomShortStatusLabel(act),
+                () -> act.startActivity(SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_RELIABILITY))));
     }
 
     private void calculateStorageSizesAsync() {

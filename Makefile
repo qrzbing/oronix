@@ -356,6 +356,7 @@ test-java:
 			app/java/today/honkai/oronix/display/HudLogic.java \
 			app/java/today/honkai/oronix/display/ViewportLayoutLogic.java \
 			app/java/today/honkai/oronix/display/WindowTaskMatcher.java \
+			app/java/today/honkai/oronix/ui/SettingsSearchLogic.java \
 			app/test/today/honkai/oronix/I18nTest.java \
 			app/test/today/honkai/oronix/core/GithubMirrorPolicyTest.java \
 			app/test/today/honkai/oronix/core/GuestConfigLogicTest.java \
@@ -393,7 +394,8 @@ test-java:
 			app/test/today/honkai/oronix/display/ExternalDisplayLogicTest.java \
 			app/test/today/honkai/oronix/display/HudLogicTest.java \
 			app/test/today/honkai/oronix/display/ViewportLayoutLogicTest.java \
-			app/test/today/honkai/oronix/display/WindowTaskMatcherTest.java && \
+			app/test/today/honkai/oronix/display/WindowTaskMatcherTest.java \
+			app/test/today/honkai/oronix/ui/SettingsSearchLogicTest.java && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.I18nTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GithubMirrorPolicyTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.core.GuestConfigLogicTest && \
@@ -431,7 +433,8 @@ test-java:
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ExternalDisplayLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.HudLogicTest && \
 		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.ViewportLayoutLogicTest && \
-		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.WindowTaskMatcherTest; \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.display.WindowTaskMatcherTest && \
+		"$$JAVA_BIN" -cp build/test-classes today.honkai.oronix.ui.SettingsSearchLogicTest; \
 	fi
 
 test:

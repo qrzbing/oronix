@@ -168,18 +168,6 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             PrefsStore.setImeMode(act, key);
             WaylandServer.refreshDisplaySettings();
             host.render();
-        });
-
-        List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(
-            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_ANDROID_IME,
-                I18n.t(S.setsec_ime_hw_kbd_android_title), I18n.t(S.setsec_ime_hw_kbd_android_sub)),
-            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_DIRECT,
-                I18n.t(S.setsec_ime_hw_kbd_direct_title), I18n.t(S.setsec_ime_hw_kbd_direct_sub))
-        );
-        form.radioSection(I18n.t(S.setsec_ime_sec_hw_kbd), hwKbdOpts, PrefsStore.getLocalHwKbdMode(act), key -> {
-            PrefsStore.setLocalHwKbdMode(act, key);
-            WaylandServer.refreshDisplaySettings();
-            host.render();
         }).footer(I18n.t(S.setsec_ime_footer));
     }
 
@@ -510,7 +498,20 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
 
         form.banner(I18n.t(S.setsec_kbd_info_banner), p.accentSoft, p.accentText, 6, 4);
 
-        /* 1. Host Shortcuts */
+        /* 1. Local Physical Keyboard Input Mode */
+        List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_ANDROID_IME,
+                I18n.t(S.setsec_ime_hw_kbd_android_title), I18n.t(S.setsec_ime_hw_kbd_android_sub)),
+            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_DIRECT,
+                I18n.t(S.setsec_ime_hw_kbd_direct_title), I18n.t(S.setsec_ime_hw_kbd_direct_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_ime_sec_hw_kbd), hwKbdOpts, PrefsStore.getLocalHwKbdMode(act), key -> {
+            PrefsStore.setLocalHwKbdMode(act, key);
+            WaylandServer.refreshDisplaySettings();
+            host.render();
+        });
+
+        /* 2. Host Shortcuts */
         form.section(I18n.t(S.setsec_kbd_sec_shortcuts), card -> {
             for (KeybindingLogic.Action action : KeybindingLogic.Action.values()) {
                 KeybindingLogic.KeyChord chord = cfg.chordFor(action);
@@ -522,7 +523,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             }
         });
 
-        /* 2. Physical Key Remapping */
+        /* 3. Physical Key Remapping */
         form.section(I18n.t(S.setsec_kbd_sec_remap), card -> {
             for (KeybindingLogic.RemapSlot slot : KeybindingLogic.RemapSlot.values()) {
                 int curDst = cfg.remapFor(slot.srcEvdev);
@@ -552,10 +553,10 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             }
         });
 
-        /* 3. KeyBridge Companion Status & Scope */
+        /* 4. KeyBridge Companion Status & Scope */
         renderKeyBridgeSection(form, act, p);
 
-        /* 4. Reset */
+        /* 5. Reset */
         form.section(I18n.t(S.setsec_kbd_sec_reset), card -> card
             .action(I18n.t(S.setsec_kbd_reset_title), I18n.t(S.setsec_kbd_reset_sub), true, () -> {
                 if (cfg.isDefault()) {

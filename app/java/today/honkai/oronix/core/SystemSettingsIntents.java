@@ -72,6 +72,17 @@ public final class SystemSettingsIntents {
         }
     }
 
+    public static void openNotificationSettings(Activity act) {
+        if (act == null) return;
+        try {
+            Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            i.putExtra(Settings.EXTRA_APP_PACKAGE, act.getPackageName());
+            act.startActivity(i);
+            return;
+        } catch (Throwable ignored) {}
+        openAppDetailsSettings(act);
+    }
+
     public static void openAccessibilitySettings(Activity act) {
         if (act == null) return;
         try {

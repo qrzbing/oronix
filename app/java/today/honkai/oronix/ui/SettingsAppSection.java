@@ -7,6 +7,10 @@ import android.content.Context;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
+import android.os.Build;
+import android.os.Process;
+import android.system.Os;
+import android.system.StructUtsname;
 import android.view.Gravity;
 import android.view.ViewGroup;
 import android.widget.ImageView;
@@ -18,6 +22,7 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.I18nAndroid;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.template.ConfigBundleLogic;
 import today.honkai.oronix.template.ConfigSyncStore;
@@ -246,8 +251,11 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
 
     private void renderAbout(FormBuilder form) {
         Activity act = host.activity();
+        UiKit.Palette p = host.palette();
         host.page().setTitle(I18n.t(S.main_set_about));
         host.page().setSubtitle(I18n.t(S.setsec_about_sub, host.versionName(), act.getPackageName()));
+
+        StructUtsname uts = Os.uname();
 
         form.section(I18n.t(S.setsec_about_sec_links), card -> {
             addLinkRow(card, I18n.t(S.setsec_about_tg), URL_TELEGRAM);
@@ -255,7 +263,15 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
         }).section(I18n.t(S.setsec_about_sec_support), card -> card.nav(
             I18n.t(S.setsec_about_sponsor), I18n.t(S.setsec_about_sponsor_sub),
             () -> act.startActivity(SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_SPONSOR))
-        )).footer(I18n.t(S.setsec_about_copy_note));
+        )).section(I18n.t(S.setsec_about_sec_env), card -> card
+            .info(I18n.t(S.main_set_gfx_runtime), WaylandServer.gpuStatusLabel(act),
+                UiKit.text(act, "Janux", 13.5f, p.textSecondary, UiKit.SANS_MED))
+            .info(I18n.t(S.main_set_host_kernel),
+                uts.release + " \u00b7 " + uts.machine + " \u00b7 API " + Build.VERSION.SDK_INT,
+                UiKit.text(act, uts.sysname, 13.5f, p.textSecondary, UiKit.SANS_MED))
+            .info(I18n.t(S.setsec_about_pid), "PID " + Process.myPid(),
+                UiKit.text(act, "v" + host.versionName(), 13.5f, p.textSecondary, UiKit.SANS_MED))
+        ).footer(I18n.t(S.setsec_about_copy_note));
     }
 
     private void renderSponsor(FormBuilder form) {

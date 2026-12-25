@@ -131,7 +131,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
         boolean running = LinuxService.isRunning(inst.id);
         FormBuilder form = FormBuilder.into(this, p, page.col);
 
-        /* 1. Tools & Shortcuts */
+        /* 1. Tools */
         form.section(I18n.t(S.inst_sec_tools), 4, card -> {
             card.nav(I18n.t(S.inst_menu_open_files), I18n.t(S.inst_manage_open_files_sub),
                 () -> openInstanceFiles(inst));
@@ -146,8 +146,6 @@ public final class InstanceSettingsActivity extends OronixActivity {
                 i.putExtra(LogActivity.EXTRA_INSTANCE_ID, inst.id);
                 startActivity(i);
             });
-            card.nav(I18n.t(S.inst_menu_shortcut_perm), I18n.t(S.inst_manage_shortcut_perm_sub),
-                this::openAppDetailsSettings);
         });
 
         /* 2. General & Environment */
@@ -827,10 +825,6 @@ public final class InstanceSettingsActivity extends OronixActivity {
             }
             render();
         }
-    }
-
-    private void openAppDetailsSettings() {
-        SystemSettingsIntents.openAppDetailsSettings(this);
     }
 
     private static String formatTriState(Boolean val, boolean inherited) {
