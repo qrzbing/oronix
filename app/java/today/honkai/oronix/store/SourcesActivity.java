@@ -17,7 +17,10 @@ import android.widget.PopupMenu;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.File;
+import java.io.IOException;
 import java.text.SimpleDateFormat;
+import java.util.ArrayList;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.List;
@@ -27,9 +30,12 @@ import java.util.concurrent.atomic.AtomicInteger;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCompatStore;
+import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.template.TemplateSourceLogic;
 import today.honkai.oronix.template.TemplateStore;
@@ -87,10 +93,47 @@ public final class SourcesActivity extends OronixActivity {
         return !hasActiveProgress();
     }
 
+    private static final class BatchOutcome {
+        final String name;
+        final boolean isNix;
+        final boolean success;
+        final boolean updated;
+        final String shortRev;
+        final int count;
+        final String error;
+
+        BatchOutcome(String name, boolean isNix, boolean success, boolean updated,
+                     String shortRev, int count, String error) {
+            this.name = name != null ? name : "";
+            this.isNix = isNix;
+            this.success = success;
+            this.updated = updated;
+            this.shortRev = shortRev != null ? shortRev : "";
+            this.count = count;
+            this.error = error != null ? error : "";
+        }
+    }
+
+    private static final class BatchRefreshResult {
+        final List<BatchOutcome> outcomes;
+        final boolean skippedNixNoInstance;
+        final boolean cancelled;
+
+        BatchRefreshResult(List<BatchOutcome> outcomes, boolean skippedNixNoInstance, boolean cancelled) {
+            this.outcomes = outcomes;
+            this.skippedNixNoInstance = skippedNixNoInstance;
+            this.cancelled = cancelled;
+        }
+    }
+
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
         initSubPage(I18n.t(S.source_title), I18n.t(S.source_subtitle), false);
+
+        ImageView refreshAll = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textPrimary, I18n.t(S.source_refresh_all_cd));
+        refreshAll.setOnClickListener(v -> refreshBatchSources(true, true));
+        page.rightActions.addView(refreshAll);
 
         ImageView add = UiKit.iconButton(this, p, R.drawable.ic_add, p.textPrimary, I18n.t(S.source_add_custom_cd));
         add.setOnClickListener(v -> showAddSourceChooser());
@@ -190,61 +233,73 @@ public final class SourcesActivity extends OronixActivity {
             proxy.isEmpty() ? I18n.t(S.common_follow_system) : proxy,
             PrefsStore.githubMirrorSummaryLabel(this, proxy));
 
-        FormBuilder.into(this, p, page.col)
-            .section(I18n.t(S.source_sec_builtin), card -> {
-                for (NixStoreLogic.SourceSpec b : builtins) {
-                    card.nav(b.name, builtinSubtitle(b, extras), () -> showBuiltinInfo(b));
-                }
-            })
-            .section(I18n.t(S.source_sec_custom), card -> {
-                if (custom.isEmpty()) {
-                    card.nav(I18n.t(S.source_add_flake), I18n.t(S.source_add_flake_sub), () -> showSourceDialog(null));
-                } else {
-                    for (NixStoreLogic.SourceSpec spec : custom) {
-                        addCustomRow(card, spec, extras);
-                    }
-                    card.nav(I18n.t(S.source_add_flake), null, () -> showSourceDialog(null));
-                }
-            })
-            .section(I18n.t(S.source_sec_template_sources), card -> {
-                TemplateSourceLogic.TemplateSourceSpec official = TemplateSourceLogic.officialSource();
-                long offUpdated = tplUpdatedMs.containsKey(official.id) ? tplUpdatedMs.get(official.id) : 0L;
-                int offCount = tplCounts.containsKey(official.id) ? tplCounts.get(official.id) : 0;
-                String offMeta = tplMetaLoaded
-                    ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, offCount, offCount)
-                        + " · " + (offUpdated > 0L ? I18n.t(S.tpl_src_updated_at, formatTime(offUpdated))
-                            : I18n.t(S.tpl_subtitle_seed_short)))
-                    : I18n.t(S.common_preparing);
-                card.custom(buildTemplateSourceRow(official, offMeta, true,
-                    () -> refreshSingleTemplateSource(official), null));
+        FormBuilder fb = FormBuilder.into(this, p, page.col);
 
-                for (TemplateSourceLogic.TemplateSourceSpec src : customTemplateSources) {
-                    boolean known = tplMetaLoaded && tplUpdatedMs.containsKey(src.id);
-                    int cnt = tplCounts.containsKey(src.id) ? tplCounts.get(src.id) : 0;
-                    long upd = tplUpdatedMs.containsKey(src.id) ? tplUpdatedMs.get(src.id) : 0L;
-                    String meta = !known
-                        ? I18n.t(S.common_preparing)
-                        : ((upd > 0L)
-                            ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, cnt, cnt)
-                                + " · " + I18n.t(S.tpl_src_updated_at, formatTime(upd)))
-                            : I18n.t(S.tpl_src_not_cached));
-                    card.custom(buildTemplateSourceRow(src, meta, false,
-                        () -> refreshSingleTemplateSource(src),
-                        () -> confirmDeleteTemplateSource(src)));
-                }
+        /* 1. Built-in Nix Package Sources (+ one-tap update all Nix sources) */
+        addSectionHeaderWithAction(I18n.t(S.source_sec_builtin), I18n.t(S.source_refresh_all_nix_btn),
+            18, () -> refreshBatchSources(true, false));
+        fb.card(0, card -> {
+            for (NixStoreLogic.SourceSpec b : builtins) {
+                addBuiltinRow(card, b, extras);
+            }
+        });
 
-                if (customTemplateSources.size() < TemplateSourceLogic.MAX_CUSTOM_SOURCES) {
-                    String addTplSub = customTemplateSources.isEmpty()
-                        ? I18n.t(S.tpl_src_add_security_note)
-                        : I18n.t(S.tpl_src_sec_custom_n, customTemplateSources.size(), TemplateSourceLogic.MAX_CUSTOM_SOURCES);
-                    card.nav(I18n.t(S.tpl_src_add_title), addTplSub, this::showAddTemplateSourceDialog);
-                } else {
-                    card.info(
-                        I18n.t(S.tpl_src_sec_custom_n, customTemplateSources.size(), TemplateSourceLogic.MAX_CUSTOM_SOURCES),
-                        I18n.t(S.tpl_src_err_max_sources, TemplateSourceLogic.MAX_CUSTOM_SOURCES));
+        /* 2. Custom Nix Flake Sources */
+        fb.section(I18n.t(S.source_sec_custom), card -> {
+            if (custom.isEmpty()) {
+                card.nav(I18n.t(S.source_add_flake), I18n.t(S.source_add_flake_sub), () -> showSourceDialog(null));
+            } else {
+                for (NixStoreLogic.SourceSpec spec : custom) {
+                    addCustomRow(card, spec, extras);
                 }
-            })
-            .section(I18n.t(S.source_sec_download_accel), card -> card
+                card.nav(I18n.t(S.source_add_flake), null, () -> showSourceDialog(null));
+            }
+        });
+
+        /* 3. Template & Preset Sources (+ one-tap update all template sources) */
+        addSectionHeaderWithAction(I18n.t(S.source_sec_template_sources), I18n.t(S.source_refresh_all_tpl_btn),
+            18, () -> refreshBatchSources(false, true));
+        fb.card(0, card -> {
+            TemplateSourceLogic.TemplateSourceSpec official = TemplateSourceLogic.officialSource();
+            long offUpdated = tplUpdatedMs.containsKey(official.id) ? tplUpdatedMs.get(official.id) : 0L;
+            int offCount = tplCounts.containsKey(official.id) ? tplCounts.get(official.id) : 0;
+            String offMeta = tplMetaLoaded
+                ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, offCount, offCount)
+                    + " · " + (offUpdated > 0L ? I18n.t(S.tpl_src_updated_at, formatTime(offUpdated))
+                        : I18n.t(S.tpl_subtitle_seed_short)))
+                : I18n.t(S.common_preparing);
+            card.custom(buildTemplateSourceRow(official, offMeta, true,
+                () -> refreshSingleTemplateSource(official), null));
+
+            for (TemplateSourceLogic.TemplateSourceSpec src : customTemplateSources) {
+                boolean known = tplMetaLoaded && tplUpdatedMs.containsKey(src.id);
+                int cnt = tplCounts.containsKey(src.id) ? tplCounts.get(src.id) : 0;
+                long upd = tplUpdatedMs.containsKey(src.id) ? tplUpdatedMs.get(src.id) : 0L;
+                String meta = !known
+                    ? I18n.t(S.common_preparing)
+                    : ((upd > 0L)
+                        ? (I18n.p(S.tpl_src_preset_count_one, S.tpl_src_preset_count_other, cnt, cnt)
+                            + " · " + I18n.t(S.tpl_src_updated_at, formatTime(upd)))
+                        : I18n.t(S.tpl_src_not_cached));
+                card.custom(buildTemplateSourceRow(src, meta, false,
+                    () -> refreshSingleTemplateSource(src),
+                    () -> confirmDeleteTemplateSource(src)));
+            }
+
+            if (customTemplateSources.size() < TemplateSourceLogic.MAX_CUSTOM_SOURCES) {
+                String addTplSub = customTemplateSources.isEmpty()
+                    ? I18n.t(S.tpl_src_add_security_note)
+                    : I18n.t(S.tpl_src_sec_custom_n, customTemplateSources.size(), TemplateSourceLogic.MAX_CUSTOM_SOURCES);
+                card.nav(I18n.t(S.tpl_src_add_title), addTplSub, this::showAddTemplateSourceDialog);
+            } else {
+                card.info(
+                    I18n.t(S.tpl_src_sec_custom_n, customTemplateSources.size(), TemplateSourceLogic.MAX_CUSTOM_SOURCES),
+                    I18n.t(S.tpl_src_err_max_sources, TemplateSourceLogic.MAX_CUSTOM_SOURCES));
+            }
+        });
+
+        /* 4. Download Acceleration */
+        fb.section(I18n.t(S.source_sec_download_accel), card -> card
                 .nav(I18n.t(S.mirror_title), cacheSub,
                     () -> startActivity(new Intent(this, MirrorsActivity.class)))
                 .nav(I18n.t(S.source_proxy_github_title), netSub,
@@ -262,7 +317,42 @@ public final class SourcesActivity extends OronixActivity {
         }
     }
 
+    private void addSectionHeaderWithAction(String title, String actionLabel, int topMarginDp, Runnable onAction) {
+        LinearLayout hdr = new LinearLayout(this);
+        hdr.setOrientation(LinearLayout.HORIZONTAL);
+        hdr.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams hlp = UiKit.lpMatchWrap(this, topMarginDp, 8);
+        hlp.setMarginStart(dp(4));
+        hlp.setMarginEnd(dp(4));
+        TextView titleTv = UiKit.text(this, title, 12.5f, p.textSecondary, UiKit.SANS_MED);
+        hdr.addView(titleTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (actionLabel != null && !actionLabel.isEmpty() && onAction != null) {
+            LinearLayout pill = UiKit.pill(this, actionLabel, p.accentSoft, p.accentText,
+                R.drawable.ic_refresh, 26, 11.5f, 999f);
+            pill.setBackground(UiKit.rippleRound(this, p.accentSoft, p.accentPressed, 999f));
+            pill.setClickable(true);
+            pill.setFocusable(true);
+            pill.setOnClickListener(v -> onAction.run());
+            hdr.addView(pill, UiKit.lpWrap(this, 8, 0, 0, 0));
+        }
+        page.col.addView(hdr, hlp);
+    }
+
+    private ImageView makeRefreshButton(Runnable onClick) {
+        ImageView ref = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.accentText, I18n.t(S.store_refresh_source_cd));
+        ref.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
+        ref.setPadding(dp(7), dp(7), dp(7), dp(7));
+        ref.setOnClickListener(v -> { if (onClick != null) onClick.run(); });
+        return ref;
+    }
+
     /* ======================== NIX PACKAGE SOURCES ======================== */
+
+    private void addBuiltinRow(FormBuilder.CardBuilder card, NixStoreLogic.SourceSpec b,
+                               List<MirrorLogic.ExtraCacheSpec> extras) {
+        ImageView ref = makeRefreshButton(() -> refreshSingleNixSource(b));
+        card.row(b.name, builtinSubtitle(b, extras), ref, () -> showBuiltinInfo(b));
+    }
 
     private String builtinSubtitle(NixStoreLogic.SourceSpec b, List<MirrorLogic.ExtraCacheSpec> extras) {
         if (b.isChannel()) {
@@ -280,10 +370,16 @@ public final class SourcesActivity extends OronixActivity {
 
     private void addCustomRow(FormBuilder.CardBuilder card, NixStoreLogic.SourceSpec spec,
                               List<MirrorLogic.ExtraCacheSpec> extras) {
+        LinearLayout trailing = new LinearLayout(this);
+        trailing.setOrientation(LinearLayout.HORIZONTAL);
+        trailing.setGravity(Gravity.CENTER_VERTICAL);
+        trailing.addView(makeRefreshButton(() -> refreshSingleNixSource(spec)));
+
         ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
         dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
         dots.setPadding(dp(7), dp(7), dp(7), dp(7));
         dots.setOnClickListener(v -> showSourceMenu(v, spec));
+        trailing.addView(dots, UiKit.lpWrap(this, 2, 0, 0, 0));
 
         StringBuilder sub = new StringBuilder();
         sub.append(spec.flakeUrl).append('\n').append(formatStatus(spec.id));
@@ -292,7 +388,7 @@ public final class SourcesActivity extends OronixActivity {
             sub.append('\n').append(I18n.t(S.source_cache_line, cache.displayName()));
             if (!cache.enabled) sub.append(I18n.t(S.source_cache_disabled_suffix));
         }
-        card.row(spec.name, sub.toString(), dots, () -> showSourceDialog(spec));
+        card.row(spec.name, sub.toString(), trailing, () -> showSourceDialog(spec));
     }
 
     private String formatStatus(String sourceId) {
@@ -331,20 +427,225 @@ public final class SourcesActivity extends OronixActivity {
                 startActivity(new Intent(this, MirrorsActivity.class));
             });
         }
-        sd.addPrimaryAction(p, I18n.t(S.common_ok), sd::dismiss);
+        sd.addSecondaryAction(p, I18n.t(S.common_close), sd::dismiss);
+        sd.addPrimaryAction(p, I18n.t(S.source_refresh_one_btn), () -> {
+            sd.dismiss();
+            refreshSingleNixSource(spec);
+        });
         sd.show();
     }
 
     private void showSourceMenu(View anchor, NixStoreLogic.SourceSpec spec) {
         PopupMenu pm = new PopupMenu(this, anchor);
-        pm.getMenu().add(0, 1, 0, I18n.t(S.common_edit));
-        pm.getMenu().add(0, 2, 1, I18n.t(S.common_delete));
+        pm.getMenu().add(0, 3, 0, I18n.t(S.source_refresh_one_btn));
+        pm.getMenu().add(0, 1, 1, I18n.t(S.common_edit));
+        pm.getMenu().add(0, 2, 2, I18n.t(S.common_delete));
         pm.setOnMenuItemClickListener(item -> {
-            if (item.getItemId() == 1) showSourceDialog(spec);
+            if (item.getItemId() == 3) refreshSingleNixSource(spec);
+            else if (item.getItemId() == 1) showSourceDialog(spec);
             else if (item.getItemId() == 2) confirmDeleteSource(spec);
             return true;
         });
         pm.show();
+    }
+
+    /* ======================== DIRECT & BATCH SOURCE REFRESH ======================== */
+
+    private static Instance pickHelperNixInstance(Context app) {
+        Instance fallback = null;
+        for (Instance inst : InstanceStore.list(app)) {
+            if (inst == null || !new File(inst.rootfsDir(), "usr/bin/nix").exists()) continue;
+            boolean usesGlobalMirror = inst.mirrorId == null || inst.mirrorId.trim().isEmpty();
+            boolean usesGlobalProxy = inst.proxy == null || inst.proxy.trim().isEmpty();
+            if (usesGlobalMirror && usesGlobalProxy) return inst;
+            if (fallback == null) fallback = inst;
+        }
+        return fallback;
+    }
+
+    private void refreshSingleNixSource(NixStoreLogic.SourceSpec spec) {
+        if (spec == null) return;
+        Context app = getApplicationContext();
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.store_op_refresh),
+            I18n.t(S.tpl_refreshing_source, spec.name), true, I18n.t(S.store_op_refresh),
+            (cancel, progress) -> {
+                Instance helper = pickHelperNixInstance(app);
+                if (helper == null) {
+                    throw new IOException(I18n.t(S.source_refresh_no_nix_instance));
+                }
+                return NixStoreRepo.refreshSource(app, helper, spec.id, cancel,
+                    line -> progress.onStage(line, 0));
+            },
+            res -> {
+                if (res != null && res.source != null) {
+                    states.put(spec.id, res.source);
+                    counts.put(spec.id, res.packageCount);
+                }
+                render();
+                reloadStatusesAsync();
+                if (res != null) {
+                    String msg;
+                    if (!res.revChanged) {
+                        msg = I18n.t(S.store_refresh_latest, res.source.shortRev(), res.packageCount);
+                    } else if (res.previousRev.isEmpty()) {
+                        msg = I18n.t(S.store_refresh_fetched, res.source.shortRev(), res.packageCount);
+                    } else {
+                        msg = I18n.t(S.store_refresh_updated, NixStoreLogic.shortRev(res.previousRev),
+                            res.source.shortRev(), res.packageCount);
+                    }
+                    Toast.makeText(this, msg, Toast.LENGTH_SHORT).show();
+                }
+            },
+            this::reloadStatusesAsync,
+            e -> showRefreshErrorDialog(I18n.t(S.store_op_refresh),
+                e.getMessage() != null ? e.getMessage() : e.toString()));
+    }
+
+    private void refreshBatchSources(boolean includeNix, boolean includeTemplates) {
+        Context app = getApplicationContext();
+        String title = includeNix && includeTemplates
+            ? I18n.t(S.source_refresh_all_title)
+            : (includeNix ? I18n.t(S.source_refresh_all_nix_title) : I18n.t(S.source_refresh_all_tpl_title));
+        AsyncActionRunner.runWithProgress(this, p, title, I18n.t(S.common_preparing), true, title,
+            (cancel, progress) -> {
+                List<NixStoreLogic.SourceSpec> nixSources = includeNix
+                    ? NixStoreRepo.allSources(app) : new ArrayList<>();
+                List<TemplateSourceLogic.TemplateSourceSpec> tplSources = includeTemplates
+                    ? TemplateStore.listSources(app) : new ArrayList<>();
+                Instance helper = includeNix ? pickHelperNixInstance(app) : null;
+                boolean skippedNixNoInst = includeNix && helper == null;
+                if (includeNix && !includeTemplates && helper == null) {
+                    throw new IOException(I18n.t(S.source_refresh_no_nix_instance));
+                }
+
+                int totalSteps = (skippedNixNoInst ? 0 : nixSources.size()) + tplSources.size();
+                int step = 0;
+                List<BatchOutcome> outcomes = new ArrayList<>(Math.max(1, totalSteps));
+                boolean cancelled = false;
+
+                if (includeNix && helper != null) {
+                    for (NixStoreLogic.SourceSpec s : nixSources) {
+                        if (cancel != null && cancel.isCancelled()) {
+                            cancelled = true;
+                            break;
+                        }
+                        step++;
+                        final int curStep = step;
+                        final int allSteps = Math.max(1, totalSteps);
+                        progress.onStage(I18n.t(S.source_refresh_step, curStep, allSteps, s.name), 0);
+                        try {
+                            NixStoreRepo.RefreshResult r = NixStoreRepo.refreshSource(app, helper, s.id, cancel,
+                                line -> progress.onStage(
+                                    I18n.t(S.source_refresh_step_detail, curStep, allSteps, s.name, line), 0));
+                            outcomes.add(new BatchOutcome(s.name, true, true, r.revChanged,
+                                r.source.shortRev(), r.packageCount, ""));
+                        } catch (HttpClient.CancelledException ce) {
+                            cancelled = true;
+                            break;
+                        } catch (Throwable e) {
+                            if (cancel != null && cancel.isCancelled()) {
+                                cancelled = true;
+                                break;
+                            }
+                            String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+                            outcomes.add(new BatchOutcome(s.name, true, false, false, "", 0, msg));
+                        }
+                    }
+                }
+
+                if (includeTemplates && !cancelled) {
+                    boolean refreshedOfficial = false;
+                    for (TemplateSourceLogic.TemplateSourceSpec src : tplSources) {
+                        if (cancel != null && cancel.isCancelled()) {
+                            cancelled = true;
+                            break;
+                        }
+                        step++;
+                        progress.onStage(I18n.t(S.source_refresh_step, step, Math.max(1, totalSteps), src.name), 0);
+                        try {
+                            TemplateStore.RefreshResult r = TemplatesActivity.refreshTemplateSource(app, src, cancel);
+                            if (src.isOfficial()) refreshedOfficial = true;
+                            outcomes.add(new BatchOutcome(src.name, false, true, !r.notModified, "", r.count, ""));
+                        } catch (HttpClient.CancelledException ce) {
+                            cancelled = true;
+                            break;
+                        } catch (Throwable e) {
+                            if (cancel != null && cancel.isCancelled()) {
+                                cancelled = true;
+                                break;
+                            }
+                            String msg = e.getMessage() != null ? e.getMessage() : e.toString();
+                            outcomes.add(new BatchOutcome(src.name, false, false, false, "", 0, msg));
+                        }
+                    }
+                    if (refreshedOfficial && (cancel == null || !cancel.isCancelled())) {
+                        AppCompatStore.refreshBestEffort(app, cancel);
+                    }
+                    UpdateHubStore.refreshSnapshotAsync(app);
+                }
+
+                return new BatchRefreshResult(outcomes, skippedNixNoInst, cancelled);
+            },
+            res -> {
+                reloadStatusesAsync();
+                if (res == null || res.cancelled) return;
+                int total = res.outcomes.size();
+                int updated = 0;
+                int failed = 0;
+                for (BatchOutcome o : res.outcomes) {
+                    if (!o.success) failed++;
+                    else if (o.updated) updated++;
+                }
+                if (failed == 0 && !res.skippedNixNoInstance) {
+                    if (updated == 0) {
+                        Toast.makeText(this, I18n.t(S.source_refresh_all_up_to_date, total), Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(this, I18n.t(S.source_refresh_all_done_toast, updated, total), Toast.LENGTH_LONG).show();
+                    }
+                    return;
+                }
+                StringBuilder sb = new StringBuilder();
+                if (res.skippedNixNoInstance) {
+                    sb.append(I18n.t(S.source_refresh_skipped_no_nix));
+                }
+                for (BatchOutcome o : res.outcomes) {
+                    if (sb.length() > 0) sb.append('\n');
+                    if (!o.success) {
+                        sb.append(I18n.t(S.source_refresh_row_failed, o.name, o.error));
+                    } else if (o.isNix) {
+                        sb.append(o.updated
+                            ? I18n.t(S.source_refresh_row_updated_nix, o.name, o.shortRev, o.count)
+                            : I18n.t(S.source_refresh_row_latest_nix, o.name, o.shortRev, o.count));
+                    } else {
+                        sb.append(o.updated
+                            ? I18n.t(S.source_refresh_row_updated_tpl, o.name, o.count)
+                            : I18n.t(S.source_refresh_row_latest_tpl, o.name));
+                    }
+                }
+                if (failed > 0) {
+                    showRefreshErrorDialog(I18n.t(S.source_refresh_summary_title), sb.toString());
+                } else {
+                    UiKit.styledConfirmDialog(this, p, I18n.t(S.source_refresh_summary_title),
+                        sb.toString(), I18n.t(S.common_ok), false, null);
+                }
+            },
+            this::reloadStatusesAsync,
+            e -> showRefreshErrorDialog(title, e.getMessage() != null ? e.getMessage() : e.toString()));
+    }
+
+    private void showRefreshErrorDialog(String title, String message) {
+        TextView tv = UiKit.text(this, message, 13.5f, p.textSecondary, UiKit.SANS);
+        tv.setLineSpacing(dp(3), 1f);
+        tv.setPadding(dp(2), 0, dp(2), 0);
+        ScrollView sv = UiKit.cappedScrollView(this, 0.55f);
+        sv.addView(tv);
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, title, sv);
+        sd.addSecondaryAction(p, I18n.t(S.source_proxy_github_title), () -> {
+            sd.dismiss();
+            startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_NETWORK));
+        });
+        sd.addPrimaryAction(p, I18n.t(S.common_ok), sd::dismiss);
+        sd.show();
     }
 
     private void showSourceDialog(NixStoreLogic.SourceSpec editing) {
@@ -638,16 +939,18 @@ public final class SourcesActivity extends OronixActivity {
         row.addView(texts, tlp);
 
         if (official) {
-            ImageView refBtn = UiKit.iconButton(this, p, R.drawable.ic_refresh, p.textSecondary, I18n.t(S.tpl_src_act_refresh));
-            refBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
-            refBtn.setPadding(dp(7), dp(7), dp(7), dp(7));
-            refBtn.setOnClickListener(v -> { if (onRefresh != null) onRefresh.run(); });
+            ImageView refBtn = makeRefreshButton(onRefresh);
             row.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 0));
             row.setClickable(true);
             row.setFocusable(true);
             row.setOnClickListener(v -> { if (onRefresh != null) onRefresh.run(); });
             row.addView(refBtn);
         } else {
+            LinearLayout trailing = new LinearLayout(this);
+            trailing.setOrientation(LinearLayout.HORIZONTAL);
+            trailing.setGravity(Gravity.CENTER_VERTICAL);
+            trailing.addView(makeRefreshButton(onRefresh));
+
             ImageView dots = UiKit.iconButton(this, p, R.drawable.ic_dots, p.textTertiary, I18n.t(S.mirror_actions));
             dots.setLayoutParams(new LinearLayout.LayoutParams(dp(34), dp(34)));
             dots.setPadding(dp(7), dp(7), dp(7), dp(7));
@@ -663,11 +966,12 @@ public final class SourcesActivity extends OronixActivity {
                 pm.show();
             };
             dots.setOnClickListener(openMenu);
+            trailing.addView(dots, UiKit.lpWrap(this, 2, 0, 0, 0));
             row.setBackground(UiKit.rippleRound(this, Color.TRANSPARENT, p.surfacePressed, 0));
             row.setClickable(true);
             row.setFocusable(true);
             row.setOnClickListener(v -> openMenu.onClick(dots));
-            row.addView(dots);
+            row.addView(trailing);
         }
         return row;
     }
