@@ -738,6 +738,103 @@ public final class MirrorLogicTest {
             throw new AssertionError("FAIL: reading flake.nix / GuestFsSync.java: " + e.getMessage(), e);
         }
 
+        /* 18. ELF64 e_machine extraction & strict native arm64-v8a runtime ABI gate */
+        byte[] a64Hdr = new byte[24];
+        a64Hdr[0] = 0x7f; a64Hdr[1] = 'E'; a64Hdr[2] = 'L'; a64Hdr[3] = 'F';
+        a64Hdr[4] = 2; a64Hdr[5] = 1; a64Hdr[18] = (byte) 183;
+        check(MirrorLogic.readElf64Machine(a64Hdr, a64Hdr.length) == MirrorLogic.ELF_MACHINE_AARCH64,
+            "reads EM_AARCH64 from ELF64 header");
+        byte[] x64Hdr = a64Hdr.clone();
+        x64Hdr[18] = (byte) 62;
+        check(MirrorLogic.readElf64Machine(x64Hdr, x64Hdr.length) == MirrorLogic.ELF_MACHINE_X86_64,
+            "reads EM_X86_64 from ELF64 header");
+        check(MirrorLogic.readElf64Machine(a64Hdr, 19) == MirrorLogic.ELF_MACHINE_INVALID,
+            "rejects truncated ELF header");
+        byte[] elf32Hdr = a64Hdr.clone();
+        elf32Hdr[4] = 1;
+        check(MirrorLogic.readElf64Machine(elf32Hdr, elf32Hdr.length) == MirrorLogic.ELF_MACHINE_INVALID,
+            "rejects ELF32 header");
+        byte[] bigEndHdr = a64Hdr.clone();
+        bigEndHdr[5] = 2;
+        check(MirrorLogic.readElf64Machine(bigEndHdr, bigEndHdr.length) == MirrorLogic.ELF_MACHINE_INVALID,
+            "rejects big-endian ELF header");
+
+        check("arm64-v8a".equals(MirrorLogic.abiForKernelMachine("aarch64"))
+            && "arm64-v8a".equals(MirrorLogic.abiForKernelMachine("arm64"))
+            && "x86_64".equals(MirrorLogic.abiForKernelMachine("x86_64"))
+            && "armeabi-v7a".equals(MirrorLogic.abiForKernelMachine("armv7l"))
+            && "armeabi-v7a".equals(MirrorLogic.abiForKernelMachine("armv8l"))
+            && "x86".equals(MirrorLogic.abiForKernelMachine("i686")),
+            "normalizes uname machine strings");
+
+        /* Real ARM64 device with arm64 libjanux.so -> ABI_OK */
+        MirrorLogic.RuntimeAbiStatus arm64Ok = MirrorLogic.evaluateRuntimeAbi(
+            "aarch64", MirrorLogic.ELF_MACHINE_AARCH64,
+            new String[]{ "arm64-v8a" }, new String[]{ "arm64-v8a", "armeabi-v7a" });
+        check(arm64Ok.isSupported() && arm64Ok.status == MirrorLogic.ABI_OK
+            && "arm64-v8a".equals(arm64Ok.effectiveAbi)
+            && "arm64-v8a".equals(arm64Ok.packagedJanuxAbi)
+            && arm64Ok.diagnosticWarning().isEmpty(),
+            "native arm64-v8a device with EM_AARCH64 janux passes");
+
+        /* x86_64 Android emulator running arm64-v8a APK under libndk_translation (OX-804E44) -> ABI_TRANSLATED_MISMATCH */
+        MirrorLogic.RuntimeAbiStatus emuMismatch = MirrorLogic.evaluateRuntimeAbi(
+            "x86_64", MirrorLogic.ELF_MACHINE_AARCH64,
+            new String[]{ "x86_64", "arm64-v8a" }, new String[]{ "x86_64", "arm64-v8a", "x86" });
+        check(!emuMismatch.isSupported() && emuMismatch.isTranslatedMismatch()
+            && emuMismatch.status == MirrorLogic.ABI_TRANSLATED_MISMATCH
+            && "x86_64".equals(emuMismatch.effectiveAbi)
+            && "arm64-v8a".equals(emuMismatch.packagedJanuxAbi)
+            && emuMismatch.diagnosticWarning().contains("TRANSLATED_MISMATCH")
+            && emuMismatch.diagnosticWarning().contains("kernel=x86_64")
+            && emuMismatch.diagnosticWarning().contains("janux=arm64-v8a"),
+            "x86_64 emulator running arm64 APK detected as TRANSLATED_MISMATCH");
+
+        /* Spoofed emulator ordering arm64-v8a ahead of x86_64 in SUPPORTED_64_BIT_ABIS -> still caught via kernel uname */
+        MirrorLogic.RuntimeAbiStatus spoofedEmu = MirrorLogic.evaluateRuntimeAbi(
+            "x86_64", MirrorLogic.ELF_MACHINE_AARCH64,
+            new String[]{ "arm64-v8a", "x86_64" }, new String[]{ "arm64-v8a", "x86_64" });
+        check(!spoofedEmu.isSupported() && spoofedEmu.isTranslatedMismatch()
+            && "x86_64".equals(spoofedEmu.effectiveAbi),
+            "kernel uname overrides spoofed SUPPORTED_64_BIT_ABIS order");
+
+        /* Pure x86_64 (even with unchecked or x86_64 janux) -> unsupported under arm64-only Plan A */
+        MirrorLogic.RuntimeAbiStatus pureX64 = MirrorLogic.evaluateRuntimeAbi(
+            "x86_64", MirrorLogic.ELF_MACHINE_UNCHECKED,
+            new String[]{ "x86_64" }, new String[]{ "x86_64", "x86" });
+        check(!pureX64.isSupported() && pureX64.status == MirrorLogic.ABI_UNSUPPORTED_ARCH
+            && "x86_64".equals(pureX64.effectiveAbi)
+            && pureX64.diagnosticWarning().contains("UNSUPPORTED_ARCH (x86_64)"),
+            "pure x86_64 rejected as UNSUPPORTED_ARCH");
+        MirrorLogic.RuntimeAbiStatus x64Self = MirrorLogic.evaluateRuntimeAbi(
+            "x86_64", MirrorLogic.ELF_MACHINE_X86_64,
+            new String[]{ "x86_64" }, new String[]{ "x86_64" });
+        check(!x64Self.isSupported() && x64Self.status == MirrorLogic.ABI_UNSUPPORTED_ARCH,
+            "x86_64 kernel with x86_64 janux still rejected under arm64-only release policy");
+
+        /* 64-bit ARM kernel running 32-bit-only Android Go userland -> rejected as 32-bit */
+        MirrorLogic.RuntimeAbiStatus arm32Userland = MirrorLogic.evaluateRuntimeAbi(
+            "aarch64", MirrorLogic.ELF_MACHINE_UNCHECKED,
+            new String[0], new String[]{ "armeabi-v7a", "armeabi" });
+        check(!arm32Userland.isSupported() && arm32Userland.status == MirrorLogic.ABI_UNSUPPORTED_ARCH
+            && "armeabi-v7a".equals(arm32Userland.effectiveAbi),
+            "64-bit ARM kernel with 32-bit Android userland rejected");
+
+        /* Real ARM64 device with missing/corrupt libjanux.so -> ABI_MISSING_JANUX */
+        MirrorLogic.RuntimeAbiStatus missingJanux = MirrorLogic.evaluateRuntimeAbi(
+            "aarch64", MirrorLogic.ELF_MACHINE_INVALID,
+            new String[]{ "arm64-v8a" }, new String[]{ "arm64-v8a" });
+        check(!missingJanux.isSupported() && missingJanux.status == MirrorLogic.ABI_MISSING_JANUX
+            && missingJanux.diagnosticWarning().contains("MISSING_JANUX"),
+            "missing/corrupt libjanux.so on arm64 rejected as MISSING_JANUX");
+
+        /* Unchecked call on real ARM64 device -> ABI_OK */
+        MirrorLogic.RuntimeAbiStatus arm64Unchecked = MirrorLogic.evaluateRuntimeAbi(
+            "aarch64", MirrorLogic.ELF_MACHINE_UNCHECKED,
+            new String[]{ "arm64-v8a" }, new String[]{ "arm64-v8a" });
+        check(arm64Unchecked.isSupported() && "arm64-v8a".equals(arm64Unchecked.effectiveAbi),
+            "unchecked call on native arm64 passes");
+
         System.out.println("MirrorLogicTest: ALL PASSED");
     }
 }

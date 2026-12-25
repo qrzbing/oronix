@@ -706,6 +706,145 @@ public final class MirrorLogic {
         return s;
     }
 
+    /** Extracts the ELF64 little-endian e_machine value, or ELF_MACHINE_INVALID (-1) if invalid. */
+    public static final int ELF_MACHINE_UNCHECKED = -2;
+    public static final int ELF_MACHINE_INVALID = -1;
+    public static final int ELF_MACHINE_X86_64 = 62;
+    public static final int ELF_MACHINE_AARCH64 = 183;
+    public static final String ABI_ARM64 = "arm64-v8a";
+    public static final String ABI_X86_64 = "x86_64";
+    public static final int ABI_OK = 0;
+    public static final int ABI_UNSUPPORTED_ARCH = 1;
+    public static final int ABI_TRANSLATED_MISMATCH = 2;
+    public static final int ABI_MISSING_JANUX = 3;
+
+    public static final class RuntimeAbiStatus {
+        public final int status;
+        public final String effectiveAbi;
+        public final String kernelAbi;
+        public final String packagedJanuxAbi;
+
+        public RuntimeAbiStatus(int status, String effectiveAbi, String kernelAbi, String packagedJanuxAbi) {
+            this.status = status;
+            this.effectiveAbi = (effectiveAbi != null && !effectiveAbi.trim().isEmpty())
+                ? effectiveAbi.trim() : "unknown";
+            this.kernelAbi = kernelAbi != null ? kernelAbi.trim() : "";
+            this.packagedJanuxAbi = packagedJanuxAbi != null ? packagedJanuxAbi.trim() : "";
+        }
+
+        public boolean isSupported() {
+            return status == ABI_OK;
+        }
+
+        public boolean isTranslatedMismatch() {
+            return status == ABI_TRANSLATED_MISMATCH;
+        }
+
+        public String diagnosticWarning() {
+            if (status == ABI_OK) return "";
+            if (status == ABI_TRANSLATED_MISMATCH) {
+                String host = !kernelAbi.isEmpty() ? kernelAbi : effectiveAbi;
+                return "TRANSLATED_MISMATCH (kernel=" + host + ", janux=" + packagedJanuxAbi + ")";
+            }
+            if (status == ABI_MISSING_JANUX) {
+                return "MISSING_JANUX (abi=" + effectiveAbi + ")";
+            }
+            return "UNSUPPORTED_ARCH (" + effectiveAbi + ")";
+        }
+    }
+
+    public static int readElf64Machine(byte[] buf, int len) {
+        int n = buf == null ? 0 : Math.min(len, buf.length);
+        if (n < 20 || buf[0] != 0x7f || buf[1] != 'E' || buf[2] != 'L' || buf[3] != 'F') {
+            return ELF_MACHINE_INVALID;
+        }
+        if (buf[4] != 2 || buf[5] != 1) return ELF_MACHINE_INVALID;
+        return readLe16(buf, 18);
+    }
+
+    public static String abiForElfMachine(int eMachine) {
+        if (eMachine == ELF_MACHINE_AARCH64) return ABI_ARM64;
+        if (eMachine == ELF_MACHINE_X86_64) return ABI_X86_64;
+        return "";
+    }
+
+    public static String abiForKernelMachine(String utsMachine) {
+        if (utsMachine == null) return "";
+        String t = utsMachine.trim();
+        if (t.isEmpty()) return "";
+        String lower = t.toLowerCase(Locale.ROOT);
+        if ("aarch64".equals(lower) || "arm64".equals(lower)) return ABI_ARM64;
+        if ("x86_64".equals(lower) || "amd64".equals(lower)) return ABI_X86_64;
+        if ("armv7l".equals(lower) || "armv8l".equals(lower) || "arm".equals(lower)) return "armeabi-v7a";
+        if ("i386".equals(lower) || "i686".equals(lower) || "x86".equals(lower)) return "x86";
+        return t;
+    }
+
+    /**
+     * Evaluates whether the host Linux kernel, Android 64-bit userland, and packaged libjanux.so ELF
+     * form a supported native arm64-v8a runtime. Rejects x86_64 emulators running arm64 APKs via
+     * binary translation (libndk_translation / libhoudini), 32-bit userlands, and missing libjanux.so.
+     */
+    public static RuntimeAbiStatus evaluateRuntimeAbi(String kernelMachine, int januxElfMachine,
+                                                      String[] supported64BitAbis, String[] supportedAbis) {
+        String kernelAbi = abiForKernelMachine(kernelMachine);
+        String januxAbi = abiForElfMachine(januxElfMachine);
+        boolean has64List = supported64BitAbis != null;
+        boolean userlandHasArm64 = containsAbi(supported64BitAbis, ABI_ARM64);
+
+        String effectiveAbi;
+        if (ABI_X86_64.equals(kernelAbi)) {
+            effectiveAbi = ABI_X86_64;
+        } else if (ABI_ARM64.equals(kernelAbi)) {
+            effectiveAbi = (!has64List || userlandHasArm64)
+                ? ABI_ARM64 : firstNonEmptyAbi(supportedAbis, "armeabi-v7a");
+        } else if (!kernelAbi.isEmpty()) {
+            effectiveAbi = kernelAbi;
+        } else {
+            String from64 = firstPreferred64Abi(supported64BitAbis);
+            effectiveAbi = !from64.isEmpty() ? from64 : firstNonEmptyAbi(supportedAbis, "unknown");
+        }
+
+        int status;
+        if (!januxAbi.isEmpty() && !effectiveAbi.isEmpty() && !effectiveAbi.equals(januxAbi)) {
+            status = ABI_TRANSLATED_MISMATCH;
+        } else if (!ABI_ARM64.equals(effectiveAbi)) {
+            status = ABI_UNSUPPORTED_ARCH;
+        } else if (januxElfMachine == ELF_MACHINE_UNCHECKED) {
+            status = ABI_OK;
+        } else if (januxAbi.isEmpty()) {
+            status = ABI_MISSING_JANUX;
+        } else {
+            status = ABI_OK;
+        }
+        return new RuntimeAbiStatus(status, effectiveAbi, kernelAbi, januxAbi);
+    }
+
+    private static boolean containsAbi(String[] list, String target) {
+        if (list == null || target == null) return false;
+        for (String s : list) {
+            if (target.equals(s)) return true;
+        }
+        return false;
+    }
+
+    private static String firstPreferred64Abi(String[] list) {
+        if (list == null) return "";
+        for (String s : list) {
+            if (ABI_ARM64.equals(s) || ABI_X86_64.equals(s)) return s;
+        }
+        return "";
+    }
+
+    private static String firstNonEmptyAbi(String[] list, String fallback) {
+        if (list != null) {
+            for (String s : list) {
+                if (s != null && !s.trim().isEmpty()) return s.trim();
+            }
+        }
+        return fallback;
+    }
+
     /** Extracts the PT_INTERP path from an ELF64 little-endian header buffer, or "" if absent/invalid. */
     public static String readElf64Interp(byte[] buf, int len) {
         int n = buf == null ? 0 : Math.min(len, buf.length);

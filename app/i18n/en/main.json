@@ -32,6 +32,7 @@
   "launch.timeout_sec": "Timed out waiting for app window (%ds). If the app is running in the background, check logs to troubleshoot.",
   "launch.view_logs": "View Logs",
   "launch.wine_init_hint": "Initializing Wine prefix & DXVK on first launch (may take 1–2 minutes)…",
+  "main.abi_unsupported_title": "Unsupported Device Architecture",
   "main.app_count_one": "%d app",
   "main.app_count_other": "%d apps",
   "main.cast_badge_connected": "Connected",

@@ -44,6 +44,8 @@ import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.HttpClient;
+import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.distro.Instance;
@@ -249,11 +251,19 @@ public final class DiagnosticsCollector {
                 kMach = uts.machine != null ? uts.machine : "";
             }
         } catch (Throwable ignored) {}
+        MirrorLogic.RuntimeAbiStatus runtimeAbi = InstanceProvisioner.runtimeAbiStatus(app);
+        String supported64 = Build.SUPPORTED_64_BIT_ABIS != null && Build.SUPPORTED_64_BIT_ABIS.length > 0
+            ? String.join(", ", Build.SUPPORTED_64_BIT_ABIS) : "none";
+        String januxAbiLabel = !runtimeAbi.packagedJanuxAbi.isEmpty()
+            ? runtimeAbi.packagedJanuxAbi : "missing/invalid";
         b.manufacturer(Build.MANUFACTURER)
             .brand(Build.BRAND)
             .model(Build.MODEL)
             .socModel(soc)
-            .abi(InstanceProvisioner.deviceAbi())
+            .abi(runtimeAbi.effectiveAbi)
+            .supported64BitAbis(supported64)
+            .packagedJanuxAbi(januxAbiLabel)
+            .abiWarning(runtimeAbi.diagnosticWarning())
             .sdkInt(Build.VERSION.SDK_INT)
             .androidRelease(Build.VERSION.RELEASE)
             .kernelRelease(kRel)
@@ -380,6 +390,11 @@ public final class DiagnosticsCollector {
 
         int sharedTerms = LinuxService.listSharedTerminals(null).size();
         int dedicatedTerms = TerminalActivity.listDedicatedTerminals(null).size();
+        File bootstrapTar = InstanceProvisioner.cachedBootstrapTar(app);
+        String bootstrapLabel = bootstrapTar.isFile()
+            ? ("cached (" + DiagnosticsLogic.formatBytes(bootstrapTar.length())
+                + (PosixFs.isValidGzipFile(bootstrapTar) ? ", valid gzip)" : ", invalid)"))
+            : "not cached";
         b.waylandRunning(WaylandServer.isRunning())
             .pulseRunning(PulseServer.isRunning())
             .micPrefEnabled(PrefsStore.isMicEnabled(app))
@@ -396,6 +411,7 @@ public final class DiagnosticsCollector {
             .runningTerminalCount(sharedTerms)
             .runningDedicatedTerminalCount(dedicatedTerms)
             .sharedNixSizeBytes(SharedNixStore.getCachedSharedNixSize())
+            .bootstrapCacheLabel(bootstrapLabel)
             .instances(instSummaries);
 
         /* Recent bounded logs */

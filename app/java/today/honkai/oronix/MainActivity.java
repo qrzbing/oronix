@@ -27,6 +27,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.function.Consumer;
 import today.honkai.oronix.core.GuestConfigLogic;
+import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.display.ExternalDisplayController;
@@ -370,6 +371,7 @@ public final class MainActivity extends OronixActivity {
         banner.setOnClickListener(v -> selectTab(1));
         col.addView(banner, UiKit.lpMatchWrap(this, 4, 0));
 
+        GuideBanners.maybeAddUnsupportedAbiBanner(this, p, col);
         GuideBanners.maybeAddExternalDisplayBanner(this, p, col);
         GuideBanners.maybeAddAquicastBanner(this, p, col);
         ReliabilityUi.maybeAddIncidentCard(this, p, col, this::renderCurrentTab);
@@ -603,8 +605,12 @@ public final class MainActivity extends OronixActivity {
     }
 
     private void openCreateInstance(String presetId) {
-        if (!InstanceProvisioner.isSupportedAbi()) {
-            Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, InstanceProvisioner.deviceAbi()), Toast.LENGTH_LONG).show();
+        MirrorLogic.RuntimeAbiStatus abi = InstanceProvisioner.runtimeAbiStatus(this);
+        if (!abi.isSupported()) {
+            InstanceProvisioner.logDistroEvent("", "Blocked createInstance UI on unsupported runtime ABI: "
+                + abi.diagnosticWarning());
+            UiKit.styledConfirmDialog(this, p, I18n.t(S.main_abi_unsupported_title),
+                InstanceProvisioner.unsupportedAbiMessage(this), I18n.t(S.common_ok), false, null);
             return;
         }
         if (presetId != null && !presetId.isEmpty()) {

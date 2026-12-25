@@ -89,8 +89,10 @@ public final class CreateInstanceActivity extends OronixActivity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        if (!InstanceProvisioner.isSupportedAbi()) {
-            Toast.makeText(this, I18n.t(S.distro_err_unsupported_abi, InstanceProvisioner.deviceAbi()), Toast.LENGTH_LONG).show();
+        if (!InstanceProvisioner.isSupportedAbi(this)) {
+            InstanceProvisioner.logDistroEvent("", "Closed CreateInstanceActivity on unsupported runtime ABI: "
+                + InstanceProvisioner.runtimeAbiStatus(this).diagnosticWarning());
+            Toast.makeText(this, InstanceProvisioner.unsupportedAbiMessage(this), Toast.LENGTH_LONG).show();
             finish();
             return;
         }

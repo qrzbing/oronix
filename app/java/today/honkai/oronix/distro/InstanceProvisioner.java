@@ -3,12 +3,15 @@ package today.honkai.oronix.distro;
 import android.content.Context;
 import android.os.Build;
 import android.system.Os;
+import android.system.StructUtsname;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.IOException;
 import java.net.Proxy;
 import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
+import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.GuestCommandRunner;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.HttpClient;
@@ -18,6 +21,7 @@ import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.TarGzExtractor;
 import today.honkai.oronix.gpu.TurnipLogic;
+import today.honkai.oronix.platform.DiagnosticsLogic;
 
 /**
  * Instance lifecycle provisioning: ABI checks, bootstrap tarball cache, shared {@code ~/.ssh}
@@ -47,18 +51,99 @@ public final class InstanceProvisioner {
         void onStage(String text, int percent);
     }
 
+    private static volatile MirrorLogic.RuntimeAbiStatus cachedRuntimeAbi;
+
     private InstanceProvisioner() {}
 
-    public static String deviceAbi() {
-        for (String abi : Build.SUPPORTED_64_BIT_ABIS) {
-            if ("arm64-v8a".equals(abi) || "x86_64".equals(abi)) return abi;
+    private static String hostKernelMachine() {
+        try {
+            StructUtsname uts = Os.uname();
+            return (uts != null && uts.machine != null) ? uts.machine : "";
+        } catch (Throwable ignored) {
+            return "";
         }
-        return Build.SUPPORTED_ABIS.length > 0 ? Build.SUPPORTED_ABIS[0] : "unknown";
+    }
+
+    private static int readPackagedJanuxElfMachine(Context ctx) {
+        if (ctx == null) return MirrorLogic.ELF_MACHINE_UNCHECKED;
+        try {
+            String libDir = ctx.getApplicationContext().getApplicationInfo().nativeLibraryDir;
+            if (libDir == null || libDir.isEmpty()) return MirrorLogic.ELF_MACHINE_INVALID;
+            File f = new File(libDir, "libjanux.so");
+            if (!f.isFile()) return MirrorLogic.ELF_MACHINE_INVALID;
+            byte[] head = new byte[24];
+            int got = 0;
+            try (FileInputStream in = new FileInputStream(f)) {
+                while (got < head.length) {
+                    int r = in.read(head, got, head.length - got);
+                    if (r <= 0) break;
+                    got += r;
+                }
+            }
+            return MirrorLogic.readElf64Machine(head, got);
+        } catch (Throwable ignored) {
+            return MirrorLogic.ELF_MACHINE_INVALID;
+        }
+    }
+
+    /**
+     * Evaluates host kernel architecture, 64-bit userland support, and packaged libjanux.so ELF
+     * architecture. Pass a non-null {@code ctx} whenever available to detect ARM-translated x86_64
+     * emulators and missing libjanux.so installs.
+     */
+    public static MirrorLogic.RuntimeAbiStatus runtimeAbiStatus(Context ctx) {
+        MirrorLogic.RuntimeAbiStatus cached = cachedRuntimeAbi;
+        if (cached != null) return cached;
+        String kMach = hostKernelMachine();
+        if (ctx == null) {
+            return MirrorLogic.evaluateRuntimeAbi(kMach, MirrorLogic.ELF_MACHINE_UNCHECKED,
+                Build.SUPPORTED_64_BIT_ABIS, Build.SUPPORTED_ABIS);
+        }
+        int elfMachine = readPackagedJanuxElfMachine(ctx);
+        MirrorLogic.RuntimeAbiStatus st = MirrorLogic.evaluateRuntimeAbi(kMach, elfMachine,
+            Build.SUPPORTED_64_BIT_ABIS, Build.SUPPORTED_ABIS);
+        cachedRuntimeAbi = st;
+        return st;
+    }
+
+    public static String deviceAbi() {
+        return runtimeAbiStatus(null).effectiveAbi;
     }
 
     public static boolean isSupportedAbi() {
-        String abi = deviceAbi();
-        return "arm64-v8a".equals(abi) || "x86_64".equals(abi);
+        return runtimeAbiStatus(null).isSupported();
+    }
+
+    public static boolean isSupportedAbi(Context ctx) {
+        return runtimeAbiStatus(ctx).isSupported();
+    }
+
+    public static String unsupportedAbiMessage(Context ctx) {
+        MirrorLogic.RuntimeAbiStatus st = runtimeAbiStatus(ctx);
+        if (st.status == MirrorLogic.ABI_TRANSLATED_MISMATCH) {
+            String host = !st.kernelAbi.isEmpty() ? st.kernelAbi : st.effectiveAbi;
+            return I18n.t(S.distro_err_abi_translated_mismatch, host, st.packagedJanuxAbi);
+        }
+        if (st.status == MirrorLogic.ABI_MISSING_JANUX) {
+            return I18n.t(S.distro_err_abi_missing_janux, st.effectiveAbi);
+        }
+        return I18n.t(S.distro_err_unsupported_abi, st.effectiveAbi);
+    }
+
+    public static void logDistroEvent(String instId, String msg) {
+        if (msg == null || msg.trim().isEmpty()) return;
+        String safe = DiagnosticsLogic.redact(msg).trim();
+        if (safe.isEmpty()) return;
+        android.util.Log.w("Oronix.Distro", safe);
+        AppLogStore.append(instId != null ? instId : "", AppLogStore.CAT_EVENT, "distro", safe);
+    }
+
+    private static void ensureSupportedRuntimeAbi(Context ctx) throws IOException {
+        MirrorLogic.RuntimeAbiStatus st = runtimeAbiStatus(ctx);
+        if (!st.isSupported()) {
+            logDistroEvent("", "Blocked operation on unsupported runtime ABI: " + st.diagnosticWarning());
+            throw new IOException(unsupportedAbiMessage(ctx));
+        }
     }
 
     static File imagesDir(Context ctx) {
@@ -228,11 +313,13 @@ public final class InstanceProvisioner {
     }
 
     public static File ensureBootstrapTar(Context ctx, boolean forceDownload, InstallListener listener) throws IOException {
+        ensureSupportedRuntimeAbi(ctx);
         File dest = cachedBootstrapTar(ctx);
         if (!forceDownload && PosixFs.isValidGzipFile(dest)) return dest;
         if (!forceDownload && dest.exists()) dest.delete();
-        String url = MirrorLogic.bootstrapDownloadUrl(PrefsStore.activeMirror(ctx), deviceAbi());
-        if (url == null) throw new IOException(I18n.t(S.distro_err_unsupported_abi, deviceAbi()));
+        String abi = runtimeAbiStatus(ctx).effectiveAbi;
+        String url = MirrorLogic.bootstrapDownloadUrl(PrefsStore.activeMirror(ctx), abi);
+        if (url == null) throw new IOException(unsupportedAbiMessage(ctx));
         imagesDir(ctx).mkdirs();
         File part = new File(imagesDir(ctx), dest.getName() + ".part");
         Proxy proxy = HttpClient.parseProxy(PrefsStore.getProxy(ctx));
@@ -253,6 +340,8 @@ public final class InstanceProvisioner {
             return dest;
         } catch (IOException e) {
             part.delete();
+            logDistroEvent("", "Bootstrap download failed (" + abi + "): "
+                + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
             throw e;
         }
     }
@@ -263,6 +352,7 @@ public final class InstanceProvisioner {
 
     public static Instance createInstance(Context ctx, String customName, String customUsername,
                                    boolean sharedSsh, InstallListener listener) throws IOException {
+        ensureSupportedRuntimeAbi(ctx);
         SharedNixStore.ensureSharedNix(ctx);
         File tar = ensureBootstrapTar(ctx, false, listener);
         String name = (customName != null && !customName.trim().isEmpty()) ? customName.trim() : "Nix";
@@ -286,6 +376,10 @@ public final class InstanceProvisioner {
         try {
             extractInto(ctx, tar, inst, listener);
         } catch (IOException e) {
+            if (!(e instanceof GuestCommandRunner.GuestCommandException)) {
+                logDistroEvent(inst.id, "Instance bootstrap/extract failed: "
+                    + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
             SharedNixStore.removeInstanceNixRoots(ctx, inst.id);
             PosixFs.deleteRecursive(rootfs);
             throw e;
@@ -299,13 +393,20 @@ public final class InstanceProvisioner {
         try {
             installRuntimeBase(ctx, inst, listener);
         } catch (IOException e) {
+            if (!(e instanceof GuestCommandRunner.GuestCommandException)) {
+                logDistroEvent(inst.id, "Runtime base install failed: "
+                    + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+            }
             throw new IOException(I18n.t(S.distro_err_runtime_after_create, e.getMessage()), e);
         }
+        AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "distro",
+            "Instance created (abi=" + runtimeAbiStatus(ctx).effectiveAbi + ")");
         listener.onStage(I18n.t(S.distro_stage_create_done), 100);
         return inst;
     }
 
     public static void reinstallInstance(Context ctx, Instance inst, InstallListener listener) throws IOException {
+        ensureSupportedRuntimeAbi(ctx);
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
             try {
@@ -321,7 +422,14 @@ public final class InstanceProvisioner {
                 inst.cachedSizeBytes = -1;
                 InstanceStore.upsert(ctx, inst);
                 installRuntimeBase(ctx, inst, listener);
+                AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "distro", "Instance reset complete");
                 listener.onStage(I18n.t(S.distro_stage_reset_done), 100);
+            } catch (IOException e) {
+                if (!(e instanceof GuestCommandRunner.GuestCommandException)) {
+                    logDistroEvent(inst != null ? inst.id : "", "Instance reset failed: "
+                        + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName()));
+                }
+                throw e;
             } finally {
                 SharedNixStore.exitNixLock();
             }

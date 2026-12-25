@@ -6,11 +6,13 @@ import java.io.File;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
 import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.PtyBridge;
 import today.honkai.oronix.S;
 import today.honkai.oronix.distro.SharedNixStore;
+import today.honkai.oronix.platform.DiagnosticsLogic;
 import today.honkai.oronix.platform.ReliabilityLogic;
 import today.honkai.oronix.platform.ReliabilityMonitor;
 
@@ -66,7 +68,12 @@ public final class GuestCommandRunner {
             : cmd;
         String[] binds = SharedNixStore.withSharedNixBind(ctx, rootfs, new String[0]);
         int[] pair = PtyBridge.spawnPipe(janux, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true, null);
-        if (pair == null || pair.length < 2 || pair[0] < 0) throw new IOException(I18n.t(S.distro_err_spawn_guest));
+        if (pair == null || pair.length < 2 || pair[0] < 0) {
+            String msg = "PtyBridge.spawnPipe failed (januxExists=" + new File(janux).isFile() + ")";
+            android.util.Log.w("Oronix.Distro", msg);
+            AppLogStore.append(rootfs != null ? rootfs.getName() : "", AppLogStore.CAT_EVENT, "distro", msg);
+            throw new IOException(I18n.t(S.distro_err_spawn_guest));
+        }
         return pair;
     }
 
@@ -224,6 +231,19 @@ public final class GuestCommandRunner {
             long detailed = (wasSignaled ? (1L << 32) : 0L) | (exitCode & 0xffffffffL);
             inc = ReliabilityMonitor.recordSigkill(ctx, sourceLabel, instanceId, detailed, false, false, output);
             if (inc != null) diag = inc.diagnosis;
+        } else {
+            String src = (sourceLabel != null && !sourceLabel.isEmpty()) ? sourceLabel : "guest";
+            String cleanInst = instanceId != null ? instanceId : "";
+            List<String> tail = DiagnosticsLogic.extractBoundedTailLines(output, 3, 200);
+            String detail = !tail.isEmpty() ? String.join(" | ", tail)
+                : (message != null ? message.replace('\n', ' ').trim() : "");
+            if (detail.length() > 360) detail = detail.substring(0, 357) + "...";
+            String line = DiagnosticsLogic.redact(
+                "Guest command failed (source=" + src + ", rc=" + exitCode
+                + (wasSignaled ? ", signaled" : "") + ")"
+                + (detail.isEmpty() ? "" : (": " + detail)));
+            android.util.Log.w("Oronix.Distro", line);
+            AppLogStore.append(cleanInst, AppLogStore.CAT_EVENT, "distro", line);
         }
         return new GuestCommandException(exitCode, message, diag, inc);
     }

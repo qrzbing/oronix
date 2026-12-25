@@ -366,6 +366,64 @@ oom:
     return NULL;
 }
 
+static const char *exec_errno_label(int err) {
+    switch (err) {
+        case ENOEXEC: return "ENOEXEC";
+        case ENOENT:  return "ENOENT";
+        case EACCES:  return "EACCES";
+        case ENOMEM:  return "ENOMEM";
+        case E2BIG:   return "E2BIG";
+        case EPERM:   return "EPERM";
+        case ELOOP:   return "ELOOP";
+        case EISDIR:  return "EISDIR";
+        case ENOTDIR: return "ENOTDIR";
+#ifdef ELIBBAD
+        case ELIBBAD: return "ELIBBAD";
+#endif
+        default:      return NULL;
+    }
+}
+
+static size_t append_str_safe(char *dst, size_t cap, size_t pos, const char *s) {
+    if (!dst || !s || cap == 0 || pos >= cap) return pos;
+    while (*s && pos < cap) dst[pos++] = *s++;
+    return pos;
+}
+
+static size_t append_int_safe(char *dst, size_t cap, size_t pos, int val) {
+    if (!dst || cap == 0 || pos >= cap) return pos;
+    unsigned int u;
+    if (val < 0) {
+        dst[pos++] = '-';
+        u = (unsigned int)(-(val + 1)) + 1U;
+    } else {
+        u = (unsigned int)val;
+    }
+    char digits[16];
+    size_t n = 0;
+    do {
+        digits[n++] = (char)('0' + (u % 10U));
+        u /= 10U;
+    } while (u > 0 && n < sizeof(digits));
+    while (n > 0 && pos < cap) dst[pos++] = digits[--n];
+    return pos;
+}
+
+/* Async-signal-safe execve failure message formatter (zero stdio/malloc/strerror). */
+static size_t format_exec_error(char *buf, size_t cap, int err) {
+    if (!buf || cap == 0) return 0;
+    size_t pos = 0;
+    pos = append_str_safe(buf, cap, pos, "ptybridge: execve libjanux.so failed (errno=");
+    pos = append_int_safe(buf, cap, pos, err);
+    const char *label = exec_errno_label(err);
+    if (label) {
+        pos = append_str_safe(buf, cap, pos, ", ");
+        pos = append_str_safe(buf, cap, pos, label);
+    }
+    pos = append_str_safe(buf, cap, pos, ")\n");
+    return pos;
+}
+
 #ifndef PTYBRIDGE_HOST_TEST
 static int can_use_close_range(void) {
 #ifdef __ANDROID__
@@ -421,6 +479,15 @@ static void child_exec(const char *janux, const char *rootfs, const char *shell,
     }
     argv[ac] = NULL;
     execve(janux, argv, envp);
+    {
+        int err = errno;
+        char emsg[128];
+        size_t elen = format_exec_error(emsg, sizeof(emsg), err);
+        if (elen > 0) {
+            ssize_t ignored = write(2, emsg, elen);
+            (void)ignored;
+        }
+    }
     _exit(127);
 }
 
@@ -1061,5 +1128,9 @@ int pty_test_path_matches_pair(const char *path, const char *raw_root, const cha
 ssize_t pty_test_recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
                                int *out_fds, int max_fds, int *out_nfds) {
     return recv_unix_fds(sock_fd, buf, len, out_fds, max_fds, out_nfds);
+}
+
+size_t pty_test_format_exec_error(char *buf, size_t cap, int err) {
+    return format_exec_error(buf, cap, err);
 }
 #endif /* !PTYBRIDGE_HOST_TEST */

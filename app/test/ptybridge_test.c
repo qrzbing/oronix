@@ -41,6 +41,7 @@ int pty_test_path_matches_one(const char *path, const char *prefix, int allow_co
 int pty_test_path_matches_pair(const char *path, const char *raw_root, const char *raw_rt, int cmdline);
 ssize_t pty_test_recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
                                int *out_fds, int max_fds, int *out_nfds);
+size_t pty_test_format_exec_error(char *buf, size_t cap, int err);
 
 static int g_tests_passed;
 
@@ -579,6 +580,42 @@ static void test_recv_unix_fds(void) {
     close(sv[1]);
 }
 
+/* ---- Test 6: format_exec_error() async-signal-safe execve errno formatting ---- */
+static void test_format_exec_error(void) {
+    char buf[128];
+    char expect[128];
+
+    size_t n = pty_test_format_exec_error(buf, sizeof(buf) - 1, ENOEXEC);
+    buf[n] = '\0';
+    snprintf(expect, sizeof(expect), "ptybridge: execve libjanux.so failed (errno=%d, ENOEXEC)\n", ENOEXEC);
+    assert(strcmp(buf, expect) == 0);
+
+    n = pty_test_format_exec_error(buf, sizeof(buf) - 1, ENOENT);
+    buf[n] = '\0';
+    snprintf(expect, sizeof(expect), "ptybridge: execve libjanux.so failed (errno=%d, ENOENT)\n", ENOENT);
+    assert(strcmp(buf, expect) == 0);
+
+    n = pty_test_format_exec_error(buf, sizeof(buf) - 1, EACCES);
+    buf[n] = '\0';
+    snprintf(expect, sizeof(expect), "ptybridge: execve libjanux.so failed (errno=%d, EACCES)\n", EACCES);
+    assert(strcmp(buf, expect) == 0);
+
+    n = pty_test_format_exec_error(buf, sizeof(buf) - 1, 999);
+    buf[n] = '\0';
+    assert(strcmp(buf, "ptybridge: execve libjanux.so failed (errno=999)\n") == 0);
+
+    n = pty_test_format_exec_error(buf, sizeof(buf) - 1, 0);
+    buf[n] = '\0';
+    assert(strcmp(buf, "ptybridge: execve libjanux.so failed (errno=0)\n") == 0);
+
+    /* Truncation & NULL/zero-cap safety */
+    assert(pty_test_format_exec_error(NULL, 32, ENOEXEC) == 0);
+    assert(pty_test_format_exec_error(buf, 0, ENOEXEC) == 0);
+    memset(buf, 'Z', sizeof(buf));
+    n = pty_test_format_exec_error(buf, 10, ENOEXEC);
+    assert(n == 10 && memcmp(buf, "ptybridge:", 10) == 0 && buf[10] == 'Z');
+}
+
 int main(void) {
     char tmpl[] = "/tmp/oronix_ptybridge_test_XXXXXX";
     char *tmp = mkdtemp(tmpl);
@@ -604,6 +641,10 @@ int main(void) {
     test_recv_unix_fds();
     g_tests_passed++;
     printf("  PASS: test_recv_unix_fds\n");
+
+    test_format_exec_error();
+    g_tests_passed++;
+    printf("  PASS: test_format_exec_error\n");
 
     /* Best-effort cleanup of temp dirs */
     char cmd[PATH_MAX + 32];

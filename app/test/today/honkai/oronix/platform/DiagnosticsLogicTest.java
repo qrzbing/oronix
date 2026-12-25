@@ -469,6 +469,23 @@ public final class DiagnosticsLogicTest {
             "isolated exit tag rendered");
         check(mismatchReport.contains("[2026-12-24T23:59:15Z] USER_REQUESTED (reason=10, status=0): iAwareF[SystemManagerSwipeUp]"),
             "main process exit omits tag");
+
+        /* Runtime ABI mismatch & bootstrap cache telemetry */
+        DiagnosticsLogic.Snapshot abiSnap = DiagnosticsLogic.Snapshot.builder()
+            .socModel("Tensor G3")
+            .abi("x86_64")
+            .supported64BitAbis("x86_64, arm64-v8a")
+            .packagedJanuxAbi("arm64-v8a")
+            .abiWarning("TRANSLATED_MISMATCH (kernel=x86_64, janux=arm64-v8a)")
+            .kernelRelease("5.15.41-android13")
+            .kernelMachine("x86_64")
+            .bootstrapCacheLabel("not cached")
+            .build();
+        String abiReport = DiagnosticsLogic.buildReport(abiSnap);
+        check(abiReport.contains("Runtime ABI: janux=arm64-v8a · 64-bit ABIs=x86_64, arm64-v8a · WARN: TRANSLATED_MISMATCH (kernel=x86_64, janux=arm64-v8a)\n"),
+            "Runtime ABI mismatch line rendered: " + abiReport);
+        check(abiReport.contains("Bootstrap Cache: not cached\n"),
+            "Bootstrap Cache line rendered");
     }
 
     public static void main(String[] args) {

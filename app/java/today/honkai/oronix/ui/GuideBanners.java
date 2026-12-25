@@ -17,6 +17,7 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.display.ExternalDisplayController;
@@ -104,6 +105,25 @@ public final class GuideBanners {
             message,
             I18n.t(S.main_go_enable), R.drawable.ic_shield, onEnable,
             onDismiss != null ? I18n.t(S.main_not_now) : null, onDismiss);
+    }
+
+    public static boolean maybeAddUnsupportedAbiBanner(Activity act, UiKit.Palette p, LinearLayout parent) {
+        MirrorLogic.RuntimeAbiStatus abi = InstanceProvisioner.runtimeAbiStatus(act);
+        if (abi.isSupported()) return false;
+        String badge = abi.isTranslatedMismatch()
+            ? (abi.effectiveAbi + " ≠ " + abi.packagedJanuxAbi)
+            : abi.effectiveAbi;
+        LinearLayout card = guideCard(act, p,
+            R.drawable.ic_shield, p.danger,
+            I18n.t(S.main_abi_unsupported_title),
+            badge, p.dangerSoft, p.danger,
+            InstanceProvisioner.unsupportedAbiMessage(act),
+            I18n.t(S.launch_view_logs), 0,
+            () -> act.startActivity(new Intent(act, LogActivity.class)),
+            null, null);
+        card.setBackground(UiKit.roundRectStroke(act, p.surface, p.danger, 1.5f, 20f));
+        parent.addView(card, UiKit.lpMatchWrap(act, 12, 0));
+        return true;
     }
 
     public static boolean maybeAddStorageGuide(Activity act, UiKit.Palette p, LinearLayout parent,

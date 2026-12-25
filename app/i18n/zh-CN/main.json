@@ -32,6 +32,7 @@
   "launch.timeout_sec": "等待应用窗口超时（%d 秒）。若应用已在后台运行，可查看日志排查。",
   "launch.view_logs": "查看日志",
   "launch.wine_init_hint": "首次启动正在初始化 Wine 前缀与 DXVK（可能需要 1–2 分钟）…",
+  "main.abi_unsupported_title": "当前设备架构不受支持",
   "main.app_count_one": "%d 个应用",
   "main.app_count_other": "%d 个应用",
   "main.cast_badge_connected": "已连接",

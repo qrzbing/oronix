@@ -178,6 +178,9 @@ public final class DiagnosticsLogic {
         public final String model;
         public final String socModel;
         public final String abi;
+        public final String supported64BitAbis;
+        public final String packagedJanuxAbi;
+        public final String abiWarning;
         public final int sdkInt;
         public final String androidRelease;
         public final String kernelRelease;
@@ -238,6 +241,7 @@ public final class DiagnosticsLogic {
         public final int runningTerminalCount;
         public final int runningDedicatedTerminalCount;
         public final long sharedNixSizeBytes;
+        public final String bootstrapCacheLabel;
         public final List<InstanceSummary> instances;
 
         public final List<String> eventLogs;
@@ -255,6 +259,9 @@ public final class DiagnosticsLogic {
             this.model = nn(b.model, "");
             this.socModel = nn(b.socModel, "");
             this.abi = nn(b.abi, "unknown");
+            this.supported64BitAbis = nn(b.supported64BitAbis, "");
+            this.packagedJanuxAbi = nn(b.packagedJanuxAbi, "");
+            this.abiWarning = nn(b.abiWarning, "");
             this.sdkInt = b.sdkInt;
             this.androidRelease = nn(b.androidRelease, "");
             this.kernelRelease = nn(b.kernelRelease, "");
@@ -309,6 +316,7 @@ public final class DiagnosticsLogic {
             this.runningTerminalCount = Math.max(0, b.runningTerminalCount);
             this.runningDedicatedTerminalCount = Math.max(0, b.runningDedicatedTerminalCount);
             this.sharedNixSizeBytes = b.sharedNixSizeBytes;
+            this.bootstrapCacheLabel = nn(b.bootstrapCacheLabel, "");
             this.instances = immList(b.instances);
             this.eventLogs = immList(b.eventLogs);
             this.appLogs = immList(b.appLogs);
@@ -330,6 +338,9 @@ public final class DiagnosticsLogic {
             private String model = "";
             private String socModel = "";
             private String abi = "";
+            private String supported64BitAbis = "";
+            private String packagedJanuxAbi = "";
+            private String abiWarning = "";
             private int sdkInt;
             private String androidRelease = "";
             private String kernelRelease = "";
@@ -384,6 +395,7 @@ public final class DiagnosticsLogic {
             private int runningTerminalCount;
             private int runningDedicatedTerminalCount;
             private long sharedNixSizeBytes = -1L;
+            private String bootstrapCacheLabel = "";
             private List<InstanceSummary> instances;
             private List<String> eventLogs;
             private List<String> appLogs;
@@ -399,6 +411,9 @@ public final class DiagnosticsLogic {
             public Builder model(String v) { this.model = v; return this; }
             public Builder socModel(String v) { this.socModel = v; return this; }
             public Builder abi(String v) { this.abi = v; return this; }
+            public Builder supported64BitAbis(String v) { this.supported64BitAbis = v; return this; }
+            public Builder packagedJanuxAbi(String v) { this.packagedJanuxAbi = v; return this; }
+            public Builder abiWarning(String v) { this.abiWarning = v; return this; }
             public Builder sdkInt(int v) { this.sdkInt = v; return this; }
             public Builder androidRelease(String v) { this.androidRelease = v; return this; }
             public Builder kernelRelease(String v) { this.kernelRelease = v; return this; }
@@ -453,6 +468,7 @@ public final class DiagnosticsLogic {
             public Builder runningTerminalCount(int v) { this.runningTerminalCount = v; return this; }
             public Builder runningDedicatedTerminalCount(int v) { this.runningDedicatedTerminalCount = v; return this; }
             public Builder sharedNixSizeBytes(long v) { this.sharedNixSizeBytes = v; return this; }
+            public Builder bootstrapCacheLabel(String v) { this.bootstrapCacheLabel = v; return this; }
             public Builder instances(List<InstanceSummary> v) { this.instances = v; return this; }
             public Builder eventLogs(List<String> v) { this.eventLogs = v; return this; }
             public Builder appLogs(List<String> v) { this.appLogs = v; return this; }
@@ -645,6 +661,14 @@ public final class DiagnosticsLogic {
             .append('\n');
         sb.append("SoC: ").append(snap.socModel.isEmpty() ? "unknown" : snap.socModel)
             .append(" · ABI: ").append(snap.abi).append('\n');
+        if (!snap.packagedJanuxAbi.isEmpty() || !snap.supported64BitAbis.isEmpty() || !snap.abiWarning.isEmpty()) {
+            sb.append("Runtime ABI: ")
+                .append(joinNonEmpty(" · ",
+                    snap.packagedJanuxAbi.isEmpty() ? "" : ("janux=" + snap.packagedJanuxAbi),
+                    snap.supported64BitAbis.isEmpty() ? "" : ("64-bit ABIs=" + snap.supported64BitAbis),
+                    snap.abiWarning.isEmpty() ? "" : ("WARN: " + snap.abiWarning)))
+                .append('\n');
+        }
         sb.append("Android: ")
             .append(snap.androidRelease.isEmpty() ? "unknown" : snap.androidRelease)
             .append(" (API ").append(snap.sdkInt).append(")\n");
@@ -757,6 +781,9 @@ public final class DiagnosticsLogic {
         }
         sb.append('\n');
         sb.append("Shared /nix Cached Size: ").append(formatBytes(snap.sharedNixSizeBytes)).append('\n');
+        if (!snap.bootstrapCacheLabel.isEmpty()) {
+            sb.append("Bootstrap Cache: ").append(snap.bootstrapCacheLabel).append('\n');
+        }
         for (int i = 0; i < snap.instances.size(); i++) {
             InstanceSummary inst = snap.instances.get(i);
             if (inst == null) continue;
