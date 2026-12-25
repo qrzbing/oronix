@@ -43,7 +43,7 @@ For the full list of implemented Wayland protocols, see [Architecture](./archite
 
 - **Direct touch & hardware cursor**: Default direct touch with touch-to-pointer fallback for desktop apps that do not handle touch directly, plus hardware-composited cursors and per-display high refresh rate requests.
 - **Relative Trackpad mode** (**Settings → Input Controls**, opt-in): Turns the entire screen (including letterbox bars) into a laptop-style touchpad with physical-millimeter acceleration, 1-finger move/tap/double-tap-drag, 2-finger tap right-click, 2-finger scroll and pinch (with automatic `Ctrl+Wheel` fallback for apps without native pinch gesture support), and safe 3-finger tap middle-click (plus an optional 3-finger drag middle-click toggle).
-- **Captured physical mouse**: Uses Android pointer capture for 1:1 raw relative deltas in 3D apps and games. Press **`Ctrl+Alt+G`** at any time to release pointer capture.
+- **Captured physical mouse**: Uses Android pointer capture for 1:1 raw relative deltas in 3D apps and games. Press **`Ctrl+Alt+G`** (customizable) at any time to release pointer capture.
 - **Desktop peripherals**: Supports mouse side back/forward buttons and full numpad input (`NumLock`).
 
 ### Stylus & Pen Support
@@ -52,9 +52,13 @@ For the full list of implemented Wayland protocols, see [Architecture](./archite
 - **Hardened palm rejection** with **2-finger pinch breakout**, so you can rest your palm while still pinching to zoom.
 - **Pen / eraser switching** supporting standard tail eraser buttons as well as **OPPO / OnePlus Pencil double-tap**.
 
-### IME, Modifier Rail, HUD & Back Navigation
+### IME, Keyboard Shortcuts, Modifier Rail, HUD & Back Navigation
 
 - **Wayland CJK / Unicode IME**: Configure **Settings → Window Keyboard Mode** to either **Resize Window (Default)** (keeps text inputs visible in editors and terminals) or **Floating Overlay** (floats keyboard without resizing games or fullscreen apps), plus per-app auto-popup control.
+- **Keyboard Shortcuts & Physical Key Remapping** (**Settings → Keyboard Shortcuts & Remapping**, zero extra permissions):
+  - Customize **Unlock Pointer** (default `Ctrl+Alt+G`), **Cycle External Windows** (default `Alt+Tab`, with `Shift` reverse cycling and safe presets such as ``Alt+` `` / `Ctrl+Alt+Tab`), and **Toggle Start Menu** (default `Ctrl+Alt+Space`) live across all open windows and external displays.
+  - Remap 5 physical key slots (`CapsLock` → `Esc`/`Left Ctrl`/`Left Super`/disabled, `Right Alt` → `Left Super`/`Right Ctrl`/`Esc`, `Right Ctrl` → `Left Super`/`Right Alt`, `Esc` → `CapsLock`/`` ` ``, `` ` `` → `Esc`) before host shortcuts evaluate, with automatic `CapsLock` lock-bit handling and per-side modifier separation.
+  - Built-in chord recorder detects OS/OEM shortcut hijacking in real time and offers one-tap safe preset chips; `onKeyPreIme()` recovers chords and remapped keys from Android IMEs without breaking CJK composition.
 - **Floating Modifier & MMB Rail** (**Settings → Input Controls**, off by default): Collapsible left- or right-edge pill providing `Ctrl`, `Shift`, `Alt`, `MMB` (with Blender Continuous Grab support), `Esc`, `Undo`, and a quick `Pad` toggle (tap = one-shot, hold = chord, long-press or double-tap = lock).
 - **Performance HUD** (**Settings → Performance HUD**, off by default): Optional touch-passthrough capsule showing live GPU rendering mode and FPS.
 - **Configurable Back Navigation** (**Settings → Window Back Action**, overridable per app): Always dismisses open popup menus first, then triggers your chosen action — **`Esc` (default)**, `XF86Back`, move window to background, double-back close, or ignore (prevents accidental edge swipes while drawing or gaming).
@@ -106,7 +110,7 @@ Connect a USB-C / HDMI monitor or wireless presentation display and configure be
   - **Hybrid** (finger trackpad + absolute stylus with palm rejection) or **Pen Only** lock (blocks single-finger and palm touches while keeping 2-finger zoom and pan).
   - **Aspect-ratio-locked active-area framing** so circles never stretch, **`100%` / `75%` / `50%`** active area scaling, **left-handed 180° flip**, and app-following tablet cursor or always-reticle hardware cursor modes.
 - **External desktop controls**:
-  - **4-edge macOS-style floating glass Dock** with an **All Apps** Start Menu launcher (supports instant search with highlighted first match & `Enter` / soft-keyboard Search to launch), dark long-press menu, and **`Alt+Tab`** window cycling.
+  - **4-edge macOS-style floating glass Dock** with an **All Apps** Start Menu launcher — toggleable via **`Ctrl+Alt+Space`** (customizable, works even with 0 open windows), supporting hardware-keyboard direct typing (including first-character CJK composition without popping the phone soft keyboard), highlighted first match with `Enter` / soft-keyboard Search to launch, and remap-aware `Esc` dismissal — plus a dark long-press menu and customizable **`Alt+Tab`** window cycling.
   - **Direct Passthrough (Desktop / XR)** for physical keyboards (available on single-screen/XR and external displays) so hardware typing never triggers a phone keyboard bar, plus on-demand phone CJK IME that never resizes the external window.
   - Native Linux file dialogs appear directly on the external monitor.
 

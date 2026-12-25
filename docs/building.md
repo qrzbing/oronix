@@ -88,7 +88,7 @@ Example with bind mounts:
 | `make -C janux test SUITE=<name>` | `gcc`, `readelf`, `make` | Runs a single `janux` suite (equivalent to `./janux/test/run.sh --suite <name>`) |
 | `make bench-janux` / `make -C janux bench` | `gcc`, `readelf`, `make` | Runs the `janux` microbenchmark (`./janux/test/run.sh --bench`, supports `--markdown` / `--json`; see [Benchmarks](./benchmarks.md)) |
 | `make test-jni` | `gcc`, `readelf`, `make` | Builds and runs all 18 host-side C bridge test suites (12 Wayland incl. `wl_log_test`, `wlgpu_sc`, `wlgpu_vk_mode`, `zinkkopper`, `pabridge_latency`, `ptybridge`, `gpbridge`) and verifies host `libzinkkopper_host.so` has 0 `DT_NEEDED` and 0 Android/RELR relocations |
-| `make test-java` | JDK 11+ | Runs `./tools/check-arch.sh`, compiles i18n tables (`make i18n`), and executes all 33 pure-JVM Java unit tests under `--release 11 -Xlint:deprecation` |
+| `make test-java` | JDK 11+ | Runs `./tools/check-arch.sh`, compiles i18n tables (`make i18n`), and executes all 34 pure-JVM Java unit tests under `--release 11 -Xlint:deprecation` |
 | `./tools/check-arch.sh` | `bash`, `awk` | Static architecture boundary gate enforcing all 6 package, anchor, isolation, pure-JVM, and zero-AndroidX invariants |
 
 Before opening a pull request, see [`CONTRIBUTING.md`](../CONTRIBUTING.md) for contribution guidelines and dual-licensing terms, [`AGENTS.md`](../AGENTS.md) for engineering invariants, and [`app/i18n/README.md`](../app/i18n/README.md) for translation validation.
