@@ -196,6 +196,9 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
 void drain_soft_cursor(void);
 void cursor_reset_on_stop(void);
 
+/* wl_jni.c */
+int wl_create_keymap_fd_ex(const char *sock_path, int allow_proc_reopen);
+
 #pragma GCC visibility pop
 
 #endif

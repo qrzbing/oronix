@@ -588,6 +588,85 @@ static void test_xkb_numpad_keymap(void) {
     }
 }
 
+#ifndef F_GET_SEALS
+#define F_GET_SEALS 1034
+#endif
+
+static void assert_keymap_mmap_ro(int fd) {
+    assert(fd >= 0);
+    assert((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+
+    void *shared = mmap(NULL, MIN_XKB_KEYMAP_SIZE, PROT_READ, MAP_SHARED, fd, 0);
+    assert(shared != MAP_FAILED);
+    assert(memcmp(shared, MIN_XKB_KEYMAP, MIN_XKB_KEYMAP_SIZE) == 0);
+    assert(munmap(shared, MIN_XKB_KEYMAP_SIZE) == 0);
+
+    void *priv = mmap(NULL, MIN_XKB_KEYMAP_SIZE, PROT_READ, MAP_PRIVATE, fd, 0);
+    assert(priv != MAP_FAILED);
+    assert(memcmp(priv, MIN_XKB_KEYMAP, MIN_XKB_KEYMAP_SIZE) == 0);
+    assert(munmap(priv, MIN_XKB_KEYMAP_SIZE) == 0);
+
+    void *rw = mmap(NULL, MIN_XKB_KEYMAP_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    assert(rw == MAP_FAILED);
+
+    char dummy = 'x';
+    assert(write(fd, &dummy, 1) == -1);
+}
+
+static void test_xkb_keymap_fd(void) {
+    /* 1. Primary path: unlinked O_RDONLY regular file next to socket */
+    char dir_tmpl[] = "/tmp/oronix-wl-xkb-XXXXXX";
+    char *dir = mkdtemp(dir_tmpl);
+    assert(dir != NULL);
+    char sock_path[256];
+    snprintf(sock_path, sizeof(sock_path), "%s/wayland-0", dir);
+    char kpath[300];
+    snprintf(kpath, sizeof(kpath), "%s.xkb", sock_path);
+
+    int fd = wl_create_keymap_fd_ex(sock_path, 1);
+    assert(fd >= 0);
+    struct stat st;
+    assert(stat(kpath, &st) == -1 && errno == ENOENT);
+    assert((fcntl(fd, F_GETFL) & O_ACCMODE) == O_RDONLY);
+    assert(fstat(fd, &st) == 0);
+    assert(S_ISREG(st.st_mode));
+    assert((st.st_mode & 0777) == 0400);
+    assert(st.st_nlink == 0);
+    assert((size_t)st.st_size == MIN_XKB_KEYMAP_SIZE);
+    assert_keymap_mmap_ro(fd);
+    close(fd);
+    assert(rmdir(dir) == 0);
+
+    /* 2. Memfd fallback with /proc/self/fd O_RDONLY reopen */
+    int mfd_ro = wl_create_keymap_fd_ex(NULL, 1);
+    assert(mfd_ro >= 0);
+    assert((fcntl(mfd_ro, F_GETFL) & O_ACCMODE) == O_RDONLY);
+    int seals_ro = fcntl(mfd_ro, F_GET_SEALS);
+    assert(seals_ro >= 0);
+    assert((seals_ro & (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL)) ==
+           (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_WRITE | F_SEAL_SEAL));
+    assert_keymap_mmap_ro(mfd_ro);
+    close(mfd_ro);
+
+    /* 3. Memfd fallback when SELinux denies /proc/self/fd reopen (O_RDWR + F_SEAL_FUTURE_WRITE) */
+    int mfd_rw = wl_create_keymap_fd_ex(NULL, 0);
+    assert(mfd_rw >= 0);
+    int seals_rw = fcntl(mfd_rw, F_GET_SEALS);
+    assert(seals_rw >= 0);
+    assert((seals_rw & F_SEAL_WRITE) == 0);
+    assert((seals_rw & (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL)) ==
+           (F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_SEAL));
+    if (seals_rw & F_SEAL_FUTURE_WRITE) {
+        assert_keymap_mmap_ro(mfd_rw);
+    } else {
+        void *shared = mmap(NULL, MIN_XKB_KEYMAP_SIZE, PROT_READ, MAP_SHARED, mfd_rw, 0);
+        assert(shared != MAP_FAILED);
+        assert(memcmp(shared, MIN_XKB_KEYMAP, MIN_XKB_KEYMAP_SIZE) == 0);
+        assert(munmap(shared, MIN_XKB_KEYMAP_SIZE) == 0);
+    }
+    close(mfd_rw);
+}
+
 static void test_virtual_modifiers_and_locked_mmb(void) {
     int peer = -1;
     int cidx = setup_client(0, &peer);
@@ -1247,6 +1326,7 @@ int main(void) {
     test_focus_and_cleanup();
     test_pointer_gestures();
     test_xkb_numpad_keymap();
+    test_xkb_keymap_fd();
     test_virtual_modifiers_and_locked_mmb();
     test_text_input_ime();
 
