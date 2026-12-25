@@ -57,26 +57,27 @@ public final class DesktopWmLogicTest {
     }
 
     private static void testBuildLaunchCommand() {
+        String pfx = "export PATH=\"$HOME/.nix-profile/bin:/root/.nix-profile/bin:/usr/local/bin:/nix/var/nix/profiles/default/bin:$PATH\" ORONIX_WM_SOCKET=";
         checkEq(
             DesktopWmLogic.buildLaunchCommand("oronix-wm-niri", null),
-            "export ORONIX_WM_SOCKET='/run/user/0/oronix-wm.sock' WAYLAND_DISPLAY=wayland-0; exec 'oronix-wm-niri'",
+            pfx + "'/run/user/0/oronix-wm.sock' WAYLAND_DISPLAY=wayland-0; exec 'oronix-wm-niri'",
             "default socket + preset");
 
         checkEq(
             DesktopWmLogic.buildLaunchCommand("my-wm --config '/root/my wm.toml' --gap 8", "/run/user/0/oronix-wm.sock"),
-            "export ORONIX_WM_SOCKET='/run/user/0/oronix-wm.sock' WAYLAND_DISPLAY=wayland-0; exec 'my-wm' '--config' '/root/my wm.toml' '--gap' '8'",
+            pfx + "'/run/user/0/oronix-wm.sock' WAYLAND_DISPLAY=wayland-0; exec 'my-wm' '--config' '/root/my wm.toml' '--gap' '8'",
             "args with quoted spaces");
 
         checkEq(
             DesktopWmLogic.buildLaunchCommand("env RUST_LOG=debug \"/opt/wm/my wm\" --flag", "/tmp/test.sock"),
-            "export ORONIX_WM_SOCKET='/tmp/test.sock' WAYLAND_DISPLAY=wayland-0; exec 'env' 'RUST_LOG=debug' '/opt/wm/my wm' '--flag'",
+            pfx + "'/tmp/test.sock' WAYLAND_DISPLAY=wayland-0; exec 'env' 'RUST_LOG=debug' '/opt/wm/my wm' '--flag'",
             "double-quoted path + env wrapper");
 
         /* Shell metacharacters must remain safely single-quoted as literal argv tokens */
         String metacharCmd = DesktopWmLogic.buildLaunchCommand("oronix-wm-niri; rm -rf /", "/run/user/0/oronix-wm.sock");
         checkEq(
             metacharCmd,
-            "export ORONIX_WM_SOCKET='/run/user/0/oronix-wm.sock' WAYLAND_DISPLAY=wayland-0; exec 'oronix-wm-niri;' 'rm' '-rf' '/'",
+            pfx + "'/run/user/0/oronix-wm.sock' WAYLAND_DISPLAY=wayland-0; exec 'oronix-wm-niri;' 'rm' '-rf' '/'",
             "shell metacharacters quoted");
 
         /* Reject invalid inputs */

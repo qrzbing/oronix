@@ -122,7 +122,8 @@ public final class DesktopWmLogic {
         if (argv == null || argv.isEmpty()) return "";
 
         StringBuilder sb = new StringBuilder();
-        sb.append("export ORONIX_WM_SOCKET=").append(GuestConfigLogic.shQuote(sock))
+        sb.append("export PATH=\"$HOME/.nix-profile/bin:/root/.nix-profile/bin:/usr/local/bin:/nix/var/nix/profiles/default/bin:$PATH\" ORONIX_WM_SOCKET=")
+          .append(GuestConfigLogic.shQuote(sock))
           .append(" WAYLAND_DISPLAY=wayland-0; exec");
         for (String arg : argv) {
             sb.append(' ').append(GuestConfigLogic.shQuote(arg));
