@@ -22,6 +22,7 @@
 #include <unistd.h>
 #ifdef __ANDROID__
 #include <android/api-level.h>
+#include <sys/system_properties.h>
 #endif
 
 #ifndef SYS_close_range
@@ -848,6 +849,15 @@ static int path_matches_any(const char *s, const struct path_prefix *pf, int npf
     return 0;
 }
 
+static int is_valid_sysprop_key(const char *key) {
+    if (!key || key[0] == '\0') return 0;
+    for (size_t i = 0; key[i] != '\0'; i++) {
+        unsigned char c = (unsigned char)key[i];
+        if (i >= 256 || c <= 0x20 || c >= 0x7f) return 0;
+    }
+    return 1;
+}
+
 #ifndef PTYBRIDGE_HOST_TEST
 static int proc_is_live_uid(pid_t pid, uid_t uid, int check_uid) {
     char path[64], buf[512];
@@ -897,6 +907,27 @@ Java_today_honkai_oronix_PtyBridge_countLiveChildProcesses(JNIEnv *env, jclass c
     }
     closedir(proc);
     return (jint)count;
+}
+
+JNIEXPORT jstring JNICALL
+Java_today_honkai_oronix_PtyBridge_getSystemProperty(JNIEnv *env, jclass cls, jstring jKey) {
+    (void)cls;
+    if (!jKey) return (*env)->NewStringUTF(env, "");
+    const char *key = (*env)->GetStringUTFChars(env, jKey, NULL);
+    if (!key) return (*env)->NewStringUTF(env, "");
+#ifdef __ANDROID__
+    char val[PROP_VALUE_MAX];
+    val[0] = '\0';
+    if (is_valid_sysprop_key(key)) {
+        int n = __system_property_get(key, val);
+        if (n <= 0) val[0] = '\0';
+        else if ((size_t)n >= sizeof(val)) val[sizeof(val) - 1] = '\0';
+    }
+#else
+    char val[1] = { '\0' };
+#endif
+    (*env)->ReleaseStringUTFChars(env, jKey, key);
+    return (*env)->NewStringUTF(env, val);
 }
 
 /* janux overwrites initial argv in-place with guest argv (keeping only the argv page(s) across execve),
@@ -1132,5 +1163,9 @@ ssize_t pty_test_recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
 
 size_t pty_test_format_exec_error(char *buf, size_t cap, int err) {
     return format_exec_error(buf, cap, err);
+}
+
+int pty_test_is_valid_sysprop_key(const char *key) {
+    return is_valid_sysprop_key(key);
 }
 #endif /* !PTYBRIDGE_HOST_TEST */

@@ -240,6 +240,10 @@ public final class DiagnosticsLogicTest {
         check(report.contains("Guest Present Sync: not needed\n"),
             "guest present sync default telemetry present");
         check(report.contains("Wayland CLI Clipboard (data_control): disabled (default)"), "data_control default off");
+        check(report.contains("Phantom Process Monitor: disabled\n"), "phantom monitor disabled line present");
+        check(report.contains("Child Processes: live=8 · 30s peak=14\n"),
+            "disabled phantom monitor omits 32-proc cap suffix");
+        check(!report.contains("(Android cap: 32)"), "disabled phantom monitor report has no 32-proc cap suffix");
         check(report.contains("Mirror Preset: custom"), "custom mirror sanitized");
         check(report.contains("HTTP Proxy: custom (redacted)"), "proxy summary sanitized");
         check(report.contains("LOW_MEMORY (reason=3, status=0)"), "ApplicationExitInfo present");
@@ -267,6 +271,24 @@ public final class DiagnosticsLogicTest {
         String idleReport = DiagnosticsLogic.buildReport(idle);
         check(idleReport.contains("Services: Wayland=stopped · PulseAudio=stopped · Gamepad=stopped (0 connected) · Portal=0 active"),
             "stopped services report formats Gamepad & Portal cleanly");
+
+        /* Active phantom cap includes (Android cap: 32); API 30 omits it */
+        String activeCapReport = DiagnosticsLogic.buildReport(DiagnosticsLogic.Snapshot.builder()
+            .sdkInt(34)
+            .phantomMonitorSetting(ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT)
+            .liveChildProcs(10)
+            .peakChildProcs(20)
+            .build());
+        check(activeCapReport.contains("Child Processes: live=10 · 30s peak=20 (Android cap: 32)\n"),
+            "active phantom cap appends Android cap 32");
+        String api30Report = DiagnosticsLogic.buildReport(DiagnosticsLogic.Snapshot.builder()
+            .sdkInt(30)
+            .phantomMonitorSetting(ReliabilityLogic.PHANTOM_SETTING_UNKNOWN)
+            .liveChildProcs(10)
+            .peakChildProcs(20)
+            .build());
+        check(api30Report.contains("Child Processes: live=10 · 30s peak=20\n"),
+            "API 30 omits Android cap 32");
 
         /* GPU mode, System Vulkan probe & device-node probes in report */
         DiagnosticsLogic.Snapshot gpuSnap = DiagnosticsLogic.Snapshot.builder()

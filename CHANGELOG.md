@@ -4,6 +4,18 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### Bug 修复
+- **修复 Android 14+ 开发者选项开启「停用子进程限制」后幽灵进程状态误报与 `/ 32` 徽标残留（`ptybridge.c` + `PtyBridge` + `ReliabilityLogic` + `ReliabilityMonitor` + `ReliabilityUi` + `DiagnosticsLogic`）**：在 `libptybridge.so` 新增基于公开 NDK `__system_property_get()` 的 `PtyBridge.getSystemProperty()`（零非公开 API 反射）；将幽灵进程状态解析下沉至纯 JVM `ReliabilityLogic.resolvePhantomMonitorSetting()`，严格对齐 AOSP `FeatureFlagUtils.isEnabled()` 优先级（`Settings.Global` 非空优先 → `persist.sys.fflag.override.settings_enable_monitor_phantom_procs` → 默认生效；API 31 因 `READ_DEVICE_CONFIG` 权限限制维持 `UNKNOWN`），一并消除设置页误报、`rc=137` 诊断误判与脱敏诊断报告失准；新增 `ReliabilityLogic.isPhantomCapEnforced()`，在限制已关闭或 Android 10–11（`sdk < 31`）下，实时进程计数胶囊仅显示中性纯计数、副标题切换无上限文案并从诊断报告移除 `(Android cap: 32)`；同步补充 `ptybridge_test`、`ReliabilityLogicTest` 与 `DiagnosticsLogicTest` 回归测试。（[#10](https://github.com/qrzbing/oronix/issues/10)）
+
+### English
+
+#### Fixed
+- **Fix false-active Phantom Process Limit status & `/ 32` badge after enabling Android 14+ "Disable child process restrictions" (`ptybridge.c` + `PtyBridge` + `ReliabilityLogic` + `ReliabilityMonitor` + `ReliabilityUi` + `DiagnosticsLogic`)**: adds `PtyBridge.getSystemProperty()` backed by the public NDK `__system_property_get()` API in `libptybridge.so` (zero hidden-API reflection); extracts pure-JVM `ReliabilityLogic.resolvePhantomMonitorSetting()` mirroring AOSP `FeatureFlagUtils.isEnabled()` override precedence (`Settings.Global` → `persist.sys.fflag.override.settings_enable_monitor_phantom_procs` → default active; API 31 stays `UNKNOWN` because `READ_DEVICE_CONFIG` blocks `activity_manager` reads for unprivileged apps), fixing Settings status, `rc=137` SIGKILL triage, and redacted diagnostics simultaneously; adds `ReliabilityLogic.isPhantomCapEnforced()` so the live child-process pill, subtitle (`rel.procs_live_sub_uncapped`), and diagnostics report omit `/ 32` / `(Android cap: 32)` and threshold warning colors whenever the cap is disabled or on Android 10–11 (`sdk < 31`), backed by unit tests in `ptybridge_test`, `ReliabilityLogicTest`, and `DiagnosticsLogicTest`. ([#10](https://github.com/qrzbing/oronix/issues/10))
+
 ## v0.5.6 (2026-12-25)
 
 ### 中文

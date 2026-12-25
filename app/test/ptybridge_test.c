@@ -42,6 +42,7 @@ int pty_test_path_matches_pair(const char *path, const char *raw_root, const cha
 ssize_t pty_test_recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
                                int *out_fds, int max_fds, int *out_nfds);
 size_t pty_test_format_exec_error(char *buf, size_t cap, int err);
+int pty_test_is_valid_sysprop_key(const char *key);
 
 static int g_tests_passed;
 
@@ -616,6 +617,27 @@ static void test_format_exec_error(void) {
     assert(n == 10 && memcmp(buf, "ptybridge:", 10) == 0 && buf[10] == 'Z');
 }
 
+/* ---- Test 7: is_valid_sysprop_key() validation ---- */
+static void test_is_valid_sysprop_key(void) {
+    assert(pty_test_is_valid_sysprop_key("persist.sys.fflag.override.settings_enable_monitor_phantom_procs") == 1);
+    assert(pty_test_is_valid_sysprop_key("ro.build.version.oneui") == 1);
+    assert(pty_test_is_valid_sysprop_key(NULL) == 0);
+    assert(pty_test_is_valid_sysprop_key("") == 0);
+    assert(pty_test_is_valid_sysprop_key("persist.sys.with space") == 0);
+    assert(pty_test_is_valid_sysprop_key("persist.sys.\nline") == 0);
+    assert(pty_test_is_valid_sysprop_key("persist.sys.\x7f" "del") == 0);
+
+    char max_ok[257];
+    memset(max_ok, 'a', 256);
+    max_ok[256] = '\0';
+    assert(pty_test_is_valid_sysprop_key(max_ok) == 1);
+
+    char too_long[258];
+    memset(too_long, 'a', 257);
+    too_long[257] = '\0';
+    assert(pty_test_is_valid_sysprop_key(too_long) == 0);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/oronix_ptybridge_test_XXXXXX";
     char *tmp = mkdtemp(tmpl);
@@ -645,6 +667,10 @@ int main(void) {
     test_format_exec_error();
     g_tests_passed++;
     printf("  PASS: test_format_exec_error\n");
+
+    test_is_valid_sysprop_key();
+    g_tests_passed++;
+    printf("  PASS: test_is_valid_sysprop_key\n");
 
     /* Best-effort cleanup of temp dirs */
     char cmd[PATH_MAX + 32];

@@ -80,7 +80,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 
 - **`libpabridge.so`（`PulseServer`）**：PulseAudio 原生 TCP v21（256 字节 `0600` Cookie 鉴权）至低延迟 Android AAudio 的播放与可选麦克风采集（`oronix-source`）桥，具备无锁 SPSC 环形缓冲、面向并发录音流的单路共享 AAudio 采集中心、原生采样率抗混叠重采样、增量式 `peak_detect`、路由切换退避自动重开、三态 `AudioFocus` 策略、拔耳机软斜坡静音以及瞬时硬件熔断机制。
 - **`libgpbridge.so`（`GamepadServer`）**：免 Root 虚拟手柄桥，可将最多 16 路 Android 实体手柄映射为 `/dev/input/event*` + `/sys/class/input` + `NETLINK_KOBJECT_UEVENT`，并支持 API 31+ `FF_RUMBLE` 震动回传（共享线协议头文件 `janux/include/jx_vinput_proto.h`）。
-- **`libptybridge.so`（`PtyBridge`）**：负责在 `execv` 拉起 `libjanux.so` 前通过 PTY / 管道创建客体进程、注入配置的绑定挂载，并提供详尽的 `waitpid` 退出状态汇报与 `/proc` 子进程计数。
+- **`libptybridge.so`（`PtyBridge`）**：负责在 `execv` 拉起 `libjanux.so` 前通过 PTY / 管道创建客体进程、注入配置的绑定挂载，并提供详尽的 `waitpid` 退出状态汇报、`/proc` 子进程计数与基于公开 NDK `__system_property_get` 的系统属性读取。
 - **`libzinkkopper.so`、`libvgbm.so` 与 `libhardware.so`**：两枚零 `DT_NEEDED` 客体侧垫片（`libzinkkopper.so` 负责 Zink/Kopper EGL、`VK_KHR_display` 过滤及经 `/run/user/0/wl-dmabuf-nosync` 联动的 Linux `< 6.0` `vkQueuePresentKHR` 同步；`libvgbm.so` 负责默认关闭、按需仅向 Chromium/Electron 注入的独立虚拟 DRM/GBM `dma_heap` 合成桥，受宿主线性 dmabuf 自检 `/run/user/0/wl-dmabuf-heap` 门控）以及宿主侧 `libhardware` 桩库（详见 [GPU 硬件加速](./gpu-acceleration.md)）。
 - **`PortalBridge`**：按实例启动 `dbus-daemon` 与 `xdg-desktop-portal`（`OpenURI`、Linux 原生优先的 `FileChooser` 及深浅色 `Settings`），并配套 `OronixDocumentsProvider`。
 - **`XwaylandSupervisor`**：按需拉起基于 `xwayland-satellite` 的无根 `Xwayland`，配套 `X11ImeBridge`（中文 / Unicode 输入）与 `X11DndBridge`（`XDND` v5 拖放）。

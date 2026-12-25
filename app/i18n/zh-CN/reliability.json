@@ -119,6 +119,7 @@
   "rel.phantom_status_title": "幽灵进程监控状态",
   "rel.phantom_status_unknown": "未知 / API %d",
   "rel.procs_live_sub": "当前：%s · 近 30 秒峰值：%s（系统上限：32）",
+  "rel.procs_live_sub_uncapped": "当前：%s · 近 30 秒峰值：%s",
   "rel.procs_live_title": "当前子进程计数",
   "rel.sec_battery": "电池优化与厂商后台策略",
   "rel.sec_diagnostics": "诊断报告",

@@ -519,32 +519,43 @@ public final class ReliabilityUi {
             UiKit.pill(act, stLabel, pillBg, pillFg, 0, 24, 11.5f, 999f), null));
 
         phantomCard.addView(UiKit.hairline(act, p, 18));
+        final boolean capActive = ReliabilityLogic.isPhantomCapEnforced(sdk, setting);
         int liveProcs = ReliabilityMonitor.latestChildProcessCount();
         int peakProcs = Math.max(liveProcs, ReliabilityMonitor.recentPeakChildProcs());
         String liveStr = liveProcs >= 0 ? Integer.toString(liveProcs) : "?";
         String peakStr = peakProcs >= 0 ? Integer.toString(peakProcs) : "?";
-        int procBg = peakProcs >= 24 ? p.dangerSoft : (peakProcs >= 16 ? p.accentSoft : p.surfaceMuted);
-        int procFg = peakProcs >= 24 ? p.danger : (peakProcs >= 16 ? p.accentText : p.textSecondary);
-        LinearLayout procPill = UiKit.pill(act, liveStr + " / 32", procBg, procFg, 0, 24, 11.5f, 999f);
+        int procBg = capActive
+            ? (peakProcs >= 24 ? p.dangerSoft : (peakProcs >= 16 ? p.accentSoft : p.surfaceMuted))
+            : p.surfaceMuted;
+        int procFg = capActive
+            ? (peakProcs >= 24 ? p.danger : (peakProcs >= 16 ? p.accentText : p.textSecondary))
+            : p.textSecondary;
+        String pillText = capActive ? (liveStr + " / " + ReliabilityLogic.PHANTOM_PROCESS_LIMIT) : liveStr;
+        LinearLayout procPill = UiKit.pill(act, pillText, procBg, procFg, 0, 24, 11.5f, 999f);
         LinearLayout procRow = UiKit.settingsRow(act, p, I18n.t(S.rel_procs_live_title),
-            I18n.t(S.rel_procs_live_sub, liveStr, peakStr), procPill, null);
+            I18n.t(capActive ? S.rel_procs_live_sub : S.rel_procs_live_sub_uncapped, liveStr, peakStr), procPill, null);
         phantomCard.addView(procRow);
         ReliabilityMonitor.sampleChildProcessCountAsync(act, (freshLive, freshPeak) -> {
             if (act.isFinishing() || act.isDestroyed()) return;
             String fLive = freshLive >= 0 ? Integer.toString(freshLive) : "?";
             String fPeak = freshPeak >= 0 ? Integer.toString(freshPeak) : "?";
-            int fBg = freshPeak >= 24 ? p.dangerSoft : (freshPeak >= 16 ? p.accentSoft : p.surfaceMuted);
-            int fFg = freshPeak >= 24 ? p.danger : (freshPeak >= 16 ? p.accentText : p.textSecondary);
+            int fBg = capActive
+                ? (freshPeak >= 24 ? p.dangerSoft : (freshPeak >= 16 ? p.accentSoft : p.surfaceMuted))
+                : p.surfaceMuted;
+            int fFg = capActive
+                ? (freshPeak >= 24 ? p.danger : (freshPeak >= 16 ? p.accentText : p.textSecondary))
+                : p.textSecondary;
             if (procRow.getChildAt(0) instanceof LinearLayout) {
                 LinearLayout texts = (LinearLayout) procRow.getChildAt(0);
                 if (texts.getChildCount() > 1 && texts.getChildAt(1) instanceof TextView) {
-                    ((TextView) texts.getChildAt(1)).setText(I18n.t(S.rel_procs_live_sub, fLive, fPeak));
+                    ((TextView) texts.getChildAt(1)).setText(
+                        I18n.t(capActive ? S.rel_procs_live_sub : S.rel_procs_live_sub_uncapped, fLive, fPeak));
                 }
             }
             procPill.setBackground(UiKit.roundRect(act, fBg, 999f));
             if (procPill.getChildCount() > 0 && procPill.getChildAt(0) instanceof TextView) {
                 TextView ptv = (TextView) procPill.getChildAt(0);
-                ptv.setText(fLive + " / 32");
+                ptv.setText(capActive ? (fLive + " / " + ReliabilityLogic.PHANTOM_PROCESS_LIMIT) : fLive);
                 ptv.setTextColor(fFg);
             }
         });

@@ -742,8 +742,11 @@ public final class DiagnosticsLogic {
         sb.append("Phantom Process Monitor: ")
             .append(phantomStatusLabel(snap.sdkInt, snap.phantomMonitorSetting)).append('\n');
         sb.append("Child Processes: live=").append(snap.liveChildProcs >= 0 ? Integer.toString(snap.liveChildProcs) : "?")
-            .append(" · 30s peak=").append(snap.peakChildProcs >= 0 ? Integer.toString(snap.peakChildProcs) : "?")
-            .append(" (Android cap: ").append(ReliabilityLogic.PHANTOM_PROCESS_LIMIT).append(")\n");
+            .append(" · 30s peak=").append(snap.peakChildProcs >= 0 ? Integer.toString(snap.peakChildProcs) : "?");
+        if (ReliabilityLogic.isPhantomCapEnforced(snap.sdkInt, snap.phantomMonitorSetting)) {
+            sb.append(" (Android cap: ").append(ReliabilityLogic.PHANTOM_PROCESS_LIMIT).append(')');
+        }
+        sb.append('\n');
         sb.append("Battery Optimization: ").append(snap.batteryOptIgnored ? "unrestricted" : "optimized").append('\n');
         sb.append("Keep CPU Awake: ").append(snap.keepCpuAwake ? "on" : "off")
             .append(" (wakelock held: ").append(snap.wakeLockHeld ? "yes" : "no").append(")\n");

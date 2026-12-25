@@ -21,6 +21,7 @@ public final class PtyBridge {
     public static native int killInstanceProcesses(String rootfsPath, String runtimeDir);
     public static native int waitPid(int pid);
     public static native int countLiveChildProcesses();
+    public static native String getSystemProperty(String key);
     public static native long waitPidDetailed(int pid);
 
     public static int exitCodeOf(long detailed) {

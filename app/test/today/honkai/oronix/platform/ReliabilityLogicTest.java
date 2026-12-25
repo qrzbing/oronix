@@ -258,6 +258,57 @@ public final class ReliabilityLogicTest {
         check(tie.showPhantomFix && tie.showOomTips, "tie still surfaces both fixes");
     }
 
+    private static void testResolvePhantomMonitorSettingAndCapEnforcement() {
+        checkEq("settings_enable_monitor_phantom_procs", ReliabilityLogic.PHANTOM_SETTING_KEY, "global key");
+        checkEq("persist.sys.fflag.override.settings_enable_monitor_phantom_procs",
+            ReliabilityLogic.PHANTOM_FFLAG_PROP_KEY, "persist fflag prop key");
+
+        /* API < 32: always UNKNOWN regardless of inputs */
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_UNKNOWN,
+            ReliabilityLogic.resolvePhantomMonitorSetting(30, "false", "false"), "API 30 -> UNKNOWN");
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_UNKNOWN,
+            ReliabilityLogic.resolvePhantomMonitorSetting(31, "false", "false"), "API 31 -> UNKNOWN");
+
+        /* Android 14+ Developer Options toggle writes persist.sys.fflag.override.*=false while Settings.Global is null */
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_DISABLED,
+            ReliabilityLogic.resolvePhantomMonitorSetting(34, null, "false"), "API 34 null global + false prop -> DISABLED");
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_DISABLED,
+            ReliabilityLogic.resolvePhantomMonitorSetting(35, "", " FALSE "), "API 35 empty global + FALSE prop -> DISABLED");
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_DISABLED,
+            ReliabilityLogic.resolvePhantomMonitorSetting(34, "  ", "0"), "API 34 blank global + 0 prop -> DISABLED");
+
+        /* Developer Options disabled resets persist prop to true; unset defaults to enabled */
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT,
+            ReliabilityLogic.resolvePhantomMonitorSetting(34, null, "true"), "API 34 null global + true prop -> ENABLED");
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT,
+            ReliabilityLogic.resolvePhantomMonitorSetting(34, null, ""), "API 34 unset global + empty prop -> ENABLED");
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT,
+            ReliabilityLogic.resolvePhantomMonitorSetting(34, null, null), "API 34 both null -> ENABLED");
+
+        /* Strict AOSP FeatureFlagUtils.isEnabled() precedence: non-empty Settings.Global wins over persist prop */
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT,
+            ReliabilityLogic.resolvePhantomMonitorSetting(34, "true", "false"),
+            "global=true overrides persist prop=false (AOSP precedence)");
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_DISABLED,
+            ReliabilityLogic.resolvePhantomMonitorSetting(34, "false", "true"),
+            "global=false overrides persist prop=true (AOSP precedence)");
+        checkEq(ReliabilityLogic.PHANTOM_SETTING_DISABLED,
+            ReliabilityLogic.resolvePhantomMonitorSetting(32, "0", "true"),
+            "API 32 global=0 overrides persist prop=true");
+
+        /* Cap enforcement predicate for UI badge / subtitle / diagnostics */
+        check(!ReliabilityLogic.isPhantomCapEnforced(30, ReliabilityLogic.PHANTOM_SETTING_UNKNOWN),
+            "API 30 has no 32-proc phantom cap");
+        check(ReliabilityLogic.isPhantomCapEnforced(31, ReliabilityLogic.PHANTOM_SETTING_UNKNOWN),
+            "API 31 enforces cap when unknown");
+        check(!ReliabilityLogic.isPhantomCapEnforced(34, ReliabilityLogic.PHANTOM_SETTING_DISABLED),
+            "API 34 disabled -> cap not enforced");
+        check(ReliabilityLogic.isPhantomCapEnforced(34, ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT),
+            "API 34 enabled -> cap enforced");
+        check(ReliabilityLogic.isPhantomCapEnforced(34, ReliabilityLogic.PHANTOM_SETTING_UNKNOWN),
+            "API 34 unknown -> cap conservatively enforced");
+    }
+
     private static void testParseMemInfoKb() {
         String sample =
             "MemTotal:        7864320 kB\n"
@@ -647,6 +698,7 @@ public final class ReliabilityLogicTest {
         testUserStoppedAndInteractiveShell();
         testOomTextAndScoringMatrix();
         testPhantomScoringAndApiGating();
+        testResolvePhantomMonitorSettingAndCapEnforcement();
         testParseMemInfoKb();
         testParseNixGcSummary();
         testBatteryGuideGating();

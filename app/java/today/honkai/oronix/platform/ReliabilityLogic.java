@@ -117,6 +117,8 @@ public final class ReliabilityLogic {
     static final int PHANTOM_SETTING_DISABLED = 0;
     static final int PHANTOM_SETTING_ENABLED_OR_DEFAULT = 1;
     static final int PHANTOM_PROCESS_LIMIT = 32;
+    static final String PHANTOM_SETTING_KEY = "settings_enable_monitor_phantom_procs";
+    static final String PHANTOM_FFLAG_PROP_KEY = "persist.sys.fflag.override." + PHANTOM_SETTING_KEY;
 
     /* Android ApplicationExitInfo.REASON_* numeric values (kept pure-JVM). */
     static final int EXIT_REASON_UNKNOWN = 0;
@@ -514,6 +516,37 @@ public final class ReliabilityLogic {
                                       boolean nixBusy) {
         if (nixBusy || !sharedNixHasStoreEntries) return GcMode.NONE;
         return remainingNixInstances > 0 ? GcMode.NIX_GC : GcMode.WIPE_EMPTY_STORE;
+    }
+
+    /**
+     * Resolves Android 12L+ phantom process monitor status matching AOSP
+     * {@code FeatureFlagUtils.isEnabled()} override precedence:
+     * {@code Settings.Global} &rarr; {@code persist.sys.fflag.override.*} &rarr; default enabled.
+     */
+    static int resolvePhantomMonitorSetting(int sdkInt, String globalSettingRaw, String persistFflagRaw) {
+        if (sdkInt < 32) {
+            return PHANTOM_SETTING_UNKNOWN;
+        }
+        String g = globalSettingRaw != null ? globalSettingRaw.trim() : "";
+        if (!g.isEmpty()) {
+            return parsePhantomMonitorFlag(g);
+        }
+        String p = persistFflagRaw != null ? persistFflagRaw.trim() : "";
+        if (!p.isEmpty()) {
+            return parsePhantomMonitorFlag(p);
+        }
+        return PHANTOM_SETTING_ENABLED_OR_DEFAULT;
+    }
+
+    private static int parsePhantomMonitorFlag(String trimmedNonEmpty) {
+        if ("false".equalsIgnoreCase(trimmedNonEmpty) || "0".equals(trimmedNonEmpty)) {
+            return PHANTOM_SETTING_DISABLED;
+        }
+        return PHANTOM_SETTING_ENABLED_OR_DEFAULT;
+    }
+
+    static boolean isPhantomCapEnforced(int sdkInt, int phantomSetting) {
+        return sdkInt >= 31 && phantomSetting != PHANTOM_SETTING_DISABLED;
     }
 
     static String adbPhantomFixCommand(int sdkInt) {

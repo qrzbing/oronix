@@ -374,20 +374,22 @@ public final class ReliabilityMonitor {
         if (c == null || Build.VERSION.SDK_INT < 32) {
             return ReliabilityLogic.PHANTOM_SETTING_UNKNOWN;
         }
+        final String globalRaw;
         try {
-            String raw = Settings.Global.getString(
-                c.getContentResolver(), "settings_enable_monitor_phantom_procs");
-            if (raw == null || raw.trim().isEmpty()) {
-                return ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT;
-            }
-            String v = raw.trim();
-            if ("false".equalsIgnoreCase(v) || "0".equals(v)) {
-                return ReliabilityLogic.PHANTOM_SETTING_DISABLED;
-            }
-            return ReliabilityLogic.PHANTOM_SETTING_ENABLED_OR_DEFAULT;
+            globalRaw = Settings.Global.getString(
+                c.getContentResolver(), ReliabilityLogic.PHANTOM_SETTING_KEY);
         } catch (Throwable ignored) {
             return ReliabilityLogic.PHANTOM_SETTING_UNKNOWN;
         }
+        String propRaw = null;
+        if (globalRaw == null || globalRaw.trim().isEmpty()) {
+            try {
+                propRaw = PtyBridge.getSystemProperty(ReliabilityLogic.PHANTOM_FFLAG_PROP_KEY);
+            } catch (Throwable ignored) {
+                propRaw = null;
+            }
+        }
+        return ReliabilityLogic.resolvePhantomMonitorSetting(Build.VERSION.SDK_INT, globalRaw, propRaw);
     }
 
     static boolean isDeveloperOptionsEnabled(Context ctx) {

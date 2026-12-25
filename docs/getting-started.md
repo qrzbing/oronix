@@ -49,8 +49,8 @@ Starting with **Android 12**, Android enforces a global cap of 32 background chi
 
 Open **Settings → Android 12+ Phantom Process Limit** (titled **Background & Process Restrictions** on Android 10–11, and inspect active processes via **Settings → Service Status**) for built-in survival tools:
 
-- **Phantom process monitor**: Shows whether Android's 32-process restriction is currently active.
-- **Live & peak child process counter**: Tracks running Linux child processes in real time against the 32-process cap.
+- **Phantom process monitor**: Detects whether Android's 32-process restriction is currently active following AOSP precedence (`Settings.Global` ADB override → Android 14+ Developer Options `persist.sys.fflag.override.settings_enable_monitor_phantom_procs` → default active).
+- **Live & peak child process counter**: Tracks running Linux child processes in real time (showing `/ 32` and warning thresholds while the cap is enforced, or an uncapped count once disabled / on Android 10–11).
 - **`rc=137` root-cause triage**: When a session is killed with exit code `137`, Oronix filters out WebView isolated-process exits and diagnoses whether the cause was the 32-process phantom limit, low memory (`lmkd` OOM), or OEM background battery termination (including Honor MagicOS / Huawei EMUI `iAware`), surfacing targeted survival guidance and copyable **API-matched ADB commands**.
 - **One-tap battery optimization whitelist**: Opens system settings via **Settings → Battery Optimization** (or from inside the restrictions screen) to set Oronix to **Unrestricted**.
 - **Keep CPU awake (`PARTIAL_WAKE_LOCK`)**: Opt-in toggle (off by default) that keeps the CPU running while the screen is off for long AI inference or compilation tasks.

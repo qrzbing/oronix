@@ -119,6 +119,7 @@
   "rel.phantom_status_title": "Phantom Process Monitor",
   "rel.phantom_status_unknown": "Unknown / API %d",
   "rel.procs_live_sub": "Now: %s · 30s peak: %s (Android cap: 32)",
+  "rel.procs_live_sub_uncapped": "Now: %s · 30s peak: %s",
   "rel.procs_live_title": "Live Child Processes",
   "rel.sec_battery": "Battery & OEM Background Policies",
   "rel.sec_diagnostics": "Diagnostics Report",
