@@ -39,6 +39,9 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.input.CapturedMouseController;
 import today.honkai.oronix.input.ExternalStylusController;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.input.KeyBridgeClient;
+import today.honkai.oronix.input.KeyBridgeHost;
+import today.honkai.oronix.input.KeyBridgeLogic;
 import today.honkai.oronix.input.KeybindingLogic;
 import today.honkai.oronix.input.ModifierRailLogic;
 import today.honkai.oronix.input.TrackpadSessionAdapter;
@@ -59,7 +62,7 @@ import today.honkai.oronix.ui.SettingsSectionActivity;
  * WaylandKeyboardController, and WaylandImeController.
  */
 public final class TouchpadControllerActivity extends Activity
-    implements WaylandImeHost, WaylandKeyHost,
+    implements WaylandImeHost, WaylandKeyHost, KeyBridgeHost,
                ExternalDisplayController.TouchpadHostCallback, DimWakeContainer.DimHost {
 
     private static final long DOUBLE_BACK_EXIT_MS = 2000L;
@@ -298,7 +301,10 @@ public final class TouchpadControllerActivity extends Activity
             }
             @Override public void onMouseActionStarted() { trackpadAdapter.beginCanvasAction(TrackpadSessionAdapter.CHANNEL_MOUSE); }
             @Override public void onMouseActionEnded(boolean c) { trackpadAdapter.finishCanvasAction(TrackpadSessionAdapter.CHANNEL_MOUSE, c); }
-            @Override public void onCaptureUiStateChanged() { syncCaptureChip(); }
+            @Override public void onCaptureUiStateChanged() {
+                syncCaptureChip();
+                KeyBridgeClient.getInstance().updateHost(TouchpadControllerActivity.this, TouchpadControllerActivity.this);
+            }
         });
 
         hudPoller = new HudPoller(new HudPoller.Host() {
@@ -359,12 +365,14 @@ public final class TouchpadControllerActivity extends Activity
             int mask = railLogic.getActiveVirtualModMask();
             if (mask != 0 && activeWinId > 0) WaylandServer.setVirtualModifiers(activeWinId, mask);
             mouseController.maybeRestoreExternalCaptureOnFocusOrResume();
+            KeyBridgeClient.getInstance().attachHost(this, this);
         }
     }
 
     @Override
     protected void onPause() {
         resumed = false;
+        KeyBridgeClient.getInstance().detachHost(this);
         dismissDockMenu(); dismissStartMenu();
         LinuxService.removeStateListener(linuxStateListener);
         ExternalDisplayController.getInstance().removeListener(extSettingsListener);
@@ -399,6 +407,9 @@ public final class TouchpadControllerActivity extends Activity
                 }
                 mouseController.maybeRestoreExternalCaptureOnFocusOrResume();
             }
+            if (resumed && isAlive()) {
+                KeyBridgeClient.getInstance().attachHost(this, this);
+            }
             if (trackpadView != null) {
                 trackpadView.post(() -> {
                     if (!hasWindowFocus() || isStartMenuOpen()) return;
@@ -407,6 +418,7 @@ public final class TouchpadControllerActivity extends Activity
                 });
             }
         } else {
+            KeyBridgeClient.getInstance().detachHost(this);
             keyboard.resetEscapeState();
             modBar.cancelPendingTimers();
             railLogic.onFocusLost();
@@ -432,8 +444,15 @@ public final class TouchpadControllerActivity extends Activity
     }
 
     @Override
+    public void onMultiWindowModeChanged(boolean isInMultiWindowMode, Configuration newConfig) {
+        super.onMultiWindowModeChanged(isInMultiWindowMode, newConfig);
+        KeyBridgeClient.getInstance().updateHost(this, this);
+    }
+
+    @Override
     protected void onDestroy() {
         resumed = false;
+        KeyBridgeClient.getInstance().detachHost(this);
         dismissDockMenu(); dismissStartMenu();
         pendingStartLaunches.clear();
         if (mouseController != null) mouseController.clearRestoreFlags();
@@ -774,6 +793,7 @@ public final class TouchpadControllerActivity extends Activity
             }
             mouseController.onExternalStartMenuVisibilityChanged(false);
         }
+        KeyBridgeClient.getInstance().updateHost(this, this);
     }
 
     private String resolveActiveWindowInstanceId() {
@@ -892,6 +912,36 @@ public final class TouchpadControllerActivity extends Activity
         return false;
     }
 
+    @Override public int getKeyBridgeRole() { return KeyBridgeLogic.HOST_ROLE_TOUCHPAD; }
+
+    @Override public int getKeyBridgeHostFlags() {
+        int flags = KeyBridgeLogic.HOST_FLAG_EXTERNAL_DISPLAY;
+        if (resumed && hasWindowFocus() && isAlive()) flags |= KeyBridgeLogic.HOST_FLAG_ACTIVE;
+        if (isInMultiWindowMode()) flags |= KeyBridgeLogic.HOST_FLAG_MULTI_WINDOW;
+        if (isPointerLockedOrCaptured()) flags |= KeyBridgeLogic.HOST_FLAG_POINTER_LOCKED;
+        if (isStartMenuOpen()) flags |= KeyBridgeLogic.HOST_FLAG_START_MENU_OPEN;
+        return flags;
+    }
+
+    @Override public View getKeyBridgeAnchorView() {
+        return getWindow() != null ? getWindow().getDecorView() : root;
+    }
+
+    @Override public boolean onBridgedKeyEvent(KeyEvent ev, boolean syntheticRelease) {
+        if (ev == null) return false;
+        if (isStartMenuOpen()) {
+            if (keyboard != null && keyboard.dispatchBridgedStartMenuModalKeyEvent(ev, syntheticRelease)) {
+                return true;
+            }
+            return !syntheticRelease && startMenu != null && startMenu.dispatchKeyEvent(ev);
+        }
+        return keyboard != null && keyboard.dispatchBridgedKeyEvent(ev, syntheticRelease);
+    }
+
+    @Override public void onKeyBridgeDisconnected() {
+        if (keyboard != null) keyboard.onKeyBridgeDisconnected();
+    }
+
     @Override
     public void onProjectedWindowChanged(int winId, String title, int cachedImeState, int cachedImeHint,
                                          int cachedImePurpose, boolean cachedImeSuppressAuto, boolean cachedPointerLocked) {
@@ -947,6 +997,7 @@ public final class TouchpadControllerActivity extends Activity
         if (w != activeWinId || !isAlive()) return;
         mouseController.onExternalProjectedPointerLockChanged(locked);
         syncModifierBarVisuals();
+        KeyBridgeClient.getInstance().updateHost(this, this);
     }
     @Override public void onProjectionEnded(boolean disconnected) {
         attachedToController = false;

@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Oronix KeyBridge</string>
+    <string name="a11y_service_label">Oronix KeyBridge</string>
+    <string name="a11y_service_desc">Oronix 零网络权限实体键盘桥接伴侣。仅在确认 Oronix 处于前台时转发所选实体键盘快捷键；无法读取屏幕内容，无任何网络权限。</string>
+
+    <string name="setup_subtitle">Oronix 零网络权限实体键盘快捷键桥接伴侣</string>
+    <string name="status_section">运行状态</string>
+    <string name="status_a11y_title">无障碍服务</string>
+    <string name="status_a11y_active">已生效</string>
+    <string name="status_a11y_active_sub">服务已连接，Oronix 前台窗口将自动接管所选系统快捷键。</string>
+    <string name="status_a11y_enabled">已启用</string>
+    <string name="status_a11y_enabled_sub">已在系统设置中启用，正在等待系统绑定服务。</string>
+    <string name="status_a11y_off">未启用</string>
+    <string name="status_a11y_off_sub">请在 Android 无障碍设置中开启「Oronix KeyBridge」，以将系统拦截的快捷键（Alt+Tab、Super/Win、Esc、F1–F12 等）转发给 Oronix。</string>
+
+    <string name="status_host_title">Oronix 主应用</string>
+    <string name="status_host_verified">签名已验证</string>
+    <string name="status_host_verified_sub">已安装且与当前伴侣 APK 签名证书一致。</string>
+    <string name="status_host_mismatch">签名不匹配</string>
+    <string name="status_host_mismatch_sub">已安装的 Oronix 与本伴侣 APK 签名证书不一致，请安装同一签名构建的版本。</string>
+    <string name="status_host_missing">未安装</string>
+    <string name="status_host_missing_sub">请安装同一签名构建的 Oronix（today.honkai.oronix）。</string>
+
+    <string name="privacy_title">隐私与隔离保证</string>
+    <string name="privacy_body">• 零 Android 权限（无网络权限 INTERNET、无存储权限、无悬浮窗权限）。\n• 永久声明 canRetrieveWindowContent="false"——无法读取屏幕文字、密码或视图树。\n• 仅在确认 Oronix 处于前台时，与同签名验证通过的 Oronix 主进程通信。\n• 永不拦截音量、电源、Home、返回、多任务、媒体与亮度等系统保留键。</string>
+
+    <string name="btn_open_a11y">打开无障碍设置</string>
+    <string name="btn_open_oronix">打开 Oronix</string>
+    <string name="btn_open_app_info">应用信息（允许受限设置）</string>
+
+    <string name="restricted_note">Android 13+ 侧载安装提示：若无障碍开关呈灰色无法开启，请先点击上方「应用信息（允许受限设置）」，点击右上角 ⋮ 菜单选择「允许受限设置」，再返回无障碍设置开启。</string>
+    <string name="err_open_settings">无法打开系统设置</string>
+    <string name="err_open_oronix">无法启动 Oronix</string>
+</resources>

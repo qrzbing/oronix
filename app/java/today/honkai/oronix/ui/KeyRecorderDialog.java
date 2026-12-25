@@ -24,6 +24,9 @@ import java.util.List;
 import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
+import today.honkai.oronix.input.KeyBridgeClient;
+import today.honkai.oronix.input.KeyBridgeHost;
+import today.honkai.oronix.input.KeyBridgeLogic;
 import today.honkai.oronix.input.KeybindingLogic;
 import today.honkai.oronix.input.WaylandKeyboardController;
 
@@ -33,7 +36,7 @@ import today.honkai.oronix.input.WaylandKeyboardController;
  * live OEM system-shortcut hijack detection, conflict/warning validation feedback,
  * and one-tap recommended safe presets.
  */
-final class KeyRecorderDialog {
+final class KeyRecorderDialog implements KeyBridgeHost {
     private static final long HIJACK_MOD_HOLD_MIN_MS = 180L;
     private static final Typeface MONO_BOLD = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD);
 
@@ -145,6 +148,9 @@ final class KeyRecorderDialog {
     private TextView disableChip;
     private LinearLayout saveBtn;
     private TextView saveBtnTv;
+    private UiKit.StyledDialog styledDialog;
+    private boolean dialogWindowFocused = false;
+    private boolean dialogDismissed = false;
 
     private static final class ChipBinding {
         final TextView view;
@@ -288,11 +294,59 @@ final class KeyRecorderDialog {
         });
         saveBtnTv = findFirstTextView(saveBtn);
 
+        styledDialog = sd;
         sd.dialog.setOnKeyListener((dlg, keyCode, ev) -> handleDialogKey(keyCode, ev));
+        sd.dialog.setOnDismissListener(dlg -> {
+            dialogDismissed = true;
+            dialogWindowFocused = false;
+            KeyBridgeClient.getInstance().detachHost(this);
+        });
         refreshUi();
         sd.show();
         captureBox.requestFocus();
         return sd;
+    }
+
+    @Override
+    public int getKeyBridgeRole() {
+        return KeyBridgeLogic.HOST_ROLE_RECORDER;
+    }
+
+    @Override
+    public int getKeyBridgeHostFlags() {
+        int flags = 0;
+        if (!dialogDismissed && dialogWindowFocused && !act.isFinishing() && !act.isDestroyed()) {
+            flags |= KeyBridgeLogic.HOST_FLAG_ACTIVE;
+        }
+        if (act.isInMultiWindowMode()) {
+            flags |= KeyBridgeLogic.HOST_FLAG_MULTI_WINDOW;
+        }
+        return flags;
+    }
+
+    @Override
+    public View getKeyBridgeAnchorView() {
+        if (styledDialog != null && styledDialog.dialog.getWindow() != null) {
+            return styledDialog.dialog.getWindow().getDecorView();
+        }
+        return captureBox;
+    }
+
+    @Override
+    public boolean onBridgedKeyEvent(KeyEvent ev, boolean syntheticRelease) {
+        if (ev == null) return false;
+        if (syntheticRelease) {
+            clearHeldModifiers();
+            refreshUi();
+            return true;
+        }
+        return handleDialogKey(ev.getKeyCode(), ev);
+    }
+
+    @Override
+    public void onKeyBridgeDisconnected() {
+        clearHeldModifiers();
+        refreshUi();
     }
 
     private void selectDraftChord(KeybindingLogic.KeyChord chord) {
@@ -311,16 +365,21 @@ final class KeyRecorderDialog {
     }
 
     private void handleWindowFocusChanged(boolean hasWindowFocus) {
+        dialogWindowFocused = hasWindowFocus && !dialogDismissed;
         if (!hasWindowFocus) {
+            KeyBridgeClient.getInstance().detachHost(this);
             if (modifierHeldAtMs > 0L && !sawNonModDuringHold) {
                 pendingSystemHijackHint = true;
             }
             clearHeldModifiers();
             refreshUi();
-        } else if (pendingSystemHijackHint) {
-            pendingSystemHijackHint = false;
-            showHijackHint = true;
-            refreshUi();
+        } else {
+            KeyBridgeClient.getInstance().attachHost(act, this);
+            if (pendingSystemHijackHint) {
+                pendingSystemHijackHint = false;
+                showHijackHint = true;
+                refreshUi();
+            }
         }
     }
 

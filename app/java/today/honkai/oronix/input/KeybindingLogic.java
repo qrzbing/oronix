@@ -1050,6 +1050,34 @@ public final class KeybindingLogic {
             }
         }
 
+        public int computeCurrentEffectiveDepressed(Config config, int rawSideMods) {
+            Config cfg = config != null ? config : Config.DEFAULT;
+            return computeEffectiveDepressed(cfg, rawSideMods, EVDEV_NONE, EVDEV_NONE);
+        }
+
+        public int computeCurrentEffectiveLocked(Config config, int rawLockMods) {
+            Config cfg = config != null ? config : Config.DEFAULT;
+            return computeEffectiveLocked(cfg, rawLockMods);
+        }
+
+        private int computeEffectiveLocked(Config cfg, int rawLockMods) {
+            int effLock = rawLockMods & (LOCK_CAPS | LOCK_NUM);
+            if (cfg.isRemapped(EVDEV_CAPS_LOCK)) {
+                effLock &= ~LOCK_CAPS;
+                if (cfg.hasAnyCapsLockRemapTarget() && syntheticCapsLock) {
+                    effLock |= LOCK_CAPS;
+                }
+            } else if (cfg.hasAnyCapsLockRemapTarget()) {
+                boolean rawCaps = (effLock & LOCK_CAPS) != 0;
+                if (rawCaps ^ syntheticCapsLock) {
+                    effLock |= LOCK_CAPS;
+                } else {
+                    effLock &= ~LOCK_CAPS;
+                }
+            }
+            return effLock;
+        }
+
         private int computeEffectiveDepressed(Config cfg, int rawSideMods, int releasedRaw, int releasedEff) {
             int strippedRaw = rawSideMods;
             for (RemapSlot slot : RemapSlot.values()) {
@@ -1177,20 +1205,7 @@ public final class KeybindingLogic {
             );
 
             /* 5. Reconstruct effective lock mask (stripping/synthesizing CapsLock as configured). */
-            int effLock = rawLockMods & (LOCK_CAPS | LOCK_NUM);
-            if (cfg.isRemapped(EVDEV_CAPS_LOCK)) {
-                effLock &= ~LOCK_CAPS;
-                if (cfg.hasAnyCapsLockRemapTarget() && syntheticCapsLock) {
-                    effLock |= LOCK_CAPS;
-                }
-            } else if (cfg.hasAnyCapsLockRemapTarget()) {
-                boolean rawCaps = (effLock & LOCK_CAPS) != 0;
-                if (rawCaps ^ syntheticCapsLock) {
-                    effLock |= LOCK_CAPS;
-                } else {
-                    effLock &= ~LOCK_CAPS;
-                }
-            }
+            int effLock = computeEffectiveLocked(cfg, rawLockMods);
 
             /* 6. Match host actions on initial key-down using remapped effective evdev & modifiers. */
             if (matchHostActions && isDown && repeatCount == 0 && effEvdev > 0) {

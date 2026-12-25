@@ -72,6 +72,19 @@ public final class SystemSettingsIntents {
         }
     }
 
+    public static void openAccessibilitySettings(Activity act) {
+        if (act == null) return;
+        try {
+            act.startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+            return;
+        } catch (Throwable ignored) {}
+        try {
+            act.startActivity(new Intent(Settings.ACTION_SETTINGS));
+        } catch (Throwable t) {
+            Toast.makeText(act, I18n.t(S.common_open_app_settings_failed), Toast.LENGTH_LONG).show();
+        }
+    }
+
     public static boolean isIgnoringBatteryOptimizations(Context ctx) {
         if (ctx == null) return true;
         try {

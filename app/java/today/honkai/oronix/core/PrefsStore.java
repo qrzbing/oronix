@@ -18,6 +18,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.GraphicsTabletLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.input.KeyBridgeLogic;
 import today.honkai.oronix.input.KeybindingLogic;
 import today.honkai.oronix.platform.AudioFocusLogic;
 import today.honkai.oronix.platform.CastAtlasLogic;
@@ -110,6 +111,7 @@ public final class PrefsStore {
     static final String KEY_MOD_RAIL_Y = "wayland_mod_rail_y";
     static final String KEY_THREE_FINGER_MMB = "wayland_three_finger_mmb";
     public static final String KEY_KEYBINDINGS = "wayland_keybindings";
+    static final String KEY_KEYBRIDGE_SCOPE = "keybridge_scope";
     private static final Object KEYBINDINGS_LOCK = new Object();
     private static volatile KeybindingLogic.Config cachedKeybindings;
     static final String KEY_GAMEPAD_ENABLED = "gamepad_enabled";
@@ -662,6 +664,18 @@ public final class PrefsStore {
 
     public static void resetKeybindings(Context ctx) {
         setKeybindings(ctx, KeybindingLogic.Config.DEFAULT);
+    }
+
+    public static String getKeyBridgeScope(Context ctx) {
+        return ctx != null
+            ? KeyBridgeLogic.normalizeScope(prefs(ctx).getString(KEY_KEYBRIDGE_SCOPE, KeyBridgeLogic.DEFAULT_SCOPE))
+            : KeyBridgeLogic.DEFAULT_SCOPE;
+    }
+
+    public static void setKeyBridgeScope(Context ctx, String scope) {
+        if (ctx != null) {
+            prefs(ctx).edit().putString(KEY_KEYBRIDGE_SCOPE, KeyBridgeLogic.normalizeScope(scope)).apply();
+        }
     }
 
     public static boolean isGamepadEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_GAMEPAD_ENABLED, true); }

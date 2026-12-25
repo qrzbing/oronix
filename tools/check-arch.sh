@@ -9,12 +9,14 @@ set -euo pipefail
 #   4. store/ (NixStore) isolation from core/distro/gpu/display/input/x11/portal/platform
 #   5. Pure-JVM zero-Android boundary across all pure-JVM classes
 #   6. Zero AndroidX & zero legacy AlertDialog/Spinner widgets
+#   7. Manifest & Accessibility hygiene (main APK zero a11y; companion zero permissions & canRetrieveWindowContent=false)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 JAVA_ROOT="app/java/today/honkai/oronix"
 TEST_ROOT="app/test/today/honkai/oronix"
+KEYBRIDGE_JAVA_ROOT="keybridge/java/today/honkai/oronix/keybridge"
 
 FAILURES=0
 
@@ -98,6 +100,10 @@ ALL_TEST_FILES=()
 if [ -d "$TEST_ROOT" ]; then
     mapfile -t ALL_TEST_FILES < <(find "$TEST_ROOT" -name '*.java' | sort)
 fi
+KEYBRIDGE_SRC_FILES=()
+if [ -d "$KEYBRIDGE_JAVA_ROOT" ]; then
+    mapfile -t KEYBRIDGE_SRC_FILES < <(find "$KEYBRIDGE_JAVA_ROOT" -name '*.java' | sort)
+fi
 
 # ---------------------------------------------------------------------------
 # 1. Package-directory consistency & no wildcard internal imports
@@ -123,7 +129,7 @@ else
             found = 1
             dir = FILENAME
             sub(/\/[^\/]+$/, "", dir)
-            sub(/^app\/(java|test)\//, "", dir)
+            sub(/^(app\/(java|test)|keybridge\/java)\//, "", dir)
             gsub(/\//, ".", dir)
             if (pkg != dir) {
                 printf "%s: package '\''%s'\'' does not match directory '\''%s'\''\n", FILENAME, pkg, dir
@@ -133,14 +139,14 @@ else
             if (NR > 0 && !found) {
                 printf "%s: missing package declaration\n", prev_file
             }
-        }' "${ALL_SRC_FILES[@]}" "${ALL_TEST_FILES[@]}")"
+        }' "${ALL_SRC_FILES[@]}" "${ALL_TEST_FILES[@]}" "${KEYBRIDGE_SRC_FILES[@]}")"
     if [ -n "$matches" ]; then
         while IFS= read -r m; do
             fail "$m"
         done <<< "$matches"
         c1_err=1
     fi
-    matches="$(grep -nH -E '^[[:space:]]*import[[:space:]]+(static[[:space:]]+)?today\.honkai\.oronix(\.[a-zA-Z0-9_]+)*\.\*[[:space:]]*;' "${ALL_SRC_FILES[@]}" "${ALL_TEST_FILES[@]}" || true)"
+    matches="$(grep -nH -E '^[[:space:]]*import[[:space:]]+(static[[:space:]]+)?today\.honkai\.oronix(\.[a-zA-Z0-9_]+)*\.\*[[:space:]]*;' "${ALL_SRC_FILES[@]}" "${ALL_TEST_FILES[@]}" "${KEYBRIDGE_SRC_FILES[@]}" || true)"
     if [ -n "$matches" ]; then
         while IFS= read -r m; do
             fail "$m (wildcard internal import forbidden)"
@@ -149,7 +155,7 @@ else
     fi
 fi
 if [ "$c1_err" -eq 0 ]; then
-    pass "1. Package-directory consistency & zero wildcard internal imports (${#ALL_SRC_FILES[@]} sources, ${#ALL_TEST_FILES[@]} tests)"
+    pass "1. Package-directory consistency & zero wildcard internal imports (${#ALL_SRC_FILES[@]} app, ${#KEYBRIDGE_SRC_FILES[@]} keybridge, ${#ALL_TEST_FILES[@]} tests)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -256,6 +262,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/input/GamepadLogic.java"
     "$JAVA_ROOT/input/GraphicsTabletLogic.java"
     "$JAVA_ROOT/input/ImePolicyLogic.java"
+    "$JAVA_ROOT/input/KeyBridgeLogic.java"
     "$JAVA_ROOT/input/KeybindingLogic.java"
     "$JAVA_ROOT/input/ModifierRailLogic.java"
     "$JAVA_ROOT/input/TrackpadLogic.java"
@@ -291,7 +298,8 @@ fi
 # ---------------------------------------------------------------------------
 c6_err=0
 mapfile -t ALL_APP_JAVA < <(find app/java -name '*.java' | sort)
-matches="$(scan_java_files '(^|[^A-Za-z0-9_$.])(androidx\.|android\.app\.AlertDialog([^A-Za-z0-9_]|$)|android\.widget\.Spinner([^A-Za-z0-9_]|$))' "${ALL_APP_JAVA[@]}")"
+ALL_ANDROID_JAVA=("${ALL_APP_JAVA[@]}" "${KEYBRIDGE_SRC_FILES[@]}")
+matches="$(scan_java_files '(^|[^A-Za-z0-9_$.])(androidx\.|android\.app\.AlertDialog([^A-Za-z0-9_]|$)|android\.widget\.Spinner([^A-Za-z0-9_]|$))' "${ALL_ANDROID_JAVA[@]}")"
 if [ -n "$matches" ]; then
     while IFS= read -r m; do
         fail "Forbidden AndroidX/legacy widget reference in $m"
@@ -300,6 +308,32 @@ if [ -n "$matches" ]; then
 fi
 if [ "$c6_err" -eq 0 ]; then
     pass "6. Zero AndroidX & zero legacy AlertDialog/Spinner widgets"
+fi
+
+# ---------------------------------------------------------------------------
+# 7. Manifest & Accessibility hygiene (main APK & KeyBridge companion)
+# ---------------------------------------------------------------------------
+c7_err=0
+if grep -qE 'BIND_ACCESSIBILITY_SERVICE|AccessibilityService' app/AndroidManifest.xml; then
+    fail "app/AndroidManifest.xml must NOT declare AccessibilityService or BIND_ACCESSIBILITY_SERVICE"
+    c7_err=1
+fi
+if [ ! -f keybridge/AndroidManifest.xml ]; then
+    fail "Missing keybridge/AndroidManifest.xml"
+    c7_err=1
+elif grep -q '<uses-permission' keybridge/AndroidManifest.xml; then
+    fail "keybridge/AndroidManifest.xml must declare ZERO <uses-permission> entries"
+    c7_err=1
+fi
+if [ ! -f keybridge/res/xml/key_bridge_accessibility.xml ]; then
+    fail "Missing keybridge/res/xml/key_bridge_accessibility.xml"
+    c7_err=1
+elif ! grep -q 'android:canRetrieveWindowContent="false"' keybridge/res/xml/key_bridge_accessibility.xml; then
+    fail "keybridge/res/xml/key_bridge_accessibility.xml must set android:canRetrieveWindowContent=\"false\""
+    c7_err=1
+fi
+if [ "$c7_err" -eq 0 ]; then
+    pass "7. Manifest & Accessibility hygiene (main zero-a11y, companion zero-permission & canRetrieveWindowContent=false)"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then
