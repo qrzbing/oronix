@@ -101,6 +101,7 @@ final class TouchpadStartMenu {
     private int loadGen = 0;
     private int lastGridCols = 4;
     private int lastCardW = 0;
+    private int imeBottomPx = 0;
     private String selectedInstId = "";
     private String lastSelectedInstId = "";
     private String searchQuery = "";
@@ -352,9 +353,23 @@ final class TouchpadStartMenu {
         host.onStartMenuVisibilityChanged(false);
     }
 
+    private int effectiveDockClearancePx(String norm, int scrimH) {
+        int clearance = Math.max(0, host.getDockClearancePx());
+        int ime = Math.max(0, imeBottomPx);
+        if (ime > 0 && !ExternalDisplayLogic.isVerticalDock(norm)) {
+            DisplayMetrics dm = act.getResources().getDisplayMetrics();
+            int totalH = scrimH > 0 ? scrimH : dm.heightPixels;
+            if (totalH - clearance - ime < dp(320)) {
+                return 0;
+            }
+        }
+        return clearance;
+    }
+
     void applyDockPosition(String dockPos) {
         String norm = ExternalDisplayLogic.normalizeDockPos(dockPos);
-        int clearance = Math.max(0, host.getDockClearancePx());
+        int clearance = effectiveDockClearancePx(norm, scrim.getHeight());
+        int ime = Math.max(0, imeBottomPx);
         int m = dp(12);
         FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) card.getLayoutParams();
         if (lp == null) {
@@ -362,18 +377,27 @@ final class TouchpadStartMenu {
         }
         if (ExternalDisplayLogic.DOCK_POS_TOP.equals(norm)) {
             lp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
-            lp.setMargins(m, m + clearance, m, m);
+            lp.setMargins(m, m + clearance, m, m + ime);
         } else if (ExternalDisplayLogic.DOCK_POS_LEFT.equals(norm)) {
             lp.gravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
-            lp.setMargins(m + clearance, m, m, m);
+            lp.setMargins(m + clearance, m, m, m + ime);
         } else if (ExternalDisplayLogic.DOCK_POS_RIGHT.equals(norm)) {
             lp.gravity = Gravity.RIGHT | Gravity.CENTER_VERTICAL;
-            lp.setMargins(m, m, m + clearance, m);
+            lp.setMargins(m, m, m + clearance, m + ime);
         } else {
             lp.gravity = Gravity.BOTTOM | Gravity.CENTER_HORIZONTAL;
-            lp.setMargins(m, m, m, m + clearance);
+            lp.setMargins(m, m, m, m + clearance + ime);
         }
         card.setLayoutParams(lp);
+    }
+
+    void setImeBottomPx(int bottomPx) {
+        int clean = Math.max(0, bottomPx);
+        if (imeBottomPx == clean) return;
+        imeBottomPx = clean;
+        if (showing) {
+            updateCardDimensions(scrim.getWidth(), scrim.getHeight(), false);
+        }
     }
 
     void onConfigurationChanged() {
@@ -400,15 +424,16 @@ final class TouchpadStartMenu {
         DisplayMetrics dm = act.getResources().getDisplayMetrics();
         String norm = ExternalDisplayLogic.normalizeDockPos(host.getDockPos());
         boolean vertDock = ExternalDisplayLogic.isVerticalDock(norm);
-        int clearance = Math.max(0, host.getDockClearancePx());
+        int clearance = effectiveDockClearancePx(norm, scrimH);
+        int ime = Math.max(0, imeBottomPx);
         int availW = (scrimW > 0 ? scrimW : dm.widthPixels) - (vertDock ? clearance : 0);
         int availH = (scrimH > 0 ? scrimH : Math.max(dp(300), dm.heightPixels - dp(120)))
-            - (vertDock ? 0 : clearance);
+            - (vertDock ? 0 : clearance) - ime;
         int cardW = Math.min(dp(440), Math.max(dp(248), availW - dp(24)));
         int cols = Math.max(3, Math.min(5, cardW / dp(84)));
-        int maxCardH = Math.max(dp(200), availH - dp(24));
+        int maxCardH = Math.max(dp(160), availH - dp(24));
         int chromeReserve = dp(stoppedHintTv.getVisibility() == View.VISIBLE ? 218 : 194);
-        int maxGridH = Math.max(dp(72), Math.min(dp(380), maxCardH - chromeReserve));
+        int maxGridH = Math.max(dp(56), Math.min(dp(380), maxCardH - chromeReserve));
 
         applyDockPosition(norm);
         if (cardW != lastCardW) {

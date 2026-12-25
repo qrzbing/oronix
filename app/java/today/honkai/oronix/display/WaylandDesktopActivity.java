@@ -532,7 +532,9 @@ public final class WaylandDesktopActivity extends Activity
                 return focusedWinId > 0 ? WaylandServer.resolveInstanceIdForWindow(focusedWinId) : "";
             }
             @Override public String getDockPos() { return ExternalDisplayLogic.DOCK_POS_BOTTOM; }
-            @Override public int getDockClearancePx() { return taskbarHeightPx + dp(8); }
+            @Override public int getDockClearancePx() {
+                return (taskbar != null && taskbar.getVisibility() == View.VISIBLE ? taskbarHeightPx : 0) + dp(8);
+            }
             @Override public void onStartMenuVisibilityChanged(boolean open) {}
             @Override public void onLaunchApp(Instance inst, AppCatalog.LinuxApp app) {
                 launchAppFromMenu(inst, app);
@@ -597,6 +599,9 @@ public final class WaylandDesktopActivity extends Activity
         int bottomReserve = (hasFullscreen ? 0 : taskbarHeightPx) + imeBottomPx;
         if (railView != null) {
             railView.setImeLiftPx(bottomReserve);
+        }
+        if (startMenu != null) {
+            startMenu.setImeBottomPx(imeBottomPx);
         }
         boolean changed = (imeBottomPx != lastImeBottomPx)
             || (hasFullscreen != lastHasFullscreen)
