@@ -77,6 +77,17 @@
 #define SYS_copy_file_range 326
 #endif
 #endif
+#define SIM_SYS_pidfd_send_signal       424
+#define SIM_SYS_pidfd_open              434
+#define SIM_SYS_close_range             436
+#define SIM_SYS_pidfd_getfd             438
+#define SIM_SYS_process_madvise         440
+#define SIM_SYS_epoll_pwait2            441
+#define SIM_SYS_landlock_create_ruleset 444
+#define SIM_SYS_landlock_add_rule       445
+#define SIM_SYS_landlock_restrict_self  446
+#define SIM_SYS_memfd_secret            447
+#define SIM_SYS_futex_waitv             449
 
 struct sim_termios2 {
     uint32_t c_iflag, c_oflag, c_cflag, c_lflag;
@@ -2137,6 +2148,153 @@ static int run_memfd_nosys_fallback(void) {
     return 0;
 }
 
+static void assert_android10_trapped_syscalls_enosys(void) {
+    struct statx stx;
+    memset(&stx, 0, sizeof(stx));
+    TEST_ASSERT_ERRNO(syscall(SYS_statx, AT_FDCWD, "/etc/os-release", 0, STATX_BASIC_STATS, &stx), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SYS_statx, AT_FDCWD, "/nonexistent-a10-path", 0, STATX_BASIC_STATS, &stx), ENOSYS);
+
+    int fd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(fd >= 0);
+    TEST_ASSERT_ERRNO(syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &stx), ENOSYS);
+
+    /* stat/lstat/fstat/fstatat and glibc statx() fallback must still work cleanly */
+    struct stat st, fst, ast;
+    TEST_ASSERT(stat("/etc/os-release", &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0);
+    TEST_ASSERT(lstat("/etc/os-release", &fst) == 0 && fst.st_ino == st.st_ino);
+    TEST_ASSERT(fstat(fd, &fst) == 0 && fst.st_ino == st.st_ino);
+    TEST_ASSERT(fstatat(AT_FDCWD, "/etc/os-release", &ast, 0) == 0 && ast.st_ino == st.st_ino);
+    memset(&stx, 0, sizeof(stx));
+    TEST_ASSERT(statx(AT_FDCWD, "/etc/os-release", 0, STATX_BASIC_STATS, &stx) == 0 &&
+                S_ISREG(stx.stx_mode) && stx.stx_size == (uint64_t)st.st_size);
+    close(fd);
+
+    /* Modern optional syscalls trapped by Android 10 parent seccomp must return silent ENOSYS */
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_pidfd_open, getpid(), 0), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_close_range, 1000U, 1001U, 0U), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_pidfd_send_signal, -1, 0, NULL, 0U), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_pidfd_getfd, -1, 0, 0U), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_process_madvise, -1, NULL, 0UL, 0, 0U), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_epoll_pwait2, -1, NULL, 1, NULL, NULL, 8UL), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_landlock_create_ruleset, NULL, 0UL, 0U), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_landlock_add_rule, -1, 0, NULL, 0U), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_landlock_restrict_self, -1, 0U), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_memfd_secret, 0U), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SIM_SYS_futex_waitv, NULL, 0U, 0U, NULL, 0), ENOSYS);
+}
+
+static int run_android10_seccomp_post_exec(void) {
+    assert_android10_trapped_syscalls_enosys();
+    return 0;
+}
+
+static int run_android10_seccomp_trap(void) {
+    assert_android10_trapped_syscalls_enosys();
+
+    /* Inherited cleanly across fork() and fork() + execv() */
+    pid_t fp = fork();
+    if (fp == 0) {
+        assert_android10_trapped_syscalls_enosys();
+        _exit(0);
+    }
+    int st = 0;
+    TEST_ASSERT(fp > 0 && waitpid(fp, &st, 0) == fp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    pid_t ep = fork();
+    if (ep == 0) {
+        char *ea[] = { "/bin/test_android_sim", "--android10-seccomp-post-exec", NULL };
+        execv("/bin/test_android_sim", ea);
+        _exit(127);
+    }
+    TEST_ASSERT(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    /* Nested guest BPF blocking statx with EPERM must still be honored via check_guest_bpf_trap */
+    pid_t gp = fork();
+    if (gp == 0) {
+        struct sock_filter flt[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_statx, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | EPERM),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        struct sock_fprog pr = { .len = (unsigned short)(sizeof(flt) / sizeof(flt[0])), .filter = flt };
+        TEST_ASSERT(syscall(SYS_seccomp, SECCOMP_SET_MODE_FILTER, 0, &pr) == 0);
+        struct statx stx;
+        memset(&stx, 0, sizeof(stx));
+        TEST_ASSERT_ERRNO(syscall(SYS_statx, AT_FDCWD, "/etc/os-release", 0, STATX_BASIC_STATS, &stx), EPERM);
+        _exit(0);
+    }
+    TEST_ASSERT(gp > 0 && waitpid(gp, &st, 0) == gp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    printf("ANDROID10_SECCOMP_TRAP_OK\n");
+    return 0;
+}
+
+static void assert_statx_zero_trap_enosys(void) {
+    int fd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(fd >= 0);
+    unsigned char *astk = mmap(NULL, 32768, PROT_READ | PROT_WRITE,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    TEST_ASSERT(astk != MAP_FAILED);
+    stack_t nss = { .ss_sp = astk, .ss_flags = 0, .ss_size = 32768 };
+    TEST_ASSERT(sigaltstack(&nss, NULL) == 0);
+
+    /* When host/kernel returns -ENOSYS for statx, janux BPF must answer SYS_statx directly
+     * in kernel with SECCOMP_RET_ERRNO|ENOSYS (0 bytes touched on sigaltstack). */
+    memset(astk, 0xAA, 32768);
+    struct statx stx;
+    memset(&stx, 0, sizeof(stx));
+    TEST_ASSERT_ERRNO(syscall(SYS_statx, AT_FDCWD, "/etc/os-release", 0, STATX_BASIC_STATS, &stx), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SYS_statx, AT_FDCWD, "/nonexistent-a10-path", 0, STATX_BASIC_STATS, &stx), ENOSYS);
+    TEST_ASSERT_ERRNO(syscall(SYS_statx, fd, "", AT_EMPTY_PATH, STATX_BASIC_STATS, &stx), ENOSYS);
+
+    size_t touched = 0;
+    for (size_t i = 0; i < 32768; i++) {
+        if (astk[i] != 0xAA) touched++;
+    }
+    TEST_ASSERT(touched == 0);
+
+    /* Positive control: stat/newfstatat MUST trap via SIGSYS (touches astk) and succeed */
+    struct stat st;
+    TEST_ASSERT(stat("/etc/os-release", &st) == 0 && S_ISREG(st.st_mode) && st.st_size > 0);
+    for (size_t i = 0; i < 32768; i++) {
+        if (astk[i] != 0xAA) touched++;
+    }
+    TEST_ASSERT(touched > 0);
+
+    stack_t dss = { .ss_sp = NULL, .ss_flags = SS_DISABLE, .ss_size = 0 };
+    TEST_ASSERT(sigaltstack(&dss, NULL) == 0);
+    TEST_ASSERT(munmap(astk, 32768) == 0);
+    close(fd);
+}
+
+static int run_statx_enosys_post_exec(void) {
+    assert_statx_zero_trap_enosys();
+    return 0;
+}
+
+static int run_statx_enosys_bpf(void) {
+    assert_statx_zero_trap_enosys();
+
+    pid_t ep = fork();
+    if (ep == 0) {
+        char *ea[] = { "/bin/test_android_sim", "--statx-enosys-post-exec", NULL };
+        execv("/bin/test_android_sim", ea);
+        _exit(127);
+    }
+    int st = 0;
+    TEST_ASSERT(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+
+    printf("STATX_ENOSYS_BPF_OK\n");
+    return 0;
+}
+
+static int run_trap_unknown_nr(void) {
+    TEST_ASSERT_ERRNO(syscall(999L), ENOSYS);
+    printf("TRAP_UNKNOWN_NR_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--proc-fallback") == 0) return run_proc_fallback();
     if (argc >= 2 && strcmp(argv[1], "--linkat-fallback") == 0) return run_linkat_fallback(0);
@@ -2155,5 +2313,10 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--memfd-dup-ro-post-exec") == 0) return run_memfd_dup_ro_post_exec();
     if (argc >= 2 && strcmp(argv[1], "--memfd-nosys-fallback") == 0) return run_memfd_nosys_fallback();
     if (argc >= 2 && strcmp(argv[1], "--memfd-nosys-post-exec") == 0) return run_memfd_nosys_post_exec();
+    if (argc >= 2 && strcmp(argv[1], "--android10-seccomp-trap") == 0) return run_android10_seccomp_trap();
+    if (argc >= 2 && strcmp(argv[1], "--android10-seccomp-post-exec") == 0) return run_android10_seccomp_post_exec();
+    if (argc >= 2 && strcmp(argv[1], "--statx-enosys-bpf") == 0) return run_statx_enosys_bpf();
+    if (argc >= 2 && strcmp(argv[1], "--statx-enosys-post-exec") == 0) return run_statx_enosys_post_exec();
+    if (argc >= 2 && strcmp(argv[1], "--trap-unknown-nr") == 0) return run_trap_unknown_nr();
     return run_baseline();
 }

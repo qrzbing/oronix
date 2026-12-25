@@ -804,7 +804,11 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         ret = handle_newfstatat_syscall((int)a1, (const char *)a2, (void *)a3, a4, p1, p2, sc);
         break;
     case __NR_statx:
-        ret = handle_statx_syscall((int)a1, (const char *)a2, a3, a4, (void *)a5, p1, p2, sc);
+        /* When host/parent seccomp lacks statx (e.g. Android 10 API 29 parent RET_TRAP outranking
+         * our BPF RET_ERRNO), return -ENOSYS immediately without invoking host statx. */
+        ret = g_statx_nosys
+            ? -ENOSYS
+            : handle_statx_syscall((int)a1, (const char *)a2, a3, a4, (void *)a5, p1, p2, sc);
         break;
 #ifdef __NR_access
     case __NR_access:

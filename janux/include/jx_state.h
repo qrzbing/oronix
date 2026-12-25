@@ -112,6 +112,8 @@ static int g_allow_ptrace_attach;
 static int g_tcgets2_denied;
 static int g_nl_bind_denied;
 static int g_cfr_nosys;
+static int g_statx_nosys;
+static int g_probing_host_syscall;
 static int g_memfd_fw_support;
 static int g_memfd_need_nosys;
 static uint32_t g_real_uid;

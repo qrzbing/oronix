@@ -57,6 +57,24 @@
 #define SYS_copy_file_range 326
 #endif
 #endif
+#ifndef SYS_statx
+#if defined(__aarch64__)
+#define SYS_statx 291
+#else
+#define SYS_statx 332
+#endif
+#endif
+#define WRAP_SYS_pidfd_send_signal      424
+#define WRAP_SYS_pidfd_open             434
+#define WRAP_SYS_close_range            436
+#define WRAP_SYS_pidfd_getfd            438
+#define WRAP_SYS_process_madvise        440
+#define WRAP_SYS_epoll_pwait2           441
+#define WRAP_SYS_landlock_create_ruleset 444
+#define WRAP_SYS_landlock_add_rule      445
+#define WRAP_SYS_landlock_restrict_self 446
+#define WRAP_SYS_memfd_secret           447
+#define WRAP_SYS_futex_waitv            449
 #ifndef PR_CAPBSET_DROP
 #define PR_CAPBSET_DROP 24
 #endif
@@ -720,7 +738,7 @@ static int run_deny_memfd_sim(int deny_proc_fd_memfd, int deny_seal_future_write
 
 int main(int argc, char **argv) {
     if (argc < 3) {
-        fprintf(stderr, "usage: %s <--proc-mount|--deny-linkat|--deny-tcgets2|--deny-siocgifindex-highfd|--deny-netlink-all|--deny-netlink-getlink32|--trap-robust-list|--deny-proc-net-tcp|--deny-proc-fd-memfd|--deny-seal-future-write|--android-sandbox|--android-sandbox-vnetns> ...\n",
+        fprintf(stderr, "usage: %s <--proc-mount|--deny-linkat|--deny-tcgets2|--deny-siocgifindex-highfd|--deny-netlink-all|--deny-netlink-getlink32|--trap-robust-list|--android10-seccomp-trap|--deny-statx-enosys|--trap-unknown-nr|--deny-proc-net-tcp|--deny-proc-fd-memfd|--deny-seal-future-write|--android-sandbox|--android-sandbox-vnetns> ...\n",
                 argc > 0 ? argv[0] : "wrap_android_eacces");
         return 2;
     }
@@ -867,6 +885,64 @@ int main(int argc, char **argv) {
             BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_set_robust_list, 1, 0),
             BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_get_robust_list, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        int rc = install_filter(flt, sizeof(flt) / sizeof(flt[0]));
+        if (rc != 0) return rc;
+    } else if (strcmp(argv[1], "--android10-seccomp-trap") == 0) {
+        /* Simulates Android 10 (API 29, Linux 4.9) parent Zygote seccomp returning SECCOMP_RET_TRAP
+         * on statx and Linux 5.x+ optional syscalls (pidfd_open, close_range, etc.). */
+        static const uint32_t trapped[] = {
+            SYS_statx,
+            WRAP_SYS_pidfd_send_signal,
+            WRAP_SYS_pidfd_open,
+            WRAP_SYS_close_range,
+            WRAP_SYS_pidfd_getfd,
+            WRAP_SYS_process_madvise,
+            WRAP_SYS_epoll_pwait2,
+            WRAP_SYS_landlock_create_ruleset,
+            WRAP_SYS_landlock_add_rule,
+            WRAP_SYS_landlock_restrict_self,
+            WRAP_SYS_memfd_secret,
+            WRAP_SYS_futex_waitv,
+        };
+        struct sock_filter flt[32];
+        size_t n = 0;
+        const size_t cnt = sizeof(trapped) / sizeof(trapped[0]);
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch));
+        flt[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_AUDIT_ARCH, 1, 0);
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr));
+        for (size_t i = 0; i < cnt; i++) {
+            uint8_t jt = (uint8_t)(cnt - 1 - i);
+            uint8_t jf = (i == cnt - 1) ? 1 : 0;
+            flt[n++] = (struct sock_filter)BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, trapped[i], jt, jf);
+        }
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP);
+        flt[n++] = (struct sock_filter)BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW);
+        int rc = install_filter(flt, n);
+        if (rc != 0) return rc;
+    } else if (strcmp(argv[1], "--deny-statx-enosys") == 0) {
+        /* Simulates a Linux < 4.11 kernel (or parent SECCOMP_RET_ERRNO|ENOSYS) lacking statx(2). */
+        struct sock_filter flt[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_AUDIT_ARCH, 1, 0),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, SYS_statx, 0, 1),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+        };
+        int rc = install_filter(flt, sizeof(flt) / sizeof(flt[0]));
+        if (rc != 0) return rc;
+    } else if (strcmp(argv[1], "--trap-unknown-nr") == 0) {
+        struct sock_filter flt[] = {
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, arch)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, WRAP_AUDIT_ARCH, 1, 0),
+            BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
+            BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)),
+            BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 999U, 0, 1),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_TRAP),
             BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW),
         };

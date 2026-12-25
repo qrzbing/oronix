@@ -419,11 +419,23 @@ static void __attribute__((noinline)) sigsys_dispatch_body(int sig, siginfo_t *i
         }
         break;
 
-    /* Harmless syscalls that Android Zygote seccomp may trap with RET_TRAP (higher priority than our RET_ERRNO) */
+    /* Harmless optional/modern syscalls that Android Zygote seccomp may trap with RET_TRAP
+     * (higher priority than our RET_ERRNO); guests expect silent -ENOSYS fallback. */
     case __NR_rseq:
     case __NR_clone3:
     case __NR_openat2:
     case __NR_fchmodat2:
+    case __NR_pidfd_send_signal:
+    case __NR_pidfd_open:
+    case __NR_close_range:
+    case __NR_pidfd_getfd:
+    case __NR_process_madvise:
+    case __NR_epoll_pwait2:
+    case __NR_landlock_create_ruleset:
+    case __NR_landlock_add_rule:
+    case __NR_landlock_restrict_self:
+    case __NR_memfd_secret:
+    case __NR_futex_waitv:
     case __NR_io_uring_setup:
     case __NR_io_uring_enter:
     case __NR_io_uring_register:
@@ -625,9 +637,10 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
             if (__builtin_expect(__atomic_load_n(&g_guest_bpf, __ATOMIC_ACQUIRE) != NULL, 0)) {
                 if (check_guest_bpf_trap(sig, info, (ucontext_t *)ucontext)) return;
             }
-        } else if (uc_get_nr((const ucontext_t *)ucontext) == __NR_copy_file_range) {
-            /* Android <14 Zygote seccomp traps copy_file_range; silently return -ENOSYS so
-             * host_linkat_or_copy caches unavailability and falls back to read/write. */
+        } else if (uc_get_nr((const ucontext_t *)ucontext) == __NR_copy_file_range ||
+                   __atomic_load_n(&g_probing_host_syscall, __ATOMIC_ACQUIRE)) {
+            /* Silently return -ENOSYS for copy_file_range (trapped on Android <14 Zygote)
+             * and during startup host-syscall availability probes (e.g. statx on Android 10). */
             uc_set_ret((ucontext_t *)ucontext, -ENOSYS);
             return;
         }

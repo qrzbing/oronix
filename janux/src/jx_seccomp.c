@@ -404,6 +404,19 @@ static void install_seccomp_and_sigsys(void) {
     r = sc4(__NR_rt_sigaction, SIGSYS, (long)&sa, 0, 8);
     if (r < 0) die("rt_sigaction(SIGSYS) failed", r);
 
+    /* Probe host statx(2) AFTER SIGSYS handler + altstack are installed:
+     * Android 10 (API 29, Linux 4.9) lacks statx AND its parent Zygote seccomp blocks
+     * statx with SECCOMP_RET_TRAP (SIGSYS). Running the probe under g_probing_host_syscall
+     * lets our handler return -ENOSYS quietly instead of terminating janux or polluting stderr. */
+    {
+        struct statx stx;
+        memset(&stx, 0, sizeof(stx));
+        __atomic_store_n(&g_probing_host_syscall, 1, __ATOMIC_RELEASE);
+        long sr = sc5(__NR_statx, AT_FDCWD, (long)".", 0, 0, (long)&stx);
+        __atomic_store_n(&g_probing_host_syscall, 0, __ATOMIC_RELEASE);
+        if (sr == -ENOSYS) g_statx_nosys = 1;
+    }
+
     /*
      * BPF layout: check arch and nr BEFORE instruction_pointer so Linux 5.11+ caches
      * untrapped hot syscalls in its constant-action allow bitmap. Only trapped hits
@@ -423,7 +436,7 @@ static void install_seccomp_and_sigsys(void) {
 #ifdef __NR_lstat
         __NR_lstat,
 #endif
-        __NR_newfstatat, __NR_statx,
+        __NR_newfstatat,
 #ifdef __NR_access
         __NR_access,
 #endif
@@ -527,6 +540,10 @@ static void install_seccomp_and_sigsys(void) {
         if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
         list[lcnt++] = trapped[i];
     }
+    if (!g_statx_nosys) {
+        if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
+        list[lcnt++] = __NR_statx;
+    }
     if (g_fake_root) {
         for (size_t i = 0; i < sizeof(fake_root_trapped) / sizeof(fake_root_trapped[0]); i++) {
             if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
@@ -578,11 +595,17 @@ static void install_seccomp_and_sigsys(void) {
 
     BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, nr)));
 
-    /* Fast ENOSYS fallbacks in kernel (janux never issues these 4 syscalls) */
-    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_rseq, 3, 0));
-    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_clone3, 2, 0));
-    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_openat2, 1, 0));
-    BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_fchmodat2, 0, 1));
+    /* Fast ENOSYS fallbacks in kernel (janux never issues these after startup) */
+    uint32_t fast_enosys[5] = {
+        __NR_rseq, __NR_clone3, __NR_openat2, __NR_fchmodat2, 0
+    };
+    int n_fast_enosys = 4;
+    if (g_statx_nosys) fast_enosys[n_fast_enosys++] = __NR_statx;
+    for (int i = 0; i < n_fast_enosys; i++) {
+        uint8_t jt = (uint8_t)(n_fast_enosys - 1 - i);
+        uint8_t jf = (i == n_fast_enosys - 1) ? 1 : 0;
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, fast_enosys[i], jt, jf));
+    }
     BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ERRNO | ENOSYS));
 
     /* Conditional traps: only load args when nr matches, then return ALLOW or jump to PC tail */

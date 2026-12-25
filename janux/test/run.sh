@@ -418,6 +418,36 @@ suite_android() {
         "SELinux /proc/self/fd/<memfd> + no F_SEAL_FUTURE_WRITE Conditional-2B ENOSYS fallback"
     assert_eq "" "$(cat "$merr")" "memfd Conditional-2B ENOSYS fallback stderr must be empty"
 
+    local a10err="$ROOT/tmp/a10_seccomp.stderr"
+    assert_eq "ANDROID10_SECCOMP_TRAP_OK" \
+        "$(run_capture_stderr "$a10err" "$BUILD_DIR/wrap_android_eacces" --android10-seccomp-trap \
+            "$JANUX_BIN" "$ROOT" /bin/test_android_sim --android10-seccomp-trap)" \
+        "Android 10 parent SECCOMP_RET_TRAP on statx/pidfd_open/close_range (fake-root)"
+    assert_eq "" "$(cat "$a10err")" "Android 10 parent SECCOMP_RET_TRAP stderr must be empty (fake-root)"
+    assert_eq "ANDROID10_SECCOMP_TRAP_OK" \
+        "$(run_capture_stderr "$a10err" "$BUILD_DIR/wrap_android_eacces" --android10-seccomp-trap \
+            "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_android_sim --android10-seccomp-trap)" \
+        "Android 10 parent SECCOMP_RET_TRAP on statx/pidfd_open/close_range (no-fake-root)"
+    assert_eq "" "$(cat "$a10err")" "Android 10 parent SECCOMP_RET_TRAP stderr must be empty (no-fake-root)"
+
+    assert_eq "STATX_ENOSYS_BPF_OK" \
+        "$(run_capture_stderr "$a10err" "$BUILD_DIR/wrap_android_eacces" --deny-statx-enosys \
+            "$JANUX_BIN" "$ROOT" /bin/test_android_sim --statx-enosys-bpf)" \
+        "Kernel/parent statx ENOSYS -> zero-trap fast BPF RET_ERRNO|ENOSYS (fake-root)"
+    assert_eq "" "$(cat "$a10err")" "statx fast-ENOSYS BPF stderr must be empty (fake-root)"
+    assert_eq "STATX_ENOSYS_BPF_OK" \
+        "$(run_capture_stderr "$a10err" "$BUILD_DIR/wrap_android_eacces" --deny-statx-enosys \
+            "$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_android_sim --statx-enosys-bpf)" \
+        "Kernel/parent statx ENOSYS -> zero-trap fast BPF RET_ERRNO|ENOSYS (no-fake-root)"
+    assert_eq "" "$(cat "$a10err")" "statx fast-ENOSYS BPF stderr must be empty (no-fake-root)"
+
+    assert_eq "TRAP_UNKNOWN_NR_OK" \
+        "$(run_capture_stderr "$a10err" "$BUILD_DIR/wrap_android_eacces" --trap-unknown-nr \
+            "$JANUX_BIN" "$ROOT" /bin/test_android_sim --trap-unknown-nr)" \
+        "Unexpected parent-trapped syscall still returns ENOSYS with diagnostic stderr"
+    assert_eq "janux: blocked by parent seccomp nr=999" "$(cat "$a10err")" \
+        "Unexpected parent-trapped syscall stderr diagnostic preserved"
+
     local lsof_host
     lsof_host="$(find_host_lsof)"
     if [ -n "$lsof_host" ]; then
