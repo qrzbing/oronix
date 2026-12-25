@@ -45,6 +45,8 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 ## Zink 与常见问题排查
 
 - **默认启用 Zink**：只要容器内检测到可用的 Vulkan ICD，Zink 就会自动通过 Vulkan 硬件加速 OpenGL 与 OpenGL ES 应用。如果某个特定应用出现渲染异常需要切回软件 OpenGL，可以在 **设置 → 启用 Zink (OpenGL / GLES)** 全局关闭，或在对应实例设置中单独关闭。
+- **Linux `< 6.0` 内核 Vulkan 呈现同步**：在缺少 `DMA_BUF_IOCTL_EXPORT_SYNC_FILE` 的旧内核（如 Android 10–13 / Linux 4.19–5.15）上，宿主合成器在启动期单次探测并写入 `/run/user/0/wl-dmabuf-nosync`，由 `libzinkkopper.so` 在 `vkQueuePresentKHR` 前自动执行 `vkQueueWaitIdle` 消除重负载帧倒退（Linux `>= 6.0` 上每帧严格零开销；支持 `ORONIX_DISABLE_PRESENT_SYNC=1` / `ORONIX_FORCE_PRESENT_SYNC=1` 覆盖）。
+- **实验性 Chromium / Electron 硬件合成（独立 `libvgbm.so`，默认关闭）**：可在 **设置 → 图形与驱动 → Chromium / Electron 硬件合成（实验性）** 开启，仅在宿主通过线性 `dma_heap` dmabuf 导入自检（`/run/user/0/wl-dmabuf-heap`）且 GPU 就绪时，按需向 Electron / Chromium Wayland 应用注入独立虚拟 DRM/GBM 垫片 `libvgbm.so`（终端也可通过 `oronix-vgbm <应用>` 手动调用），在不污染非 Electron 进程与集成终端的前提下解锁 `ANGLE Vulkan + zwp_linux_dmabuf_v1` 零拷贝合成（单应用支持 `ORONIX_DISABLE_VGBM=1` / `ORONIX_ENABLE_VGBM=1`）。
 - **一致的 Vulkan ICD 环境**：Oronix 会在登录 Shell、图形应用启动、`/etc/vulkan/icd.d/` 与 SSH 会话间保持 `VK_DRIVER_FILES` 与 `VK_ICD_FILENAMES` 同步，确保命令行工具、桌面应用与远程会话看到的是同一份驱动。如需指向自定义的本地 ICD JSON，可在 **设置 → Vulkan ICD JSON** 中配置。
 - **硬件加速未生效时的快速排查**：
   - **性能浮窗显示 `wl_shm`**：检查宿主后端（Turnip / PanVK / 系统 Vulkan）与客体驱动是否均已生效，并确认熔断器未触发。在 Mali 设备上需确保应用沙盒可打开 `/dev/mali0` 与 `/dev/dma_heap/system`。

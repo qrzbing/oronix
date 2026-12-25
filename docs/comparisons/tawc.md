@@ -121,7 +121,7 @@ The two apps are strikingly complementary in day-to-day polish:
 
 ### 5. APK size, distribution, and security model
 
-- **Oronix:** Gradle-free, zero AndroidX, pure Java 11 + C, **~1.38 MB** Release APK with all 7 `.so` binaries **16 KB page-aligned** and zero bundled GPU drivers or Xwayland; dual-licensed under **GPL-3.0-only / Commercial**.
+- **Oronix:** Gradle-free, zero AndroidX, pure Java 11 + C, **~1.40 MB** Release APK with all 8 `.so` binaries **16 KB page-aligned** and zero bundled GPU drivers or Xwayland; dual-licensed under **GPL-3.0-only / Commercial**.
 - **TAWC:** Gradle + Kotlin + Material3 + Rust, bundling unstripped `libhybris` and Bionic `Xwayland` (**~15 MB** Release APK; full 16 KB alignment still pending); ships **F-Droid byte-for-byte reproducible builds** with strict fail-closed PGP/Minisign bootstrap verification; **GPL-3.0-only** APK (due to `termux-extrakeys`).
 - **Shared boundary:** Both run inside Android's `untrusted_app` sandbox (not a VM) and effectively disable nested Chromium/Electron sandboxes due to shared `seccomp` filters (see [Security & Limitations](../security-and-limitations.md)).
 

@@ -121,7 +121,7 @@
 
 ### 5. 安装包体积、分发与安全取舍
 
-- **Oronix**：无 Gradle、无 AndroidX，纯 Java 11 + C，Release APK 仅 **~1.38 MB**，7 个 `.so` 全量 **16 KB 页对齐**（已适配 Android 15+ 16 KB 设备），不内置任何第三方 GPU 驱动或 Xwayland；采用 **GPL-3.0-only + 商业双许可**。
+- **Oronix**：无 Gradle、无 AndroidX，纯 Java 11 + C，Release APK 仅 **~1.40 MB**，8 个 `.so` 全量 **16 KB 页对齐**（已适配 Android 15+ 16 KB 设备），不内置任何第三方 GPU 驱动或 Xwayland；采用 **GPL-3.0-only + 商业双许可**。
 - **TAWC**：Gradle + Kotlin + Material3 + Rust，内置未剥离符号的 `libhybris` 与自编译 Bionic `Xwayland`，Release APK 约 **15 MB**（当前尚未完成全量 16 KB 页对齐）；已推进 **F-Droid 字节级可复现构建**，发行版引导采用极其严格的内置公钥 PGP/Minisign Fail-Closed 校验，成品 APK 受 `termux-extrakeys` 影响为 **GPL-3.0-only**。
 - **共同的安全边界**：两者都运行在 Android `untrusted_app` 沙盒内（非真 VM 隔离），出于 `seccomp` 兼容原因，浏览器/Electron 嵌套沙盒均实质关闭（详见 [安全与已知限制](../security-and-limitations.md)）。
 
