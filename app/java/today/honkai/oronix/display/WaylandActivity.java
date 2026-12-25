@@ -55,7 +55,7 @@ import today.honkai.oronix.x11.DndBridge;
  * emits native zwp_tablet_v2 (falling back to wl_pointer when the client does not bind it).
  */
 public final class WaylandActivity extends Activity
-    implements SurfaceHolder.Callback, WaylandWindowHost, WaylandImeHost {
+    implements SurfaceHolder.Callback, WaylandWindowHost, WaylandImeHost, WaylandInputController.Host {
     static final String EXTRA_WIN_ID = "win_id";
     private static final long DOUBLE_BACK_EXIT_MS = 2000L;
     private static final long EXT_QUICK_PILL_MS = 6000L;
@@ -485,6 +485,20 @@ public final class WaylandActivity extends Activity
     @Override public void setImeButtonExclusionRect(Rect rect) { viewport.setKbdGestureExclusionRect(rect); }
     @Override public String getHwKbdMode() { return PrefsStore.getLocalHwKbdMode(this); }
     @Override public int getActiveVirtualModMask() { return input != null ? input.getActiveVirtualModMask() : 0; }
+
+    /* --- WaylandInputController.Host --- */
+    @Override public Context getHostContext() { return this; }
+    @Override public int getActiveWinId() { return winId; }
+    @Override public boolean isInputHostAlive() { return !isFinishing() && !isDestroyed(); }
+    @Override public View getSurfaceView() { return sv; }
+    @Override public FrameLayout getRootContainer() { return root; }
+    @Override public WaylandImeController getImeController() { return ime; }
+    @Override public View getKeyBridgeAnchorView() { return getWindow() != null ? getWindow().getDecorView() : root; }
+    @Override public void onExternalProjectRequested(int targetWinId) {
+        if (targetWinId > 0 && !isFinishing() && !isDestroyed()) {
+            ExternalDisplayController.getInstance().startProjection(this, 0, targetWinId);
+        }
+    }
 
     private void syncExternalDisplayBanner() {
         boolean connected = ExternalDisplayController.getInstance().hasAvailableDisplay();

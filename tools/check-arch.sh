@@ -308,8 +308,12 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/input/WaylandInputLogic.java"
     "$JAVA_ROOT/display/ExternalDisplayLogic.java"
     "$JAVA_ROOT/display/HudLogic.java"
+    "$JAVA_ROOT/display/SurfaceSinkArbiterLogic.java"
     "$JAVA_ROOT/display/ViewportLayoutLogic.java"
     "$JAVA_ROOT/display/WindowTaskMatcher.java"
+    "$JAVA_ROOT/desktop/DesktopPluginLogic.java"
+    "$JAVA_ROOT/desktop/DesktopSpiLogic.java"
+    "$JAVA_ROOT/desktop/GuardedDesktopSession.java"
 )
 if [ "${#DESKTOP_SPI_FILES[@]}" -gt 0 ]; then
     PURE_JVM_FILES+=("${DESKTOP_SPI_FILES[@]}")
