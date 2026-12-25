@@ -133,8 +133,10 @@ static int run_vinput_bpf_bypass(void) {
 
     memset(astk, 0xAA, 32768);
     int ver = 0;
+    unsigned char dma_req[24] = {0};
     TEST_ASSERT_ERRNO(syscall(SYS_ioctl, reg_fd, 0x80044501U /* EVIOCGVERSION ('E') */, &ver), ENOTTY);
     TEST_ASSERT_ERRNO(syscall(SYS_ioctl, reg_fd, 0x80044801U /* HIDIOCGRDESCSIZE ('H') */, &ver), ENOTTY);
+    TEST_ASSERT_ERRNO(syscall(SYS_ioctl, reg_fd, 0xc0184800U /* DMA_HEAP_IOCTL_ALLOC ('H' nr=0) */, dma_req), ENOTTY);
     long ufd = syscall(SYS_socket, AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC, 15 /* NETLINK_KOBJECT_UEVENT */);
     if (ufd >= 0) (void)syscall(SYS_close, ufd);
 

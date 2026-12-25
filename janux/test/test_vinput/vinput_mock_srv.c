@@ -67,13 +67,15 @@ int main(int argc, char **argv) {
     snprintf(pbuf, sizeof(pbuf), "%s/event1", devdir); touch_file(pbuf, NULL);
     snprintf(pbuf, sizeof(pbuf), "%s/event2", devdir); touch_file(pbuf, NULL);
     snprintf(pbuf, sizeof(pbuf), "%s/event3", devdir); unlink(pbuf);
+    snprintf(pbuf, sizeof(pbuf), "%s/hidraw0", devdir); touch_file(pbuf, NULL);
     snprintf(pbuf, sizeof(pbuf), "%s/regular.txt", devdir); touch_file(pbuf, "plain\n");
 
     int l_e0  = make_listener(dir, "e0");
     int l_e1  = make_listener(dir, "e1");
     int l_e2  = make_listener(dir, "e2");
+    int l_h0  = make_listener(dir, "h0");
     int l_ctl = make_listener(dir, "ctl");
-    if (l_e0 < 0 || l_e1 < 0 || l_e2 < 0 || l_ctl < 0) return 3;
+    if (l_e0 < 0 || l_e1 < 0 || l_e2 < 0 || l_h0 < 0 || l_ctl < 0) return 3;
 
     snprintf(pbuf, sizeof(pbuf), "%s/ready", dir);
     touch_file(pbuf, "1");
@@ -81,20 +83,25 @@ int main(int argc, char **argv) {
     int e0_fds[64], ne0 = 0;
     int e1_fds[64], ne1 = 0;
     int e2_fds[64], ne2 = 0;
+    int h0_fds[64], nh0 = 0;
     int e1_disconnected = 0;
     struct { int fd; int64_t expire; } hung[32];
     int nhung = 0;
 
     for (;;) {
-        struct pollfd pfds[4 + 64 + 64 + 64];
+        struct pollfd pfds[5 + 64 + 64 + 64 + 64];
         int np = 0;
         pfds[np++] = (struct pollfd){ l_e0, POLLIN, 0 };
         pfds[np++] = (struct pollfd){ l_e1, POLLIN, 0 };
         pfds[np++] = (struct pollfd){ l_e2, POLLIN, 0 };
         pfds[np++] = (struct pollfd){ l_ctl, POLLIN, 0 };
+        pfds[np++] = (struct pollfd){ l_h0, POLLIN, 0 };
         for (int i = 0; i < ne0; i++) pfds[np++] = (struct pollfd){ e0_fds[i], POLLIN, 0 };
         for (int i = 0; i < ne1; i++) pfds[np++] = (struct pollfd){ e1_fds[i], POLLIN, 0 };
         for (int i = 0; i < ne2; i++) pfds[np++] = (struct pollfd){ e2_fds[i], POLLIN, 0 };
+        int h0_base = 5 + ne0 + ne1 + ne2;
+        int polled_nh0 = nh0;
+        for (int i = 0; i < nh0; i++) pfds[np++] = (struct pollfd){ h0_fds[i], POLLIN, 0 };
 
         int pr = poll(pfds, (nfds_t)np, 50);
         int64_t tnow = now_ms();
@@ -149,6 +156,22 @@ int main(int argc, char **argv) {
                 if (ne2 < 64) e2_fds[ne2++] = c; else close(c);
             }
         }
+        /* Accept h0 */
+        if (pfds[4].revents & POLLIN) {
+            for (;;) {
+                int c = accept4(l_h0, NULL, NULL, SOCK_NONBLOCK | SOCK_CLOEXEC);
+                if (c < 0) break;
+                struct sockaddr_un pun;
+                socklen_t plen = sizeof(pun);
+                if (getpeername(c, (struct sockaddr *)&pun, &plen) != 0 ||
+                    plen < 10 || pun.sun_family != AF_UNIX ||
+                    pun.sun_path[0] != '\0' || memcmp(pun.sun_path + 1, "oxvd:h0", 7) != 0) {
+                    close(c);
+                    continue;
+                }
+                if (nh0 < 64) h0_fds[nh0++] = c; else close(c);
+            }
+        }
         /* Accept ctl */
         if (pfds[3].revents & POLLIN) {
             for (;;) {
@@ -180,7 +203,38 @@ int main(int argc, char **argv) {
                 memset(out, 0, sizeof(out));
                 uint32_t out_len = 0;
 
-                if (req.dev_idx == 1 && e1_disconnected) {
+                if (req.kind == GP_KIND_HIDRAW) {
+                    if (req.dev_idx != 0) {
+                        resp.ret = -ENODEV;
+                    } else if (req.cmd == GP_HIDIOCGRDESCSIZE) {
+                        int32_t sz = 42;
+                        memcpy(out, &sz, 4);
+                        out_len = 4;
+                        resp.ret = 0;
+                    } else if (req.cmd == GP_HIDIOCGRAWINFO) {
+                        struct {
+                            uint32_t bustype;
+                            int16_t  vendor;
+                            int16_t  product;
+                        } hinfo = {
+                            GP_BUS_VIRTUAL, (int16_t)GP_VIRTUAL_VENDOR, (int16_t)GP_VIRTUAL_PRODUCT
+                        };
+                        memcpy(out, &hinfo, sizeof(hinfo));
+                        out_len = (uint32_t)sizeof(hinfo);
+                        resp.ret = 0;
+                    } else if (GP_IOC_TYPE(req.cmd) == (uint32_t)'H' && GP_IOC_NR(req.cmd) == 0x04U) {
+                        const char *nm = "Oronix Virtual HID";
+                        uint32_t n = (uint32_t)(strlen(nm) + 1);
+                        if (n > req.out_cap) n = req.out_cap;
+                        memcpy(out, nm, n);
+                        out_len = n;
+                        resp.ret = (int32_t)n;
+                    } else if (req.cmd == GP_HIDIOCREVOKE) {
+                        resp.ret = (req.in_len == 0 && req.out_cap == 0) ? 0 : -EINVAL;
+                    } else {
+                        resp.ret = -ENOTTY;
+                    }
+                } else if (req.dev_idx == 1 && e1_disconnected) {
                     resp.ret = -ENODEV;
                 } else if (req.cmd == GP_EVIOCGVERSION) {
                     int32_t v = (int32_t)GP_EV_VERSION;
@@ -283,7 +337,7 @@ int main(int argc, char **argv) {
         }
 
         /* Handle incoming EV_FF writes on e0 */
-        int base = 4;
+        int base = 5;
         for (int i = 0; i < ne0; ) {
             if (pfds[base + i].revents & (POLLIN | POLLHUP | POLLERR)) {
                 struct gp_input_event ev;
@@ -300,6 +354,26 @@ int main(int argc, char **argv) {
                 }
             }
             i++;
+        }
+        /* Clean up closed h0 clients to avoid POLLHUP busy-looping */
+        int h0_dirty = 0;
+        for (int i = 0; i < polled_nh0; i++) {
+            if (pfds[h0_base + i].revents & (POLLIN | POLLHUP | POLLERR)) {
+                uint8_t tmp[64];
+                ssize_t nr = recv(h0_fds[i], tmp, sizeof(tmp), 0);
+                if (nr <= 0) {
+                    close(h0_fds[i]);
+                    h0_fds[i] = -1;
+                    h0_dirty = 1;
+                }
+            }
+        }
+        if (h0_dirty) {
+            int dst = 0;
+            for (int i = 0; i < nh0; i++) {
+                if (h0_fds[i] >= 0) h0_fds[dst++] = h0_fds[i];
+            }
+            nh0 = dst;
         }
     }
     return 0;

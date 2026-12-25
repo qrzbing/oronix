@@ -458,7 +458,7 @@ run_vinput_mode() {
     done
     [ -f "$VINPUT_DIR/ready" ] || { echo "FAIL: vinput mock server not ready ($mode)" >&2; exit 1; }
     local vout uout
-    vout="$("$JANUX_BIN" "$@" -b "$VINPUT_DIR/dev:/dev/input" -b "$VINPUT_DIR/sys-dev-char:/sys/dev/char" "$ROOT" /bin/vinput_guest_test)"
+    vout="$("$JANUX_BIN" "$@" -b "$VINPUT_DIR/dev:/dev/input" -b "$VINPUT_DIR/dev/hidraw0:/dev/hidraw0" -b "$VINPUT_DIR/sys-dev-char:/sys/dev/char" "$ROOT" /bin/vinput_guest_test)"
     uout="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VINPUT_DIR/dev:/dev/input" "$ROOT" /bin/vinput_guest_test --uevent-only)"
     kill "$VINPUT_SRV_PID" 2>/dev/null || true
     wait "$VINPUT_SRV_PID" 2>/dev/null || true
