@@ -24,6 +24,7 @@ import xml.etree.ElementTree as ET
 
 SCHEMA_VERSION = 1
 MAX_SINGLE_MANIFEST_BYTES = 32 * 1024
+MAX_EXISTING_JSON_BYTES = 1024 * 1024
 MAX_APK_BYTES = 64 * 1024 * 1024
 MAX_URL_LEN = 2048
 MAX_SUMMARY_LEN = 512
@@ -303,8 +304,11 @@ def check_downgrade(existing_path: str, new_version_code: int) -> tuple[bool, st
     if not existing_path or not os.path.isfile(existing_path):
         return False, f"no existing manifest at {existing_path}; proceeding"
     try:
-        with open(existing_path, "r", encoding="utf-8") as f:
-            data = json.load(f)
+        with open(existing_path, "rb") as f:
+            raw = f.read(MAX_EXISTING_JSON_BYTES + 1)
+        if len(raw) > MAX_EXISTING_JSON_BYTES:
+            return False, f"existing manifest {existing_path} exceeds {MAX_EXISTING_JSON_BYTES} bytes; proceeding"
+        data = json.loads(raw.decode("utf-8-sig"))
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return False, f"existing manifest {existing_path} unreadable/malformed ({exc}); proceeding"
 
@@ -387,10 +391,18 @@ def build_manifest(
     generated_at = generated_at_override.strip() if generated_at_override else now_utc.strftime("%Y-%m-%dT%H:%M:%SZ")
     if not GENERATED_AT_RE.match(generated_at):
         raise ValueError(f"Invalid generatedAt UTC ISO-8601 timestamp: {generated_at!r}")
+    try:
+        datetime.strptime(generated_at, "%Y-%m-%dT%H:%M:%SZ")
+    except ValueError as exc:
+        raise ValueError(f"Invalid generatedAt calendar timestamp: {generated_at!r}") from exc
 
     date_str = date_override.strip() if date_override else generated_at[:10]
     if not DATE_RE.match(date_str):
         raise ValueError(f"Invalid date (expected YYYY-MM-DD): {date_str!r}")
+    try:
+        datetime.strptime(date_str, "%Y-%m-%d")
+    except ValueError as exc:
+        raise ValueError(f"Invalid calendar date: {date_str!r}") from exc
 
     summary = resolve_summaries(
         comp_id,
@@ -440,6 +452,7 @@ def write_json_atomic(output_path: str, payload: dict[str, object]) -> None:
     try:
         with os.fdopen(fd, "wb") as f:
             f.write(raw)
+        os.chmod(tmp_path, 0o644)
         os.replace(tmp_path, output_path)
     except Exception:
         try:

@@ -18,7 +18,6 @@ import java.io.FileDescriptor;
 import java.io.IOException;
 import java.net.Proxy;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -316,31 +315,29 @@ public final class UpdateHubStore {
         return new File(app.getFilesDir(), ETAG_FILE);
     }
 
-    /** Reads and validates the cached {@code <filesDir>/updates-v1.json} manifest, or {@code null} if absent/invalid. */
+    /** Reads and validates the cached {@code <filesDir>/updates-v1.json} manifest via {@code O_NOFOLLOW}, or {@code null} if absent/invalid. */
     public static UpdateManifestLogic.UpdateManifest readCachedManifest(Context ctx) {
         if (ctx == null) return null;
         File f = manifestFile(ctx.getApplicationContext());
+        String raw;
         synchronized (MANIFEST_LOCK) {
-            if (!f.isFile() || PosixFs.isSymlink(f)) return null;
-            long len = f.length();
-            if (len <= 0L || len > UpdateManifestLogic.MAX_MANIFEST_BYTES) return null;
-            try {
-                String raw = new String(Files.readAllBytes(f.toPath()), StandardCharsets.UTF_8);
-                return UpdateManifestLogic.parse(raw);
-            } catch (Throwable ignored) {
-                return null;
-            }
+            raw = readPrivateTextNoFollow(f, UpdateManifestLogic.MAX_MANIFEST_BYTES);
+        }
+        if (raw == null) return null;
+        try {
+            return UpdateManifestLogic.parse(raw);
+        } catch (Throwable ignored) {
+            return null;
         }
     }
 
     private static String readCachedEtag(Context app) {
         File ef = etagFile(app);
+        String raw;
         synchronized (MANIFEST_LOCK) {
-            if (!ef.isFile() || PosixFs.isSymlink(ef) || ef.length() <= 0L || ef.length() > 4096L) {
-                return "";
-            }
-            return MirrorLogic.sanitizeHeaderValue(PosixFs.readTrimmed(ef));
+            raw = readPrivateTextNoFollow(ef, 4096);
         }
+        return raw != null ? MirrorLogic.sanitizeHeaderValue(raw.trim()) : "";
     }
 
     private static void saveManifestAtomic(Context app, String body, String etag) throws IOException {

@@ -559,7 +559,15 @@ public final class UpdateManifestLogicTest {
             { "{\"schemaVersion\":1,\"id\":\"keybridge\",\"packageName\":\"today.honkai.oronix.keybridge\",\"versionCode\":\"27\"}",
                 "keybridge", "today.honkai.oronix.keybridge", "string versionCode" },
             { "{\"schemaVersion\":1,\"id\":\"keybridge\",\"packageName\":\"today.honkai.oronix.keybridge\",\"versionCode\":2.5}",
-                "keybridge", "today.honkai.oronix.keybridge", "float versionCode" }
+                "keybridge", "today.honkai.oronix.keybridge", "float versionCode" },
+            { "\uFEFF", "keybridge", "today.honkai.oronix.keybridge", "BOM-only input" },
+            { "\uFEFF\uFEFF" + baseValid, "keybridge", "today.honkai.oronix.keybridge", "double BOM rejected" },
+            { "{\"schemaVersion\":1,\"id\":\"keybridge\",\"id\":\"oronix\",\"packageName\":\"today.honkai.oronix.keybridge\",\"versionCode\":27}",
+                "keybridge", "today.honkai.oronix.keybridge", "duplicate key overriding id to mismatched value" },
+            { "{\"schemaVersion\":1,\"id\":\"keybridge\",\"packageName\":\"today.honkai.oronix.keybridge\",\"packageName\":\"today.honkai.evil\",\"versionCode\":27}",
+                "keybridge", "today.honkai.oronix.keybridge", "duplicate key overriding packageName to mismatched value" },
+            { "{\"schemaVersion\":1,\"schemaVersion\":2,\"id\":\"keybridge\",\"packageName\":\"today.honkai.oronix.keybridge\",\"versionCode\":27}",
+                "keybridge", "today.honkai.oronix.keybridge", "duplicate key overriding schemaVersion to 2" }
         };
         for (Object[] tc : badCases) {
             expectSingleIllegalArg((String) tc[0], (String) tc[1], (String) tc[2], (String) tc[3]);
@@ -575,6 +583,34 @@ public final class UpdateManifestLogicTest {
         over.append(suffix);
         expectSingleIllegalArg(over.toString(), "keybridge", "today.honkai.oronix.keybridge",
             "manifest exceeding MAX_SINGLE_MANIFEST_BYTES");
+
+        /* Multi-byte UTF-8 boundary: char length < 32 KiB, but UTF-8 byte length == 32 KiB + 1 -> rejected */
+        int remBytes = UpdateManifestLogic.MAX_SINGLE_MANIFEST_BYTES - prefix.length() - suffix.length();
+        int cjkCount = remBytes / 3;
+        int asciiRem = remBytes % 3;
+        StringBuilder utf8Exact = new StringBuilder();
+        utf8Exact.append(prefix);
+        for (int i = 0; i < cjkCount; i++) utf8Exact.append('中');
+        for (int i = 0; i < asciiRem; i++) utf8Exact.append('a');
+        utf8Exact.append(suffix);
+        check(utf8Exact.length() < UpdateManifestLogic.MAX_SINGLE_MANIFEST_BYTES,
+            "multi-byte UTF-8 fixture char length < 32 KiB");
+        check(utf8Exact.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8).length
+            == UpdateManifestLogic.MAX_SINGLE_MANIFEST_BYTES,
+            "multi-byte UTF-8 fixture byte length == 32 KiB");
+        UpdateManifestLogic.PackageRelease utf8ExactPkg = UpdateManifestLogic.parseSinglePackageManifest(
+            utf8Exact.toString(), "keybridge", "today.honkai.oronix.keybridge");
+        check(utf8ExactPkg.versionCode == 27, "exact 32 KiB multi-byte UTF-8 manifest parses cleanly");
+
+        StringBuilder utf8Over = new StringBuilder();
+        utf8Over.append(prefix);
+        for (int i = 0; i < cjkCount; i++) utf8Over.append('中');
+        for (int i = 0; i < asciiRem + 1; i++) utf8Over.append('a');
+        utf8Over.append(suffix);
+        check(utf8Over.length() < UpdateManifestLogic.MAX_SINGLE_MANIFEST_BYTES,
+            "oversized multi-byte UTF-8 fixture char length still < 32 KiB");
+        expectSingleIllegalArg(utf8Over.toString(), "keybridge", "today.honkai.oronix.keybridge",
+            "multi-byte UTF-8 manifest exceeding 32 KiB in bytes rejected");
     }
 
     private static void testSelectPreferredPackageRelease() {
@@ -584,8 +620,14 @@ public final class UpdateManifestLogicTest {
             "oronix", "today.honkai.oronix", 27, "0.5.9-direct", VALID_SHA, 1024L, VALID_APK, VALID_REL, 0, 0, "", "", "");
         UpdateManifestLogic.PackageRelease v27Legacy = new UpdateManifestLogic.PackageRelease(
             "oronix", "today.honkai.oronix", 27, "0.5.9-legacy", VALID_SHA, 1024L, VALID_APK, VALID_REL, 0, 0, "", "", "");
+        UpdateManifestLogic.PackageRelease v27DirectNoDl = new UpdateManifestLogic.PackageRelease(
+            "oronix", "today.honkai.oronix", 27, "0.5.9-direct-nodl", "", 0L, "", VALID_REL, 0, 0, "", "", "");
+        UpdateManifestLogic.PackageRelease v27LegacyNoDl = new UpdateManifestLogic.PackageRelease(
+            "oronix", "today.honkai.oronix", 27, "0.5.9-legacy-nodl", "", 0L, "", VALID_REL, 0, 0, "", "", "");
         UpdateManifestLogic.PackageRelease v28Direct = new UpdateManifestLogic.PackageRelease(
             "oronix", "today.honkai.oronix", 28, "0.5.10-direct", VALID_SHA, 1024L, VALID_APK, VALID_REL, 0, 0, "", "", "");
+        UpdateManifestLogic.PackageRelease v28DirectNoDl = new UpdateManifestLogic.PackageRelease(
+            "oronix", "today.honkai.oronix", 28, "0.5.10-direct-nodl", "", 0L, "", VALID_REL, 0, 0, "", "", "");
         UpdateManifestLogic.PackageRelease v28Legacy = new UpdateManifestLogic.PackageRelease(
             "oronix", "today.honkai.oronix", 28, "0.5.10-legacy", VALID_SHA, 1024L, VALID_APK, VALID_REL, 0, 0, "", "", "");
 
@@ -598,8 +640,12 @@ public final class UpdateManifestLogicTest {
             { v27Direct, zero, v27Direct, "valid direct + zero legacy -> direct" },
             { null, v27Legacy, v27Legacy, "legacy only -> legacy" },
             { zero, v27Legacy, v27Legacy, "zero direct + valid legacy -> legacy" },
-            { v27Direct, v27Legacy, v27Direct, "equal versionCode -> prefers direct" },
+            { v27Direct, v27Legacy, v27Direct, "equal versionCode, both direct-downloadable -> prefers direct" },
+            { v27DirectNoDl, v27Legacy, v27Legacy, "equal versionCode, direct degraded + legacy direct-downloadable -> prefers legacy" },
+            { v27Direct, v27LegacyNoDl, v27Direct, "equal versionCode, direct downloadable + legacy degraded -> prefers direct" },
+            { v27DirectNoDl, v27LegacyNoDl, v27DirectNoDl, "equal versionCode, both degraded -> prefers direct" },
             { v28Direct, v27Legacy, v28Direct, "newer direct -> prefers direct" },
+            { v28DirectNoDl, v27Legacy, v28DirectNoDl, "newer direct (even without direct download) -> prefers newer version" },
             { v27Direct, v28Legacy, v28Legacy, "older direct -> falls back to newer legacy" }
         };
         for (Object[] tc : cases) {

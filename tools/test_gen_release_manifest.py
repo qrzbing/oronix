@@ -283,6 +283,16 @@ class GenReleaseManifestTest(unittest.TestCase):
         )
         self.assertEqual(res_check_ok.returncode, 0, res_check_ok.stderr)
 
+        # UTF-8 BOM-prefixed existing manifest with higher versionCode still triggers exit 10
+        existing_bom = os.path.join(self.root, "existing-bom.json")
+        with open(existing_bom, "wb") as f:
+            f.write(b"\xef\xbb\xbf" + b'{"schemaVersion": 1, "versionCode": 31}')
+        res_bom = self._run_cli(
+            "--new-manifest", out_eq,
+            "--check-downgrade-against", existing_bom,
+        )
+        self.assertEqual(res_bom.returncode, 10)
+
     def test_malformed_and_missing_existing_manifest_allows_proceed(self) -> None:
         cases = [
             ("missing.json", None),
@@ -382,6 +392,29 @@ class GenReleaseManifestTest(unittest.TestCase):
             "--tag", "../evil",
             "--repo-url", "https://github.com/Era-Nova/oronix",
             "--id", "oronix",
+            "--output", out_path,
+        )
+        self.assertEqual(res.returncode, 1)
+
+        # 7. Invalid calendar date / timestamp rejected
+        res = self._run_cli(
+            "--manifest", self.manifest_path,
+            "--apk", self.apk_path,
+            "--tag", "v0.5.10",
+            "--repo-url", "https://github.com/Era-Nova/oronix",
+            "--id", "oronix",
+            "--date", "2026-02-30",
+            "--output", out_path,
+        )
+        self.assertEqual(res.returncode, 1)
+
+        res = self._run_cli(
+            "--manifest", self.manifest_path,
+            "--apk", self.apk_path,
+            "--tag", "v0.5.10",
+            "--repo-url", "https://github.com/Era-Nova/oronix",
+            "--id", "oronix",
+            "--generated-at", "2026-13-40T99:00:00Z",
             "--output", out_path,
         )
         self.assertEqual(res.returncode, 1)

@@ -76,15 +76,21 @@ public final class UpdateManifestLogic {
     /**
      * Selects the preferred {@link PackageRelease} between a direct per-repo {@code release-meta}
      * entry and a legacy {@code updates-v1.json} fallback. Ignores null or {@code versionCode <= 0}
-     * entries; prefers {@code direct} when both are valid and
-     * {@code direct.versionCode >= legacyFallback.versionCode}.
+     * entries; when both are valid, higher {@code versionCode} wins, and on equal
+     * {@code versionCode} prefers {@code direct} unless {@code direct} lacks a valid direct
+     * download while {@code legacyFallback} provides one.
      */
     public static PackageRelease selectPreferredPackageRelease(PackageRelease direct,
                                                                PackageRelease legacyFallback) {
         boolean directValid = direct != null && direct.versionCode > 0;
         boolean legacyValid = legacyFallback != null && legacyFallback.versionCode > 0;
         if (directValid && legacyValid) {
-            return direct.versionCode >= legacyFallback.versionCode ? direct : legacyFallback;
+            if (direct.versionCode > legacyFallback.versionCode) return direct;
+            if (direct.versionCode < legacyFallback.versionCode) return legacyFallback;
+            if (!direct.isValidDirectDownload() && legacyFallback.isValidDirectDownload()) {
+                return legacyFallback;
+            }
+            return direct;
         }
         if (directValid) return direct;
         if (legacyValid) return legacyFallback;

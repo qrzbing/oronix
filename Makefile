@@ -494,6 +494,9 @@ sync-assets:
 		fi; \
 		mkdir -p "$$(dirname "$$dst")"; \
 		cp "$$src" "$$dst"; \
+		if [ "$$dst" = "app/assets/presets-index.json" ]; then \
+			python3 -c 'import re, sys; p = sys.argv[1]; s = open(p, "r", encoding="utf-8").read(); s2 = re.sub(r"""^([ \t]*"flakeRepo"[ \t]*:[ \t]*)"github:qrzbing/oronix-packages"([ \t]*,?[ \t]*)$$""", r"""\1"github:Era-Nova/oronix-packages"\2""", s, count=1, flags=re.MULTILINE); open(p, "w", encoding="utf-8", newline="\n").write(s2)' "$$dst"; \
+		fi; \
 		echo "Synced $$src -> $$dst"; \
 	done
 
