@@ -376,13 +376,6 @@ public final class TurnipStore {
         return readInstalledHostDriver(ctx);
     }
 
-    /** Reads the disk-cached {@code drivers.json} catalog (call off the UI thread). */
-    public static TurnipLogic.DriverCatalog readCachedCatalog(Context ctx) {
-        if (ctx == null) return null;
-        TurnipRepo.CachedCatalog cc = TurnipRepo.readCachedCatalog(ctx);
-        return cc != null ? cc.catalog : null;
-    }
-
     private static void writeActiveHostTurnipName(File dir, String fileName) throws IOException {
         File target = new File(dir, HOST_TURNIP_ACTIVE_FILE);
         File tmp = new File(dir, "." + HOST_TURNIP_ACTIVE_FILE + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
@@ -791,33 +784,6 @@ public final class TurnipStore {
         }
     }
 
-    public static void importHostTurnipZip(Context ctx, File zipFile, TurnipMeta meta) throws IOException {
-        Context app = ctx.getApplicationContext();
-        if (zipFile != null && zipFile.isFile() && GuestGpuStore.zipHasSpecV1Manifest(zipFile)) {
-            installHostFromSpecV1Zip(app, zipFile, null);
-            return;
-        }
-        File stage = prepareHostStage(app);
-        boolean committed = false;
-        try {
-            ExtractedZip ext = extractHostTurnipZip(zipFile, stage);
-            String fam = (meta != null && !meta.family.isEmpty()) ? meta.family : ext.family;
-            File finalDst = commitHostTurnipStaged(app, stage, fam);
-            committed = true;
-            TurnipMeta finalMeta = meta != null
-                ? new TurnipMeta(fam, meta.repo, meta.tag, meta.asset, meta.variant, meta.label, meta.sha,
-                    meta.channel, meta.packId, meta.version, meta.assetSha256,
-                    meta.minApi, meta.needsLibHardware, meta.source)
-                : new TurnipMeta(fam, "", "", "", "", ext.metaName, "");
-            if (ext.report != null) {
-                finalMeta = finalMeta.withElfInfo(ext.report.derivedMinApi, ext.report.needsLibHardware);
-            }
-            finalizeHostInstall(app, finalDst, finalMeta);
-        } finally {
-            if (!committed) stage.delete();
-        }
-    }
-
     static void removeHostTurnip(Context ctx) {
         Context app = ctx.getApplicationContext();
         File dir = hostTurnipDir(app);
@@ -1061,10 +1027,7 @@ public final class TurnipStore {
         if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) return false;
         String cachedGpu = GpuDeviceProbe.cachedGpuRenderer();
         GpuCatalogLogic.DeviceMatchResult match = GpuDeviceProbe.probeMatch(ctx, cachedGpu);
-        if (match.supported) return match.effectiveHostPolicy.autoSysVkEligible;
-        if (match.isExplicitlyUnsupported()) return false;
-        TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, cachedGpu);
-        return TurnipLogic.isAutoSysVkEligible(cachedGpu, rec);
+        return match.supported && match.effectiveHostPolicy.autoSysVkEligible;
     }
 
     /** Background-thread check used in WaylandServer.startInternal(): probes GL_RENDERER first, fail-closed on Adreno/unknown. */
@@ -1073,15 +1036,7 @@ public final class TurnipStore {
         String gpu = "";
         try { gpu = GpuDeviceProbe.probeGpuRenderer(); } catch (Throwable ignored) {}
         GpuCatalogLogic.DeviceMatchResult match = GpuDeviceProbe.probeMatch(ctx, gpu);
-        boolean eligible;
-        if (match.supported) {
-            eligible = match.effectiveHostPolicy.autoSysVkEligible;
-        } else if (match.isExplicitlyUnsupported()) {
-            eligible = false;
-        } else {
-            TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, gpu);
-            eligible = TurnipLogic.isAutoSysVkEligible(gpu, rec);
-        }
+        boolean eligible = match.supported && match.effectiveHostPolicy.autoSysVkEligible;
         return eligible && hasSystemVulkanFeature(ctx);
     }
 
@@ -1313,8 +1268,6 @@ public final class TurnipStore {
         if (!hostFam.isEmpty()) return hostFam;
         GpuCatalogLogic.DeviceMatchResult match = GpuDeviceProbe.probeMatch(ctx, GpuDeviceProbe.cachedGpuRenderer());
         if (match.supported && !match.familyId.isEmpty()) return match.familyId;
-        TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, GpuDeviceProbe.cachedGpuRenderer());
-        if (rec.isSupported() && !rec.family.isEmpty()) return rec.family;
         return TurnipLogic.FAMILY_TURNIP;
     }
 
@@ -1360,41 +1313,6 @@ public final class TurnipStore {
             if (panFb != null && panFb.isFile()) return TurnipLogic.GuestTurnipSource.CUSTOM_ICD;
         }
         return TurnipLogic.GuestTurnipSource.NONE;
-    }
-
-    public static TurnipLogic.VariantMismatch evaluateInstanceVariantMismatch(
-            Context ctx, Instance inst, TurnipLogic.DeviceRecommendation rec) {
-        return evaluateInstanceVariantMismatch(ctx, inst, rec, null);
-    }
-
-    /**
-     * Evaluates Host/Guest/recommended variant mismatch for an instance.
-     * Never acquires {@link SharedNixStore#NIX_LOCK} (maintains lock ordering).
-     */
-    public static TurnipLogic.VariantMismatch evaluateInstanceVariantMismatch(
-            Context ctx, Instance inst,
-            TurnipLogic.DeviceRecommendation rec,
-            TurnipLogic.DriverCatalog catalog) {
-        if (ctx == null) return TurnipLogic.VariantMismatch.NONE;
-        InstalledHostInfo host = readActiveHostDriver(ctx);
-        String hostFam = host != null ? host.family : "";
-        String hostVar = host != null ? host.variant : "";
-        String guestFam = "";
-        String guestVar = "";
-        if (inst != null) {
-            String customIcd = (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(ctx)).trim();
-            if (customIcd.isEmpty()) {
-                TurnipLogic.InstalledGuestInfo gi = readInstalledGuestTurnip(ctx, inst);
-                if (gi != null) {
-                    String gv = gi.variantName(catalog);
-                    if (!gv.isEmpty()) {
-                        guestFam = gi.family;
-                        guestVar = gv;
-                    }
-                }
-            }
-        }
-        return TurnipLogic.evaluateVariantMismatch(rec, hostFam, hostVar, guestFam, guestVar);
     }
 
     public static TurnipLogic.GpuState classifyInstanceGpu(Context ctx, Instance inst) {

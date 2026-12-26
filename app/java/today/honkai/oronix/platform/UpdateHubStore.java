@@ -186,7 +186,6 @@ public final class UpdateHubStore {
         public final List<String> outdatedBaseInstanceIds;
         public final List<String> unknownBaseInstanceIds;
         public final boolean manifestPublished;
-        public final TurnipLogic.OneTapGpuPlan gpuPlan;
         public final GpuCatalogLogic.OneTapGpuPlan gpuPlanV2;
         public final GpuSummaryInfo gpuSummary;
         public final List<BaseInstanceEntry> nixBaseInstances;
@@ -200,23 +199,6 @@ public final class UpdateHubStore {
                            List<String> outdatedBaseInstanceIds,
                            List<String> unknownBaseInstanceIds,
                            boolean manifestPublished,
-                           TurnipLogic.OneTapGpuPlan gpuPlan,
-                           GpuSummaryInfo gpuSummary,
-                           List<BaseInstanceEntry> nixBaseInstances) {
-            this(components, summary, manifest, lastCheckMs, nixInstanceCount,
-                outdatedBaseInstanceIds, unknownBaseInstanceIds, manifestPublished,
-                gpuPlan, null, gpuSummary, nixBaseInstances);
-        }
-
-        public HubSnapshot(List<ComponentHubLogic.ComponentStatus> components,
-                           ComponentHubLogic.HubSummary summary,
-                           UpdateManifestLogic.UpdateManifest manifest,
-                           long lastCheckMs,
-                           int nixInstanceCount,
-                           List<String> outdatedBaseInstanceIds,
-                           List<String> unknownBaseInstanceIds,
-                           boolean manifestPublished,
-                           TurnipLogic.OneTapGpuPlan gpuPlan,
                            GpuCatalogLogic.OneTapGpuPlan gpuPlanV2,
                            GpuSummaryInfo gpuSummary,
                            List<BaseInstanceEntry> nixBaseInstances) {
@@ -241,7 +223,6 @@ public final class UpdateHubStore {
                 ? Collections.unmodifiableList(new ArrayList<>(unknownBaseInstanceIds))
                 : Collections.emptyList();
             this.manifestPublished = manifestPublished;
-            this.gpuPlan = gpuPlan;
             this.gpuPlanV2 = gpuPlanV2;
             this.gpuSummary = gpuSummary;
             this.nixBaseInstances = nixBaseInstances != null
@@ -750,7 +731,7 @@ public final class UpdateHubStore {
 
         HubSnapshot snap = new HubSnapshot(
             components, summary, manifest, lastCheckMs, nixInstances.size(),
-            outdatedBaseIds, unknownBaseIds, manifest != null, null, gpuPlanV2, gpuSummary, baseEntries);
+            outdatedBaseIds, unknownBaseIds, manifest != null, gpuPlanV2, gpuSummary, baseEntries);
         /* Prevent an older concurrent buildSnapshot() from clobbering a newer cached snapshot. */
         while (true) {
             long prevSeq = CACHED_SEQ.get();

@@ -14,7 +14,6 @@ import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
-import today.honkai.oronix.I18n;
 import today.honkai.oronix.PtyBridge;
 import today.honkai.oronix.distro.InstanceProvisioner;
 
@@ -169,23 +168,6 @@ public final class GpuDeviceProbe {
     public static GpuCatalogLogic.DeviceMatchResult probeMatch(Context ctx, String gpuRenderer) {
         GpuCatalogLogic.CatalogV2 catalog = ctx != null ? TurnipRepo.readCachedCatalogV2(ctx) : null;
         return GpuCatalogLogic.matchDevice(catalog, probeV2Input(gpuRenderer));
-    }
-
-    static String recommendForCurrentDevice(String gpuRenderer) {
-        return recommendForCurrentDevice(null, gpuRenderer);
-    }
-
-    public static String recommendForCurrentDevice(Context ctx, String gpuRenderer) {
-        TurnipLogic.DeviceRules rules = ctx != null ? TurnipRepo.readCachedDeviceRules(ctx) : null;
-        return TurnipLogic.recommendTurnipVariant(
-            rules, gpuRenderer, deviceSocModel(), deviceManufacturer(), deviceBrand(), isSamsungOneUi());
-    }
-
-    public static TurnipLogic.DeviceRecommendation probeRecommendation(Context ctx, String gpuRenderer) {
-        boolean isArm64 = "arm64-v8a".equals(InstanceProvisioner.deviceAbi());
-        TurnipLogic.DeviceRules rules = ctx != null ? TurnipRepo.readCachedDeviceRules(ctx) : null;
-        return TurnipLogic.recommendDevice(rules, isArm64, gpuRenderer,
-            deviceSocModel(), deviceManufacturer(), deviceBrand(), isSamsungOneUi(), I18n.isChinese());
     }
 
     public static String probeGpuRenderer() {
