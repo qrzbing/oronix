@@ -103,8 +103,9 @@ public final class UsbServerLogic {
     /**
      * Computes deterministic Linux hotplug uevents transitioning from {@code prev} to {@code next}:
      * emits {@code remove} for detached or replaced devices first, then {@code add} for newly
-     * attached or replacement devices, and {@code change} when an existing device's permission,
-     * strings, or raw descriptors changed.
+     * attached, replacement, or newly authorized ({@code !hasPermission -> hasPermission}) devices
+     * (since {@code libusb} ignores {@code ACTION=change} and discards initial unauthorized nodes
+     * lacking raw descriptors), and {@code change} for other metadata updates on existing devices.
      */
     public static List<UeventEvent> diffDevicesForUevent(
             List<UsbBridgeLogic.UsbDeviceInfo> prev,
@@ -126,6 +127,11 @@ public final class UsbServerLogic {
             UsbBridgeLogic.UsbDeviceInfo newDev = e.getValue();
             UsbBridgeLogic.UsbDeviceInfo oldDev = prevMap.get(e.getKey());
             if (oldDev == null || isDeviceIdentityReplaced(oldDev, newDev)) {
+                out.add(new UeventEvent(UEVENT_ACTION_ADD, newDev));
+            } else if (!oldDev.hasPermission && newDev.hasPermission) {
+                /* Re-emit add when a device transitions unauthorized -> authorized so libusb
+                 * (both linux_udev.c and linux_netlink.c, which explicitly drop ACTION=change)
+                 * enumerates the newly populated descriptors and fires DEVICE_ARRIVED. */
                 out.add(new UeventEvent(UEVENT_ACTION_ADD, newDev));
             } else if (hasDeviceMetadataChanged(oldDev, newDev)) {
                 out.add(new UeventEvent(UEVENT_ACTION_CHANGE, newDev));

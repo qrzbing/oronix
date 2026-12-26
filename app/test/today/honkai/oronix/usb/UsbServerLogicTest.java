@@ -233,13 +233,30 @@ public final class UsbServerLogicTest {
             Collections.singletonList(d1Auth), Collections.singletonList(d1Auth)).isEmpty(),
             "unchanged snapshot emits no events");
 
-        /* Unauthorized -> authorized + descriptors + serial -> change */
+        /* Unauthorized -> authorized + descriptors + serial -> add (libusb ignores change) */
         evs = UsbServerLogic.diffDevicesForUevent(
             Collections.singletonList(d1Unauth), Collections.singletonList(d1Auth));
         check(evs.size() == 1
-            && UsbServerLogic.UEVENT_ACTION_CHANGE.equals(evs.get(0).action)
+            && UsbServerLogic.UEVENT_ACTION_ADD.equals(evs.get(0).action)
             && evs.get(0).device.hasPermission,
-            "permission + descriptor upgrade emits change");
+            "permission + descriptor upgrade re-emits add for libusb hotplug");
+
+        /* Already-authorized metadata change (e.g. product string updated) -> change */
+        UsbBridgeLogic.UsbDeviceInfo d1AuthUpdated = new UsbBridgeLogic.UsbDeviceInfo(
+            1, 2, 0x18D1, 0x4EE0, 0xFF, 0x42, 0x03, 1, true, "Google", "Fastboot v2", "SN123", desc1);
+        evs = UsbServerLogic.diffDevicesForUevent(
+            Collections.singletonList(d1Auth), Collections.singletonList(d1AuthUpdated));
+        check(evs.size() == 1
+            && UsbServerLogic.UEVENT_ACTION_CHANGE.equals(evs.get(0).action),
+            "authorized device metadata update emits change");
+
+        /* Permission revoked (authorized -> unauthorized) -> change */
+        evs = UsbServerLogic.diffDevicesForUevent(
+            Collections.singletonList(d1Auth), Collections.singletonList(d1Unauth));
+        check(evs.size() == 1
+            && UsbServerLogic.UEVENT_ACTION_CHANGE.equals(evs.get(0).action)
+            && !evs.get(0).device.hasPermission,
+            "permission revocation emits change");
 
         /* Same bus/dev slot replaced with different VID/PID -> remove old then add new */
         evs = UsbServerLogic.diffDevicesForUevent(

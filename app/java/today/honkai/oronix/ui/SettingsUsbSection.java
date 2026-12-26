@@ -229,10 +229,16 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
                     storageMountEnabled, on -> {
                         PrefsStore.setUsbStorageMountEnabled(act, on);
                         if (on) {
-                            UsbStorageManager.refreshAsync(act);
-                        }
-                        if (PrefsStore.isUsbBridgeEnabled(act) && LinuxService.runningCount() > 0) {
-                            Toast.makeText(act, I18n.t(S.setsec_usb_restart_hint_toast), Toast.LENGTH_LONG).show();
+                            if (PrefsStore.isUsbBridgeEnabled(act) && UsbStorageManager.hasStoragePermission(act)) {
+                                UsbStorageManager.reconnectAllSessions(act);
+                                UsbStorageManager.refreshAsync(act);
+                            }
+                            if (PrefsStore.isUsbBridgeEnabled(act)
+                                    && LinuxService.runningCount() > UsbStorageManager.registeredInstanceCount()) {
+                                Toast.makeText(act, I18n.t(S.setsec_usb_restart_hint_toast), Toast.LENGTH_LONG).show();
+                            }
+                        } else {
+                            UsbStorageManager.disconnectAllSessions();
                         }
                         host.render();
                     });
@@ -349,9 +355,11 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
         UsbBridgeClient.getInstance().onConfigChanged(act);
         if (on) {
             UsbServer.onUsbBridgeEnabledChanged(act, true);
-            UsbStorageManager.reconnectAllSessions(act);
+            if (PrefsStore.isUsbStorageMountEnabled(act) && UsbStorageManager.hasStoragePermission(act)) {
+                UsbStorageManager.reconnectAllSessions(act);
+                UsbStorageManager.refreshAsync(act);
+            }
             UsbBridgeClient.getInstance().refreshDevices(act);
-            UsbStorageManager.refreshAsync(act);
         } else {
             UsbServer.disconnectAllSessions();
             UsbStorageManager.disconnectAllSessions();

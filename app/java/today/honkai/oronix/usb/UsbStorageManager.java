@@ -179,6 +179,17 @@ public final class UsbStorageManager {
         }
     }
 
+    /** Returns how many running instances currently have a registered {@code /mnt/usb} projection. */
+    public static int registeredInstanceCount() {
+        synchronized (LOCK) {
+            int count = 0;
+            for (InstanceTarget t : instances.values()) {
+                if (t != null && !t.closed) count++;
+            }
+            return count;
+        }
+    }
+
     /**
      * Prepares {@code storageDir} ({@code 0700}), runs an immediate synchronous initial symlink
      * sync, and registers {@code instId} for live hot-plug updates.

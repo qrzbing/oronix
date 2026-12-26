@@ -179,6 +179,14 @@ public final class SessionManager {
                         || !new File(new File(rtDir, "bin"), GuestConfigLogic.VGBM_WRAPPER_NAME).isFile())) {
                     syncVgbmWrapper(rtDir, true);
                 }
+                boolean wantUsbSdlHid = usbRegistered
+                    && PrefsStore.isUsbBridgeEnabled(appCtx)
+                    && PrefsStore.isUsbSdlHidLibusbEnabled(appCtx)
+                    && UsbServer.isRunning();
+                boolean hasUsbSdlHid = new File(rtDir, GuestConfigLogic.USB_SDL_HID_MARKER).isFile();
+                if (rtWasMissing || wantUsbSdlHid != hasUsbSdlHid) {
+                    syncUsbSdlHidMarker(rtDir, wantUsbSdlHid);
+                }
             }
             if (xwlTimeoutMs >= 0L) {
                 ensureXwaylandReady(xwlTimeoutMs);
@@ -765,7 +773,10 @@ public final class SessionManager {
                     gpuAvail && WaylandServer.needsGuestPresentSync(),
                     gpuAvail && WaylandServer.hasDmaheapImport());
                 syncUsbSdlHidMarker(rtDir,
-                    usbRegistered && PrefsStore.isUsbSdlHidLibusbEnabled(ctx));
+                    usbRegistered
+                        && PrefsStore.isUsbBridgeEnabled(ctx)
+                        && PrefsStore.isUsbSdlHidLibusbEnabled(ctx)
+                        && UsbServer.isRunning());
                 syncVgbmWrapper(rtDir, wlOk);
             }
             String[] binds = buildSessionBinds(

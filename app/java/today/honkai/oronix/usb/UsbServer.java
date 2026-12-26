@@ -212,21 +212,20 @@ public final class UsbServer {
         }
         for (InstanceEndpoint ep : snapshot) {
             if (ep == null || ep.closed) continue;
-            List<UsbBridgeLogic.UsbDeviceInfo> prev;
             synchronized (ep.vfsLock) {
-                prev = ep.lastSyncedDevices;
+                List<UsbBridgeLogic.UsbDeviceInfo> prev = ep.lastSyncedDevices;
                 ep.lastSyncedDevices = Collections.emptyList();
                 if (!ep.closed) {
                     UsbVfsManager.sync(
                         ep.vusbDir, ep.udevDataDir, ep.sysDevCharDir, Collections.emptyList());
                 }
+                List<UsbServerLogic.UeventEvent> removals =
+                    UsbServerLogic.diffDevicesForUevent(prev, Collections.emptyList());
+                if (!removals.isEmpty()) {
+                    broadcastUevents(ep, removals);
+                }
+                closeAllSubscribers(ep);
             }
-            List<UsbServerLogic.UeventEvent> removals =
-                UsbServerLogic.diffDevicesForUevent(prev, Collections.emptyList());
-            if (!removals.isEmpty()) {
-                broadcastUevents(ep, removals);
-            }
-            closeAllSubscribers(ep);
         }
         cachedAuthorizedCount = 0;
         cachedDeviceCount = 0;
@@ -404,17 +403,16 @@ public final class UsbServer {
 
     private static void teardownEndpoint(InstanceEndpoint ep) {
         ep.closed = true;
-        List<UsbBridgeLogic.UsbDeviceInfo> prev;
         synchronized (ep.vfsLock) {
-            prev = ep.lastSyncedDevices;
+            List<UsbBridgeLogic.UsbDeviceInfo> prev = ep.lastSyncedDevices;
             ep.lastSyncedDevices = Collections.emptyList();
+            List<UsbServerLogic.UeventEvent> removals =
+                UsbServerLogic.diffDevicesForUevent(prev, Collections.emptyList());
+            if (!removals.isEmpty()) {
+                broadcastUevents(ep, removals);
+            }
+            closeAllSubscribers(ep);
         }
-        List<UsbServerLogic.UeventEvent> removals =
-            UsbServerLogic.diffDevicesForUevent(prev, Collections.emptyList());
-        if (!removals.isEmpty()) {
-            broadcastUevents(ep, removals);
-        }
-        closeAllSubscribers(ep);
         try {
             PtyBridge.writeFd(ep.wakeWriteFd, new byte[]{1}, 1);
         } catch (Throwable ignored) {}
@@ -752,15 +750,15 @@ public final class UsbServer {
         if (ep == null || ep.closed || ep.disconnected) return;
         List<UsbBridgeLogic.UsbDeviceInfo> next = (devices != null && !devices.isEmpty())
             ? new ArrayList<>(devices) : Collections.emptyList();
-        List<UsbServerLogic.UeventEvent> events;
         synchronized (ep.vfsLock) {
             if (ep.closed || ep.disconnected) return;
             UsbVfsManager.sync(ep.vusbDir, ep.udevDataDir, ep.sysDevCharDir, next);
-            events = UsbServerLogic.diffDevicesForUevent(ep.lastSyncedDevices, next);
+            List<UsbServerLogic.UeventEvent> events =
+                UsbServerLogic.diffDevicesForUevent(ep.lastSyncedDevices, next);
             ep.lastSyncedDevices = next;
-        }
-        if (!events.isEmpty()) {
-            broadcastUevents(ep, events);
+            if (!events.isEmpty()) {
+                broadcastUevents(ep, events);
+            }
         }
     }
 
