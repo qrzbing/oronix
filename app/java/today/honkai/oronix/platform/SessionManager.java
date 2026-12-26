@@ -617,6 +617,7 @@ public final class SessionManager {
             new File(inst.rootfsDir(), "dev/bus/usb").mkdirs();
             new File(inst.rootfsDir(), "sys/bus/usb/devices").mkdirs();
             sysBinds.add(new File(vusbDir, "dev").getPath() + ":/dev/bus/usb");
+            sysBinds.add(new File(vusbDir, "sys-dev-usb").getPath() + ":/sys/devices/virtual/usb");
             sysBinds.add(new File(vusbDir, "sys-usb-devices").getPath() + ":/sys/bus/usb/devices");
             if (rtDir != null) {
                 sysBinds.add(new File(vusbDir, "ctl").getPath() + ":/run/user/0/usb.sock");

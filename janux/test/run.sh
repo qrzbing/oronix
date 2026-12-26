@@ -532,7 +532,9 @@ suite_vinput() {
 run_vusb_mode() {
     local mode="$1"; shift
     rm -rf "$VUSB_DIR"
-    mkdir -p "$VUSB_DIR/dev" "$VUSB_DIR/sys-dev-char"
+    mkdir -p "$VUSB_DIR/dev" "$VUSB_DIR/sys-dev-usb/1-2" "$VUSB_DIR/sys-usb-devices" "$VUSB_DIR/sys-dev-char"
+    ln -s "../../../devices/virtual/usb/1-2" "$VUSB_DIR/sys-usb-devices/1-2"
+    ln -s "../../../../bus/usb" "$VUSB_DIR/sys-dev-usb/1-2/subsystem"
     ln -s "../../bus/usb/devices/1-1" "$VUSB_DIR/sys-dev-char/189:0"
     ln -s "../../bus/usb/devices/1-2" "$VUSB_DIR/sys-dev-char/189:1"
     ln -s "../../bus/usb/devices/3-5" "$VUSB_DIR/sys-dev-char/189:260"
@@ -550,7 +552,12 @@ run_vusb_mode() {
     [ -f "$VUSB_DIR/ready" ] || { echo "FAIL: vusb mock server not ready ($mode)" >&2; exit 1; }
 
     local vout uout
-    vout="$("$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" -b "$VUSB_DIR/sys-dev-char:/sys/dev/char" "$ROOT" /bin/t_vusb)"
+    vout="$("$JANUX_BIN" "$@" \
+        -b "$VUSB_DIR/dev:/dev/bus/usb" \
+        -b "$VUSB_DIR/sys-dev-usb:/sys/devices/virtual/usb" \
+        -b "$VUSB_DIR/sys-usb-devices:/sys/bus/usb/devices" \
+        -b "$VUSB_DIR/sys-dev-char:/sys/dev/char" \
+        "$ROOT" /bin/t_vusb)"
     uout="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-only)"
     kill "$VUSB_SRV_PID" 2>/dev/null || true
     wait "$VUSB_SRV_PID" 2>/dev/null || true

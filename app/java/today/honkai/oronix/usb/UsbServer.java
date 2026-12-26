@@ -144,6 +144,15 @@ public final class UsbServer {
         if (!PrefsStore.isUsbBridgeEnabled(app)) {
             return false;
         }
+        /* Tear down any prior endpoint for instId BEFORE binding the new ctl socket so old
+         * cleanup cannot unlink the new ctl socket or wipe newly seeded VFS entries. */
+        InstanceEndpoint prior;
+        synchronized (LOCK) {
+            prior = endpoints.remove(instId);
+        }
+        if (prior != null) {
+            teardownEndpoint(prior);
+        }
         if (!UsbVfsManager.prepareDirectories(vusbDir, udevDataDir, sysDevCharDir)) {
             AppLogStore.append(instId, AppLogStore.CAT_EVENT, LOG_SOURCE,
                 "Failed to prepare vusb directories");
@@ -259,6 +268,8 @@ public final class UsbServer {
         try {
             PtyBridge.writeFd(ep.wakeWriteFd, new byte[]{1}, 1);
         } catch (Throwable ignored) {}
+        /* Close write end before join so acceptThread wakes on POLLHUP even if pipe was full. */
+        PtyBridge.closeFd(ep.wakeWriteFd);
         Thread t = ep.acceptThread;
         if (t != null && t != Thread.currentThread()) {
             try {
@@ -269,7 +280,6 @@ public final class UsbServer {
         }
         PtyBridge.closeFd(ep.listenFd);
         PtyBridge.closeFd(ep.wakeReadFd);
-        PtyBridge.closeFd(ep.wakeWriteFd);
         PosixFs.removeIfFileOrSymlink(ep.ctlSockFile);
         synchronized (ep.vfsLock) {
             UsbVfsManager.cleanupSharedEntries(ep.udevDataDir, ep.sysDevCharDir);
@@ -394,7 +404,8 @@ public final class UsbServer {
             sendPacket(clientFd, UsbServerLogic.encodeErrorResponse(negErr, hint), -1);
             return;
         }
-        syncEndpointNow(ep, rep.devices);
+        /* Sync VFS from the monotonically newest cached snapshot to avoid out-of-order clobber. */
+        syncEndpointNow(ep, client.getStatusSnapshot(ctx).devices);
         byte[] payload = UsbServerLogic.encodeDeviceListPayload(rep.devices);
         byte[] resp = UsbServerLogic.encodeResponse(0, 0, payload);
         sendPacket(clientFd, resp, -1);
@@ -415,7 +426,7 @@ public final class UsbServer {
             /* Synchronously refresh VFS before replying so descriptors & serial appear immediately. */
             UsbBridgeProtocol.ListDevicesReply fresh = client.listDevicesBlocking(ctx, 1_500L);
             if (fresh != null) {
-                syncAllEndpointsNow(fresh.devices);
+                syncAllEndpointsNow(client.getStatusSnapshot(ctx).devices);
             }
             sendPacket(clientFd, UsbServerLogic.encodeResponse(0, 0, null), -1);
         } else {

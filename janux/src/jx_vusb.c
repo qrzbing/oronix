@@ -214,8 +214,8 @@ static long __attribute__((noinline)) vusb_open_device(const char *host_path, ui
     struct stat st;
     long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)host_path, (long)&st, AT_SYMLINK_NOFOLLOW);
     if (sr < 0) return sr; /* e.g. -ENOENT if placeholder missing */
-    if (!S_ISREG(st.st_mode)) {
-        /* Real character device, directory, or symlink: fall through to normal host openat */
+    if (!S_ISREG(st.st_mode) || st.st_size != 0) {
+        /* Real character device, directory, symlink, or non-empty regular file: fall through */
         *handled = 0;
         return 0;
     }
@@ -405,6 +405,28 @@ static inline int vdev_uevent_enabled(void) {
     return vinput_is_enabled() || vusb_is_enabled();
 }
 
+/* systemd >=256 libudev verifies fstatfs(dirfd).f_type == SYSFS_MAGIC on /sys/devices/...;
+ * spoof SYSFS_MAGIC for virtual /sys bind mounts when vinput or vusb is active. */
+static void __attribute__((noinline)) vdev_patch_sysfs_statfs(const char *vpath, void *buf) {
+    if (!vdev_has_sys_dev_char_filter() || !vpath || !buf) return;
+    if (vpath[0] == '/' && vpath[1] == 's' && vpath[2] == 'y' && vpath[3] == 's' &&
+        (vpath[4] == '/' || vpath[4] == '\0')) {
+        long magic = K_SYSFS_MAGIC;
+        memcpy(buf, &magic, sizeof(magic));
+    }
+}
+
+static void __attribute__((noinline)) vdev_patch_fd_statfs(int fd, void *buf, char *p1, char *p2) {
+    if (!vdev_has_sys_dev_char_filter() || fd < 0 || !buf || !p1 || !p2) return;
+    char fd_path[64];
+    fmt_proc_fd(fd_path, fd);
+    long rl = sc4(__NR_readlinkat, AT_FDCWD, (long)fd_path, (long)p1, PATH_MAX_LEN - 1);
+    if (rl <= 0) return;
+    p1[rl] = '\0';
+    if (strip_rootfs_prefix(p1, p2, PATH_MAX_LEN) != 1) return;
+    vdev_patch_sysfs_statfs(p2, buf);
+}
+
 static int vdev_parse_uevent_addr(const struct sockaddr_un *un, uint32_t alen) {
     if (!un || alen < offsetof(struct sockaddr_un, sun_path) + 1U + VDEV_UEVENT_PREFIX_LEN + 3U ||
         alen > sizeof(struct sockaddr_un) || un->sun_family != AF_UNIX) {
@@ -484,6 +506,10 @@ static long __attribute__((noinline)) vdev_open_uevent_socket(long type) {
 #else /* !JANUX_ENABLE_VINPUT && !JANUX_ENABLE_VUSB */
 
 static inline int vdev_uevent_enabled(void) { return 0; }
+static inline void vdev_patch_sysfs_statfs(const char *vpath, void *buf) { (void)vpath; (void)buf; }
+static inline void vdev_patch_fd_statfs(int fd, void *buf, char *p1, char *p2) {
+    (void)fd; (void)buf; (void)p1; (void)p2;
+}
 static inline int vdev_is_uevent_fd(int fd) { (void)fd; return 0; }
 static inline int vdev_classify_fd(int fd) { (void)fd; return VINPUT_FD_NONE; }
 static inline long vdev_open_uevent_socket(long type) { (void)type; return -EACCES; }

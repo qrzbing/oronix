@@ -23,12 +23,16 @@ import today.honkai.oronix.core.PosixFs;
  * <ul>
  *   <li>{@code <vusbDir>/dev/<BBB>/<DDD>} — 0-byte regular placeholder files patched by
  *       {@code libjanux.so} into char device {@code 189:<minor>} ({@code 0660})</li>
- *   <li>{@code <vusbDir>/sys-usb-devices/<bus>-<dev>/} — libusb/lsusb sysfs tree + raw binary
- *       {@code descriptors} + interface subdirs {@code <bus>-<dev>:<cfg>.<ifnum>/}</li>
+ *   <li>{@code <vusbDir>/sys-dev-usb/<bus>-<dev>/} — canonical {@code /sys/devices/virtual/usb/}
+ *       device directories with sysfs attributes, raw binary {@code descriptors},
+ *       {@code subsystem -> ../../../../bus/usb}, and interface subdirs
+ *       {@code <bus>-<dev>:<cfg>.<ifnum>/} (required by {@code systemd}/{@code libudev} + {@code libusb})</li>
+ *   <li>{@code <vusbDir>/sys-usb-devices/<bus>-<dev>} — symlinks to
+ *       {@code ../../../devices/virtual/usb/<bus>-<dev>} bound at {@code /sys/bus/usb/devices}</li>
  *   <li>{@code <udevDataDir>/c189:<minor>} — udev database files (prunes ONLY {@code c189:*},
  *       never touching {@code c13:*} or {@code c240:*} owned by {@code vinput})</li>
  *   <li>{@code <sysDevCharDir>/189:<minor>} — symlinks to
- *       {@code ../../bus/usb/devices/<bus>-<dev>} (prunes ONLY {@code 189:*})</li>
+ *       {@code ../../devices/virtual/usb/<bus>-<dev>} (prunes ONLY {@code 189:*})</li>
  * </ul>
  */
 final class UsbVfsManager {
@@ -41,9 +45,11 @@ final class UsbVfsManager {
     static boolean prepareDirectories(File vusbDir, File udevDataDir, File sysDevCharDir) {
         if (vusbDir == null || udevDataDir == null || sysDevCharDir == null) return false;
         File devDir = new File(vusbDir, "dev");
+        File sysDevUsbDir = new File(vusbDir, "sys-dev-usb");
         File sysUsbDir = new File(vusbDir, "sys-usb-devices");
         return PosixFs.ensurePrivateDirNoFollow(vusbDir, DIR_MODE)
             && PosixFs.ensurePrivateDirNoFollow(devDir, DIR_MODE)
+            && PosixFs.ensurePrivateDirNoFollow(sysDevUsbDir, DIR_MODE)
             && PosixFs.ensurePrivateDirNoFollow(sysUsbDir, DIR_MODE)
             && PosixFs.ensurePrivateDirNoFollow(udevDataDir, DIR_MODE)
             && PosixFs.ensurePrivateDirNoFollow(sysDevCharDir, DIR_MODE);
@@ -67,9 +73,11 @@ final class UsbVfsManager {
         }
 
         File devDir = new File(vusbDir, "dev");
+        File sysDevUsbDir = new File(vusbDir, "sys-dev-usb");
         File sysUsbDir = new File(vusbDir, "sys-usb-devices");
         syncDevTree(devDir, dedup);
-        syncSysUsbTree(sysUsbDir, dedup);
+        syncSysUsbTree(sysDevUsbDir, dedup);
+        syncSysUsbBusLinks(sysUsbDir, dedup);
         syncUdevData(udevDataDir, dedup);
         syncSysDevChar(sysDevCharDir, dedup);
     }
@@ -174,9 +182,25 @@ final class UsbVfsManager {
             writeTextQuietly(new File(nodeDir, "bNumConfigurations"), numCfg + "\n");
             writeTextQuietly(new File(nodeDir, "bConfigurationValue"), cfgVal + "\n");
             writeTextQuietly(new File(nodeDir, "speed"), speed + "\n");
+            writeTextQuietly(new File(nodeDir, "authorized"), "1\n");
             writeTextQuietly(new File(nodeDir, "dev"),
                 UsbBridgeLogic.USB_CHAR_MAJOR + ":" + d.charMinor() + "\n");
             writeTextQuietly(new File(nodeDir, "uevent"), UsbBridgeLogic.buildSysfsUeventText(d));
+            ensureSymlinkTarget(new File(nodeDir, "subsystem"), "../../../../bus/usb");
+
+            if (sum.valid) {
+                writeTextQuietly(new File(nodeDir, "bMaxPacketSize0"), sum.maxPacketSize0 + "\n");
+                writeTextQuietly(new File(nodeDir, "bmAttributes"),
+                    UsbBridgeLogic.formatHex8(sum.bmAttributes) + "\n");
+                writeTextQuietly(new File(nodeDir, "bMaxPower"), sum.maxPowerMa + "mA\n");
+                writeTextQuietly(new File(nodeDir, "bNumInterfaces"),
+                    String.format(Locale.ROOT, "%2d\n", Math.max(d.interfaceCount, sum.interfaces.size())));
+            } else {
+                PosixFs.removeIfFileOrSymlink(new File(nodeDir, "bMaxPacketSize0"));
+                PosixFs.removeIfFileOrSymlink(new File(nodeDir, "bmAttributes"));
+                PosixFs.removeIfFileOrSymlink(new File(nodeDir, "bMaxPower"));
+                PosixFs.removeIfFileOrSymlink(new File(nodeDir, "bNumInterfaces"));
+            }
 
             writeOptionalText(new File(nodeDir, "manufacturer"), d.manufacturer);
             writeOptionalText(new File(nodeDir, "product"), d.product);
@@ -191,6 +215,10 @@ final class UsbVfsManager {
 
             Set<String> expectedIfaceDirs = new HashSet<>();
             if (sum.valid && !sum.interfaces.isEmpty()) {
+                String prodTuple = Integer.toHexString(d.vendorId)
+                    + "/" + Integer.toHexString(d.productId)
+                    + "/" + Integer.toHexString(d.bcdDevice());
+                String typeTuple = d.deviceClass + "/" + d.deviceSubclass + "/" + d.deviceProtocol;
                 for (UsbBridgeLogic.InterfaceDesc iface : sum.interfaces) {
                     String ifDirName = nodeName + ":" + cfgVal + "." + iface.interfaceNumber;
                     if (!UsbServerLogic.isManagedSysUsbIfaceDirName(ifDirName, nodeName)) continue;
@@ -199,6 +227,7 @@ final class UsbVfsManager {
                     if (!PosixFs.ensurePrivateDirNoFollow(ifDir, DIR_MODE)) continue;
                     writeTextQuietly(new File(ifDir, "bInterfaceNumber"),
                         UsbBridgeLogic.formatHex8(iface.interfaceNumber) + "\n");
+                    writeTextQuietly(new File(ifDir, "bAlternateSetting"), " 0\n");
                     writeTextQuietly(new File(ifDir, "bInterfaceClass"),
                         UsbBridgeLogic.formatHex8(iface.interfaceClass) + "\n");
                     writeTextQuietly(new File(ifDir, "bInterfaceSubClass"),
@@ -207,6 +236,13 @@ final class UsbVfsManager {
                         UsbBridgeLogic.formatHex8(iface.interfaceProtocol) + "\n");
                     writeTextQuietly(new File(ifDir, "bNumEndpoints"),
                         UsbBridgeLogic.formatHex8(iface.numEndpoints) + "\n");
+                    String ifUevent = "DEVTYPE=usb_interface\n"
+                        + "PRODUCT=" + prodTuple + "\n"
+                        + "TYPE=" + typeTuple + "\n"
+                        + "INTERFACE=" + iface.interfaceClass + "/"
+                        + iface.interfaceSubclass + "/" + iface.interfaceProtocol + "\n";
+                    writeTextQuietly(new File(ifDir, "uevent"), ifUevent);
+                    ensureSymlinkTarget(new File(ifDir, "subsystem"), "../../../../../bus/usb");
                 }
             }
 
@@ -228,6 +264,34 @@ final class UsbVfsManager {
                 PosixFs.deleteRecursive(entry);
             }
         }
+    }
+
+    private static void syncSysUsbBusLinks(
+            File sysUsbBusDir, Map<UsbBridgeLogic.BusDev, UsbBridgeLogic.UsbDeviceInfo> devs) {
+        Set<String> expected = new HashSet<>();
+        for (UsbBridgeLogic.UsbDeviceInfo d : devs.values()) {
+            String nodeName = d.sysfsNodeName();
+            if (!UsbServerLogic.isManagedSysUsbNodeName(nodeName)) continue;
+            expected.add(nodeName);
+            ensureSymlinkTarget(
+                new File(sysUsbBusDir, nodeName),
+                "../../../devices/virtual/usb/" + nodeName);
+        }
+        File[] children = sysUsbBusDir.listFiles();
+        if (children == null) return;
+        for (File c : children) {
+            if (!expected.contains(c.getName())) {
+                PosixFs.deleteRecursive(c);
+            }
+        }
+    }
+
+    private static void ensureSymlinkTarget(File link, String target) {
+        if (target.equals(PosixFs.readlinkOrNull(link))) return;
+        if (!PosixFs.isSymlink(link) && link.isDirectory()) {
+            PosixFs.deleteRecursive(link);
+        }
+        PosixFs.replaceFileWithSymlinkAtomic(link, target);
     }
 
     private static void syncUdevData(
@@ -260,11 +324,8 @@ final class UsbVfsManager {
                 continue;
             }
             expected.add(name);
-            String target = "../../bus/usb/devices/" + nodeName;
-            File link = new File(sysDevCharDir, name);
-            if (!target.equals(PosixFs.readlinkOrNull(link))) {
-                PosixFs.replaceFileWithSymlinkAtomic(link, target);
-            }
+            String target = "../../devices/virtual/usb/" + nodeName;
+            ensureSymlinkTarget(new File(sysDevCharDir, name), target);
         }
         File[] children = sysDevCharDir.listFiles();
         if (children == null) return;

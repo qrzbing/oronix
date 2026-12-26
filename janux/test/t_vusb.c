@@ -10,6 +10,7 @@
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
 #include <sys/syscall.h>
 #include <sys/sysmacros.h>
 #include <sys/un.h>
@@ -523,6 +524,13 @@ int main(int argc, char **argv) {
     close(rfd);
 
     TEST_ASSERT(stat("/dev/bus/usb/001/025", &st) == 0 && S_ISREG(st.st_mode) && st.st_size == 9);
+    {
+        int nfd = open("/dev/bus/usb/001/025", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(nfd >= 0);
+        char nbuf[16] = {0};
+        TEST_ASSERT(read(nfd, nbuf, sizeof(nbuf) - 1) == 9 && strcmp(nbuf, "NONEMPTY\n") == 0);
+        close(nfd);
+    }
     TEST_ASSERT(stat("/dev/bus/usb/001/026", &st) == 0 && S_ISDIR(st.st_mode));
     int dfd = open("/dev/bus/usb/001/026", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     TEST_ASSERT(dfd >= 0);
@@ -624,6 +632,28 @@ int main(int argc, char **argv) {
         /* Leading zeros (189:01) and out-of-range (189:16256) MUST NOT hit virtual bind */
         TEST_ASSERT_ERRNO(lstat("/sys/dev/char/189:01", &st), ENOENT);
         TEST_ASSERT_ERRNO(lstat("/sys/dev/char/189:16256", &st), ENOENT);
+
+        /* statfs / fstatfs on virtual /sys bind mounts must spoof SYSFS_MAGIC (0x62656572) for systemd libudev */
+        struct statfs sfs;
+        memset(&sfs, 0, sizeof(sfs));
+        TEST_ASSERT(statfs("/sys/devices/virtual/usb/1-2", &sfs) == 0);
+        TEST_ASSERT((unsigned long)sfs.f_type == 0x62656572UL);
+        memset(&sfs, 0, sizeof(sfs));
+        TEST_ASSERT(statfs("/sys/bus/usb/devices/1-2", &sfs) == 0);
+        TEST_ASSERT((unsigned long)sfs.f_type == 0x62656572UL);
+        int sdfd = open("/sys/devices/virtual/usb/1-2", O_RDONLY | O_PATH | O_CLOEXEC);
+        TEST_ASSERT(sdfd >= 0);
+        memset(&sfs, 0, sizeof(sfs));
+        TEST_ASSERT(fstatfs(sdfd, &sfs) == 0);
+        TEST_ASSERT((unsigned long)sfs.f_type == 0x62656572UL);
+        close(sdfd);
+        /* Non-/sys fd must NOT be spoofed to SYSFS_MAGIC */
+        int efd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+        TEST_ASSERT(efd >= 0);
+        memset(&sfs, 0, sizeof(sfs));
+        TEST_ASSERT(fstatfs(efd, &sfs) == 0);
+        TEST_ASSERT((unsigned long)sfs.f_type != 0x62656572UL);
+        close(efd);
     }
 
     /* 4. Error handling + zero FD leaks across all malformed/error/truncated responses */

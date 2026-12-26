@@ -1244,10 +1244,19 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         break;
     }
     case __NR_statfs: {
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 1, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int need_vp = vdev_has_sys_dev_char_filter();
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 1, p1, PATH_MAX_LEN,
+                                         need_vp ? p2 : NULL, need_vp ? PATH_MAX_LEN : 0, sc);
         ret = rc < 0 ? rc : sc2(__NR_statfs, (long)p1, a2);
+        if (ret == 0 && need_vp) vdev_patch_sysfs_statfs(p2, (void *)a2);
         break;
     }
+    case __NR_fstatfs:
+        ret = sc2(__NR_fstatfs, a1, a2);
+        if (ret == 0 && vdev_has_sys_dev_char_filter()) {
+            vdev_patch_fd_statfs((int)a1, (void *)a2, p1, p2);
+        }
+        break;
     case __NR_getxattr:
     case __NR_lgetxattr: {
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, nr == __NR_getxattr, p1, PATH_MAX_LEN, NULL, 0, sc);

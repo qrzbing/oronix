@@ -406,6 +406,7 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define K_MSG_TRUNC              0x20U
 #define K_MSG_DONTWAIT           0x40U
 #define K_MSG_CMSG_CLOEXEC       0x40000000L
+#define K_SYSFS_MAGIC            0x62656572L
 #define K_SIOCGIFNAME            0x8910U
 #define K_SIOCGIFFLAGS           0x8913U
 #define K_SIOCGIFINDEX           0x8933U

@@ -19,6 +19,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.CompanionPackageVerifier;
 import today.honkai.oronix.core.PrefsStore;
@@ -153,6 +154,8 @@ public final class UsbBridgeClient {
     private volatile boolean bindTerminalFailure = false;
 
     private final Object stateLock = new Object();
+    private final AtomicLong listRpcSeq = new AtomicLong(0L);
+    private long lastAppliedListSeq = 0L;
     private volatile int lastProtocolVersion = 0;
     private volatile int lastStatusFlags = 0;
     private List<UsbBridgeLogic.UsbDeviceInfo> cachedDevices = Collections.emptyList();
@@ -199,6 +202,7 @@ public final class UsbBridgeClient {
                 changed = (lastStatusFlags != statusFlags);
                 lastStatusFlags = statusFlags;
                 if (UsbBridgeLogic.statusPolicy(statusFlags) == UsbBridgeLogic.POLICY_OFF) {
+                    lastAppliedListSeq = listRpcSeq.incrementAndGet();
                     cachedDevices = Collections.emptyList();
                 }
             }
@@ -421,11 +425,15 @@ public final class UsbBridgeClient {
         ActiveSession s = awaitSessionBlocking(c, bindTimeoutMs);
         if (s == null) return null;
         try {
+            long seq = listRpcSeq.incrementAndGet();
             UsbBridgeProtocol.ListDevicesReply rep = s.proxy.listDevices(s.sessionToken);
-            if (rep != null) {
+            if (rep != null && activeSession == s) {
                 synchronized (stateLock) {
-                    lastStatusFlags = rep.statusFlags;
-                    cachedDevices = rep.devices != null ? rep.devices : Collections.emptyList();
+                    if (seq >= lastAppliedListSeq) {
+                        lastAppliedListSeq = seq;
+                        lastStatusFlags = rep.statusFlags;
+                        cachedDevices = rep.devices != null ? rep.devices : Collections.emptyList();
+                    }
                 }
             }
             return rep;
@@ -701,6 +709,7 @@ public final class UsbBridgeClient {
                 return;
             }
 
+            long initSeq = listRpcSeq.incrementAndGet();
             UsbBridgeProtocol.ListDevicesReply initialList = null;
             try {
                 initialList = proxy.listDevices(rep.sessionToken);
@@ -708,7 +717,7 @@ public final class UsbBridgeClient {
 
             final UsbBridgeProtocol.ListDevicesReply firstList = initialList;
             mainHandler.post(() ->
-                completeSessionRegistrationMain(gen, vp.uid, service, proxy, rep, firstList));
+                completeSessionRegistrationMain(gen, vp.uid, service, proxy, rep, firstList, initSeq));
         });
     }
 
@@ -718,7 +727,8 @@ public final class UsbBridgeClient {
             IBinder service,
             UsbBridgeProtocol.ServiceProxy proxy,
             UsbBridgeProtocol.RegisterReply rep,
-            UsbBridgeProtocol.ListDevicesReply initialList) {
+            UsbBridgeProtocol.ListDevicesReply initialList,
+            long initSeq) {
         if (gen != bindGen || !bindRequested || appCtx == null) {
             unregisterQuietlyAsync(proxy, rep.sessionToken);
             return;
@@ -756,6 +766,7 @@ public final class UsbBridgeClient {
             : Collections.emptyList();
         synchronized (stateLock) {
             lastProtocolVersion = rep.protocolVersion;
+            lastAppliedListSeq = initSeq;
             lastStatusFlags = sf;
             cachedDevices = devs;
         }
@@ -763,6 +774,9 @@ public final class UsbBridgeClient {
             activeSession = new ActiveSession(proxy, service, rep.sessionToken, rep.protocolVersion, uid);
             bindTerminalFailure = false;
             sessionLock.notifyAll();
+        }
+        if (activeConsumers.get() == 0 && listeners.isEmpty()) {
+            scheduleIdleUnbindMain();
         }
         notifyListeners(UsbBridgeLogic.REASON_REFRESH);
     }
@@ -772,11 +786,15 @@ public final class UsbBridgeClient {
             ActiveSession s = activeSession;
             if (s == null || gen != bindGen || tok != s.sessionToken) return;
             try {
+                long seq = listRpcSeq.incrementAndGet();
                 UsbBridgeProtocol.ListDevicesReply rep = s.proxy.listDevices(tok);
                 if (rep == null || gen != bindGen || activeSession != s) return;
                 synchronized (stateLock) {
-                    lastStatusFlags = rep.statusFlags;
-                    cachedDevices = rep.devices != null ? rep.devices : Collections.emptyList();
+                    if (seq >= lastAppliedListSeq) {
+                        lastAppliedListSeq = seq;
+                        lastStatusFlags = rep.statusFlags;
+                        cachedDevices = rep.devices != null ? rep.devices : Collections.emptyList();
+                    }
                 }
                 notifyListeners(reasonCode);
             } catch (Throwable t) {
@@ -900,6 +918,7 @@ public final class UsbBridgeClient {
 
     private void clearCachedState() {
         synchronized (stateLock) {
+            lastAppliedListSeq = listRpcSeq.incrementAndGet();
             lastProtocolVersion = 0;
             lastStatusFlags = 0;
             cachedDevices = Collections.emptyList();
