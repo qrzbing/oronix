@@ -299,10 +299,16 @@ public final class PrefsStore {
     }
 
     public static List<GithubMirrorPolicy.CandidateUrl> githubCandidateUrls(Context ctx, String targetUrl, String effectiveProxy) {
+        return githubCandidateUrls(ctx, targetUrl, effectiveProxy, false);
+    }
+
+    public static List<GithubMirrorPolicy.CandidateUrl> githubCandidateUrls(Context ctx, String targetUrl,
+                                                                          String effectiveProxy, boolean bypassCooldown) {
         return GithubMirrorPolicy.buildGithubCandidateUrls(
             targetUrl, getGithubMirrorMode(ctx), getGithubCustomMirror(ctx),
             I18n.isChinese(), effectiveProxy,
-            GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN, System.currentTimeMillis());
+            bypassCooldown ? null : GithubMirrorPolicy.SHARED_MIRROR_COOLDOWN,
+            System.currentTimeMillis());
     }
 
     public static String getGithubToken(Context ctx) {

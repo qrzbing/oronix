@@ -253,7 +253,7 @@ public final class TurnipRepo {
         Proxy proxy = HttpClient.parseProxy(effProxy);
         String savedEtag = (cached != null) ? PosixFs.readTrimmed(etagFile) : "";
         List<GithubMirrorPolicy.CandidateUrl> cands = PrefsStore.githubCandidateUrls(
-            a, GpuCatalogLogic.OFFICIAL_CATALOG_INDEX_URL, effProxy);
+            a, GpuCatalogLogic.OFFICIAL_CATALOG_INDEX_URL, effProxy, force);
         IOException lastErr = null;
 
         for (GithubMirrorPolicy.CandidateUrl cand : cands) {
@@ -280,7 +280,7 @@ public final class TurnipRepo {
                 FetchBytesResult idxRes = fetchSmallBytesConditional(
                     a, cand.url, proxy, "application/json, */*;q=0.8",
                     savedEtag.isEmpty() ? null : savedEtag,
-                    GpuCatalogLogic.MAX_CATALOG_BYTES, timeout, cancelTok, progress);
+                    GpuCatalogLogic.MAX_CATALOG_BYTES, timeout, false, cancelTok, progress);
                 if (idxRes.notModified && cached != null) {
                     /* Force full disk ECDSA re-verification before honoring 304 so a corrupt cache is never kept. */
                     GpuCatalogLogic.CatalogV2 rechecked = readVerifiedDiskCatalogV2(a, true);
@@ -303,12 +303,14 @@ public final class TurnipRepo {
                     }
                     idxRes = fetchSmallBytesConditional(
                         a, cand.url, proxy, "application/json, */*;q=0.8",
-                        null, GpuCatalogLogic.MAX_CATALOG_BYTES, timeout, cancelTok, progress);
+                        null, GpuCatalogLogic.MAX_CATALOG_BYTES, timeout, false, cancelTok, progress);
                 }
 
+                /* Explicitly request identity encoding for the tiny 97-byte .sig to bypass GitHub
+                 * Fastly/Varnish gzip cache-miss 503 (Backend.max_conn reached) bursts. */
                 FetchBytesResult sigRes = fetchSmallBytesConditional(
                     a, sigUrl, proxy, "text/plain, */*;q=0.8",
-                    null, MAX_SIG_BYTES, timeout, cancelTok, null);
+                    null, MAX_SIG_BYTES, timeout, true, cancelTok, null);
                 String sigRaw = new String(sigRes.bytes, StandardCharsets.UTF_8);
 
                 /* CRITICAL SECURITY GATE: verify ECDSA P-256 signature BEFORE parsing or writing disk. */
@@ -530,41 +532,74 @@ public final class TurnipRepo {
                                                                String ifNoneMatch,
                                                                int maxBytes,
                                                                int connectTimeoutMs,
+                                                               boolean identityEncoding,
                                                                HttpClient.CancelToken cancel,
                                                                ProgressCallback progress) throws IOException {
-        HttpURLConnection conn = HttpClient.openFollowingRedirects(
-            ctx, urlStr, proxy, accept, ifNoneMatch, null, connectTimeoutMs, cancel);
-        try {
-            if (conn.getResponseCode() == 304) {
-                return new FetchBytesResult(true, new byte[0],
-                    MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag")));
-            }
-            long cl = conn.getContentLengthLong();
-            if (cl > maxBytes) {
-                throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
-            }
-            String etag = MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag"));
-            try (InputStream in = conn.getInputStream()) {
-                ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = in.read(buf)) > 0) {
-                    if (cancel != null) cancel.check();
-                    if (bos.size() + n > maxBytes) {
-                        throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
-                    }
-                    bos.write(buf, 0, n);
-                    if (progress != null) progress.onProgress(bos.size(), cl > 0L ? cl : -1L);
+        final int maxAttempts = 3;
+        for (int attempt = 0; attempt < maxAttempts; attempt++) {
+            if (cancel != null) cancel.check();
+            HttpURLConnection conn;
+            try {
+                conn = HttpClient.openFollowingRedirects(
+                    ctx, urlStr, proxy, accept, ifNoneMatch, null, connectTimeoutMs, identityEncoding, cancel);
+            } catch (HttpClient.HttpStatusException hse) {
+                boolean retryable = hse.statusCode == 502 || hse.statusCode == 503 || hse.statusCode == 504;
+                if (retryable && attempt + 1 < maxAttempts) {
+                    sleepRetryBackoff(attempt, cancel);
+                    continue;
                 }
-                if (cancel != null) cancel.check();
-                return new FetchBytesResult(false, bos.toByteArray(), etag);
+                throw hse;
             }
-        } catch (IOException e) {
-            if (cancel != null && cancel.isCancelled()) throw new HttpClient.CancelledException();
-            throw e;
-        } finally {
-            if (cancel != null) cancel.conn.compareAndSet(conn, null);
-            conn.disconnect();
+            try {
+                if (conn.getResponseCode() == 304) {
+                    return new FetchBytesResult(true, new byte[0],
+                        MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag")));
+                }
+                long cl = conn.getContentLengthLong();
+                if (cl > maxBytes) {
+                    throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
+                }
+                String etag = MirrorLogic.sanitizeHeaderValue(conn.getHeaderField("ETag"));
+                try (InputStream in = conn.getInputStream()) {
+                    ByteArrayOutputStream bos = new ByteArrayOutputStream(Math.min(maxBytes, 8192));
+                    byte[] buf = new byte[8192];
+                    int n;
+                    while ((n = in.read(buf)) > 0) {
+                        if (cancel != null) cancel.check();
+                        if (bos.size() + n > maxBytes) {
+                            throw new IOException(I18n.t(S.distro_err_response_too_large, urlStr));
+                        }
+                        bos.write(buf, 0, n);
+                        if (progress != null) progress.onProgress(bos.size(), cl > 0L ? cl : -1L);
+                    }
+                    if (cancel != null) cancel.check();
+                    return new FetchBytesResult(false, bos.toByteArray(), etag);
+                }
+            } catch (IOException e) {
+                if (cancel != null && cancel.isCancelled()) throw new HttpClient.CancelledException();
+                throw e;
+            } finally {
+                if (cancel != null) cancel.conn.compareAndSet(conn, null);
+                conn.disconnect();
+            }
+        }
+        throw new IOException(I18n.t(S.turnip_fetch_failed));
+    }
+
+    private static void sleepRetryBackoff(int attempt, HttpClient.CancelToken cancel) throws HttpClient.CancelledException {
+        long ms = attempt == 0 ? 350L : 700L;
+        long deadline = System.currentTimeMillis() + ms;
+        while (true) {
+            if (cancel != null) cancel.check();
+            long rem = deadline - System.currentTimeMillis();
+            if (rem <= 0L) return;
+            try {
+                Thread.sleep(Math.min(rem, 50L));
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+                if (cancel != null) cancel.check();
+                return;
+            }
         }
     }
 

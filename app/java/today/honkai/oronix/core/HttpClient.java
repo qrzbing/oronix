@@ -146,6 +146,15 @@ public final class HttpClient {
                                                     String accept, String ifNoneMatch,
                                                     String ifModifiedSince, int connectTimeoutMs,
                                                     CancelToken cancel) throws IOException {
+        return openFollowingRedirects(ctx, urlStr, proxy, accept, ifNoneMatch, ifModifiedSince,
+            connectTimeoutMs, false, cancel);
+    }
+
+    public static HttpURLConnection openFollowingRedirects(Context ctx, String urlStr, Proxy proxy,
+                                                    String accept, String ifNoneMatch,
+                                                    String ifModifiedSince, int connectTimeoutMs,
+                                                    boolean identityEncoding,
+                                                    CancelToken cancel) throws IOException {
         if (cancel != null) cancel.check();
         String cur = MirrorLogic.normalizeUrl(urlStr);
         if (cur.isEmpty()) throw new IOException(I18n.t(S.distro_err_unsupported_url));
@@ -168,6 +177,9 @@ public final class HttpClient {
             conn.setRequestProperty("User-Agent", ua);
             conn.setRequestProperty("Accept", accept);
             conn.setRequestProperty("Accept-Language", lang);
+            if (identityEncoding) {
+                conn.setRequestProperty("Accept-Encoding", "identity");
+            }
             boolean attachToken = !ghToken.isEmpty() && GithubMirrorPolicy.shouldAttachGithubToken(cur);
             if (attachToken) {
                 conn.setRequestProperty("Authorization", "Bearer " + ghToken);

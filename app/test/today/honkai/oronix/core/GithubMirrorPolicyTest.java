@@ -53,11 +53,11 @@ public final class GithubMirrorPolicyTest {
     private static void testMigrationAndCnPreference() {
         check(GithubMirrorPolicy.MIRROR_CONNECT_TIMEOUT_MS == 8000, "connect timeout constant");
         check(GithubMirrorPolicy.PUBLIC_GITHUB_MIRRORS.size() == 2
-            && "https://gh-proxy.com".equals(GithubMirrorPolicy.PUBLIC_GITHUB_MIRRORS.get(0))
-            && "https://ghfast.top".equals(GithubMirrorPolicy.PUBLIC_GITHUB_MIRRORS.get(1)),
+            && "https://hk.gh-proxy.org".equals(GithubMirrorPolicy.PUBLIC_GITHUB_MIRRORS.get(0))
+            && "https://gh-proxy.com".equals(GithubMirrorPolicy.PUBLIC_GITHUB_MIRRORS.get(1)),
             "public github mirrors order");
-        check(GithubMirrorPolicy.isPublicGithubMirror("https://gh-proxy.com/")
-            && GithubMirrorPolicy.isPublicGithubMirror("https://ghfast.top")
+        check(GithubMirrorPolicy.isPublicGithubMirror("https://hk.gh-proxy.org/")
+            && GithubMirrorPolicy.isPublicGithubMirror("https://gh-proxy.com")
             && !GithubMirrorPolicy.isPublicGithubMirror("https://custom.mirror")
             && !GithubMirrorPolicy.isPublicGithubMirror(""),
             "isPublicGithubMirror recognizes normalized public mirrors only");
@@ -104,10 +104,10 @@ public final class GithubMirrorPolicyTest {
         List<GithubMirrorPolicy.CandidateUrl> cnAuto = GithubMirrorPolicy.buildGithubCandidateUrls(
             dl, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "", true, "", cd, 1000L);
         check(cnAuto.size() == 3
-            && cnAuto.get(0).url.equals("https://gh-proxy.com/" + dl) && cnAuto.get(0).isMirrored()
-            && cnAuto.get(1).url.equals("https://ghfast.top/" + dl) && cnAuto.get(1).isMirrored()
+            && cnAuto.get(0).url.equals("https://hk.gh-proxy.org/" + dl) && cnAuto.get(0).isMirrored()
+            && cnAuto.get(1).url.equals("https://gh-proxy.com/" + dl) && cnAuto.get(1).isMirrored()
             && cnAuto.get(2).url.equals(dl) && !cnAuto.get(2).isMirrored(),
-            "CN auto candidates: gh-proxy -> ghfast -> direct");
+            "CN auto candidates: hk.gh-proxy.org -> gh-proxy.com -> direct");
 
         List<GithubMirrorPolicy.CandidateUrl> enAuto = GithubMirrorPolicy.buildGithubCandidateUrls(
             dl, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "", false, "", cd, 1000L);
@@ -146,16 +146,16 @@ public final class GithubMirrorPolicyTest {
         List<GithubMirrorPolicy.CandidateUrl> archiveCands = GithubMirrorPolicy.buildGithubCandidateUrls(
             archiveUrl, GithubMirrorPolicy.GH_MIRROR_MODE_AUTO, "", true, "", cd, 1000L);
         check(archiveCands.size() == 3
-            && archiveCands.get(0).url.equals("https://gh-proxy.com/" + archiveUrl) && archiveCands.get(0).isMirrored()
-            && archiveCands.get(1).url.equals("https://ghfast.top/" + archiveUrl) && archiveCands.get(1).isMirrored()
+            && archiveCands.get(0).url.equals("https://hk.gh-proxy.org/" + archiveUrl) && archiveCands.get(0).isMirrored()
+            && archiveCands.get(1).url.equals("https://gh-proxy.com/" + archiveUrl) && archiveCands.get(1).isMirrored()
             && archiveCands.get(2).url.equals(archiveUrl) && !archiveCands.get(2).isMirrored(),
             "GitHub archive tarball URL uses public mirror failover");
     }
 
     private static void testMirrorCooldown() {
         GithubMirrorPolicy.MirrorCooldown cd = new GithubMirrorPolicy.MirrorCooldown();
-        String m1 = "https://gh-proxy.com";
-        String m2 = "https://ghfast.top";
+        String m1 = "https://hk.gh-proxy.org";
+        String m2 = "https://gh-proxy.com";
         String dl = "https://raw.githubusercontent.com/qrzbing/oronix-packages/master/drivers/drivers.json";
         long t0 = 1_000_000L;
 
@@ -262,8 +262,8 @@ public final class GithubMirrorPolicyTest {
             "https://gh-proxy.com/https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz"),
             "never attaches token to public mirror gh-proxy.com");
         check(!GithubMirrorPolicy.shouldAttachGithubToken(
-            "https://ghfast.top/https://raw.githubusercontent.com/qrzbing/oronix-packages/master/drivers/drivers.json"),
-            "never attaches token to public mirror ghfast.top");
+            "https://hk.gh-proxy.org/https://raw.githubusercontent.com/Era-Nova/oronix-gpu/main/catalog/v2/index.json"),
+            "never attaches token to public mirror hk.gh-proxy.org");
         check(!GithubMirrorPolicy.shouldAttachGithubToken(
             "https://mirror.example.com/https://github.com/qrzbing/oronix-packages/archive/HEAD.tar.gz"),
             "never attaches token to custom mirror");

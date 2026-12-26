@@ -26,8 +26,8 @@ public final class GithubMirrorPolicy {
     public static final String GH_MIRROR_MODE_CUSTOM = "custom";
 
     static final List<String> PUBLIC_GITHUB_MIRRORS = Collections.unmodifiableList(Arrays.asList(
-        "https://gh-proxy.com",
-        "https://ghfast.top"
+        "https://hk.gh-proxy.org",
+        "https://gh-proxy.com"
     ));
 
     static final long MIRROR_COOLDOWN_MS = 10L * 60L * 1000L;
