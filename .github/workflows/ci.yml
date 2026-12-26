@@ -59,31 +59,11 @@ jobs:
               make apk BUILD_TYPE=debug
             "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
             cp build/oronix.apk build/artifacts/oronix-debug.apk
-
-            KEYSTORE="$RUNNER_TEMP/release.jks" \
-            KEY_ALIAS="$KEY_ALIAS" \
-            KEYSTORE_PASS="$KEYSTORE_PASS" \
-            KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
-              make keybridge-apk BUILD_TYPE=release
-            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-keybridge.apk
-            cp build/oronix-keybridge.apk build/artifacts/oronix-keybridge-release.apk
-
-            KEYSTORE="$RUNNER_TEMP/release.jks" \
-            KEY_ALIAS="$KEY_ALIAS" \
-            KEYSTORE_PASS="$KEYSTORE_PASS" \
-            KEY_PASS="${KEY_PASS:-$KEYSTORE_PASS}" \
-              make keybridge-apk BUILD_TYPE=debug
-            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-keybridge.apk
-            cp build/oronix-keybridge.apk build/artifacts/oronix-keybridge-debug.apk
           else
-            echo "Release signing secrets unavailable; building debug APKs with debug keystore."
+            echo "Release signing secrets unavailable; building debug APK with debug keystore."
             make apk BUILD_TYPE=debug
             "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix.apk
             cp build/oronix.apk build/artifacts/oronix-debug.apk
-
-            make keybridge-apk BUILD_TYPE=debug
-            "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-keybridge.apk
-            cp build/oronix-keybridge.apk build/artifacts/oronix-keybridge-debug.apk
           fi
 
       - name: Clean up temporary keystore

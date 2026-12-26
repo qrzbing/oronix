@@ -200,46 +200,15 @@ def verify_app(dexdump_bin, dex_path):
     return 0
 
 
-def verify_keybridge(dexdump_bin, dex_path):
-    methods_by_cls, native_methods, raw_dump = parse_dex(dexdump_bin, dex_path)
-    errors = []
-
-    comps = parse_manifest_components("keybridge/AndroidManifest.xml")
-    if len(comps) < 3:
-        errors.append(f"Unexpectedly few keybridge manifest components parsed: {len(comps)}")
-    for tag, fqcn in comps:
-        if fqcn not in methods_by_cls:
-            errors.append(f"Missing keybridge manifest <{tag}> class in DEX: {fqcn}")
-        elif "<init>()V" not in methods_by_cls[fqcn]:
-            errors.append(f"Missing default <init>()V on keybridge <{tag}> class: {fqcn}")
-
-    if native_methods:
-        errors.append(f"KeyBridge DEX must not declare native methods: {native_methods}")
-    if "KeybindingLogic" in raw_dump:
-        errors.append("KeyBridge DEX contains dangling KeybindingLogic reference")
-
-    if errors:
-        for err in errors:
-            print(f"ERROR: {err}", file=sys.stderr)
-        return 1
-    print(
-        f"DEX contracts verified (keybridge): {len(comps)} manifest components, "
-        f"0 native methods, 0 KeybindingLogic refs, {len(methods_by_cls)} classes"
-    )
-    return 0
-
-
 def main():
-    if len(sys.argv) != 4 or sys.argv[1] not in ("app", "keybridge"):
-        print(f"Usage: {sys.argv[0]} <app|keybridge> <dexdump> <classes.dex>", file=sys.stderr)
+    if len(sys.argv) != 4 or sys.argv[1] != "app":
+        print(f"Usage: {sys.argv[0]} app <dexdump> <classes.dex>", file=sys.stderr)
         return 2
-    target, dexdump_bin, dex_path = sys.argv[1:4]
+    _, dexdump_bin, dex_path = sys.argv[1:4]
     if not os.path.isfile(dex_path):
         print(f"ERROR: DEX file not found: {dex_path}", file=sys.stderr)
         return 1
-    if target == "app":
-        return verify_app(dexdump_bin, dex_path)
-    return verify_keybridge(dexdump_bin, dex_path)
+    return verify_app(dexdump_bin, dex_path)
 
 
 if __name__ == "__main__":

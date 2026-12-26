@@ -118,7 +118,7 @@ HOST_MOCK_DTNEEDED_SO := build/host/libmock_dtneeded_ctor.so
 HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(WLGPU_VK_HOST_OBJS:.o=.d) $(ZINK_TEST_OBJ:.o=.d) $(VGBM_TEST_OBJ:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
 .SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(WLGPU_VK_HOST_OBJS) $(ZINK_TEST_OBJ) $(VGBM_TEST_OBJ) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
-.PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk keybridge-apk clean
+.PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk clean
 
 all: janux
 
@@ -572,78 +572,6 @@ endif
 		echo "ERROR: build/oronix.apk must not contain BIND_ACCESSIBILITY_SERVICE or AccessibilityService"; exit 1; \
 	fi
 	@ls -lh build/oronix.apk
-
-keybridge-apk:
-	@rm -rf build/keybridge build/oronix-keybridge.apk
-	@mkdir -p build/keybridge/classes build/keybridge/dex build/keybridge/gen
-	"$(BUILD_TOOLS)/aapt2" compile --dir keybridge/res -o build/keybridge/res.zip
-	"$(BUILD_TOOLS)/aapt2" link -o build/keybridge/base.apk -I "$(ANDROID_JAR)" \
-		--manifest keybridge/AndroidManifest.xml --java build/keybridge/gen --proguard build/keybridge/aapt-rules.pro build/keybridge/res.zip
-	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
-		-classpath "$(ANDROID_JAR)" -d build/keybridge/classes \
-		app/java/today/honkai/oronix/core/CompanionPackageVerifier.java \
-		app/java/today/honkai/oronix/input/KeyBridgeLogic.java \
-		app/java/today/honkai/oronix/input/KeyBridgeVerifier.java \
-		app/java/today/honkai/oronix/input/KeyBridgeProtocol.java \
-		$$(find keybridge/java -name '*.java' | sort) \
-		build/keybridge/gen/today/honkai/oronix/keybridge/R.java
-	@rm -f build/keybridge/classes/today/honkai/oronix/keybridge/R.class build/keybridge/classes/today/honkai/oronix/keybridge/R\$$*.class
-ifeq ($(USE_R8),1)
-	"$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)" -Xmx1G -cp "$(D8_JAR)" com.android.tools.r8.R8 \
-		$(D8_MODE_FLAGS) --min-api 29 --lib "$(ANDROID_JAR)" \
-		--pg-conf build/keybridge/aapt-rules.pro --pg-conf keybridge/proguard-rules.pro \
-		--pg-map-output build/keybridge/mapping.txt \
-		--output build/keybridge/dex $$(find build/keybridge/classes -name '*.class' | sort)
-else
-	PATH="$(JAVA_HOME)/bin:$$PATH" "$(BUILD_TOOLS)/d8" $(D8_MODE_FLAGS) --min-api 29 \
-		--lib "$(ANDROID_JAR)" --output build/keybridge/dex $$(find build/keybridge/classes -name '*.class' | sort)
-endif
-	python3 tools/verify-dex-contracts.py keybridge "$(BUILD_TOOLS)/dexdump" build/keybridge/dex/classes.dex
-	python3 -c 'import os, sys, zipfile; \
-		base, dex = sys.argv[1:3]; \
-		tmp = base + ".tmp"; \
-		zin = zipfile.ZipFile(base, "r"); \
-		zout = zipfile.ZipFile(tmp, "w"); \
-		[zout.writestr(zipfile.ZipInfo(i.filename, (1980,1,1,0,0,0)), zin.read(i.filename), compress_type=i.compress_type, compresslevel=(9 if i.compress_type == zipfile.ZIP_DEFLATED else None)) for i in zin.infolist() if i.filename != "classes.dex" and not i.filename.startswith("lib/")]; \
-		zout.writestr(zipfile.ZipInfo("classes.dex", (1980,1,1,0,0,0)), open(dex, "rb").read(), compress_type=zipfile.ZIP_DEFLATED, compresslevel=9); \
-		zin.close(); zout.close(); os.replace(tmp, base)' \
-		build/keybridge/base.apk build/keybridge/dex/classes.dex
-	"$(BUILD_TOOLS)/zipalign" $(ZIPALIGN_FLAGS) build/keybridge/base.apk build/keybridge/aligned.apk
-	@KEYSTORE_PROPERTIES="$(KEYSTORE_PROPERTIES)" \
-	KEYSTORE="$(KEYSTORE)" \
-	KEY_ALIAS="$(KEY_ALIAS)" \
-	JAVA_HOME="$(JAVA_HOME)" \
-	BUILD_TOOLS="$(BUILD_TOOLS)" \
-		./tools/sign-apk.sh build/keybridge/aligned.apk build/oronix-keybridge.apk
-	@set -e; \
-	perms="$$("$(BUILD_TOOLS)/aapt2" dump permissions build/oronix-keybridge.apk)"; \
-	if printf '%s\n' "$$perms" | grep -q 'uses-permission'; then \
-		echo "ERROR: build/oronix-keybridge.apk must declare ZERO uses-permission"; \
-		printf '%s\n' "$$perms"; exit 1; \
-	fi; \
-	a11y_xml="$$("$(BUILD_TOOLS)/aapt2" dump xmltree build/oronix-keybridge.apk --file res/xml/key_bridge_accessibility.xml)"; \
-	if ! printf '%s\n' "$$a11y_xml" | grep -qE 'canRetrieveWindowContent.*=false'; then \
-		echo "ERROR: build/oronix-keybridge.apk must have canRetrieveWindowContent=false"; \
-		printf '%s\n' "$$a11y_xml"; exit 1; \
-	fi; \
-	if ! printf '%s\n' "$$a11y_xml" | grep -qE 'canRequestFilterKeyEvents.*=true'; then \
-		echo "ERROR: build/oronix-keybridge.apk must have canRequestFilterKeyEvents=true"; \
-		printf '%s\n' "$$a11y_xml"; exit 1; \
-	fi
-	@python3 -c 'import os, sys, zipfile; \
-		p = sys.argv[1]; \
-		sz = os.path.getsize(p); \
-		z = zipfile.ZipFile(p, "r"); \
-		libs = [n for n in z.namelist() if n.startswith("lib/")]; \
-		dex_names = [n for n in z.namelist() if n.startswith("classes") and n.endswith(".dex")]; \
-		kb_refs = [n for n in dex_names if b"KeybindingLogic" in z.read(n)]; \
-		z.close(); \
-		assert not libs, f"ERROR: unexpected lib/ entries in {p}: {libs}"; \
-		assert dex_names, f"ERROR: missing classes*.dex in {p}"; \
-		assert not kb_refs, f"ERROR: dangling KeybindingLogic reference in {p}: {kb_refs}"; \
-		print(f"KeyBridge APK verified: {sz} bytes, 0 lib/ entries, 0 KeybindingLogic DEX refs")' \
-		build/oronix-keybridge.apk
-	@ls -lh build/oronix-keybridge.apk
 
 clean:
 	rm -rf build

@@ -131,7 +131,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **开发者文档**：[janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**配套仓库**：[`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages)（`lib.mkInstance`/驱动/预设） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast)（网页端）
+**配套仓库**：[`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages)（底座/驱动/预设） · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)（KeyBridge 伴生插件） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast)（网页端）
 
 ---
 
@@ -155,10 +155,9 @@ make i18n          # 校验并编译多语言资源
 make test          # 编译宿主 janux 并运行 C / Java 测试
 make android-bins  # 编译 arm64-v8a 原生库
 make apk           # 打包并签名 build/oronix.apk
-make keybridge-apk # 可选：打包并签名零网络权限伴生插件 build/oronix-keybridge.apk
 ```
 
-[完整构建与独立 janux 指南 →](docs/zh-CN/building.md)
+[完整构建与独立 janux 指南 →](docs/zh-CN/building.md)（可选 KeyBridge 伴生插件请前往 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) 独立构建）
 
 ---
 

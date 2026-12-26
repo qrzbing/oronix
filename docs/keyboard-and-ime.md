@@ -95,7 +95,7 @@ On non-rooted Android, only an `AccessibilityService` (`FLAG_REQUEST_FILTER_KEY_
 ### Security & Isolation Guarantees
 
 - **Zero permissions (zero `INTERNET`)**: `oronix-keybridge.apk` (`~50 KB` release, pure Java, zero `.so` libraries) declares **zero `<uses-permission>` entries** — it physically cannot access the network, storage, microphone, or other apps' data.
-- **Cannot read screen content**: Declares `android:canRetrieveWindowContent="false"` (enforced statically by `./tools/check-arch.sh` and at APK build time by `Makefile`).
+- **Cannot read screen content**: Declares `android:canRetrieveWindowContent="false"` (enforced statically and at APK build time by [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)'s `check-arch.sh` and `verify-apk.py` gates).
 - **Mutual cryptographic peer verification**: Every Binder transaction authenticates `Binder.getCallingUid()`, requires a single-package UID matching `today.honkai.oronix` / `today.honkai.oronix.keybridge`, and verifies `PackageManager.checkSignatures()` + symmetric SHA-256 signing-certificate equality before reading any Parcel bytes.
 - **Companion-owned scope ceiling**: The companion app persists its own **Maximum Allowed Scope** (default: **System Shortcuts**). Even if `today.honkai.oronix` were compromised, it cannot silently escalate interception to `Extended` or `All Hardware Keys` without explicit user opt-in inside the companion app.
 - **Hardware lock-screen & dual foreground gates**:
@@ -116,7 +116,7 @@ On non-rooted Android, only an `AccessibilityService` (`FLAG_REQUEST_FILTER_KEY_
 
 ### Installation & Setup
 
-1. **Install matching-signature APKs**: Open **Oronix → Settings → Components & Extensions** (also linked directly from **Settings → Hardware Keyboard & Shortcuts**) to download, SHA-256-verify, and same-signer-verify `oronix-keybridge` in one tap once published in `updates-v1.json` — or manually install `oronix-keybridge-v*.apk` (with `-debug.apk` variants also published) from [GitHub Releases](https://github.com/Era-Nova/oronix-keyboard/releases), or build both locally with the same keystore via `make apk keybridge-apk` (see [Building from Source](./building.md)). Mismatched signatures are rejected automatically.
+1. **Install matching-signature APKs**: Open **Oronix → Settings → Components & Extensions** (also linked directly from **Settings → Hardware Keyboard & Shortcuts**) to download, SHA-256-verify, and same-signer-verify `oronix-keybridge` in one tap once published in `updates-v1.json` — or manually install `oronix-keybridge-v*.apk` (with `-debug.apk` variants also published) from [`Era-Nova/oronix-keyboard` Releases](https://github.com/Era-Nova/oronix-keyboard/releases), or build both repositories locally with the same keystore (see [Building from Source](./building.md)). Mismatched signatures are rejected automatically.
 2. **Allow Restricted Settings (Android 13–15 sideloads)**:
    - Open Android **Settings → Apps → Oronix KeyBridge** → tap the top-right **⋮** menu → **Allow restricted settings**.
 3. **Enable Accessibility Service**:

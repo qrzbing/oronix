@@ -95,7 +95,7 @@ Oronix 同时覆盖触屏软键盘（Gboard、搜狗、百度、三星等）、U
 ### 安全与隔离机制
 
 - **零权限（无 `INTERNET`）**：`oronix-keybridge.apk`（Release 约 `50 KB`，纯 Java、0 个 `.so`）不申请任何 `<uses-permission>`，物理上无法联网、无法访问存储或麦克风。
-- **禁止读取屏幕内容**：静态声明 `android:canRetrieveWindowContent="false"`（由 `./tools/check-arch.sh` 与 `Makefile` 构建期门禁双重强制校验）。
+- **禁止读取屏幕内容**：静态声明 `android:canRetrieveWindowContent="false"`（由独立仓库 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) 的 `check-arch.sh` 与 `verify-apk.py` 构建门禁双重强制校验）。
 - **双向密码学鉴权**：每次 Binder 事务在读取任何 Parcel 字节前均校验 `Binder.getCallingUid()`、单包 UID 归属（`today.honkai.oronix` / `today.honkai.oronix.keybridge`）、`PackageManager.checkSignatures()` 与对称 SHA-256 证书指纹。
 - **插件侧独立安全上限**：伴生插件自身持久化 **最大允许范围（默认：系统快捷键）**，主包无法通过 IPC 越权提升到「扩展桌面按键」或「全部实体按键」，必须由用户在插件应用内显式授权。
 - **锁屏硬门禁与双前台校验**：
@@ -116,7 +116,7 @@ Oronix 同时覆盖触屏软键盘（Gboard、搜狗、百度、三星等）、U
 
 ### 安装与开启步骤
 
-1. **安装同源同签名 APK**：打开 **Oronix → 设置 → 扩展与组件**（也可从 **设置 → 实体键盘与快捷键** 的快捷入口直达），清单发布后即可一键下载并通过 SHA-256 与同签名校验直接安装/升级 `oronix-keybridge`；也可手动从 [GitHub Releases](https://github.com/Era-Nova/oronix-keyboard/releases) 下载安装 `oronix-keybridge-v*.apk`（同页也提供 `-debug.apk`；或自行源码编译时用同一密钥执行 `make apk keybridge-apk`，详见 [从源码构建](./building.md)）。签名不一致会被安全校验拒绝。
+1. **安装同源同签名 APK**：打开 **Oronix → 设置 → 扩展与组件**（也可从 **设置 → 实体键盘与快捷键** 的快捷入口直达），清单发布后即可一键下载并通过 SHA-256 与同签名校验直接安装/升级 `oronix-keybridge`；也可手动从 [`Era-Nova/oronix-keyboard` Releases](https://github.com/Era-Nova/oronix-keyboard/releases) 下载安装 `oronix-keybridge-v*.apk`（同页也提供 `-debug.apk`；或自行源码编译两个仓库时使用同一签名密钥，详见 [从源码构建](./building.md)）。签名不一致会被安全校验拒绝。
 2. **解锁 Android 13–15「受限设置」**（侧载安装必需）：
    - 进入系统 **设置 → 应用 → Oronix KeyBridge** → 点击右上角 **⋮** → 选择 **允许受限制的设置**。
 3. **开启无障碍服务**：

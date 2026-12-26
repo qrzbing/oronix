@@ -85,7 +85,7 @@ Oronix 内置零外部依赖的纯 C Wayland 合成器（`libwlbridge.so`），�
 - **`PortalBridge`**：按实例启动 `dbus-daemon` 与 `xdg-desktop-portal`（`OpenURI`、Linux 原生优先的 `FileChooser` 及深浅色 `Settings`），并配套 `OronixDocumentsProvider`。
 - **`XwaylandSupervisor`**：按需拉起基于 `xwayland-satellite` 的无根 `Xwayland`，配套 `X11ImeBridge`（中文 / Unicode 输入）与 `X11DndBridge`（`XDND` v5 拖放）。
 - **`CastServer`**：实验性 Aquicast v1.3 Hyprland 风格编号多工作区与 1-to-N 零拷贝多浏览器 / VR 空间窗口 `MediaCodec` 串流服务，配套按需拉取的 Web 客户端（详见 [桌面、外接投屏与串流](./desktop-and-casting.md)）。
-- **`Oronix KeyBridge`（`today.honkai.oronix.keybridge`，可选伴生插件 APK）**：独立约 `50 KB`（Release）、零权限（无 `INTERNET`、`canRetrieveWindowContent="false"`）的纯 Java 11 无障碍伴生插件，与主包共享 `KeyBridgeLogic` / `KeyBridgeProtocol` / `KeyBridgeVerifier`，经紧凑 60 字节 `FLAG_ONEWAY` Binder 协议（`KeyBridgeClient` ↔ `KeyBridgeIpcService` / `KeyBridgeHub`）在不给主包引入无障碍权限的前提下抢回被 OEM 拦截的桌面快捷键（详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)）。
+- **`Oronix KeyBridge`（`today.honkai.oronix.keybridge`，位于独立仓库 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) 的可选伴生插件 APK）**：独立约 `42 KB`（Release）、零权限（无 `INTERNET`、`canRetrieveWindowContent="false"`）的纯 Java 11 无障碍伴生插件，与主包共享冻结的 4 份契约文件（`CompanionPackageVerifier`、`KeyBridgeLogic`、`KeyBridgeProtocol`、`KeyBridgeVerifier`），经紧凑 60 字节 `FLAG_ONEWAY` Binder 协议（`KeyBridgeClient` ↔ `KeyBridgeIpcService` / `KeyBridgeHub`）在不给主包引入无障碍权限的前提下抢回被 OEM 拦截的桌面快捷键（详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)）。
 
 ### 统一源管理、扩展与组件中心及三级更新引擎
 
@@ -164,7 +164,6 @@ Oronix 拉取 `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/
 | [`app/jni/`](../../app/jni/) | 按 5 个子系统组织的 Android 原生桥接：[`wayland/`](../../app/jni/wayland/)（模块化 Wayland 合成器 `wlbridge.c`、`wl_*.c`）、[`gpu/`](../../app/jni/gpu/)（多后端宿主 Vulkan / `ASurfaceControl` 呈现器 `wlgpu_*.c`、`zinkkopper.c` 与 `vgbm.c` 客体垫片、`hwstub.c`）、[`audio/`](../../app/jni/audio/)（PulseAudio → AAudio 桥 `pabridge.c`、`pa_*.c`）、[`pty/`](../../app/jni/pty/)（`ptybridge.c`）与 [`gamepad/`](../../app/jni/gamepad/)（`gpbridge.c`，共享 `janux/include/jx_vinput_proto.h`） |
 | [`app/java/today/honkai/oronix/`](../../app/java/today/honkai/oronix/) | 模块化 Android 应用层（纯 Java 11，无 AndroidX / Compose）：根包 Manifest / JNI / i18n 锚点（`OronixApp`、`MainActivity`、`LinuxService`、`WaylandServer`、`PulseServer`、`PtyBridge`、`GamepadServer`、`I18n` 等）以及 12 个业务子包（`core/`、`distro/`、`store/`、`template/`、`gpu/`、`platform/`、`portal/`、`x11/`、`input/`、`display/`、`desktop/`、`ui/`） |
 | [`wm/oronix-wm-niri/`](../../wm/oronix-wm-niri/) | 参考外部 Linux 桌面窗口管理器（`oronix-wm-niri`），经 `/run/user/0/oronix-wm.sock` 使用 `oronix-wm-v1` 协议，作为标记 `X-Oronix-Desktop-WM=true` 的普通桌面应用按需启动 |
-| [`keybridge/`](../../keybridge/) | 可选独立零网络权限无障碍伴生插件 APK（`today.honkai.oronix.keybridge`，Release 约 `46 KB`、零 `.so`、零 `<uses-permission>`、`canRetrieveWindowContent="false"`）：`KeyBridgeAccessibilityService`、`KeyBridgeIpcService`、`KeyBridgeHub`、`KeyBridgeSetupActivity`，零重复复用 `core/CompanionPackageVerifier` 与 `input/` 下的 `KeyBridgeLogic` / `KeyBridgeProtocol` / `KeyBridgeVerifier` |
 | [`app/i18n/`](../../app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，以及贡献指南 [`app/i18n/README.md`](../../app/i18n/README.md)） |
 | [`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验翻译表并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
 | [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验全部 7 项约束：子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界、零 AndroidX / 旧版控件约束，以及 Manifest 与无障碍卫生门禁 |
@@ -173,6 +172,6 @@ Oronix 拉取 `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/
 | [`app/test/`](../../app/test/) | 22 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wl_log`、`wl_desktop_proto`、`wl_desktop_sink`、`wl_wm_ipc`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 43 套纯 JVM Java 单元测试 |
 | [`janux/test/`](../../janux/test/) | 面向 `janux` 的模块化 `x86_64` / `aarch64` C 回归测试与微基准套件（`janux/test/run.sh`） |
 | [`AGENTS.md`](../../AGENTS.md) | 贡献者与 AI 工程开发指南，详述 Java 包边界、`PURE_JVM_FILES`、锁顺序、Nix 不变量与原生 `.so` ELF 不变量 |
-| [`Makefile`](../../Makefile) | 免 Gradle 构建脚本，统一管理宿主机 `janux`、测试、`arm64-v8a` 原生 `.so` 库、主包（`build/oronix.apk`）及可选伴生插件（`build/oronix-keybridge.apk`）打包签名 |
+| [`Makefile`](../../Makefile) | 免 Gradle 构建脚本，统一管理宿主机 `janux`、测试、`arm64-v8a` 原生 `.so` 库及主包（`build/oronix.apk`）打包签名 |
 
 关于包级架构不变量（`PURE_JVM_FILES`、锁顺序规则与原生 ELF 校验项），请参阅 [`AGENTS.md`](../../AGENTS.md)。构建与测试命令请参阅 [从源码构建与测试](./building.md)。

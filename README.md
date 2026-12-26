@@ -131,7 +131,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **Developer docs**: [janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**Companion repos**: [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) (`lib.mkInstance` / Turnip / presets) · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) (NUR/Attic) · [`qrzbing/aquicast`](https://github.com/qrzbing/aquicast) (Web client)
+**Companion repos**: [`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages) (bases / GPU / presets) · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) (KeyBridge companion APK) · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) (NUR/Attic) · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast) (Web client)
 
 ---
 
@@ -155,10 +155,9 @@ make i18n          # Validate & compile i18n tables
 make test          # Build host janux & run C + Java tests
 make android-bins  # Build arm64-v8a native libraries
 make apk           # Package & sign build/oronix.apk
-make keybridge-apk # Optional: package & sign zero-network build/oronix-keybridge.apk
 ```
 
-[Full build & standalone janux guide →](docs/building.md)
+[Full build & standalone janux guide →](docs/building.md) (for the optional KeyBridge companion APK, see [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard))
 
 ---
 

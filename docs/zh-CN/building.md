@@ -14,7 +14,7 @@ Oronix 通过单个 [`Makefile`](../../Makefile) 实现**免 Gradle** 构建，�
 | :--- | :--- |
 | **宿主机 `janux` 与 C 桥接测试**（`make -C janux test`、`make test-janux`、`make test-jni`） | `x86_64` 或 `aarch64` glibc Linux 宿主机上的 `gcc`（支持 `-static-pie`）、`readelf`（`binutils`）与 `make`——无需 JDK 或 Android SDK |
 | **多语言编译与完整测试套件**（`make i18n`、`make test-java`、`make test`） | 除上述宿主机 C 工具链外，还需 **JDK 11+**（`javac` / `java`） |
-| **Android APK**（`make android-bins`、`make apk`、`make keybridge-apk`） | **JDK 21**（或 JDK 11+，以 `--release 11` 目标编译）、**Android SDK**（`build-tools`：`aapt2`、`d8`/`R8`（内置于 `d8.jar`）、`dexdump`、`zipalign`、`apksigner`；`platforms/android-*/android.jar`）、**Android NDK Clang**（`aarch64-linux-android29-clang` + `llvm-strip`，仅主包需要）以及 `python3` |
+| **Android APK**（`make android-bins`、`make apk`） | **JDK 21**（或 JDK 11+，以 `--release 11` 目标编译）、**Android SDK**（`build-tools`：`aapt2`、`d8`/`R8`（内置于 `d8.jar`）、`dexdump`、`zipalign`、`apksigner`；`platforms/android-*/android.jar`）、**Android NDK Clang**（`aarch64-linux-android29-clang` + `llvm-strip`）以及 `python3` |
 
 > [!NOTE]
 > 在 [`Makefile`](../../Makefile) 中，`make test` 会无条件依次执行 `test-janux`、`test-jni` 与 `test-java`，因此**运行 `make test` 需要 JDK 11+**。如需在没有 JDK 的环境中仅运行 C 测试套件，请直接执行 `make test-janux`（或 `make -C janux test`）与 `make test-jni`。
@@ -41,19 +41,15 @@ make apk \
   JAVA_HOME=/path/to/jdk-21 \
   NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
-# 4b.（可选）使用同一密钥打包并签名零网络权限伴生插件（产物：build/oronix-keybridge.apk，Release 约 50 KB）
-make keybridge-apk \
-  KEYSTORE_PROPERTIES=/path/to/keystore.properties \
-  ANDROID_SDK_ROOT=/path/to/android-sdk \
-  JAVA_HOME=/path/to/jdk-21
-
-# 5. 安装到设备（KeyBridge 要求两包使用同一签名证书）
+# 5. 安装到设备
 adb install -r build/oronix.apk
-adb install -r build/oronix-keybridge.apk # 可选
 
 # 6. 清理构建产物
 make clean
 ```
+
+> [!TIP]
+> **构建可选 KeyBridge 伴生插件**：`Oronix KeyBridge`（`today.honkai.oronix.keybridge`）已独立维护于免 Gradle / 免 NDK 仓库 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)。自行构建时请使用与 Oronix **同一套签名密钥**（`KEYSTORE_PROPERTIES=/path/to/keystore.properties make apk`），并可在并列检出目录运行 `make check-sync` 校验共享契约逐字节一致。
 
 ### 可选构建与签名覆写变量
 
@@ -69,7 +65,7 @@ make clean
 若未指定签名变量，`tools/sign-apk.sh` 会优先读取仓库根目录下的 `./keystore.properties`；若不存在，则自动生成并使用 `~/.android/debug.keystore`。
 
 > [!NOTE]
-> **CI 与 GitHub Releases（`.github/workflows/ci.yml`、`.github/workflows/release.yml`）**：两条工作流均会自动使用同一正式签名密钥同步构建、验签并发布 **Oronix 主包**与 **Oronix KeyBridge 伴生插件**的正式版与调试版 APK（`oronix-<tag>.apk`、`oronix-<tag>-debug.apk`、`oronix-keybridge-<tag>.apk`、`oronix-keybridge-<tag>-debug.apk` 及对应 `.sha256` 校验文件），并在正式发版时强制校验 `keybridge/AndroidManifest.xml` 与 `app/AndroidManifest.xml`、`tag` 版本号一致。
+> **CI 与 GitHub Releases（`.github/workflows/ci.yml`、`.github/workflows/release.yml`）**：两条工作流均会自动构建并验签 **Oronix 主包**的正式版与调试版 APK；推送 `v*` 标签（含正式版 `vX.Y.Z` 与 RC 预发布 `vX.Y.Z-rcN`）时自动发布 `oronix-<tag>.apk`、`oronix-<tag>-debug.apk` 及对应 `.sha256` 校验文件。可选的 **Oronix KeyBridge** 伴生插件由独立仓库 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) 使用同一正式签名密钥独立构建与发版。
 
 ---
 

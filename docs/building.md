@@ -14,7 +14,7 @@ Toolchain requirements depend on which targets you want to build or test:
 | :--- | :--- |
 | **Host `janux` & C bridge tests** (`make -C janux test`, `make test-janux`, `make test-jni`) | `gcc` (with `-static-pie` support), `readelf` (`binutils`), and `make` on an `x86_64` or `aarch64` glibc Linux host — no JDK or Android SDK required |
 | **i18n & full test suite** (`make i18n`, `make test-java`, `make test`) | **JDK 11+** (`javac` / `java`), in addition to the host C toolchain above |
-| **Android APK** (`make android-bins`, `make apk`, `make keybridge-apk`) | **JDK 21** (or JDK 11+, compiled with `--release 11`), **Android SDK** (`build-tools`: `aapt2`, `d8`/`R8` via `d8.jar`, `dexdump`, `zipalign`, `apksigner`; `platforms/android-*/android.jar`), **Android NDK Clang** (`aarch64-linux-android29-clang` + `llvm-strip`, main APK only), and `python3` |
+| **Android APK** (`make android-bins`, `make apk`) | **JDK 21** (or JDK 11+, compiled with `--release 11`), **Android SDK** (`build-tools`: `aapt2`, `d8`/`R8` via `d8.jar`, `dexdump`, `zipalign`, `apksigner`; `platforms/android-*/android.jar`), **Android NDK Clang** (`aarch64-linux-android29-clang` + `llvm-strip`), and `python3` |
 
 > [!NOTE]
 > In [`Makefile`](../Makefile), `make test` unconditionally runs `test-janux`, `test-jni`, and `test-java`, so **JDK 11+ is required for `make test`**. To run only the C suites without a JDK, invoke `make test-janux` (or `make -C janux test`) and `make test-jni` directly.
@@ -41,19 +41,15 @@ make apk \
   JAVA_HOME=/path/to/jdk-21 \
   NDK_BIN=/path/to/android-ndk/toolchains/llvm/prebuilt/linux-x86_64/bin
 
-# 4b. (Optional) Build and sign zero-network KeyBridge companion APK with the SAME keystore (output: build/oronix-keybridge.apk, ~50 KB release)
-make keybridge-apk \
-  KEYSTORE_PROPERTIES=/path/to/keystore.properties \
-  ANDROID_SDK_ROOT=/path/to/android-sdk \
-  JAVA_HOME=/path/to/jdk-21
-
-# 5. Install on device (both APKs must share the same signing certificate for KeyBridge)
+# 5. Install on device
 adb install -r build/oronix.apk
-adb install -r build/oronix-keybridge.apk # optional
 
 # 6. Clean build artifacts
 make clean
 ```
+
+> [!TIP]
+> **Building the optional KeyBridge companion APK**: `Oronix KeyBridge` (`today.honkai.oronix.keybridge`) is maintained in its own Gradle-free / NDK-free repository [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard). Sign it with the **same keystore** as Oronix (`KEYSTORE_PROPERTIES=/path/to/keystore.properties make apk`), and verify wire-contract parity against a sibling checkout with `make check-sync`.
 
 ### Optional Build & Signing Overrides
 
@@ -69,7 +65,7 @@ make clean
 If signing variables are omitted, `tools/sign-apk.sh` reads `./keystore.properties` when present, or automatically generates and uses `~/.android/debug.keystore`.
 
 > [!NOTE]
-> **CI & GitHub Releases (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**: Both workflows automatically build and verify release and debug APKs for **Oronix** and **Oronix KeyBridge** using the same release signing key, publishing `oronix-<tag>.apk`, `oronix-<tag>-debug.apk`, `oronix-keybridge-<tag>.apk`, and `oronix-keybridge-<tag>-debug.apk` alongside `.sha256` checksums (and validating that `keybridge/AndroidManifest.xml` `versionName` matches `app/AndroidManifest.xml` and the release tag).
+> **CI & GitHub Releases (`.github/workflows/ci.yml`, `.github/workflows/release.yml`)**: Both workflows automatically build and verify release and debug APKs for **Oronix**, publishing `oronix-<tag>.apk` and `oronix-<tag>-debug.apk` alongside `.sha256` checksums on `v*` tags (supporting both stable releases `vX.Y.Z` and RC pre-releases `vX.Y.Z-rcN`). The optional **Oronix KeyBridge** companion APK is built and released independently from [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) using the same release signing key.
 
 ---
 
