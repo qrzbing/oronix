@@ -309,7 +309,11 @@ public final class WaylandActivity extends Activity
         } else {
             input.onWindowFocusLost();
         }
-        if (winId > 0) WaylandServer.setFocus(winId, hasFocus);
+        if (winId > 0) {
+            if (hasFocus || !ime.shouldPreserveGuestFocusOnWindowFocusLost(resumed)) {
+                WaylandServer.setFocus(winId, hasFocus);
+            }
+        }
         syncGamepadFocus(hasFocus);
         if (hasFocus) {
             input.onWindowFocusGained();
@@ -497,6 +501,9 @@ public final class WaylandActivity extends Activity
     @Override public boolean isImeDebugActive() { return BuildFlags.DEBUG && PrefsStore.isAnyImeDebugEnabled(this); }
     @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
         if (BuildFlags.DEBUG) hud.updateImeDebugSnapshot(snapshot);
+    }
+    @Override public void onImeSessionLostWhileUnfocused() {
+        if (winId > 0 && !hasWindowFocus()) WaylandServer.setFocus(winId, false);
     }
     @Override public int getActiveVirtualModMask() { return input != null ? input.getActiveVirtualModMask() : 0; }
 

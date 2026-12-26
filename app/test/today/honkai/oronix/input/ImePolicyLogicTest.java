@@ -981,6 +981,32 @@ public final class ImePolicyLogicTest {
                 false, cfgAndroidAutoShow, ImePolicyLogic.BindingState.BOUND_WAYLAND, false),
             "touch-only never triggers hwKbd typing auto-show");
 
+        /* Transient IME dialog focus loss & unfocused platform-IME mutation guard */
+        check(ImePolicyLogic.canMutatePlatformIme(true),
+            "focused window can mutate platform IME");
+        check(!ImePolicyLogic.canMutatePlatformIme(false),
+            "unfocused window must never mutate platform IME (prevents killing Fcitx5/Gboard dialogs)");
+        check(ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, true, true, true),
+            "resumed + bound + visible IME dialog preserves Wayland focus");
+        check(ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, true, false, true),
+            "resumed + bound + immActive (e.g. hwKbd IME picker) preserves Wayland focus");
+        check(ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, true, true, false),
+            "resumed + bound + visible IME insets preserves Wayland focus");
+        check(!ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(false, true, true, true),
+            "paused Activity never preserves Wayland focus");
+        check(!ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, false, true, true),
+            "unbound IME session never preserves Wayland focus");
+        check(!ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, true, false, false),
+            "inactive hidden IME session releases Wayland focus");
+        check(ImePolicyLogic.shouldReleaseDeferredGuestFocus(true, false, false),
+            "deferred Wayland focus releases once Android deactivates IMM client while unfocused");
+        check(!ImePolicyLogic.shouldReleaseDeferredGuestFocus(true, false, true),
+            "IME switch (MSG_UNBIND keeps immActive=true) preserves deferred Wayland focus");
+        check(!ImePolicyLogic.shouldReleaseDeferredGuestFocus(true, true, false),
+            "regained window focus never releases deferred Wayland focus");
+        check(!ImePolicyLogic.shouldReleaseDeferredGuestFocus(false, false, false),
+            "non-preserved focus does not double-release");
+
         /* 16. Debug overlay RectBox & ImeDebugSnapshot formatting */
         ImePolicyLogic.RectBox curBox = ImePolicyLogic.computeMappedCursorBox(100, 200, 2, 30, 10f, 20f, 1.5f, 1.5f, 2f);
         check(curBox != null && curBox.left == 160f && curBox.top == 320f && curBox.right == 163f && curBox.bottom == 365f,

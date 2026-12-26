@@ -940,6 +940,44 @@ public final class ImePolicyLogic {
     }
 
     /**
+     * An Activity that does not currently hold Android window focus must never call
+     * {@code showSoftInput}, {@code hideSoftInput}, or {@code restartInput}.
+     * Otherwise, an unfocused host tears down foreground IME-owned dialogs (e.g. Fcitx5 / Gboard
+     * language switchers or clipboard popups) or fights another newly focused app's IME window.
+     */
+    public static boolean canMutatePlatformIme(boolean hasWindowFocus) {
+        return hasWindowFocus;
+    }
+
+    /**
+     * Returns true when a resumed host losing Android window focus should preserve guest Wayland
+     * keyboard/text-input focus across the transient focus loss (for example while an IME-owned
+     * language-switcher dialog or system IME picker holds window focus).
+     * Releasing Wayland focus immediately would emit {@code zwp_text_input_v3.leave} /
+     * {@code wl_keyboard.leave}, blurring Linux editors, dismissing popups, and causing Android's
+     * {@code HIDE_SAME_WINDOW_FOCUSED_WITHOUT_EDITOR} bounce when focus returns.
+     */
+    public static boolean shouldPreserveGuestFocusOnWindowFocusLost(boolean resumed,
+                                                                    boolean imeBound,
+                                                                    boolean imeInsetsVisible,
+                                                                    boolean immActive) {
+        return resumed && imeBound && (imeInsetsVisible || immActive);
+    }
+
+    /**
+     * Returns true when guest Wayland focus that was preserved across a transient window-focus
+     * loss should now be released because Android deactivated our IME client while the host
+     * Activity remained unfocused (e.g. user tapped another split-screen/freeform app).
+     * Note: switching IMEs ({@code MSG_UNBIND}) keeps {@code immActive == true}, so guest focus
+     * remains preserved across IME switches.
+     */
+    public static boolean shouldReleaseDeferredGuestFocus(boolean guestFocusPreserved,
+                                                          boolean hasWindowFocus,
+                                                          boolean immActive) {
+        return guestFocusPreserved && !hasWindowFocus && !immActive;
+    }
+
+    /**
      * Computes the exact view-coordinate tap-near-IME-cursor bounding box used by
      * {@link #isTapNearImeCursor}, allowing the visual IME debug overlay to render the real hit zone.
      */

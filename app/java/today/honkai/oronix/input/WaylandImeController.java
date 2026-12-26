@@ -62,6 +62,9 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private ImePolicyLogic.SoftUiIntent currentSoftUi = ImePolicyLogic.SoftUiIntent.HIDE;
     private boolean imeInsetsVisible;
     private boolean bindingDirty;
+    private boolean pendingPlatformSync;
+    private boolean pendingPlatformHide;
+    private boolean guestFocusPreservedWhileUnfocused;
     private boolean imeInputActive;
     private long lastPinShowMs;
 
@@ -211,6 +214,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             hasLastCursorAnchor = false;
             imeInputActive = false;
             activeIc = null;
+            maybeReleaseDeferredGuestFocus();
             emitDebugSnapshotIfActive();
         }
     }
@@ -251,6 +255,39 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         if (target != null) target.removeCallbacks(imeDeferredRestartTask);
     }
 
+    private boolean isImmActiveOnTarget() {
+        InputMethodManager imm = getImm();
+        View target = targetView();
+        if (imm == null || target == null) return false;
+        try {
+            return imm.isActive(target);
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    /**
+     * Called by host Activities in {@code onWindowFocusChanged(false)} to decide whether guest
+     * Wayland keyboard/text-input focus should remain active across a transient focus loss
+     * (such as an IME-owned language-switcher dialog or system IME picker).
+     */
+    public boolean shouldPreserveGuestFocusOnWindowFocusLost(boolean resumed) {
+        boolean curVis = ImePlatformAdapter.isImeInsetsVisible(rootView(), imeInsetsVisible);
+        imeInsetsVisible = curVis;
+        boolean preserve = ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(
+            resumed, currentBinding.isBound(), curVis, isImmActiveOnTarget());
+        guestFocusPreservedWhileUnfocused = preserve;
+        return preserve;
+    }
+
+    private void maybeReleaseDeferredGuestFocus() {
+        if (ImePolicyLogic.shouldReleaseDeferredGuestFocus(
+                guestFocusPreservedWhileUnfocused, hasWindowFocus(), isImmActiveOnTarget())) {
+            guestFocusPreservedWhileUnfocused = false;
+            host.onImeSessionLostWhileUnfocused();
+        }
+    }
+
     private void runDeferredRestartInput() {
         imeDeferredRestartPending = false;
         imeDeferredRestartDelayed = false;
@@ -263,6 +300,11 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             return;
         }
         activeIc.clearSuppressedComposing();
+        if (!ImePolicyLogic.canMutatePlatformIme(hasWindowFocus())) {
+            bindingDirty = true;
+            pendingPlatformSync = true;
+            return;
+        }
         ImePlatformAdapter.restartInput(getImm(), target);
     }
 
@@ -467,6 +509,9 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void onImeInsetsChanged(boolean imeVis) {
         boolean wasVis = imeInsetsVisible;
         imeInsetsVisible = imeVis;
+        if (!imeVis) {
+            maybeReleaseDeferredGuestFocus();
+        }
         if (wasVis && !imeVis) {
             boolean hwKbd = isHardKeyboardActive(hostConfig());
             ImePolicyLogic.UserOverride next = ImePolicyLogic.nextOverrideOnImeInsetsHidden(
@@ -490,6 +535,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     public void onWindowFocusGainedPost() {
+        guestFocusPreservedWhileUnfocused = false;
         Configuration cfg = hostConfig();
         syncHardwareKeyboardPolicy(cfg);
         if (currentSoftUi == ImePolicyLogic.SoftUiIntent.SHOW && !imeInsetsVisible) {
@@ -524,6 +570,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         unregisterImeChangedReceiver();
         hwKbdObserver.unregister();
         imeReshowToken++;
+        guestFocusPreservedWhileUnfocused = false;
         cancelDeferredRestartInput();
         if (userOverride == ImePolicyLogic.UserOverride.PIN_SHOW) {
             userOverride = ImePolicyLogic.UserOverride.AUTO;
@@ -543,6 +590,9 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         cancelPendingImeDisable();
         cancelDeferredRestartInput();
         imeInputActive = false;
+        pendingPlatformSync = false;
+        pendingPlatformHide = false;
+        guestFocusPreservedWhileUnfocused = false;
         userOverride = ImePolicyLogic.UserOverride.AUTO;
     }
 
@@ -738,41 +788,78 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         currentEffectiveLevel = dec.effectiveLevel;
         currentBinding = dec.binding;
 
-        if (!currentBinding.isBound()) {
-            /* Unbinding: hide soft UI and restartInput WITHOUT resetLocal() so closeConnection()
-             * flushes/clears any active Wayland preedit cleanly and detaches the IME session. */
-            if (prevSoftUi != ImePolicyLogic.SoftUiIntent.HIDE || imeInsetsVisible) {
-                ImePlatformAdapter.hideSoftIme(imm, targetV);
-            }
-            if (bindingChanged || activeIc != null) {
-                restartInputNow(targetV);
-            }
-            bindingDirty = false;
-            currentSoftUi = ImePolicyLogic.SoftUiIntent.HIDE;
-        } else {
-            boolean needRestart = bindingChanged || bindingDirty || forceRestartIfBound || activeIc == null;
-            if (needRestart && targetV != null && targetV.getWindowToken() != null) {
-                if (hasWindowFocus() && !targetV.hasFocus()) targetV.requestFocus();
-                if (!bindingChanged && activeIc != null) activeIc.resetLocal();
-                bindingDirty = false;
-                restartInputNow(targetV);
-            }
-            if (dec.softUi == ImePolicyLogic.SoftUiIntent.SHOW) {
-                if (hasWindowFocus() && targetV != null && targetV.getWindowToken() != null
-                        && (forceShowIfShow || prevSoftUi != ImePolicyLogic.SoftUiIntent.SHOW || !imeInsetsVisible)) {
-                    if (!targetV.hasFocus()) targetV.requestFocus();
-                    ImePlatformAdapter.showSoftIme(imm, targetV);
-                }
-            } else if (dec.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE) {
-                if ((prevSoftUi == ImePolicyLogic.SoftUiIntent.SHOW || forceHideIfNotShow) && imeInsetsVisible) {
-                    ImePlatformAdapter.hideSoftIme(imm, targetV);
-                }
-            } else {
+        boolean canTouchPlatform = ImePolicyLogic.canMutatePlatformIme(hasWindowFocus());
+        if (!canTouchPlatform) {
+            if (!currentBinding.isBound()) {
                 if (prevSoftUi != ImePolicyLogic.SoftUiIntent.HIDE || imeInsetsVisible) {
+                    pendingPlatformHide = true;
+                    pendingPlatformSync = true;
+                }
+                if (bindingChanged || activeIc != null) {
+                    pendingPlatformSync = true;
+                }
+                bindingDirty = false;
+                currentSoftUi = ImePolicyLogic.SoftUiIntent.HIDE;
+            } else {
+                if (bindingChanged || bindingDirty || forceRestartIfBound || activeIc == null) {
+                    bindingDirty = true;
+                    pendingPlatformSync = true;
+                }
+                if (dec.softUi == ImePolicyLogic.SoftUiIntent.SHOW) {
+                    pendingPlatformSync = true;
+                } else if (dec.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE) {
+                    if ((prevSoftUi == ImePolicyLogic.SoftUiIntent.SHOW || forceHideIfNotShow) && imeInsetsVisible) {
+                        pendingPlatformHide = true;
+                        pendingPlatformSync = true;
+                    }
+                } else {
+                    if (prevSoftUi != ImePolicyLogic.SoftUiIntent.HIDE || imeInsetsVisible) {
+                        pendingPlatformHide = true;
+                        pendingPlatformSync = true;
+                    }
+                }
+                currentSoftUi = dec.softUi;
+            }
+        } else {
+            boolean effForceHide = forceHideIfNotShow || pendingPlatformHide;
+            pendingPlatformSync = false;
+            pendingPlatformHide = false;
+            if (!currentBinding.isBound()) {
+                /* Unbinding: hide soft UI and restartInput WITHOUT resetLocal() so closeConnection()
+                 * flushes/clears any active Wayland preedit cleanly and detaches the IME session. */
+                if (prevSoftUi != ImePolicyLogic.SoftUiIntent.HIDE || effForceHide || imeInsetsVisible) {
                     ImePlatformAdapter.hideSoftIme(imm, targetV);
                 }
+                if (bindingChanged || activeIc != null) {
+                    restartInputNow(targetV);
+                }
+                bindingDirty = false;
+                currentSoftUi = ImePolicyLogic.SoftUiIntent.HIDE;
+            } else {
+                boolean needRestart = bindingChanged || bindingDirty || forceRestartIfBound || activeIc == null;
+                if (needRestart && targetV != null && targetV.getWindowToken() != null) {
+                    if (!targetV.hasFocus()) targetV.requestFocus();
+                    if (!bindingChanged && activeIc != null) activeIc.resetLocal();
+                    bindingDirty = false;
+                    restartInputNow(targetV);
+                }
+                if (dec.softUi == ImePolicyLogic.SoftUiIntent.SHOW) {
+                    if (targetV != null && targetV.getWindowToken() != null
+                            && (forceShowIfShow || prevSoftUi != ImePolicyLogic.SoftUiIntent.SHOW || !imeInsetsVisible)) {
+                        if (!targetV.hasFocus()) targetV.requestFocus();
+                        ImePlatformAdapter.showSoftIme(imm, targetV);
+                    }
+                } else if (dec.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE) {
+                    if ((prevSoftUi == ImePolicyLogic.SoftUiIntent.SHOW || effForceHide) && imeInsetsVisible) {
+                        ImePlatformAdapter.hideSoftIme(imm, targetV);
+                    }
+                } else {
+                    if (prevSoftUi != ImePolicyLogic.SoftUiIntent.HIDE || effForceHide || imeInsetsVisible) {
+                        ImePlatformAdapter.hideSoftIme(imm, targetV);
+                    }
+                }
+                currentSoftUi = dec.softUi;
             }
-            currentSoftUi = dec.softUi;
         }
 
         host.onImeButtonStateChanged(dec.floatingBtn, wlEnabled, !effCfg.autoPopup);
@@ -866,10 +953,20 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                     return;
                 }
                 activeIc.clearSuppressedComposing();
-                restartInputNow(target);
+                if (ImePolicyLogic.canMutatePlatformIme(hasWindowFocus())) {
+                    restartInputNow(target);
+                } else {
+                    bindingDirty = true;
+                    pendingPlatformSync = true;
+                }
             } else if (cause == 1 && activeIc != null && activeIc.hasComposing()) {
                 activeIc.clearPreeditOnly();
-                restartInputNow(target);
+                if (ImePolicyLogic.canMutatePlatformIme(hasWindowFocus())) {
+                    restartInputNow(target);
+                } else {
+                    bindingDirty = true;
+                    pendingPlatformSync = true;
+                }
             } else {
                 imm.updateSelection(target, surr.getCursor(), surr.getAnchor(), -1, -1);
                 if (cursorMonitorActive && hasImeCursor) emitCursorAnchorInfo(false);

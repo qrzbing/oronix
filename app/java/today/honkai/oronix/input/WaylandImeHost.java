@@ -77,6 +77,13 @@ public interface WaylandImeHost {
     /** Receives reactive IME debug snapshots while {@link #isImeDebugActive()} is true. */
     default void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {}
 
+    /**
+     * Called when guest Wayland focus was preserved across a transient window-focus loss
+     * (e.g. an IME-owned dialog) and Android later deactivated our IME session while this
+     * host Activity remained unfocused (e.g. another multi-window app took focus).
+     */
+    default void onImeSessionLostWhileUnfocused() {}
+
     /** Active virtual modifier bitmask (ModifierRailLogic.MOD_*) for soft-IME shortcut routing. */
     default int getActiveVirtualModMask() { return 0; }
 

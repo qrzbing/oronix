@@ -430,7 +430,9 @@ public final class TouchpadControllerActivity extends Activity
             mouseController.onExternalPauseOrFocusLost((int) nowMs);
             if (stylusController != null) stylusController.onWindowFocusLost(nowMs);
             trackpadAdapter.cancelActiveGesture(nowMs);
-            if (activeWinId > 0) WaylandServer.setFocus(activeWinId, false);
+            if (activeWinId > 0 && !ime.shouldPreserveGuestFocusOnWindowFocusLost(resumed)) {
+                WaylandServer.setFocus(activeWinId, false);
+            }
         }
     }
 
@@ -909,6 +911,9 @@ public final class TouchpadControllerActivity extends Activity
     @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, activeWinId); }
     @Override public int getActiveVirtualModMask() { return railLogic != null ? railLogic.getActiveVirtualModMask() : 0; }
     @Override public boolean supportsCursorAnchorReporting() { return false; }
+    @Override public void onImeSessionLostWhileUnfocused() {
+        if (activeWinId > 0 && !hasWindowFocus()) WaylandServer.setFocus(activeWinId, false);
+    }
 
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }
