@@ -18,8 +18,8 @@ import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.input.ImePolicyLogic;
 
 /**
- * Lazy, zero-overhead-when-disabled Debug Overlay controller for WaylandActivity,
- * WaylandDesktopActivity, and DesktopHostActivity.
+ * Lazy, zero-overhead-when-disabled Debug Overlay controller for WaylandActivity
+ * and DesktopHostActivity.
  *
  * Hosts three independently toggleable debug modules:
  *   1. Render Path & FPS telemetry capsule (polled via HudPoller only while enabled);
