@@ -27,6 +27,7 @@ public final class UpdateManifestLogic {
     /* Canonical Hub component IDs. */
     public static final String ID_ORONIX = "oronix";
     public static final String ID_KEYBRIDGE = "keybridge";
+    public static final String ID_USBBRIDGE = "usbbridge";
     public static final String ID_AQUICAST = "aquicast";
     public static final String ID_GPU_DRIVER = "gpu_driver";
     public static final String ID_MANAGED_BASE = "managed_base";
@@ -36,6 +37,8 @@ public final class UpdateManifestLogic {
     public static final String HOST_PACKAGE = "today.honkai.oronix";
     public static final String KEYBRIDGE_PACKAGE = "today.honkai.oronix.keybridge";
     public static final int HOST_KEYBRIDGE_PROTOCOL_VERSION = 1;
+    public static final String USBBRIDGE_PACKAGE = "today.honkai.oronix.usbbridge";
+    public static final int HOST_USBBRIDGE_PROTOCOL_VERSION = 1;
 
     /* All prefixes MUST stay lowercase because validateOfficialUrl matches against lower = url.toLowerCase(Locale.ROOT). */
     private static final String PREFIX_GITHUB_ERA_NOVA = "https://github.com/era-nova/";

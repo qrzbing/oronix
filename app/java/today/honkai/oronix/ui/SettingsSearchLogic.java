@@ -34,6 +34,7 @@ public final class SettingsSearchLogic {
     public static final String TARGET_BACKUP = "backup";
     public static final String TARGET_GPU_DRIVERS = "gpu_drivers";
     public static final String TARGET_COMPONENTS = "components";
+    public static final String TARGET_USB = "usb";
     public static final String TARGET_UPDATES = "updates";
     public static final String TARGET_GUEST_TURNIP = "guest_turnip";
     public static final String TARGET_HOST_TURNIP = "host_turnip";
@@ -192,13 +193,13 @@ public final class SettingsSearchLogic {
     }
 
     /**
-     * Builds the default Global Settings catalog covering all 33 primary targets plus deep sub-settings
+     * Builds the default Global Settings catalog covering all 34 primary targets plus deep sub-settings
      * across the 7 Global Settings sections, with bilingual new and legacy aliases.
      * Top-level settings are placed first so ties favor primary destinations, while deep sub-settings
      * rank above parent rows whenever a query directly matches the sub-setting title.
      */
     public static List<Entry> buildDefaultCatalog(boolean api31Plus, boolean api33Plus) {
-        List<Entry> entries = new ArrayList<>(76);
+        List<Entry> entries = new ArrayList<>(78);
 
         String secAppearance = I18n.t(S.main_sec_appearance_only);
         String secWindow = I18n.t(S.main_sec_window_display);
@@ -208,7 +209,7 @@ public final class SettingsSearchLogic {
         String secDefaultsData = I18n.t(S.main_sec_defaults_data);
         String secServiceAbout = I18n.t(S.main_sec_service_about);
 
-        /* ======================== TOP-LEVEL SETTINGS (ALL 33 TARGETS) ======================== */
+        /* ======================== TOP-LEVEL SETTINGS (ALL 34 TARGETS) ======================== */
 
         /* 1. Appearance */
         entries.add(new Entry(
@@ -268,7 +269,11 @@ public final class SettingsSearchLogic {
         entries.add(new Entry(
             TARGET_COMPONENTS, secComponents, I18n.t(S.main_set_components),
             I18n.t(S.main_set_components_sub),
-            "components extensions hub plugins companion oronix desktop keybridge aquicast web client guest base runtime bases app compat rules recipes apk self update 组件 扩展 扩展插件 桌面扩展 伴侣 基础环境 底座 兼容规则 应用兼容 主程序 更新"));
+            "components extensions hub plugins companion oronix desktop keybridge usbbridge aquicast web client guest base runtime bases app compat rules recipes apk self update 组件 扩展 扩展插件 桌面扩展 伴侣 基础环境 底座 兼容规则 应用兼容 主程序 更新"));
+        entries.add(new Entry(
+            TARGET_USB, secComponents, I18n.t(S.main_set_usb),
+            I18n.t(S.setsec_usb_sub),
+            "usb usbbridge libusb fastboot adb dfu dfu-util openocd stlink jtag esp32 esptool flasher serial otg termux-usb oronix-usb /dev/bus/usb 烧录 刷机 串口 外设 透传 调试器"));
         entries.add(new Entry(
             TARGET_HUD, secComponents, I18n.t(S.main_set_hud),
             I18n.t(S.main_set_hud_sub),

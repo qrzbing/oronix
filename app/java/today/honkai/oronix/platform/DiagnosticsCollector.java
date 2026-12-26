@@ -58,6 +58,9 @@ import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.ui.AsyncActionRunner;
 import today.honkai.oronix.ui.UiKit;
+import today.honkai.oronix.usb.UsbBridgeClient;
+import today.honkai.oronix.usb.UsbBridgeLogic;
+import today.honkai.oronix.usb.UsbServer;
 
 /**
  * Off-UI-thread Android diagnostics snapshot collector, clipboard copier, and SAF {@code .txt} exporter.
@@ -423,6 +426,7 @@ public final class DiagnosticsCollector {
             .activeRecordStreams(PulseServer.hasActiveRecordStreams())
             .gamepadRunning(GamepadServer.isRunning())
             .connectedGamepadCount(GamepadServer.connectedDeviceCount())
+            .usbBridgeSummary(formatUsbBridgeSummary(app))
             .activePortalCount(PortalBridge.activeInstanceCount())
             .runningInstanceCount(LinuxService.runningCount())
             .openWindowCount(WaylandServer.windowCount())
@@ -440,6 +444,30 @@ public final class DiagnosticsCollector {
             .waylandNativeLogs(WaylandServer.recentNativeLogs(MAX_LOGCAT_LINES));
 
         return b.build();
+    }
+
+    private static String formatUsbBridgeSummary(Context app) {
+        try {
+            UsbBridgeClient.StatusSnapshot snap = UsbBridgeClient.getInstance().getStatusSnapshot(app);
+            StringBuilder sb = new StringBuilder(96);
+            sb.append(snap.enabledInOronix ? "on" : "off");
+            sb.append(" · state=").append(snap.state.name().toLowerCase(Locale.ROOT));
+            if (snap.installed) {
+                sb.append(" · sig=").append(snap.signatureValid ? "ok" : "mismatch");
+                if (snap.packageDisabled) sb.append(" (disabled)");
+            }
+            if (snap.bound) {
+                sb.append(" · proto=v").append(snap.protocolVersion);
+                sb.append(" · policy=").append(UsbBridgeLogic.policyToPref(snap.policy));
+                sb.append(" · devices=").append(snap.devices.size());
+            }
+            if (UsbServer.isRunning()) {
+                sb.append(" · server=running");
+            }
+            return sb.toString();
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
     }
 
     private static List<String> probeGpuDeviceNodes() {

@@ -48,6 +48,7 @@ public final class UpdateManifestLogicTest {
 
         check("oronix".equals(UpdateManifestLogic.ID_ORONIX), "ID_ORONIX");
         check("keybridge".equals(UpdateManifestLogic.ID_KEYBRIDGE), "ID_KEYBRIDGE");
+        check("usbbridge".equals(UpdateManifestLogic.ID_USBBRIDGE), "ID_USBBRIDGE");
         check("aquicast".equals(UpdateManifestLogic.ID_AQUICAST), "ID_AQUICAST");
         check("gpu_driver".equals(UpdateManifestLogic.ID_GPU_DRIVER), "ID_GPU_DRIVER");
         check("managed_base".equals(UpdateManifestLogic.ID_MANAGED_BASE), "ID_MANAGED_BASE");
@@ -56,6 +57,8 @@ public final class UpdateManifestLogicTest {
         check("today.honkai.oronix".equals(UpdateManifestLogic.HOST_PACKAGE), "HOST_PACKAGE");
         check("today.honkai.oronix.keybridge".equals(UpdateManifestLogic.KEYBRIDGE_PACKAGE), "KEYBRIDGE_PACKAGE");
         check(UpdateManifestLogic.HOST_KEYBRIDGE_PROTOCOL_VERSION == 1, "HOST_KEYBRIDGE_PROTOCOL_VERSION == 1");
+        check("today.honkai.oronix.usbbridge".equals(UpdateManifestLogic.USBBRIDGE_PACKAGE), "USBBRIDGE_PACKAGE");
+        check(UpdateManifestLogic.HOST_USBBRIDGE_PROTOCOL_VERSION == 1, "HOST_USBBRIDGE_PROTOCOL_VERSION == 1");
     }
 
     private static void testCommitRevAndSha256Validators() {
@@ -102,6 +105,8 @@ public final class UpdateManifestLogicTest {
             { VALID_REL, true, true, "official Era-Nova github release tag page" },
             { "https://github.com/Era-Nova/oronix-keyboard/releases/download/v1.0.0/oronix-keybridge-v1.0.0.apk", true, true, "official Era-Nova/oronix-keyboard release APK" },
             { "https://github.com/Era-Nova/oronix-keyboard/releases/tag/v1.0.0", true, true, "official Era-Nova/oronix-keyboard tag page" },
+            { "https://github.com/Era-Nova/oronix-usbbridge/releases/download/v0.1.0/oronix-usbbridge-v0.1.0.apk", true, true, "official Era-Nova/oronix-usbbridge release APK" },
+            { "https://github.com/Era-Nova/oronix-usbbridge/releases/tag/v0.1.0", true, true, "official Era-Nova/oronix-usbbridge tag page" },
             { "https://github.com/ERA-NOVA/oronix", false, true, "case-insensitive Era-Nova repo root allowed for releaseUrl only" },
             { "https://raw.githubusercontent.com/Era-Nova/oronix-packages/master/apk/kb.apk", true, false, "raw Era-Nova official download" },
             { "https://github.com/era-nova-evil/oronix/releases/download/v1/a.apk", false, false, "rejects Era-Nova owner suffix spoof" },

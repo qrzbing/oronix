@@ -988,6 +988,9 @@ public final class MainActivity extends OronixActivity {
             case SettingsSearchLogic.TARGET_COMPONENTS:
                 startActivity(ComponentsActivity.intent(this));
                 break;
+            case SettingsSearchLogic.TARGET_USB:
+                openSettingsSection(SettingsSectionActivity.SECTION_USB);
+                break;
             case SettingsSearchLogic.TARGET_UPDATES:
                 openSettingsSection(SettingsSectionActivity.SECTION_UPDATES);
                 break;
@@ -1144,6 +1147,9 @@ public final class MainActivity extends OronixActivity {
                     () -> startActivity(TurnipActivity.intent(this, false, null)))
                 .nav(I18n.t(S.main_set_components), componentsSub, componentsVal,
                     () -> startActivity(ComponentsActivity.intent(this)))
+                .nav(I18n.t(S.main_set_usb), I18n.t(S.main_set_usb_sub),
+                    SettingsSectionActivity.usbBridgeSummary(this),
+                    () -> openSettingsSection(SettingsSectionActivity.SECTION_USB))
                 .nav(I18n.t(S.main_set_hud), null,
                     PrefsStore.isHudEnabled(this)
                         ? PrefsStore.hudPositionLabel(PrefsStore.getHudPosition(this))
@@ -1215,6 +1221,7 @@ public final class MainActivity extends OronixActivity {
         int cnt = 0;
         String[] extIds = {
             UpdateManifestLogic.ID_KEYBRIDGE,
+            UpdateManifestLogic.ID_USBBRIDGE,
             UpdateManifestLogic.ID_AQUICAST
         };
         for (String id : extIds) {

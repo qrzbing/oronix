@@ -34,10 +34,11 @@ import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.distro.SharedNixStore;
 import today.honkai.oronix.portal.PortalBridge;
+import today.honkai.oronix.usb.UsbServer;
 
 /**
- * Per-instance runtime session registry, shared Wayland/Pulse/Gamepad/Portal/Xwayland lifecycle,
- * pending start/terminal waiter coordination, and teardown cleanup.
+ * Per-instance runtime session registry, shared Wayland/Pulse/Gamepad/USB/Portal/Xwayland
+ * lifecycle, pending start/terminal waiter coordination, and teardown cleanup.
  */
 public final class SessionManager {
     private static final String TAG = "Oronix";
@@ -87,17 +88,22 @@ public final class SessionManager {
         final String runtimeId;
         final File rtDir;
         final File vinputDir;
+        final File vusbDir;
         final boolean waylandAcquired;
         final boolean pulseAcquired;
         final boolean gamepadAcquired;
         final boolean gamepadRegistered;
+        final boolean usbAcquired;
+        final boolean usbRegistered;
         final PortalBridge.Session portal;
         final XwaylandSupervisor xwayland;
         volatile boolean closed;
 
-        InstanceSession(Instance inst, String[] binds, String runtimeId, File rtDir, File vinputDir,
+        InstanceSession(Instance inst, String[] binds, String runtimeId, File rtDir,
+                        File vinputDir, File vusbDir,
                         boolean waylandAcquired, boolean pulseAcquired,
                         boolean gamepadAcquired, boolean gamepadRegistered,
+                        boolean usbAcquired, boolean usbRegistered,
                         PortalBridge.Session portal, XwaylandSupervisor xwayland) {
             this.id = inst.id;
             this.label = inst.name;
@@ -109,10 +115,13 @@ public final class SessionManager {
             this.runtimeId = runtimeId;
             this.rtDir = rtDir;
             this.vinputDir = vinputDir;
+            this.vusbDir = vusbDir;
             this.waylandAcquired = waylandAcquired;
             this.pulseAcquired = pulseAcquired;
             this.gamepadAcquired = gamepadAcquired;
             this.gamepadRegistered = gamepadRegistered;
+            this.usbAcquired = usbAcquired;
+            this.usbRegistered = usbRegistered;
             this.portal = portal;
             this.xwayland = xwayland;
         }
@@ -373,6 +382,10 @@ public final class SessionManager {
         return new File(runtimeRoot(ctx), "in");
     }
 
+    private static File vusbRootDir(Context ctx) {
+        return new File(runtimeRoot(ctx), "vusb");
+    }
+
     private static boolean isUnixSocketPresent(File f) {
         if (f == null) return false;
         try {
@@ -443,10 +456,12 @@ public final class SessionManager {
                     if (s.runtimeId != null && !s.runtimeId.isEmpty()) activeIds.add(s.runtimeId);
                     if (s.rtDir != null) activeIds.add(s.rtDir.getName());
                     if (s.vinputDir != null) activeIds.add(s.vinputDir.getName());
+                    if (s.vusbDir != null) activeIds.add(s.vusbDir.getName());
                 }
             }
             pruneInactiveChildren(rtRootDir(app), activeIds);
             pruneInactiveChildren(vinputRootDir(app), activeIds);
+            pruneInactiveChildren(vusbRootDir(app), activeIds);
             if (activeIds.isEmpty() && !WaylandServer.isRunning() && !PulseServer.isRunning()) {
                 File wl = waylandDir(app);
                 File[] kids = (wl.isDirectory() && !PosixFs.isSymlink(wl)) ? wl.listFiles() : null;
@@ -563,8 +578,8 @@ public final class SessionManager {
     }
 
     private static String[] buildSessionBinds(Context ctx, Instance inst, String[] userBinds, File wlDir,
-                                              File rtDir, File vinputDir,
-                                              boolean wlOk, boolean paOk, boolean gpOk) {
+                                              File rtDir, File vinputDir, File vusbDir,
+                                              boolean wlOk, boolean paOk, boolean gpOk, boolean usbOk) {
         List<String> sysBinds = new ArrayList<>();
         String nixBind = SharedNixStore.sharedNixBindSpec(ctx, inst.rootfsDir());
         if (nixBind != null) sysBinds.add(nixBind);
@@ -598,6 +613,20 @@ public final class SessionManager {
             sysBinds.add(new File(vinputDir, "sys-dev-char").getPath() + ":/sys/dev/char");
             sysBinds.add(new File(vinputDir, "udev-data").getPath() + ":/run/udev/data");
         }
+        if (usbOk && vusbDir != null) {
+            new File(inst.rootfsDir(), "dev/bus/usb").mkdirs();
+            new File(inst.rootfsDir(), "sys/bus/usb/devices").mkdirs();
+            sysBinds.add(new File(vusbDir, "dev").getPath() + ":/dev/bus/usb");
+            sysBinds.add(new File(vusbDir, "sys-usb-devices").getPath() + ":/sys/bus/usb/devices");
+            if (rtDir != null) {
+                sysBinds.add(new File(vusbDir, "ctl").getPath() + ":/run/user/0/usb.sock");
+            }
+            if (!gpOk || vinputDir == null) {
+                new File(inst.rootfsDir(), "run/udev/data").mkdirs();
+                sysBinds.add(new File(vusbDir, "sys-dev-char").getPath() + ":/sys/dev/char");
+                sysBinds.add(new File(vusbDir, "udev-data").getPath() + ":/run/udev/data");
+            }
+        }
         return GuestConfigLogic.mergeBinds(sysBinds, userBinds);
     }
 
@@ -608,10 +637,12 @@ public final class SessionManager {
             if (existing != null) return existing;
         }
         boolean wlOk = false, paOk = false, gpAcquired = false, gpRegistered = false;
+        boolean usbAcquired = false, usbRegistered = false;
         PortalBridge.Session portal = null;
         XwaylandSupervisor xwl = null;
         File rtDir = null;
         File vinputDir = null;
+        File vusbDir = null;
         String runtimeId = shortRuntimeId(inst.id);
         acquireRuntimeId(runtimeId);
         try {
@@ -633,6 +664,28 @@ public final class SessionManager {
             new File(rootDir, "run/udev/data").mkdirs();
             gpAcquired = GamepadServer.acquire(ctx);
             gpRegistered = gpAcquired && GamepadServer.registerInstance(ctx, inst.id, vinputDir);
+            if (PrefsStore.isUsbBridgeEnabled(ctx)) {
+                File vusbRoot = vusbRootDir(ctx);
+                ensurePrivateRuntimeDir(vusbRoot);
+                vusbDir = new File(vusbRoot, runtimeId);
+                PosixFs.deleteRecursive(vusbDir);
+                ensurePrivateRuntimeDir(vusbDir);
+                File udevDataDir = (gpRegistered && vinputDir != null)
+                    ? new File(vinputDir, "udev-data")
+                    : new File(vusbDir, "udev-data");
+                File sysDevCharDir = (gpRegistered && vinputDir != null)
+                    ? new File(vinputDir, "sys-dev-char")
+                    : new File(vusbDir, "sys-dev-char");
+                UsbServer.acquire(ctx);
+                usbAcquired = true;
+                usbRegistered = UsbServer.registerInstance(ctx, inst.id, vusbDir, udevDataDir, sysDevCharDir);
+                if (!usbRegistered) {
+                    UsbServer.release();
+                    usbAcquired = false;
+                    PosixFs.deleteRecursive(vusbDir);
+                    vusbDir = null;
+                }
+            }
             String[] userBinds = inst.effectiveBinds(ctx);
             if (!hasRuntimeBind(userBinds)) {
                 File rtRoot = rtRootDir(ctx);
@@ -649,7 +702,9 @@ public final class SessionManager {
                     gpuAvail && WaylandServer.hasDmaheapImport());
                 syncVgbmWrapper(rtDir, wlOk);
             }
-            String[] binds = buildSessionBinds(ctx, inst, userBinds, wlDir, rtDir, vinputDir, wlOk, paOk, gpRegistered);
+            String[] binds = buildSessionBinds(
+                ctx, inst, userBinds, wlDir, rtDir, vinputDir, vusbDir,
+                wlOk, paOk, gpRegistered, usbRegistered);
             String janux = ctx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
             boolean hasRt = rtDir != null && hasRuntimeBind(binds);
             portal = hasRt ? PortalBridge.start(ctx, inst, janux, rtDir, binds) : null;
@@ -659,8 +714,9 @@ public final class SessionManager {
             }
             boolean xwlOk = xwl != null && xwl.startAndAwait(1500);
             boolean portalOk = portal != null && portal.awaitReady(1000);
-            InstanceSession sess = new InstanceSession(inst, binds, runtimeId, rtDir, vinputDir,
-                wlOk, paOk, gpAcquired, gpRegistered, portal, xwl);
+            InstanceSession sess = new InstanceSession(inst, binds, runtimeId, rtDir,
+                vinputDir, vusbDir, wlOk, paOk, gpAcquired, gpRegistered,
+                usbAcquired, usbRegistered, portal, xwl);
             synchronized (SESSIONS) {
                 if (!canCommit.getAsBoolean()) {
                     throw new InterruptedException("Service destroyed during instance start");
@@ -669,11 +725,12 @@ public final class SessionManager {
             }
             String xwlDisp = xwl != null ? xwl.display() : null;
             Log.i(TAG, "Started instance " + inst.id + " wl=" + wlOk + " pa=" + paOk
-                + " gp=" + gpRegistered + " portal=" + portalOk + " xwl=" + xwlOk
+                + " gp=" + gpRegistered + " usb=" + usbRegistered + " portal=" + portalOk + " xwl=" + xwlOk
                 + (xwlOk && xwlDisp != null ? "(" + xwlDisp + ")" : ""));
             AppLogStore.append(inst.id, AppLogStore.CAT_EVENT, "instance",
                 "Instance started · " + inst.name + " (" + (wlOk ? "Wayland ready" : "no Wayland")
                 + (paOk ? " · Audio ready" : "") + (gpRegistered ? " · Gamepad ready" : "")
+                + (usbRegistered ? " · USB ready" : "")
                 + (portalOk ? " · Portal ready" : "")
                 + (xwlOk && xwlDisp != null ? " · Xwayland " + xwlDisp : "") + ")");
             notifyStateChanged();
@@ -686,9 +743,12 @@ public final class SessionManager {
                     inst.rootfsPath, rtDir != null ? rtDir.getAbsolutePath() : null);
             }
             if (rtDir != null) PosixFs.deleteRecursive(rtDir);
+            if (usbRegistered) UsbServer.unregisterInstance(inst.id);
+            if (vusbDir != null) PosixFs.deleteRecursive(vusbDir);
             if (gpRegistered) GamepadServer.unregisterInstance(inst.id);
             if (vinputDir != null) PosixFs.deleteRecursive(vinputDir);
             releaseRuntimeId(runtimeId);
+            if (usbAcquired) UsbServer.release();
             if (gpAcquired) GamepadServer.release();
             if (paOk) PulseServer.release();
             if (wlOk) WaylandServer.release();
@@ -800,9 +860,12 @@ public final class SessionManager {
             PosixFs.deleteRecursive(new File(sess.rtDir, "dnd"));
             PosixFs.deleteRecursive(sess.rtDir);
         }
+        if (sess.usbRegistered) UsbServer.unregisterInstance(sess.id);
+        if (sess.vusbDir != null) PosixFs.deleteRecursive(sess.vusbDir);
         if (sess.gamepadRegistered) GamepadServer.unregisterInstance(sess.id);
         if (sess.vinputDir != null) PosixFs.deleteRecursive(sess.vinputDir);
         releaseRuntimeId(sess.runtimeId);
+        if (sess.usbAcquired) UsbServer.release();
         if (sess.gamepadAcquired) GamepadServer.release();
         if (sess.pulseAcquired) PulseServer.release();
         if (sess.waylandAcquired) WaylandServer.release();

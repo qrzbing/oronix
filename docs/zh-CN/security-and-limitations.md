@@ -20,7 +20,7 @@ Oronix 完全运行在 Android 标准的非特权 `untrusted_app` 应用沙盒�
 - **应用内强校验伴生插件与主程序安装器（`REQUEST_INSTALL_PACKAGES`）**：在 **设置 → 扩展与组件** 中依据 `catalog/updates-v1.json` 触发的 APK 下载严格限定官方 `https://github.com/Era-Nova/` 与 `https://raw.githubusercontent.com/Era-Nova/` 白名单（迁移期兼容旧 `qrzbing/`），逐跳执行 HTTPS-only 与非回环重定向校验（`MirrorLogic.validateHttpRedirect`），流式常量时间比对 SHA-256 并以 64 MiB 上限写入 `0700` 私有目录的 `O_NOFOLLOW` 临时文件；在提交 `PackageInstaller.Session` 之前通过 `getPackageArchiveInfo(GET_SIGNING_CERTIFICATES)` 拒绝多签名 APK，并强制校验精确 `packageName`、单调 `versionCode`（拦截主程序降级）以及与当前运行 Oronix 主程序完全一致的单一签名证书（`CompanionPackageVerifier`），随后以显式包名可变 `PendingIntent`、`RECEIVER_NOT_EXPORTED`（API 33+）、失败/取消自动 `abandonSession()` 及 `finally` 临时文件必删保障收尾。
 - **便携 JSON 配置导入与第三方预设源隔离**：配置导出严格排除敏感密钥（`github_token`）、GPU 熔断状态、`/nix` 缓存与个人 `$HOME` 文件（分享模式还自动剥离代理、宿主挂载与自定义 `vkIcd`）。所有配置导入与第三方预设均对 URL 执行 HTTPS-only 及 SSRF/userinfo 校验，硬拦截高危环境变量（`LD_PRELOAD`、`PATH`、`ORONIX_*` 等，同样作用于热更新的 `compat/app-recipes.json`），绝不覆盖已有实例 rootfs，并在应用前弹出透明安全审查（自定义启动入口、环境变量/参数、网络/镜像与软件源、宿主挂载均明文展开且**默认不勾选**）。自定义第三方预设源采用 `<sourceId>:<rawId>` 隔离命名空间防止冒充官方 ID，禁止进入快速开始，无条件禁用本机编译（`allowLocalBuild = false`），且永不触发绿灯自动安装。
 - **分级隔离的剪贴板暴露**：`zwp_primary_selection_v1`（Linux 划词中键选择）与 Android 系统剪贴板严格隔离；全局 Wayland 数据控制协议（`ext_data_control_manager_v1` / `zwlr_data_control_manager_v1`）默认关闭。
-- **主包零无障碍权限与可选独立 UID 的 KeyBridge 伴生插件**：Oronix 主包不声明 `BIND_ACCESSIBILITY_SERVICE`。若需要在平板上抢回被 OEM 拦截的 `Super/Win` 或 `Alt+Tab`，可按需安装独立的约 `42 KB`（Release）伴生插件 `today.honkai.oronix.keybridge`（[`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)）：声明**零权限**（无 `INTERNET`）、强制 `canRetrieveWindowContent="false"`、每次 Binder 事务双向校验 UID 与对称 SHA-256 签名证书、由插件自身持有最大作用域上限（默认仅「系统快捷键」）、锁屏/息屏与 27 个系统键永久放行，并在分屏下自动降级「全部实体按键」。
+- **主包零无障碍与零 USB 权限 + 可选独立 UID 的 KeyBridge / UsbBridge 伴生插件**：Oronix 主包不声明 `BIND_ACCESSIBILITY_SERVICE` 与任何 USB 权限。若需要在平板上抢回被 OEM 拦截的 `Super/Win` 或 `Alt+Tab`，可按需安装独立的约 `42 KB`（Release）伴生插件 `today.honkai.oronix.keybridge`（[`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)）：声明**零权限**（无 `INTERNET`）、强制 `canRetrieveWindowContent="false"`、每次 Binder 事务双向校验 UID 与对称 SHA-256 签名证书、由插件自身持有最大作用域上限（默认仅「系统快捷键」）、锁屏/息屏与 27 个系统键永久放行，并在分屏下自动降级「全部实体按键」。同理，若需要将 Android USB Host（OTG）外设透传进 Linux（`libusb`、`fastboot`、`dfu-util`、`openocd`），可在 **设置 → USB 设备（UsbBridge）** 按需启用（默认关闭，零后台线程且绝不唤醒伴侣）并配合独立的零网络权限伴生插件 `today.honkai.oronix.usbbridge`（[`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge)），在读取任意 Parcel 字节前强制双向独占 UID 与单一签名证书 SHA-256 校验，由伴侣端持有权限策略上限（`关闭` / `逐设备确认` / `插拔放行`），仅在用户通过 Android `UsbManager` 显式授权后才传递 `usbdevfs` 文件描述符。
 
 ---
 
@@ -129,7 +129,12 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
   - 部分固定尺寸应用可能会忽略调整大小的 `configure` 事件（将在其图集槽内等比缩放居中，并自动反算指针/触控输入坐标）。
   - 音频不经网络传输（保留在宿主机 AAudio 播放）。
 
-### 音频与桌面 Portal
+### 音频、USB 透传与桌面 Portal
+
+- **USB 设备透传（`UsbBridge`，默认关闭）**：
+  - 默认关闭（零后台线程、不唤醒伴侣、不挂载 `/dev/bus/usb`）；需安装同一签名密钥构建的独立 `Oronix UsbBridge` 伴侣 APK，开启后需重启已运行实例生效。
+  - 仅经 Android 系统 `UsbManager` 弹窗显式授权的设备可被打开；启用期间，随该开关启动的实例内进程可访问已授权设备（在 `--no-sandbox` 浏览器访问不可信网页时，请勿长期保持敏感硬件密钥类 USB 设备处于授权状态）。
+  - 面向用户态 `usbdevfs`（`/dev/bus/usb`、`libusb`、`fastboot`、`dfu-util`、`openocd` 及用户态驱动工具）；免 Root 的 Android `UsbManager` 不创建内核态 `/dev/ttyUSB*`、`/dev/ttyACM*` 或块设备节点。
 
 - **PulseAudio 音频桥**：
   - 支持 PCM 播放与**默认关闭的可选麦克风采集**（`oronix-source`，不支持 AC3/DTS 直通）。

@@ -180,6 +180,34 @@ public final class ComponentHubLogicTest {
             check(st.state == tc[3] && !st.actionableUpdate && st.installed,
                 "keybridge local anomaly priority: " + tc[4]);
         }
+
+        /* ---------- USBBRIDGE ---------- */
+        String apkUsb = "https://github.com/Era-Nova/oronix-usbbridge/releases/download/v0.2.0/oronix-usbbridge.apk";
+        String relUsb = "https://github.com/Era-Nova/oronix-usbbridge/releases/tag/v0.2.0";
+        UpdateManifestLogic.PackageRelease usbNew = makePkg(
+            UpdateManifestLogic.ID_USBBRIDGE, UpdateManifestLogic.USBBRIDGE_PACKAGE, 2, "0.2.0",
+            SHA_1, 320_000L, apkUsb, relUsb, 27, 1);
+        ComponentHubLogic.ComponentStatus usbNotInst = ComponentHubLogic.evaluateCompanionApk(
+            UpdateManifestLogic.ID_USBBRIDGE, ComponentHubLogic.LocalPackageStatus.NOT_INSTALLED,
+            0, "", 0, false, 27, UpdateManifestLogic.HOST_USBBRIDGE_PROTOCOL_VERSION, usbNew, empty, false);
+        check(usbNotInst.state == ComponentHubLogic.InstallState.NOT_INSTALLED
+            && !usbNotInst.actionableUpdate && usbNotInst.hasDirectDownload()
+            && apkUsb.equals(usbNotInst.downloadUrl),
+            "usbbridge NOT_INSTALLED zero nag + 1-tap install preserved");
+
+        ComponentHubLogic.ComponentStatus usbUpd = ComponentHubLogic.evaluateCompanionApk(
+            UpdateManifestLogic.ID_USBBRIDGE, ComponentHubLogic.LocalPackageStatus.OK,
+            1, "0.1.0", 1, false, 27, UpdateManifestLogic.HOST_USBBRIDGE_PROTOCOL_VERSION, usbNew, empty, true);
+        check(usbUpd.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE
+            && usbUpd.actionableUpdate && "2".equals(usbUpd.skipVersionKey),
+            "usbbridge installed OK + newer compatible -> UPDATE_AVAILABLE");
+
+        ComponentHubLogic.ComponentStatus usbProtoMismatch = ComponentHubLogic.evaluateCompanionApk(
+            UpdateManifestLogic.ID_USBBRIDGE, ComponentHubLogic.LocalPackageStatus.OK,
+            1, "0.1.0", 2, false, 27, UpdateManifestLogic.HOST_USBBRIDGE_PROTOCOL_VERSION, usbNew, empty, false);
+        check(usbProtoMismatch.state == ComponentHubLogic.InstallState.INCOMPATIBLE_PROTOCOL
+            && !usbProtoMismatch.actionableUpdate,
+            "usbbridge local protocol mismatch -> INCOMPATIBLE_PROTOCOL");
     }
 
     private static void testEvaluateAquicastBundle() {

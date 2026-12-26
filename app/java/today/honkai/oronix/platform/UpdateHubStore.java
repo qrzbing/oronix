@@ -467,6 +467,26 @@ public final class UpdateHubStore {
             manifest != null ? manifest.packageRelease(UpdateManifestLogic.ID_KEYBRIDGE) : null,
             skipped, zh);
 
+        /* 2b. Oronix UsbBridge Companion */
+        CompanionPackageVerifier.VerifiedPackage usbVp =
+            CompanionPackageVerifier.verifySameSignaturePackage(
+                app, UpdateManifestLogic.USBBRIDGE_PACKAGE, PackageManager.GET_META_DATA, false);
+        ComponentHubLogic.LocalPackageStatus usbLoc = mapCompanionStatus(pm, usbVp);
+        int usbCode = safeVersionCode(usbVp.packageInfo);
+        String usbName = (usbVp.packageInfo != null && usbVp.packageInfo.versionName != null)
+            ? usbVp.packageInfo.versionName : "";
+        int usbProtoVer = readMetaPositiveInt(
+            usbVp.packageInfo, "today.honkai.oronix.usbbridge.PROTOCOL_VERSION");
+        ComponentHubLogic.ComponentStatus usbStatus = ComponentHubLogic.evaluateCompanionApk(
+            UpdateManifestLogic.ID_USBBRIDGE, usbLoc,
+            usbCode, usbName,
+            usbProtoVer,
+            false,
+            hostVersionCode,
+            UpdateManifestLogic.HOST_USBBRIDGE_PROTOCOL_VERSION,
+            manifest != null ? manifest.packageRelease(UpdateManifestLogic.ID_USBBRIDGE) : null,
+            skipped, zh);
+
         /* 3. Aquicast Web Client */
         CastWebLogic.InstalledWebMeta castInstalled = CastWebStore.readInstalledMeta(app);
         CastWebStore.RemoteManifestMeta castRemote = CastWebStore.readCachedRemoteManifestMeta(app);
@@ -619,7 +639,7 @@ public final class UpdateHubStore {
             AppCompatStore.lastUpdatedAtMs(app), AppCompatStore.isUsingCachedCopy(app));
 
         List<ComponentHubLogic.ComponentStatus> components = Arrays.asList(
-            selfStatus, kbStatus, aquicastStatus, gpuStatus, baseStatus, compatStatus);
+            selfStatus, kbStatus, usbStatus, aquicastStatus, gpuStatus, baseStatus, compatStatus);
         ComponentHubLogic.HubSummary summary = ComponentHubLogic.summarize(components, dismissedFp);
 
         HubSnapshot snap = new HubSnapshot(

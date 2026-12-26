@@ -196,6 +196,8 @@
   "main.set_theme": "Theme",
   "main.set_updates": "Update Settings",
   "main.set_updates_sub": "Automatic metadata checks, Wi-Fi-only policy & skipped versions",
+  "main.set_usb": "USB Devices (UsbBridge)",
+  "main.set_usb_sub": "Pass USB OTG devices to Linux (/dev/bus/usb, fastboot, dfu-util, openocd)",
   "main.set_vgbm": "Chromium / Electron HW Compositing (Experimental)",
   "main.set_vgbm_sub": "Use isolated virtual DRM/GBM (dmabuf) for Electron & Chromium Wayland apps when Host + Guest Vulkan are ready; takes effect on next app launch",
   "main.set_vk_icd": "Vulkan ICD JSON",

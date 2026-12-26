@@ -3,6 +3,7 @@ package today.honkai.oronix.ui;
 import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.net.Uri;
@@ -39,6 +40,7 @@ import today.honkai.oronix.platform.CastWebLogic;
 import today.honkai.oronix.platform.CastWebStore;
 import today.honkai.oronix.platform.CompanionApkInstaller;
 import today.honkai.oronix.platform.UpdateHubStore;
+import today.honkai.oronix.usb.UsbBridgeLogic;
 
 /**
  * Unified Extensions & Core Components Hub backed by {@link UpdateHubStore}.
@@ -49,6 +51,7 @@ import today.honkai.oronix.platform.UpdateHubStore;
 public final class ComponentsActivity extends OronixActivity {
     private static final String FALLBACK_RELEASES_ORONIX = "https://github.com/Era-Nova/oronix/releases";
     private static final String FALLBACK_RELEASES_KEYBRIDGE = "https://github.com/Era-Nova/oronix-keyboard/releases";
+    private static final String FALLBACK_RELEASES_USBBRIDGE = "https://github.com/Era-Nova/oronix-usbbridge/releases";
 
     public static Intent intent(Context ctx) {
         return new Intent(ctx, ComponentsActivity.class);
@@ -60,6 +63,7 @@ public final class ComponentsActivity extends OronixActivity {
         switch (id) {
             case UpdateManifestLogic.ID_ORONIX:       return I18n.t(S.setsec_comp_oronix_title);
             case UpdateManifestLogic.ID_KEYBRIDGE:    return I18n.t(S.setsec_comp_kb_title);
+            case UpdateManifestLogic.ID_USBBRIDGE:    return I18n.t(S.setsec_comp_usb_title);
             case UpdateManifestLogic.ID_AQUICAST:     return I18n.t(S.setsec_cast_web_title);
             case UpdateManifestLogic.ID_GPU_DRIVER:   return I18n.t(S.main_set_gpu_drivers);
             case UpdateManifestLogic.ID_MANAGED_BASE: return I18n.t(S.setsec_comp_base_title);
@@ -374,6 +378,7 @@ public final class ComponentsActivity extends OronixActivity {
 
         /* Section 1: Official Extensions */
         ComponentHubLogic.ComponentStatus kbSt = snap != null ? snap.byId(UpdateManifestLogic.ID_KEYBRIDGE) : null;
+        ComponentHubLogic.ComponentStatus usbSt = snap != null ? snap.byId(UpdateManifestLogic.ID_USBBRIDGE) : null;
         ComponentHubLogic.ComponentStatus castSt = snap != null ? snap.byId(UpdateManifestLogic.ID_AQUICAST) : null;
 
         form.section(I18n.t(S.setsec_comp_sec_extensions), hasUpdatesSection ? 18 : 4, card -> {
@@ -382,6 +387,11 @@ public final class ComponentsActivity extends OronixActivity {
                 keyBridgeRowSubtitle(kbSt),
                 pillWithChevron(kbSt),
                 () -> showKeyBridgeDialog(kbSt));
+            card.row(
+                I18n.t(S.setsec_comp_usb_title),
+                usbBridgeRowSubtitle(usbSt),
+                pillWithChevron(usbSt),
+                () -> showUsbBridgeDialog(usbSt));
             card.row(
                 I18n.t(S.setsec_cast_web_title),
                 aquicastRowSubtitle(castSt),
@@ -542,6 +552,14 @@ public final class ComponentsActivity extends OronixActivity {
                     showKeyBridgeDialog(c);
                 }
                 break;
+            case UpdateManifestLogic.ID_USBBRIDGE:
+                if (c.hasDirectDownload()) {
+                    startVerifiedApkInstall(c, UpdateManifestLogic.USBBRIDGE_PACKAGE,
+                        I18n.t(S.setsec_comp_usb_title));
+                } else {
+                    showUsbBridgeDialog(c);
+                }
+                break;
             case UpdateManifestLogic.ID_ORONIX:
                 if (c.hasDirectDownload()) {
                     startVerifiedApkInstall(c, UpdateManifestLogic.HOST_PACKAGE,
@@ -577,6 +595,19 @@ public final class ComponentsActivity extends OronixActivity {
                 formatVerTag(st.installedVersion, st.id), formatVerTag(st.availableVersion, st.id));
         }
         return I18n.t(S.setsec_comp_kb_sub);
+    }
+
+    private String usbBridgeRowSubtitle(ComponentHubLogic.ComponentStatus st) {
+        if (st == null) return I18n.t(S.setsec_comp_usb_sub);
+        if (st.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE && !st.detailNote.isEmpty()) {
+            return st.detailNote;
+        }
+        if (st.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE
+                && !st.installedVersion.isEmpty() && !st.availableVersion.isEmpty()) {
+            return I18n.t(S.setsec_comp_upd_delta,
+                formatVerTag(st.installedVersion, st.id), formatVerTag(st.availableVersion, st.id));
+        }
+        return I18n.t(S.setsec_comp_usb_sub);
     }
 
     private String aquicastRowSubtitle(ComponentHubLogic.ComponentStatus st) {
@@ -905,6 +936,162 @@ public final class ComponentsActivity extends OronixActivity {
             });
         }
         sd.show();
+    }
+
+    private void showUsbBridgeDialog(ComponentHubLogic.ComponentStatus st) {
+        String id = UpdateManifestLogic.ID_USBBRIDGE;
+        String pkgName = UpdateManifestLogic.USBBRIDGE_PACKAGE;
+        String title = I18n.t(S.setsec_comp_usb_title);
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        StringBuilder info = new StringBuilder();
+        info.append(I18n.t(S.setsec_comp_dlg_pkg, pkgName));
+        if (st != null && st.installed && !st.installedVersion.isEmpty()) {
+            String ver = formatVerTag(st.installedVersion, id)
+                + (st.installedCode > 0 ? (" (" + st.installedCode + ")") : "");
+            info.append('\n').append(I18n.t(S.setsec_comp_dlg_inst, ver));
+        }
+        if (st != null && !st.availableVersion.isEmpty()) {
+            String avail = formatVerTag(st.availableVersion, id)
+                + (st.availableCode > 0 ? (" (" + st.availableCode + ")") : "")
+                + (!st.releaseDate.isEmpty() ? (" \u00b7 " + st.releaseDate) : "");
+            info.append('\n').append(I18n.t(S.setsec_comp_dlg_avail, avail));
+        }
+        info.append('\n').append(I18n.t(S.setsec_comp_dlg_compat_usb,
+            UpdateManifestLogic.HOST_USBBRIDGE_PROTOCOL_VERSION));
+        if (st != null && st.hasDirectDownload()) {
+            String shaShort = st.sha256.length() > 12 ? (st.sha256.substring(0, 12) + "\u2026") : st.sha256;
+            info.append('\n').append(I18n.t(S.setsec_comp_dlg_size_sha,
+                InstanceStore.formatBytes(st.sizeBytes), shaShort));
+        }
+
+        TextView infoTv = UiKit.text(this, info.toString(), 13f, p.textSecondary, UiKit.SANS);
+        infoTv.setLineSpacing(dp(3), 1f);
+        infoTv.setPadding(dp(2), 0, dp(2), dp(8));
+        body.addView(infoTv);
+
+        int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+        int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+        if (st != null && !st.detailNote.isEmpty()
+                && (st.state == ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE
+                    || st.state == ComponentHubLogic.InstallState.NOT_INSTALLED)) {
+            body.addView(UiKit.bannerBox(this, st.detailNote, amberBg, amberFg), UiKit.lpMatchWrap(this, 0, 8));
+        } else if (st != null && st.state == ComponentHubLogic.InstallState.SIGNATURE_MISMATCH) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_sig_mismatch, title),
+                p.dangerSoft, p.danger), UiKit.lpMatchWrap(this, 0, 8));
+        } else if (st != null && st.state == ComponentHubLogic.InstallState.DISABLED) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_disabled, title),
+                amberBg, amberFg), UiKit.lpMatchWrap(this, 0, 8));
+        } else if (st != null && st.state == ComponentHubLogic.InstallState.INCOMPATIBLE_PROTOCOL) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_incompat_proto, title),
+                amberBg, amberFg), UiKit.lpMatchWrap(this, 0, 8));
+        } else if (st != null && st.state == ComponentHubLogic.InstallState.BREAKER_TRIPPED) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_breaker, title),
+                p.dangerSoft, p.danger), UiKit.lpMatchWrap(this, 0, 8));
+        }
+
+        if (st != null && !st.releaseSummary.isEmpty()) {
+            body.addView(UiKit.bannerBox(this, st.releaseSummary, p.surfaceMuted, p.textPrimary),
+                UiKit.lpMatchWrap(this, 0, 8));
+        } else if (st == null || (!st.hasDirectDownload() && st.availableVersion.isEmpty())) {
+            body.addView(UiKit.bannerBox(this, I18n.t(S.setsec_comp_dlg_no_manifest),
+                p.surfaceMuted, p.textSecondary), UiKit.lpMatchWrap(this, 0, 8));
+        }
+
+        String releaseUrl = (st != null && !st.releaseUrl.isEmpty()) ? st.releaseUrl : FALLBACK_RELEASES_USBBRIDGE;
+        String copyUrl = (st != null && st.hasDirectDownload()) ? st.downloadUrl : releaseUrl;
+        boolean canInstallDirect = st != null && st.hasDirectDownload()
+            && st.state != ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE
+            && (!st.installed || st.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE
+                || st.state == ComponentHubLogic.InstallState.INCOMPATIBLE_PROTOCOL);
+        boolean usbInstalledVerified = st != null && st.installed
+            && st.state != ComponentHubLogic.InstallState.SIGNATURE_MISMATCH
+            && st.state != ComponentHubLogic.InstallState.DISABLED
+            && st.state != ComponentHubLogic.InstallState.INCOMPATIBLE_PROTOCOL;
+
+        UiKit.StyledDialog[] dlgRef = new UiKit.StyledDialog[1];
+        LinearLayout actionsCard = UiKit.groupedCard(this, p);
+        actionsCard.setBackground(UiKit.roundRectStroke(this, p.bg, p.stroke, 1f, 14f));
+        FormBuilder.CardBuilder cb = new FormBuilder.CardBuilder(this, p, actionsCard);
+
+        if (usbInstalledVerified) {
+            cb.nav(I18n.t(S.setsec_comp_action_open_usb), I18n.t(S.setsec_comp_action_open_usb_sub), () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                openUsbBridgeCompanion();
+            });
+            cb.nav(I18n.t(S.setsec_comp_action_usb_settings), I18n.t(S.setsec_comp_action_usb_settings_sub), () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                startActivity(SettingsSectionActivity.intent(this, SettingsSectionActivity.SECTION_USB));
+            });
+        }
+
+        if (st != null && (st.state == ComponentHubLogic.InstallState.SIGNATURE_MISMATCH
+                || st.state == ComponentHubLogic.InstallState.DISABLED)) {
+            cb.nav(I18n.t(S.setsec_comp_action_app_info), I18n.t(S.setsec_comp_action_app_info_sub), () -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                openPackageAppInfo(pkgName);
+            });
+        }
+
+        cb.nav(I18n.t(S.setsec_comp_action_releases), I18n.t(S.setsec_comp_action_releases_sub), () -> {
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+            openExternalUrl(releaseUrl);
+        });
+        cb.nav(I18n.t(S.setsec_comp_action_copy_link), I18n.t(S.setsec_comp_action_copy_link_sub), () -> {
+            copyToClipboard(title, copyUrl);
+            if (dlgRef[0] != null) dlgRef[0].dismiss();
+        });
+
+        if (st != null && st.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE && !st.skipVersionKey.isEmpty()) {
+            if (st.skipped) {
+                cb.action(I18n.t(S.setsec_comp_action_restore_skip),
+                    I18n.t(S.setsec_comp_action_restore_skip_sub), false, () -> {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        PrefsStore.unskipUpdateVersion(this, id);
+                        Toast.makeText(this, I18n.t(S.setsec_comp_unskip_toast), Toast.LENGTH_SHORT).show();
+                        UpdateHubStore.refreshSnapshotAsync(this);
+                    });
+            } else {
+                cb.action(I18n.t(S.setsec_comp_action_skip_ver),
+                    I18n.t(S.setsec_comp_action_skip_ver_sub), false, () -> {
+                        if (dlgRef[0] != null) dlgRef[0].dismiss();
+                        PrefsStore.skipUpdateVersion(this, id, st.skipVersionKey);
+                        Toast.makeText(this, I18n.t(S.setsec_comp_skip_toast), Toast.LENGTH_SHORT).show();
+                        UpdateHubStore.refreshSnapshotAsync(this);
+                    });
+            }
+        }
+
+        body.addView(actionsCard, UiKit.lpMatchWrap(this, 4, 0));
+
+        ScrollView sv = UiKit.cappedScrollView(this, 0.72f);
+        sv.addView(body, new ViewGroup.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        UiKit.StyledDialog sd = UiKit.styledDialog(this, p, title, sv);
+        dlgRef[0] = sd;
+        sd.addSecondaryAction(p, I18n.t(S.common_close), sd::dismiss);
+        if (canInstallDirect) {
+            String btnLabel = st.installed ? I18n.t(S.common_update) : I18n.t(S.setsec_comp_action_dl_install);
+            sd.addPrimaryAction(p, btnLabel, () -> {
+                sd.dismiss();
+                startVerifiedApkInstall(st, pkgName, title);
+            });
+        }
+        sd.show();
+    }
+
+    private void openUsbBridgeCompanion() {
+        try {
+            Intent intent = new Intent();
+            intent.setComponent(new ComponentName(
+                UsbBridgeLogic.COMPANION_PACKAGE, UsbBridgeLogic.SETUP_ACTIVITY_CLASS));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Throwable ignored) {
+            Toast.makeText(this, I18n.t(S.setsec_usb_open_failed), Toast.LENGTH_SHORT).show();
+        }
     }
 
     private void showSelfAppDialog(ComponentHubLogic.ComponentStatus st) {

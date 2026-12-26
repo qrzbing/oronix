@@ -28,7 +28,7 @@
 - **原生 Wayland 与无根 X11**：每个 Linux 应用对应独立 Android 窗口，支持外接投屏、数位板模式与实验性 Aquicast VR/浏览器串流。
 - **可选 GPU 硬件加速（Adreno 与实验性 Mali）**：高通 Adreno 支持双侧 Turnip，联发科天玑 / 小米玄戒 O1（Mali v6–v14）提供实验性 `PanVK-kbase` / 系统 Vulkan Mode 2A 加速，均经零拷贝 `dmabuf` 提供 Vulkan 与 Zink OpenGL 加速——客体侧支持全局默认共享与按实例独立模式、历史版本浏览、本地 `.so`/`.zip` 离线 Nix 重打包导入及缓存未命中自动回退，不支持的 GPU 自动回退 CPU。
 - **多实例 Nix、托管底座、便携备份与零编译商店**：共享 `/nix`、独立 glibc 实例（`Desktop` 与轻量 `CLI` 双档托管底座）、热更新应用兼容规则、一键便携 JSON 备份/分享与 SAF/URL 同步、`--max-jobs 0`、国内镜像，以及官方与自定义第三方一键预设（入门、CLI、开发、创作、AI、Box64+Wine）。
-- **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、软键盘虚拟修饰键与自定义快捷键/改键、可选零网络权限 KeyBridge 伴生插件、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
+- **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、软键盘虚拟修饰键与自定义快捷键/改键、可选零网络权限 KeyBridge 与 UsbBridge（`/dev/bus/usb` OTG 透传，支持 `fastboot`/`dfu-util`/`openocd`）伴生插件、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
 - **约 1.4 MB 免 Gradle APK**：纯 Java 11 与 C 构建，零 AndroidX，无内置第三方 GPU 驱动。
 
 ### 界面与实机展示
@@ -85,7 +85,7 @@
 
 1. 从 [GitHub Releases](https://github.com/Era-Nova/oronix/releases) 安装最新版 APK。
 2. 通过首次启动「快速开始」或一键预设创建实例（默认 `--max-jobs 0` 仅拉取二进制缓存）。
-3. *（可选，Adreno 与实验性天玑/玄戒 O1）*打开 **设置 → GPU 驱动**（位于**组件、驱动与扩展**分组下，或直接点击主页实例卡片的 GPU 状态徽标）一键配置宿主与客体 Vulkan 驱动，见 [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md)；可选伴生扩展（KeyBridge、Aquicast Web 客户端）与组件更新统一在 **设置 → 扩展与组件** 中管理。
+3. *（可选，Adreno 与实验性天玑/玄戒 O1）*打开 **设置 → GPU 驱动**（位于**组件、驱动与扩展**分组下，或直接点击主页实例卡片的 GPU 状态徽标）一键配置宿主与客体 Vulkan 驱动，见 [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md)；可选伴生扩展（KeyBridge、UsbBridge、Aquicast Web 客户端）与组件更新统一在 **设置 → 扩展与组件** 中管理（USB OTG 透传开关与设备授权位于 **设置 → USB 设备（UsbBridge）**）。
 4. *（推荐，Android 12+）*在 **设置 → 权限与后台保活 → Android 12+ 子进程限制** 解除限制，或执行 ADB：
 
 ```bash
@@ -131,7 +131,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **开发者文档**：[janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**配套仓库**：[`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages)（底座/驱动/预设） · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)（KeyBridge 伴生插件） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast)（网页端）
+**配套仓库**：[`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages)（底座/驱动/预设） · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)（KeyBridge 伴生插件） · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge)（UsbBridge 伴生插件与 `oronix-usb` CLI） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast)（网页端）
 
 ---
 
@@ -157,7 +157,7 @@ make android-bins  # 编译 arm64-v8a 原生库
 make apk           # 打包并签名 build/oronix.apk
 ```
 
-[完整构建与独立 janux 指南 →](docs/zh-CN/building.md)（可选 KeyBridge 伴生插件请前往 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) 独立构建）
+[完整构建与独立 janux 指南 →](docs/zh-CN/building.md)（可选伴生插件请前往 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) 与 [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge) 独立构建）
 
 ---
 

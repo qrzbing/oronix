@@ -117,6 +117,7 @@ public final class PrefsStore {
     static final String KEY_THREE_FINGER_MMB = "wayland_three_finger_mmb";
     public static final String KEY_KEYBINDINGS = "wayland_keybindings";
     static final String KEY_KEYBRIDGE_SCOPE = "keybridge_scope";
+    static final String KEY_USB_BRIDGE_ENABLED = "usb_bridge_enabled";
     private static final Object KEYBINDINGS_LOCK = new Object();
     private static volatile KeybindingLogic.Config cachedKeybindings;
     static final String KEY_GAMEPAD_ENABLED = "gamepad_enabled";
@@ -721,6 +722,16 @@ public final class PrefsStore {
     public static void setKeyBridgeScope(Context ctx, String scope) {
         if (ctx != null) {
             prefs(ctx).edit().putString(KEY_KEYBRIDGE_SCOPE, KeyBridgeLogic.normalizeScope(scope)).apply();
+        }
+    }
+
+    public static boolean isUsbBridgeEnabled(Context ctx) {
+        return ctx != null && prefs(ctx).getBoolean(KEY_USB_BRIDGE_ENABLED, false);
+    }
+
+    public static void setUsbBridgeEnabled(Context ctx, boolean enabled) {
+        if (ctx != null) {
+            prefs(ctx).edit().putBoolean(KEY_USB_BRIDGE_ENABLED, enabled).apply();
         }
     }
 

@@ -20,6 +20,7 @@ import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.KeybindingLogic;
+import today.honkai.oronix.usb.UsbBridgeClient;
 
 /**
  * Thin router Activity for secondary settings screens.
@@ -38,6 +39,7 @@ public final class SettingsSectionActivity extends OronixActivity {
     public static final String SECTION_INPUT_CONTROLS = "input_controls";
     public static final String SECTION_KEYBINDINGS = "keybindings";
     public static final String SECTION_GAMEPAD = "gamepad";
+    public static final String SECTION_USB = "usb";
     public static final String SECTION_FILE_DIALOG = "file_dialog";
     public static final String SECTION_EXT_DISPLAY = "ext_display";
     public static final String SECTION_AQUICAST = "aquicast";
@@ -114,6 +116,31 @@ public final class SettingsSectionActivity extends OronixActivity {
         return I18n.t(PrefsStore.isZinkEnabled(ctx)
             ? S.setsec_compat_summary_zink_on
             : S.setsec_compat_summary_zink_off);
+    }
+
+    /** Passive summary for the Global Settings USB row (zero Binder wake). */
+    public static String usbBridgeSummary(Context ctx) {
+        if (ctx == null || !PrefsStore.isUsbBridgeEnabled(ctx)) {
+            return I18n.t(S.common_disabled);
+        }
+        UsbBridgeClient.StatusSnapshot snap = UsbBridgeClient.getInstance().getStatusSnapshot(ctx);
+        switch (snap.state) {
+            case NOT_INSTALLED:
+                return I18n.t(S.setsec_usb_state_not_installed);
+            case SIGNATURE_MISMATCH:
+                return I18n.t(S.setsec_usb_state_mismatch);
+            case COMPANION_POLICY_OFF:
+                return I18n.t(S.setsec_usb_state_policy_off);
+            case CONNECTED: {
+                int count = snap.devices.size();
+                if (count > 0) {
+                    return I18n.p(S.setsec_usb_connected_one, S.setsec_usb_connected_other, count);
+                }
+                return I18n.t(S.common_enabled);
+            }
+            default:
+                return I18n.t(S.common_enabled);
+        }
     }
 
     public static int pendingPermissionsCount(Context ctx) {
@@ -216,6 +243,8 @@ public final class SettingsSectionActivity extends OronixActivity {
             case SECTION_KEYBINDINGS:
             case SECTION_GAMEPAD:
                 return new SettingsInputSection(host);
+            case SECTION_USB:
+                return new SettingsUsbSection(host);
             case SECTION_NETWORK:
             case SECTION_LANG:
             case SECTION_VK_ICD:

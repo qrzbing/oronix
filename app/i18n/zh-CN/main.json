@@ -196,6 +196,8 @@
   "main.set_theme": "主题",
   "main.set_updates": "更新设置",
   "main.set_updates_sub": "自动检查更新、仅 Wi-Fi 策略与已跳过版本",
+  "main.set_usb": "USB 设备（UsbBridge）",
+  "main.set_usb_sub": "将 USB OTG 设备透传到 Linux（/dev/bus/usb、fastboot、dfu-util、openocd）",
   "main.set_vgbm": "Chromium / Electron 硬件合成（实验性）",
   "main.set_vgbm_sub": "在宿主与客体 Vulkan 就绪时，为 Electron 与 Chromium Wayland 应用启用独立虚拟 DRM/GBM（dmabuf）零拷贝合成；下次启动应用生效",
   "main.set_vk_icd": "Vulkan ICD JSON",
