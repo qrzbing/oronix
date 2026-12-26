@@ -91,6 +91,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private boolean imeDeferredRestartPending;
     private boolean imeDeferredRestartDelayed;
     private boolean cursorMonitorActive;
+    /** A CURSOR_UPDATE_IMMEDIATE request that arrived before the client reported a cursor rect. */
+    private boolean cursorImmediatePending;
     private boolean hasLastCursorAnchor;
     private float lastAnchorX, lastAnchorTop, lastAnchorBottom;
     private int lastAnchorLocX, lastAnchorLocY, lastAnchorSelS, lastAnchorSelE;
@@ -215,7 +217,13 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         }
         cursorMonitorActive = ImePolicyLogic.shouldMonitorCursorUpdates(cursorUpdateMode);
         if (ImePolicyLogic.shouldEmitImmediateCursorUpdate(cursorUpdateMode)) {
-            emitCursorAnchorInfo(true);
+            if (hasImeCursor) {
+                emitCursorAnchorInfo(true);
+            } else {
+                /* We return true (request accepted), so the one-shot update is owed: deliver it
+                 * as soon as the client reports its first cursor rectangle. */
+                cursorImmediatePending = true;
+            }
         }
         emitDebugSnapshotIfActive();
         return true;
@@ -246,6 +254,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         if (activeIc == conn) {
             cancelDeferredRestartInput();
             cursorMonitorActive = false;
+            cursorImmediatePending = false;
             hasLastCursorAnchor = false;
             imeInputActive = false;
             activeIc = null;
@@ -542,6 +551,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public InputConnection createInputConnection(View target, EditorInfo outAttrs) {
         cancelDeferredRestartInput();
         cursorMonitorActive = false;
+        cursorImmediatePending = false;
         hasLastCursorAnchor = false;
         if (!currentBinding.isBound()) return null;
         boolean isWl = currentBinding == ImePolicyLogic.BindingState.BOUND_WAYLAND && wlEnabled;
@@ -825,6 +835,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         hasImeCursor = false;
         imeCurX = imeCurY = imeCurW = imeCurH = 0;
         cursorMonitorActive = false;
+        cursorImmediatePending = false;
         hasLastCursorAnchor = false;
         surr.clear();
         imeSeq++;
@@ -1068,6 +1079,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         wlSuppressAuto = false;
         hasImeCursor = false;
         cursorMonitorActive = false;
+        cursorImmediatePending = false;
         hasLastCursorAnchor = false;
         surr.clear();
         if (!withinManualGrace && userOverride == ImePolicyLogic.UserOverride.PIN_SHOW) {
@@ -1168,7 +1180,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void onImeCursor(int x, int y, int w, int h) {
         hasImeCursor = true;
         imeCurX = x; imeCurY = y; imeCurW = w; imeCurH = h;
-        if (cursorMonitorActive) emitCursorAnchorInfo(false);
+        if (cursorImmediatePending) {
+            cursorImmediatePending = false;
+            emitCursorAnchorInfo(true);
+        } else if (cursorMonitorActive) {
+            emitCursorAnchorInfo(false);
+        }
         emitDebugSnapshotIfActive();
     }
 
