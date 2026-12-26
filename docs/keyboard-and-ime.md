@@ -4,6 +4,8 @@
 
 Oronix supports touch soft keyboards (Gboard, Sogou, Baidu, Samsung, etc.), physical USB/Bluetooth/pogo keyboards, customizable host shortcuts, physical key remapping, and an optional standalone zero-network companion APK (**Oronix KeyBridge**) for reclaiming OS-hijacked desktop shortcuts on tablets.
 
+> Looking for the formal 3-level IME lattice state machine, AOSP API 29–35 invariants, split-screen/dialog focus handoffs, and modular debug telemetry specification? See **[IME Bridge Architecture & State-Machine Specification](./ime-architecture.md)**.
+
 ---
 
 ## Input Layers at a Glance
