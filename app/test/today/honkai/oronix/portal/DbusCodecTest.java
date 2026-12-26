@@ -434,6 +434,183 @@ public final class DbusCodecTest {
         checkThrows(() -> DbusCodec.readMessage(new MockFdInputStream(badHdr.toByteArray(), 99)),
             "non-uint32 UNIX_FDS header rejected");
 
+        /* 9. Portal Settings (ReadAll, Read, ReadOne, SettingChanged & alignment) */
+        check(DbusCodec.normalizeColorScheme(0) == 0
+            && DbusCodec.normalizeColorScheme(1) == 1
+            && DbusCodec.normalizeColorScheme(2) == 2
+            && DbusCodec.normalizeColorScheme(-1) == 0
+            && DbusCodec.normalizeColorScheme(99) == 0,
+            "normalizeColorScheme clamps unknown values to 0");
+        check("default".equals(DbusCodec.gnomeColorScheme(0))
+            && "prefer-dark".equals(DbusCodec.gnomeColorScheme(1))
+            && "prefer-light".equals(DbusCodec.gnomeColorScheme(2))
+            && "default".equals(DbusCodec.gnomeColorScheme(42)),
+            "gnomeColorScheme mapping");
+
+        /* Double/bool/string variant alignment round-trip (single & double-wrapped) */
+        DbusCodec.Writer dw = new DbusCodec.Writer();
+        dw.writeVariantDouble(1.25);
+        byte[] dSingle = dw.toByteArray();
+        check(dSingle.length == 16, "single-wrapped double variant padded to 8-byte alignment: " + dSingle.length);
+        DbusCodec.Variant dSingleV = new DbusCodec.Reader(dSingle, false).readVariant(1);
+        check("d".equals(dSingleV.sig) && Double.valueOf(1.25).equals(dSingleV.value), "single double variant value");
+
+        DbusCodec.Writer ddw = new DbusCodec.Writer();
+        ddw.writeDoubleWrappedVariant(new DbusCodec.Variant("d", 1.0));
+        byte[] dDouble = ddw.toByteArray();
+        check(dDouble.length == 16, "double-wrapped double variant padded to 8-byte alignment: " + dDouble.length);
+        DbusCodec.Variant dOuter = new DbusCodec.Reader(dDouble, false).readVariant(1);
+        check("v".equals(dOuter.sig) && dOuter.value instanceof DbusCodec.Variant, "double-wrapped outer v");
+        DbusCodec.Variant dInner = (DbusCodec.Variant) dOuter.value;
+        check("d".equals(dInner.sig) && Double.valueOf(1.0).equals(dInner.value), "double-wrapped inner double");
+
+        /* Full ReadAll / ReadOne / Read consistency across dark+24h+animOn, light+12h+animOff, and unknown-clock */
+        DbusCodec.PortalSettings dark24 = new DbusCodec.PortalSettings(
+            DbusCodec.COLOR_SCHEME_PREFER_DARK, Boolean.TRUE, true);
+        DbusCodec.PortalSettings light12NoAnim = new DbusCodec.PortalSettings(
+            DbusCodec.COLOR_SCHEME_PREFER_LIGHT, Boolean.FALSE, false);
+        DbusCodec.PortalSettings unknownClock = new DbusCodec.PortalSettings(
+            DbusCodec.COLOR_SCHEME_NO_PREFERENCE, null, true);
+
+        for (DbusCodec.PortalSettings ps : new DbusCodec.PortalSettings[]{ dark24, light12NoAnim, unknownClock, null }) {
+            byte[] allBody = DbusCodec.encodeSettingsReadAll(ps, Collections.emptyList());
+            byte[] allFrame = DbusCodec.buildMessage(
+                DbusCodec.TYPE_METHOD_RETURN, 0, 100, null, null, null, null, 1, ":1.5", "a{sa{sv}}", allBody);
+            DbusCodec.Message allMsg = DbusCodec.readMessage(new ByteArrayInputStream(allFrame));
+            check(allMsg != null && "a{sa{sv}}".equals(allMsg.signature), "ReadAll reply frame valid");
+            @SuppressWarnings("unchecked")
+            Map<Object, Object> decodedNs = (Map<Object, Object>) allMsg.bodyReader().readValue("a{sa{sv}}", 1);
+            check(decodedNs.size() == 3
+                && decodedNs.containsKey(DbusCodec.NS_APPEARANCE)
+                && decodedNs.containsKey(DbusCodec.NS_GNOME_INTERFACE)
+                && decodedNs.containsKey(DbusCodec.NS_GNOME_A11Y_INTERFACE),
+                "ReadAll returns all 3 namespaces");
+
+            /* Every single key in ReadAll must match ReadOne (v) and Read (v(v)) identically */
+            for (Map.Entry<Object, Object> nsEntry : decodedNs.entrySet()) {
+                String ns = (String) nsEntry.getKey();
+                @SuppressWarnings("unchecked")
+                Map<Object, Object> kvs = (Map<Object, Object>) nsEntry.getValue();
+                for (Map.Entry<Object, Object> kv : kvs.entrySet()) {
+                    String k = (String) kv.getKey();
+                    DbusCodec.Variant fromAll = (DbusCodec.Variant) kv.getValue();
+
+                    byte[] oneBody = DbusCodec.encodeSettingsValue(ps, ns, k, false);
+                    check(oneBody != null, "ReadOne present for " + ns + "/" + k);
+                    DbusCodec.Variant fromOne = new DbusCodec.Reader(oneBody, false).readVariant(1);
+                    check(fromAll.sig.equals(fromOne.sig) && fromAll.value.equals(fromOne.value),
+                        "ReadOne matches ReadAll for " + ns + "/" + k);
+
+                    byte[] readBody = DbusCodec.encodeSettingsValue(ps, ns, k, true);
+                    check(readBody != null, "Read present for " + ns + "/" + k);
+                    DbusCodec.Variant readOuter = new DbusCodec.Reader(readBody, false).readVariant(1);
+                    check("v".equals(readOuter.sig) && readOuter.value instanceof DbusCodec.Variant,
+                        "Read double-wraps variant for " + ns + "/" + k);
+                    DbusCodec.Variant readInner = (DbusCodec.Variant) readOuter.value;
+                    check(fromAll.sig.equals(readInner.sig) && fromAll.value.equals(readInner.value),
+                        "Read inner matches ReadAll for " + ns + "/" + k);
+                }
+            }
+        }
+
+        /* Verify exact expected values for dark24 and light12NoAnim */
+        check(Integer.valueOf(1).equals(DbusCodec.lookupPortalSetting(dark24, DbusCodec.NS_APPEARANCE, DbusCodec.KEY_COLOR_SCHEME).value),
+            "dark24 appearance/color-scheme == 1u");
+        check(Integer.valueOf(0).equals(DbusCodec.lookupPortalSetting(dark24, DbusCodec.NS_APPEARANCE, DbusCodec.KEY_CONTRAST).value),
+            "dark24 appearance/contrast == 0u");
+        check(Integer.valueOf(0).equals(DbusCodec.lookupPortalSetting(dark24, DbusCodec.NS_APPEARANCE, DbusCodec.KEY_REDUCED_MOTION).value),
+            "dark24 appearance/reduced-motion == 0u");
+        check("prefer-dark".equals(DbusCodec.lookupPortalSetting(dark24, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_COLOR_SCHEME).value),
+            "dark24 gnome/color-scheme == prefer-dark");
+        check("24h".equals(DbusCodec.lookupPortalSetting(dark24, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_CLOCK_FORMAT).value),
+            "dark24 gnome/clock-format == 24h");
+        check(Boolean.TRUE.equals(DbusCodec.lookupPortalSetting(dark24, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_ENABLE_ANIMATIONS).value),
+            "dark24 gnome/enable-animations == true");
+        check(Double.valueOf(1.0).equals(DbusCodec.lookupPortalSetting(dark24, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_TEXT_SCALING_FACTOR).value),
+            "dark24 gnome/text-scaling-factor == 1.0");
+        check(Boolean.FALSE.equals(DbusCodec.lookupPortalSetting(dark24, DbusCodec.NS_GNOME_A11Y_INTERFACE, DbusCodec.KEY_HIGH_CONTRAST).value),
+            "dark24 a11y/high-contrast == false");
+
+        check(Integer.valueOf(2).equals(DbusCodec.lookupPortalSetting(light12NoAnim, DbusCodec.NS_APPEARANCE, DbusCodec.KEY_COLOR_SCHEME).value),
+            "light12NoAnim appearance/color-scheme == 2u");
+        check(Integer.valueOf(1).equals(DbusCodec.lookupPortalSetting(light12NoAnim, DbusCodec.NS_APPEARANCE, DbusCodec.KEY_REDUCED_MOTION).value),
+            "light12NoAnim appearance/reduced-motion == 1u");
+        check("prefer-light".equals(DbusCodec.lookupPortalSetting(light12NoAnim, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_COLOR_SCHEME).value),
+            "light12NoAnim gnome/color-scheme == prefer-light");
+        check("12h".equals(DbusCodec.lookupPortalSetting(light12NoAnim, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_CLOCK_FORMAT).value),
+            "light12NoAnim gnome/clock-format == 12h");
+        check(Boolean.FALSE.equals(DbusCodec.lookupPortalSetting(light12NoAnim, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_ENABLE_ANIMATIONS).value),
+            "light12NoAnim gnome/enable-animations == false");
+
+        /* Unknown clock format omits clock-format rather than fabricating a guess */
+        check(DbusCodec.encodeSettingsValue(unknownClock, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_CLOCK_FORMAT, false) == null
+            && DbusCodec.encodeSettingsValue(unknownClock, DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_CLOCK_FORMAT, true) == null,
+            "unknown clock format returns null (NotFound)");
+
+        /* Intentionally unsupported/unsafe keys MUST remain NotFound */
+        String[][] omittedKeys = {
+            { DbusCodec.NS_APPEARANCE, "accent-color" },
+            { DbusCodec.NS_GNOME_INTERFACE, "font-name" },
+            { DbusCodec.NS_GNOME_INTERFACE, "document-font-name" },
+            { DbusCodec.NS_GNOME_INTERFACE, "monospace-font-name" },
+            { DbusCodec.NS_GNOME_INTERFACE, "gtk-theme" },
+            { DbusCodec.NS_GNOME_INTERFACE, "icon-theme" },
+            { DbusCodec.NS_GNOME_INTERFACE, "cursor-theme" },
+            { DbusCodec.NS_GNOME_INTERFACE, "cursor-size" },
+            { DbusCodec.NS_GNOME_INTERFACE, "gtk-enable-primary-paste" },
+            { DbusCodec.NS_GNOME_INTERFACE, "overlay-scrolling" },
+            { "org.kde.kdeglobals.General", "ColorScheme" },
+            { null, DbusCodec.KEY_COLOR_SCHEME },
+            { DbusCodec.NS_APPEARANCE, null }
+        };
+        for (String[] pair : omittedKeys) {
+            check(DbusCodec.encodeSettingsValue(dark24, pair[0], pair[1], false) == null
+                && DbusCodec.encodeSettingsValue(dark24, pair[0], pair[1], true) == null,
+                "omitted setting stays NotFound: " + pair[0] + "/" + pair[1]);
+        }
+
+        /* ReadAll namespace pattern filtering */
+        @SuppressWarnings("unchecked")
+        Map<Object, Object> onlyAppearance = (Map<Object, Object>) new DbusCodec.Reader(
+            DbusCodec.encodeSettingsReadAll(dark24, Collections.singletonList("org.freedesktop.*")), false)
+            .readValue("a{sa{sv}}", 1);
+        check(onlyAppearance.size() == 1 && onlyAppearance.containsKey(DbusCodec.NS_APPEARANCE),
+            "ReadAll org.freedesktop.* returns only appearance");
+
+        @SuppressWarnings("unchecked")
+        Map<Object, Object> onlyGnome = (Map<Object, Object>) new DbusCodec.Reader(
+            DbusCodec.encodeSettingsReadAll(dark24, Collections.singletonList("org.gnome.desktop.*")), false)
+            .readValue("a{sa{sv}}", 1);
+        check(onlyGnome.size() == 2
+            && onlyGnome.containsKey(DbusCodec.NS_GNOME_INTERFACE)
+            && onlyGnome.containsKey(DbusCodec.NS_GNOME_A11Y_INTERFACE),
+            "ReadAll org.gnome.desktop.* returns both gnome namespaces");
+
+        @SuppressWarnings("unchecked")
+        Map<Object, Object> noneMatched = (Map<Object, Object>) new DbusCodec.Reader(
+            DbusCodec.encodeSettingsReadAll(dark24, Collections.singletonList("org.kde.*")), false)
+            .readValue("a{sa{sv}}", 1);
+        check(noneMatched.isEmpty(), "ReadAll unmatched namespace returns empty dict");
+
+        /* SettingChanged signal encoding with generic writeVariant (both u and s) */
+        DbusCodec.Writer sigW = new DbusCodec.Writer();
+        sigW.writeString(DbusCodec.NS_GNOME_INTERFACE);
+        sigW.writeString(DbusCodec.KEY_COLOR_SCHEME);
+        sigW.writeVariant(new DbusCodec.Variant("s", DbusCodec.gnomeColorScheme(1)));
+        byte[] sigFrame = DbusCodec.buildMessage(DbusCodec.TYPE_SIGNAL, 0, 101,
+            DbusCodec.PORTAL_PATH, DbusCodec.IFACE_SETTINGS, "SettingChanged",
+            null, 0, null, "ssv", sigW.toByteArray());
+        DbusCodec.Message sigMsg = DbusCodec.readMessage(new ByteArrayInputStream(sigFrame));
+        check(sigMsg != null && sigMsg.type == DbusCodec.TYPE_SIGNAL && "SettingChanged".equals(sigMsg.member),
+            "SettingChanged signal header");
+        DbusCodec.Reader sigR = sigMsg.bodyReader();
+        check(DbusCodec.NS_GNOME_INTERFACE.equals(sigR.readString())
+            && DbusCodec.KEY_COLOR_SCHEME.equals(sigR.readString()),
+            "SettingChanged ns/key");
+        DbusCodec.Variant sigVal = sigR.readVariant(1);
+        check("s".equals(sigVal.sig) && "prefer-dark".equals(sigVal.value),
+            "SettingChanged string variant value");
+
         System.out.println("DBUS_CODEC_TESTS_OK");
     }
 }

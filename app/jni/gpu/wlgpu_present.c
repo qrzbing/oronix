@@ -10,10 +10,16 @@ static int g_logged_sync_path;
 static int g_logged_fence_err;
 static int g_logged_sem_import_err;
 static int g_logged_fence_fd_err;
+static int g_logged_begin_cmd_err;
+static int g_logged_submit_err;
+static int g_logged_slot_err;
+static int g_logged_shm_slot_err;
 
 #ifdef WLGPU_VK_HOST_TEST
 int g_wlgpu_test_sem_import_warn_count;
 int g_wlgpu_test_fence_fd_warn_count;
+int g_wlgpu_test_begin_cmd_warn_count;
+int g_wlgpu_test_submit_warn_count;
 #endif
 
 void wlgpu_present_reset_sync_cache(void) {
@@ -22,6 +28,10 @@ void wlgpu_present_reset_sync_cache(void) {
     __atomic_store_n(&g_logged_fence_err, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_logged_sem_import_err, 0, __ATOMIC_RELEASE);
     __atomic_store_n(&g_logged_fence_fd_err, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_logged_begin_cmd_err, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_logged_submit_err, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_logged_slot_err, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_logged_shm_slot_err, 0, __ATOMIC_RELEASE);
 }
 
 void wlgpu_present_set_sync_state(int state) {
@@ -156,8 +166,15 @@ static int vk_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
         .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO,
         .flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT,
     };
-    if (g_vk.beginCommandBuffer(vk->cmd, &bi) != VK_SUCCESS) {
+    VkResult brc = g_vk.beginCommandBuffer(vk->cmd, &bi);
+    if (brc != VK_SUCCESS) {
         wlgpu_vk_unlock();
+        if (__atomic_exchange_n(&g_logged_begin_cmd_err, 1, __ATOMIC_ACQ_REL) == 0) {
+#ifdef WLGPU_VK_HOST_TEST
+            g_wlgpu_test_begin_cmd_warn_count++;
+#endif
+            LOGW("vkBeginCommandBuffer failed: %d", (int)brc);
+        }
         return 0;
     }
 
@@ -209,8 +226,15 @@ static int vk_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
         .commandBufferCount = 1,
         .pCommandBuffers = &vk->cmd,
     };
-    if (g_vk.queueSubmit(g_vk.queue, 1, &si, vk->fence) != VK_SUCCESS) {
+    VkResult src = g_vk.queueSubmit(g_vk.queue, 1, &si, vk->fence);
+    if (src != VK_SUCCESS) {
         wlgpu_vk_unlock();
+        if (__atomic_exchange_n(&g_logged_submit_err, 1, __ATOMIC_ACQ_REL) == 0) {
+#ifdef WLGPU_VK_HOST_TEST
+            g_wlgpu_test_submit_warn_count++;
+#endif
+            LOGW("vkQueueSubmit failed: %d (nwaits=%u)", (int)src, nwaits);
+        }
         return 0;
     }
 
@@ -253,7 +277,7 @@ int wlgpu_test_record_and_submit_blit(struct gpu_slot *s, struct wlgpu_buf *b,
 
 static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                                    int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                                   int32_t z_order, float target_hz,
+                                   int32_t z_order, float target_hz, int opaque_override,
                                    int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                                    struct wlgpu_buf *b, int nonblock, int max_busy,
                                    int *out_done_fd) {
@@ -306,7 +330,13 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
     uint32_t csh = (uint32_t)(cry - csy);
     uint32_t tw = (csw > (uint32_t)dw) ? (uint32_t)dw : csw;
     uint32_t th = (csh > (uint32_t)dh) ? (uint32_t)dh : csh;
-    if (!slot_ensure(s, tw, th)) { rc = 0; goto fail; }
+    if (!slot_ensure(s, tw, th)) {
+        if (__atomic_exchange_n(&g_logged_slot_err, 1, __ATOMIC_ACQ_REL) == 0) {
+            LOGW("wlgpu slot_ensure failed (%ux%u)", tw, th);
+        }
+        rc = 0;
+        goto fail;
+    }
 
     export_dmabuf_sync_fd(b->dmabuf_fd, &src_sync_fd);
     if (sf_rel_fd >= 0 && !g_vk.has_sync_fd) {
@@ -354,14 +384,15 @@ static int wlgpu_present_rect_impl(struct wlgpu_win *gw, uint32_t expected_gen, 
         goto fail;
     }
 
+    int eff_opaque = (b->opaque || opaque_override) ? 1 : 0;
     ARect sr = { 0, 0, (int32_t)tw, (int32_t)th };
     if (is_stream) {
-        int ok = wlgpu_stream_stage_slot(gw, slot_idx, acq_fd, b->opaque, &sr);
+        int ok = wlgpu_stream_stage_slot(gw, slot_idx, acq_fd, eff_opaque, &sr);
         acq_fd = -1;
         wlgpu_win_unlock_op(gw);
         return ok ? 1 : 0;
     }
-    commit_sc_slot(gw, slot_idx, acq_fd, b->opaque, &sr, dx, dy, dw, dh, z_order, target_hz);
+    commit_sc_slot(gw, slot_idx, acq_fd, eff_opaque, &sr, dx, dy, dw, dh, z_order, target_hz);
     wlgpu_win_unlock_op(gw);
     return 1;
 
@@ -376,20 +407,20 @@ fail:
 
 int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                       int32_t z_order, float target_hz,
+                       int32_t z_order, float target_hz, int opaque_override,
                        int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                        struct wlgpu_buf *b, int *out_done_fd) {
     return wlgpu_present_rect_impl(gw, expected_gen, nw, dx, dy, dw, dh, z_order, target_hz,
-                                   sx, sy, sw, sh, b, 0, 0, out_done_fd);
+                                   opaque_override, sx, sy, sw, sh, b, 0, 0, out_done_fd);
 }
 
 int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                            int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                           int32_t z_order, float target_hz,
+                           int32_t z_order, float target_hz, int opaque_override,
                            int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                            struct wlgpu_buf *b, int max_busy, int *out_done_fd) {
     return wlgpu_present_rect_impl(gw, expected_gen, nw, dx, dy, dw, dh, z_order, target_hz,
-                                   sx, sy, sw, sh, b, 1, max_busy, out_done_fd);
+                                   opaque_override, sx, sy, sw, sh, b, 1, max_busy, out_done_fd);
 }
 
 typedef int (*cpu_ahb_copy_fn)(uint32_t *dst, uint32_t dst_stride_px,
@@ -431,10 +462,19 @@ static int present_cpu_ahb_impl(struct wlgpu_win *gw, uint32_t expected_gen, ANa
     pthread_mutex_lock(&gw->lock);
     if (gw->last_slot == slot_idx) gw->last_slot = -1;
     pthread_mutex_unlock(&gw->lock);
-    if (!slot_ensure_shm(s, rw, rh)) { rc = 0; goto fail; }
+    if (!slot_ensure_shm(s, rw, rh)) {
+        if (__atomic_exchange_n(&g_logged_shm_slot_err, 1, __ATOMIC_ACQ_REL) == 0) {
+            LOGW("wlgpu slot_ensure_shm failed (%ux%u)", rw, rh);
+        }
+        rc = 0;
+        goto fail;
+    }
 
     void *bits = NULL;
     if (AHardwareBuffer_lock(s->ahb, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, &bits) != 0 || !bits) {
+        if (__atomic_exchange_n(&g_logged_shm_slot_err, 1, __ATOMIC_ACQ_REL) == 0) {
+            LOGW("wlgpu AHardwareBuffer_lock failed (%ux%u)", rw, rh);
+        }
         rc = 0;
         goto fail;
     }

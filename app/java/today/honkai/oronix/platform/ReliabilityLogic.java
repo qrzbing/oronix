@@ -713,6 +713,11 @@ public final class ReliabilityLogic {
     }
 
     private static AppExitHint classifyXiaomiOemExitLower(String lower) {
+        if (lower.contains("swipeupclean")
+                || lower.contains("swipe_up_clean")
+                || lower.contains("swipe-up-clean")) {
+            return AppExitHint.OEM_SWIPE_FORCE_STOP;
+        }
         boolean isXiaomiOem = lower.contains("miresmonitor")
             || lower.contains("mi_res_monitor")
             || lower.contains("mi-res-monitor")

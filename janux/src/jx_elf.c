@@ -572,6 +572,151 @@ static int probe_elf_precommit(int fd, char *interp_out, size_t interp_out_sz,
     return 0;
 }
 
+static int is_glibc_interp(const char *interp) {
+    if (!interp || !interp[0]) return 0;
+    const char *base = interp;
+    for (const char *p = interp; *p; p++) {
+        if (*p == '/') base = p + 1;
+    }
+    static const char k_ld_linux[] = "ld-linux";
+    return c_strncmp(base, k_ld_linux, sizeof(k_ld_linux) - 1) == 0;
+}
+
+static int ld_preload_has_token(const char *val, const char *tok, size_t tok_len) {
+    const char *p = val;
+    while (*p) {
+        while (*p == ':' || *p == ' ' || *p == '\t') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != ':' && *p != ' ' && *p != '\t') p++;
+        if ((size_t)(p - start) == tok_len && c_memeq(start, tok, tok_len)) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int __attribute__((noinline)) probe_guest_readable_regfile(const char *guest_path) {
+    char host_buf[PATH_MAX_LEN];
+    if (resolve_guest_path(AT_FDCWD, guest_path, RP_FOLLOW | RP_EXIST,
+                           host_buf, sizeof(host_buf), NULL, 0) < 0) {
+        return 0;
+    }
+    struct stat st;
+    if (sc4(__NR_newfstatat, AT_FDCWD, (long)host_buf, (long)&st, 0) != 0 ||
+        !S_ISREG(st.st_mode)) {
+        return 0;
+    }
+    return sc3(__NR_faccessat, AT_FDCWD, (long)host_buf, R_OK) == 0;
+}
+
+/* Restore LD_PRELOAD=/run/user/0/libzinkkopper.so for glibc dynamic ELFs when stripped by
+ * parent runtimes (e.g. VS Code removeDangerousEnvVariables()) while Wayland + GPU env is active. */
+static void maybe_restore_zink_preload(int has_interp, const char *probe_interp,
+                                       struct exec_stage *es, int *envc_p, size_t *spos_p) {
+    if (!has_interp || !is_glibc_interp(probe_interp)) return;
+
+    static const char k_disable[]         = "ORONIX_DISABLE_ZINK_SHIM=1";
+    static const char k_wayland_display[] = "WAYLAND_DISPLAY=";
+    static const char k_mesa_override[]   = "MESA_LOADER_DRIVER_OVERRIDE=";
+    static const char k_zink[]            = "zink";
+    static const char k_vk_driver_files[] = "VK_DRIVER_FILES=";
+    static const char k_vk_icd_files[]    = "VK_ICD_FILENAMES=";
+    static const char k_ld_preload[]      = "LD_PRELOAD=";
+    static const char k_zink_shim[]       = "/run/user/0/libzinkkopper.so";
+    static const char k_full_preload[]    = "LD_PRELOAD=/run/user/0/libzinkkopper.so";
+
+    const size_t wl_len   = sizeof(k_wayland_display) - 1;
+    const size_t mesa_len = sizeof(k_mesa_override) - 1;
+    const size_t vkdf_len = sizeof(k_vk_driver_files) - 1;
+    const size_t vki_len  = sizeof(k_vk_icd_files) - 1;
+    const size_t ldp_len  = sizeof(k_ld_preload) - 1;
+    const size_t shim_len = sizeof(k_zink_shim) - 1;
+
+    int envc = *envc_p;
+    size_t spos = *spos_p;
+
+    const char *wayland_display = NULL;
+    const char *mesa_override = NULL;
+    const char *vk_driver_files = NULL;
+    const char *vk_icd_files = NULL;
+    int ld_preload_count = 0;
+    int ld_preload_missing = 0;
+
+    for (int i = 0; i < envc; i++) {
+        const char *e = es->s_envp[i];
+        if (c_strcmp(e, k_disable) == 0) return;
+        if (!wayland_display && c_strncmp(e, k_wayland_display, wl_len) == 0) {
+            wayland_display = e + wl_len;
+        } else if (!mesa_override && c_strncmp(e, k_mesa_override, mesa_len) == 0) {
+            mesa_override = e + mesa_len;
+        } else if (!vk_driver_files && c_strncmp(e, k_vk_driver_files, vkdf_len) == 0) {
+            vk_driver_files = e + vkdf_len;
+        } else if (!vk_icd_files && c_strncmp(e, k_vk_icd_files, vki_len) == 0) {
+            vk_icd_files = e + vki_len;
+        } else if (c_strncmp(e, k_ld_preload, ldp_len) == 0) {
+            ld_preload_count++;
+            if (!ld_preload_has_token(e + ldp_len, k_zink_shim, shim_len)) {
+                ld_preload_missing = 1;
+            }
+        }
+    }
+
+    if (!wayland_display || wayland_display[0] == '\0') return;
+
+    int has_gpu_env =
+        (mesa_override && c_strcmp(mesa_override, k_zink) == 0) ||
+        (vk_driver_files && vk_driver_files[0] != '\0') ||
+        (vk_icd_files && vk_icd_files[0] != '\0');
+    if (!has_gpu_env) return;
+
+    /* Zero-syscall fast path: LD_PRELOAD is present and every entry already includes the shim. */
+    if (ld_preload_count > 0 && !ld_preload_missing) return;
+
+    /* Slow path: verify /run/user/0/libzinkkopper.so is a readable regular file in guest VFS. */
+    if (!probe_guest_readable_regfile(k_zink_shim)) return;
+
+    /* Fail-open envp mutation: skip silently if MAX_EXEC_ENVS or EXEC_STR_CAP has no room. */
+    if (ld_preload_count == 0) {
+        size_t full_sz = sizeof(k_full_preload);
+        if (envc < MAX_EXEC_ENVS && spos <= EXEC_STR_CAP && EXEC_STR_CAP - spos >= full_sz) {
+            memcpy(es->strings + spos, k_full_preload, full_sz);
+            es->s_envp[envc++] = es->strings + spos;
+            spos += full_sz;
+        }
+    } else {
+        for (int i = 0; i < envc; i++) {
+            const char *e = es->s_envp[i];
+            if (c_strncmp(e, k_ld_preload, ldp_len) != 0) continue;
+            const char *val = e + ldp_len;
+            if (ld_preload_has_token(val, k_zink_shim, shim_len)) continue;
+
+            if (val[0] == '\0') {
+                size_t full_sz = sizeof(k_full_preload);
+                if (spos <= EXEC_STR_CAP && EXEC_STR_CAP - spos >= full_sz) {
+                    memcpy(es->strings + spos, k_full_preload, full_sz);
+                    es->s_envp[i] = es->strings + spos;
+                    spos += full_sz;
+                }
+            } else {
+                size_t old_len = c_strlen(e);
+                size_t need = old_len + 1 + shim_len + 1;
+                if (old_len < EXEC_STR_CAP && need <= EXEC_STR_CAP && spos <= EXEC_STR_CAP - need) {
+                    char *dst = es->strings + spos;
+                    memcpy(dst, e, old_len);
+                    dst[old_len] = ':';
+                    memcpy(dst + old_len + 1, k_zink_shim, shim_len + 1);
+                    es->s_envp[i] = dst;
+                    spos += need;
+                }
+            }
+        }
+    }
+
+    *envc_p = envc;
+    *spos_p = spos;
+}
+
 /* Stage argv/envp into dynamic mmap, handle #! shebangs & binfmt, replace guest memory, return entry+sp. */
 static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_argv,
                             char *const *u_envp, int exec_flags, int unmap_old, int *committed,
@@ -815,6 +960,8 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
             argc++;
         }
     }
+
+    maybe_restore_zink_preload(has_interp, probe_interp, es, &envc, &spos);
 
     if (unmap_old) {
         if (committed) *committed = 1;

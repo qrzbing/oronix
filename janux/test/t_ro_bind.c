@@ -393,6 +393,56 @@ int main(int argc, char **argv) {
         return 0;
     }
 
+    if (argc >= 2 && strcmp(argv[1], "--ro-root-combo") == 0) {
+        /* Combined --ro-root + -w <rw_dir> + -b <ro_host>:/run/test-ro:ro regression:
+         * verify root is RO, -w /tmp and -w /run are RW, while CLI :ro binds (/run/test-ro, /ro1)
+         * stay DMNT_RDONLY | DMNT_LOCK_RDONLY even when parent/exact/subpath -w flags are passed. */
+        struct statfs sfs;
+        TEST_ASSERT(statfs("/", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+        TEST_ASSERT(statfs("/etc", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+        TEST_ASSERT(statfs("/tmp", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+        TEST_ASSERT(statfs("/run", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+        TEST_ASSERT(statfs("/run/test-ro", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+        TEST_ASSERT(statfs("/ro1", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+        TEST_ASSERT(statfs("/run/test-ro/rw", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+
+        TEST_ASSERT_ERRNO(open("/etc/ro_root_combo.txt", O_WRONLY | O_CREAT, 0644), EROFS);
+        TEST_ASSERT_ERRNO(open("/run/test-ro/subdir/combo_sub.txt", O_WRONLY | O_CREAT, 0644), EROFS);
+        TEST_ASSERT_ERRNO(rmdir("/tmp"), EROFS);
+        TEST_ASSERT_ERRNO(rmdir("/run/test-ro/rw"), EROFS);
+
+        /* Writable /run (whitelisted via -w /run) MUST allow creating sibling files alongside :ro /run/test-ro */
+        int run_fd = open("/run/combo_run_rw.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        TEST_ASSERT(run_fd >= 0 && write(run_fd, "run-rw-ok", 9) == 9);
+        close(run_fd);
+        TEST_ASSERT(unlink("/run/combo_run_rw.txt") == 0);
+
+        check_mountinfo_has(" / / ro ");
+        check_mountinfo_has(" /tmp rw ");
+        check_mountinfo_has(" /run rw ");
+        check_mountinfo_has(" /run/test-ro ro ");
+        check_mountinfo_has(" /run/test-ro/rw rw ");
+
+        /* Full RO + nested RW matrix MUST pass under --ro-root */
+        check_ro_and_nested_rw(1);
+
+        /* CLI :ro bind MUST stay locked against MS_REMOUNT and mount_setattr even under --ro-root */
+        TEST_ASSERT_ERRNO(mount(NULL, "/run/test-ro", NULL, MS_REMOUNT | MS_BIND, NULL), EPERM);
+        TEST_ASSERT_ERRNO(mount(NULL, "/ro1", NULL, MS_REMOUNT | MS_BIND, NULL), EPERM);
+#ifdef SYS_mount_setattr
+        struct mount_attr ma;
+        memset(&ma, 0, sizeof(ma));
+        ma.attr_clr = MOUNT_ATTR_RDONLY;
+        TEST_ASSERT_ERRNO(syscall(SYS_mount_setattr, AT_FDCWD, "/run/test-ro", 0, &ma, sizeof(ma)), EPERM);
+        TEST_ASSERT_ERRNO(syscall(SYS_mount_setattr, AT_FDCWD, "/run", AT_RECURSIVE, &ma, sizeof(ma)), EPERM);
+        TEST_ASSERT_ERRNO(syscall(SYS_mount_setattr, AT_FDCWD, "/", AT_RECURSIVE, &ma, sizeof(ma)), EPERM);
+#endif
+        TEST_ASSERT_ERRNO(open("/run/test-ro/hello.txt", O_WRONLY), EROFS);
+
+        printf("RO_ROOT_COMBO_OK\n");
+        return 0;
+    }
+
     if (argc >= 2 && strcmp(argv[1], "--dyn-ns") == 0) {
         /* Transition from static mode into dynamic mount namespace */
         TEST_ASSERT(unshare(CLONE_NEWNS) == 0);

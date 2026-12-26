@@ -331,6 +331,90 @@ suite_execmod() {
 
     assert_eq "EXECMOD_ELF_OK" "$("$JANUX_BIN" "$ROOT" /bin/test_execmod_elf)" "normal mprotect + ET_EXEC VA + bad PT_INTERP"
     assert_eq "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 "$JANUX_BIN" "$ROOT" /bin/test_execmod_elf --execmod-fallback)" "forced execmod fallback"
+
+    # End-to-end zinkkopper LD_PRELOAD restoration tests (valid dummy DSOs + static ELF + ld-musl interp + JANUX_ENABLE_BINFMT=0)
+    local arch_flags=()
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+        arch_flags=(-mno-outline-atomics -mbranch-protection=none)
+    fi
+    local dso_zink="$BUILD_DIR/libdummy_zink.so"
+    local dso_other="$BUILD_DIR/libdummy_other.so"
+    local static_probe="$BUILD_DIR/static_env_probe"
+    local musl_guest="$BUILD_DIR/test_execmod_elf_musl"
+    if needs_build "$dso_zink" "$SCRIPT_DIR/test_execmod_elf.c"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DDUMMY_ZINK_DSO -shared -fPIC -nostdlib -fno-stack-protector \
+            "${arch_flags[@]}" "$SCRIPT_DIR/test_execmod_elf.c" -o "$dso_zink"
+    fi
+    if needs_build "$dso_other" "$SCRIPT_DIR/test_execmod_elf.c"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DDUMMY_OTHER_DSO -shared -fPIC -nostdlib -fno-stack-protector \
+            "${arch_flags[@]}" "$SCRIPT_DIR/test_execmod_elf.c" -o "$dso_other"
+    fi
+    if needs_build "$static_probe" "$SCRIPT_DIR/test_execmod_elf.c"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DSTATIC_ENV_PROBE -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker "$SCRIPT_DIR/test_execmod_elf.c" -o "$static_probe"
+    fi
+    if readelf -l "$static_probe" | grep -q 'INTERP'; then
+        echo "FAIL: static_env_probe must not have PT_INTERP" >&2; exit 1
+    fi
+    if needs_build "$musl_guest" "$SCRIPT_DIR/test_execmod_elf.c" "$SCRIPT_DIR/harness.h"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -I"$SCRIPT_DIR" \
+            -Wl,--dynamic-linker=/lib64/ld-musl-test.so.1 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
+            "$SCRIPT_DIR/test_execmod_elf.c" -o "$musl_guest"
+    fi
+
+    mkdir -p "$ROOT/run/user/0"
+    cp "$dso_zink" "$ROOT/run/user/0/libzinkkopper.so"
+    cp "$dso_other" "$ROOT/run/user/0/libother_dummy.so"
+    cp "$static_probe" "$ROOT/usr/bin/static_env_probe"
+    cp -L "$LD_HOST" "$ROOT/usr/lib/ld-musl-test.so.1"
+    cp "$musl_guest" "$ROOT/usr/bin/test_execmod_elf_musl"
+
+    assert_eq "ZINK_PRELOAD_OK" \
+        "$("$JANUX_BIN" "$ROOT" /bin/test_execmod_elf --zink-preload)" \
+        "zinkkopper LD_PRELOAD restore matrix (fake-root)"
+    assert_eq "ZINK_PRELOAD_OK" \
+        "$("$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_execmod_elf --zink-preload)" \
+        "zinkkopper LD_PRELOAD restore matrix (no-fake-root)"
+
+    # Direct initial-exec restoration check (c_main strips host LD_*, exec_guest_image restores shim)
+    assert_eq "PRELOAD=/run/user/0/libzinkkopper.so|ZINK=0x5a1c|OTHER=0x0|FIRST=2" \
+        "$(env -u ORONIX_DISABLE_ZINK_SHIM -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
+            WAYLAND_DISPLAY=wayland-0 MESA_LOADER_DRIVER_OVERRIDE=zink \
+            "$JANUX_BIN" "$ROOT" /bin/test_execmod_elf --zink-child)" \
+        "zinkkopper LD_PRELOAD restore on initial exec"
+
+    # Case H3: unreadable shim file (non-root host only)
+    if [ "$(id -u)" -ne 0 ]; then
+        chmod 000 "$ROOT/run/user/0/libzinkkopper.so"
+        assert_eq "ZINK_PRELOAD_UNREADABLE_OK" \
+            "$("$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_execmod_elf --zink-preload-unreadable)" \
+            "zinkkopper LD_PRELOAD skipped on unreadable shim"
+        chmod 644 "$ROOT/run/user/0/libzinkkopper.so"
+    fi
+
+    # Compile-time JANUX_ENABLE_BINFMT=0 must still restore LD_PRELOAD with 0 relocs & 0 PT_INTERP
+    local nobinfmt_bin="$BUILD_DIR/janux_nobinfmt"
+    local src_dir; src_dir="$(dirname "$JANUX_SRC")"
+    if needs_build "$nobinfmt_bin" "$JANUX_SRC" "$src_dir"/include/*.h "$src_dir"/src/*.c; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DJANUX_ENABLE_BINFMT=0 -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE \
+            -I"$src_dir/include" "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker -o "$nobinfmt_bin" "$JANUX_SRC"
+    fi
+    if readelf -r "$nobinfmt_bin" | grep -qE 'R_(X86_64|AARCH64)_'; then
+        echo "FAIL: relocations in JANUX_ENABLE_BINFMT=0 build" >&2; exit 1
+    fi
+    if readelf -l "$nobinfmt_bin" | grep -q 'INTERP'; then
+        echo "FAIL: PT_INTERP in JANUX_ENABLE_BINFMT=0 build" >&2; exit 1
+    fi
+    assert_eq "ZINK_PRELOAD_OK" \
+        "$("$nobinfmt_bin" "$ROOT" /bin/test_execmod_elf --zink-preload)" \
+        "zinkkopper LD_PRELOAD restore with JANUX_ENABLE_BINFMT=0"
+
+    # Clean up zink test fixtures so later suites see an untouched rootfs
+    rm -rf "$ROOT/run/user/0"
+    rm -f "$ROOT/usr/bin/static_env_probe" "$ROOT/usr/bin/test_execmod_elf_musl" "$ROOT/usr/lib/ld-musl-test.so.1"
 }
 
 find_host_lsof() {
@@ -553,7 +637,7 @@ run_vusb_mode() {
     done
     [ -f "$VUSB_DIR/ready" ] || { echo "FAIL: vusb mock server not ready ($mode)" >&2; exit 1; }
 
-    local vout uout
+    local vout uout ulive ufb_rej ufb_noctl
     vout="$("$JANUX_BIN" "$@" \
         -b "$VUSB_DIR/dev:/dev/bus/usb" \
         -b "$VUSB_DIR/sys-dev-usb:/sys/devices/virtual/usb" \
@@ -561,11 +645,20 @@ run_vusb_mode() {
         -b "$VUSB_DIR/sys-dev-char:/sys/dev/char" \
         "$ROOT" /bin/t_vusb)"
     uout="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-only)"
+    ulive="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-live)"
+    : > "$VUSB_DIR/reject_uevent"
+    ufb_rej="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-fallback)"
+    rm -f "$VUSB_DIR/reject_uevent"
     kill "$VUSB_SRV_PID" 2>/dev/null || true
     wait "$VUSB_SRV_PID" 2>/dev/null || true
     VUSB_SRV_PID=""
+    rm -f "$VUSB_DIR/ctl"
+    ufb_noctl="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-fallback)"
     assert_eq "VUSB_ALL_OK" "$vout" "vusb full suite ($mode)"
     assert_eq "VUSB_UEVENT_OK" "$uout" "vusb uevent fallback without vinput ($mode)"
+    assert_eq "VUSB_UEVENT_LIVE_OK" "$ulive" "vusb live hotplug uevent push ($mode)"
+    assert_eq "VUSB_UEVENT_FALLBACK_OK" "$ufb_rej" "vusb uevent idle fallback on server reject ($mode)"
+    assert_eq "VUSB_UEVENT_FALLBACK_OK" "$ufb_noctl" "vusb uevent idle fallback when ctl absent ($mode)"
 }
 
 suite_vusb() {
@@ -678,6 +771,105 @@ suite_mount() {
     assert_eq "VNETNS_ANDROID_UNIT_OK" "$vout" "vnetns unit tests under Android Zygote+SELinux simulation"
     assert_eq "" "$(cat "$verr")" "Android vnetns unit stderr must be empty"
 
+    # 2c. --ro-root + -w <guest_path> write protection (fake-root, non-root --user alice, vinput placeholder, CLI validation, DYN_MOUNT=0)
+    local ro_host="$BUILD_DIR/ro_root_binds"
+    rm -rf "$ro_host" "$ROOT/home/alice" "$ROOT/work" "$ROOT/ro_nix_bind" "$ROOT/mnt/shared" \
+           "$ROOT/tmp/wlink_target" "$ROOT/var/wlink" "$ROOT/var/root_link" \
+           "$ROOT/etc/link_to_tmp" "$ROOT/tmp/esc_etc"
+    mkdir -p "$ro_host/ssh" "$ro_host/mnt" "$ro_host/work/src" "$ro_host/work/out" "$ro_host/ro_nix" "$ro_host/rt" \
+             "$ROOT/var/tmp" "$ROOT/dev/shm" "$ROOT/run/user/0" \
+             "$ROOT/home/alice/.ssh" "$ROOT/mnt/shared" "$ROOT/work" "$ROOT/ro_nix_bind" \
+             "$ROOT/tmp/wlink_target"
+    ln -s /tmp/wlink_target "$ROOT/var/wlink"
+    ln -s / "$ROOT/var/root_link"
+    ln -s /tmp/via_etc_ok.txt "$ROOT/etc/link_to_tmp"
+    ln -s /etc/os-release "$ROOT/tmp/esc_etc"
+
+    local ro_common_args=(
+        --ro-root
+        -w /tmp -w /var/tmp -w /run/user/0 -w /home/alice -w /mnt -w /work/out -w /var/wlink -w /var/root_link
+        -b "$ro_host/rt:/run/user/0"
+        -b "$ro_host/ssh:/home/alice/.ssh"
+        -b "$ro_host/mnt:/mnt/shared"
+        -b "$ro_host/work:/work"
+        -b "$ro_host/ro_nix:/ro_nix_bind"
+    )
+    assert_eq "RO_ROOT_OK" \
+        "$("$JANUX_BIN" "${ro_common_args[@]}" "$ROOT" /bin/test_mount --ro-root-check)" \
+        "--ro-root write protection (fake-root)"
+    assert_eq "ssh-ok" "$(cat "$ro_host/ssh/id_test")" "--ro-root child bind /home/alice/.ssh writes to host bind"
+    assert_eq "mnt-ok" "$(cat "$ro_host/mnt/doc.txt")" "--ro-root child bind /mnt/shared writes to host bind"
+    assert_eq "sub-ok" "$(cat "$ro_host/work/out/sub_ok.txt")" "--ro-root subpath -w /work/out writes to host bind"
+    rm -f "$ro_host/ssh/id_test" "$ro_host/mnt/doc.txt" "$ro_host/work/out/sub_ok.txt"
+
+    assert_eq "RO_ROOT_OK" \
+        "$("$JANUX_BIN" --no-fake-root --user alice "${ro_common_args[@]}" "$ROOT" /bin/test_mount --ro-root-check)" \
+        "--ro-root write protection (--no-fake-root --user alice)"
+    assert_eq "ssh-ok" "$(cat "$ro_host/ssh/id_test")" "--ro-root non-root child bind /home/alice/.ssh"
+    assert_eq "sub-ok" "$(cat "$ro_host/work/out/sub_ok.txt")" "--ro-root non-root subpath -w /work/out"
+
+    # --ro-root with live vinput mock server verifies O_RDWR + access(W_OK) on RO /dev/input/event0
+    if [ "${JANUX_ENABLE_VINPUT:-1}" != "0" ] && LC_ALL=C grep -aq 'oxvd:' "$JANUX_BIN" && [ -n "$GP_PROTO_INC" ]; then
+        build_host vinput_mock_srv "$SCRIPT_DIR/test_vinput/vinput_mock_srv.c" -I"$GP_PROTO_INC"
+        rm -rf "$VINPUT_DIR"
+        mkdir -p "$VINPUT_DIR/dev" "$VINPUT_DIR/sys-dev-char"
+        ln -s "../../devices/virtual/input/input0/event0" "$VINPUT_DIR/sys-dev-char/13:64"
+        "$BUILD_DIR/vinput_mock_srv" "$VINPUT_DIR" &
+        VINPUT_SRV_PID=$!
+        for _ in $(seq 1 100); do
+            [ -f "$VINPUT_DIR/ready" ] && break
+            sleep 0.01
+        done
+        [ -f "$VINPUT_DIR/ready" ] || { echo "FAIL: vinput mock server not ready (ro-root)" >&2; exit 1; }
+        local rvi_out
+        rvi_out="$("$JANUX_BIN" --no-fake-root --user alice "${ro_common_args[@]}" \
+            -b "$VINPUT_DIR/dev:/dev/input" -b "$VINPUT_DIR/sys-dev-char:/sys/dev/char" \
+            "$ROOT" /bin/test_mount --ro-root-check --with-vinput)"
+        kill "$VINPUT_SRV_PID" 2>/dev/null || true
+        wait "$VINPUT_SRV_PID" 2>/dev/null || true
+        VINPUT_SRV_PID=""
+        assert_eq "RO_ROOT_OK" "$rvi_out" "--ro-root + vinput char placeholder O_RDWR"
+    fi
+
+    # Invalid -w paths must exit 2
+    local bad_w rc
+    for bad_w in "/" "///" "" "rel/path" "/tmp/../etc" "/tmp/." "/a/./b"; do
+        rc=0
+        "$JANUX_BIN" --ro-root -w "$bad_w" "$ROOT" /bin/test_mount >/dev/null 2>&1 || rc=$?
+        assert_eq "2" "$rc" "invalid -w '$bad_w' exits 2"
+    done
+    rc=0
+    "$JANUX_BIN" --ro-root -w >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "missing -w argument exits 2"
+
+    # Compile-time JANUX_ENABLE_DYN_MOUNT=0 rejects --ro-root and -w cleanly with exit 2 (0 relocs, 0 PT_INTERP)
+    local nodmnt_bin="$BUILD_DIR/janux_nodmnt"
+    local src_dir; src_dir="$(dirname "$JANUX_SRC")"
+    local arch_flags=()
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+        arch_flags=(-mno-outline-atomics -mbranch-protection=none)
+    fi
+    if needs_build "$nodmnt_bin" "$JANUX_SRC" "$src_dir"/include/*.h "$src_dir"/src/*.c; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DJANUX_ENABLE_DYN_MOUNT=0 -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE \
+            -I"$src_dir/include" "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker -o "$nodmnt_bin" "$JANUX_SRC"
+    fi
+    if readelf -r "$nodmnt_bin" | grep -qE 'R_(X86_64|AARCH64)_'; then
+        echo "FAIL: relocations in JANUX_ENABLE_DYN_MOUNT=0 build" >&2; exit 1
+    fi
+    if readelf -l "$nodmnt_bin" | grep -q 'INTERP'; then
+        echo "FAIL: PT_INTERP in JANUX_ENABLE_DYN_MOUNT=0 build" >&2; exit 1
+    fi
+    rc=0
+    "$nodmnt_bin" --ro-root "$ROOT" /bin/test_mount >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "JANUX_ENABLE_DYN_MOUNT=0 rejects --ro-root with exit 2"
+    rc=0
+    "$nodmnt_bin" -w /tmp "$ROOT" /bin/test_mount >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "JANUX_ENABLE_DYN_MOUNT=0 rejects -w with exit 2"
+
+    rm -f "$ROOT/var/wlink" "$ROOT/var/root_link" "$ROOT/etc/link_to_tmp" "$ROOT/tmp/esc_etc"
+
     # 3. Real bubblewrap (bwrap) & buildFHSEnv-fidelity end-to-end tests
     local bwrap_host
     bwrap_host="$(find_host_bwrap)"
@@ -724,7 +916,7 @@ suite_mount() {
         done
     fi
 
-    # Test 3a: Real bwrap basic (--ro-bind, --dev, --proc, --tmpfs, --symlink, --bind) in fake-root & no-fake-root
+    # Test 3a: Real bwrap basic (--ro-bind, --dev, --proc, --tmpfs, --symlink, --bind) in fake-root, no-fake-root, and --ro-root
     local bw_basic_args=(
         --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp
         --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64
@@ -736,6 +928,9 @@ suite_mount() {
     assert_eq "BWRAP_BASIC_OK" \
         "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_basic_args[@]}")" \
         "real bwrap basic (no-fake-root)"
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" --no-fake-root --user alice --ro-root -w /tmp -w /home/alice "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_basic_args[@]}")" \
+        "real bwrap nested inside --ro-root"
 
     # Test 3b: Real nixpkgs buildFHSEnv-equivalent invocation (tmpfs inside /nix/store/ro-pkg/etc + symlink + file ro-bind + remount-ro)
     assert_eq "BWRAP_FHS_OK" \
@@ -1028,6 +1223,25 @@ suite_robind() {
                 -b "$RO_BIND_HOST:/ro1:ro" \
                 "$ROOT" /bin/t_ro_bind --dyn-ns)" \
             "dynamic CLONE_NEWNS preserves CLI :ro bind (no-fake-root)"
+
+        # 4b. Combined --ro-root + -w + -b host:guest:ro (including conflicting -w /run, -w /run/test-ro, -w /run/test-ro/subdir)
+        mkdir -p "$ROOT/home/alice"
+        assert_eq "RO_ROOT_COMBO_OK" \
+            "$(TEST_RO_HOST_PATH="$RO_BIND_HOST" "$JANUX_BIN" \
+                --ro-root -w /tmp -w /run -w /run/test-ro -w /run/test-ro/subdir -w /run/test-ro/rw \
+                -b "$RO_BIND_HOST:/run/test-ro:ro" \
+                -b "$RO_BIND_RW_SUB:/run/test-ro/rw:rw" \
+                -b "$RO_BIND_HOST:/ro1:ro" \
+                "$ROOT" /bin/t_ro_bind --ro-root-combo)" \
+            "combined --ro-root + -w + :ro bind (fake-root)"
+        assert_eq "RO_ROOT_COMBO_OK" \
+            "$(TEST_RO_HOST_PATH="$RO_BIND_HOST" "$JANUX_BIN" --no-fake-root --user alice \
+                --ro-root -w /tmp -w /home/alice -w /run -w /run/test-ro -w /run/test-ro/subdir -w /run/test-ro/rw \
+                -b "$RO_BIND_HOST:/run/test-ro:ro" \
+                -b "$RO_BIND_RW_SUB:/run/test-ro/rw:rw" \
+                -b "$RO_BIND_HOST:/ro1:ro" \
+                "$ROOT" /bin/t_ro_bind --ro-root-combo)" \
+            "combined --ro-root + -w + :ro bind (no-fake-root --user alice)"
     fi
 
     # 5. Compile-time JANUX_ENABLE_DYN_MOUNT=0 build still enforces static :ro binds cleanly

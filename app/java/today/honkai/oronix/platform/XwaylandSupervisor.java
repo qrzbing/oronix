@@ -305,6 +305,7 @@ final class XwaylandSupervisor {
         String pathPrefix = ("/usr/bin".equals(xwlDir) || "/bin".equals(xwlDir))
             ? "" : ("export PATH=" + GuestConfigLogic.shQuote(xwlDir) + ":\"$PATH\"; ");
         String cmd = "unset LD_PRELOAD MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER DISPLAY; "
+            + "export ORONIX_DISABLE_ZINK_SHIM=1; "
             + pathPrefix + "export RUST_LOG=\"${RUST_LOG:-info}\"; "
             + "exec " + GuestConfigLogic.shQuote(sat) + " -glamor none -nolisten tcp";
         int[] pair = PtyBridge.spawnPipe(janux, rootfs.getAbsolutePath(), shell, cmd, binds, fakeRoot, username);

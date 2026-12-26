@@ -1,8 +1,148 @@
+#if defined(DUMMY_ZINK_DSO)
+
+static int g_zink_ctor_val = 0;
+
+__attribute__((constructor))
+static void dummy_zink_init(void) {
+    g_zink_ctor_val = 0x5A1C;
+}
+
+int jx_dummy_zink_get_ctor(void) {
+    return g_zink_ctor_val;
+}
+
+int jx_dummy_preload_first(void) {
+    return 2;
+}
+
+#elif defined(DUMMY_OTHER_DSO)
+
+static int g_other_ctor_val = 0;
+
+__attribute__((constructor))
+static void dummy_other_init(void) {
+    g_other_ctor_val = 0x07AE;
+}
+
+int jx_dummy_other_get_ctor(void) {
+    return g_other_ctor_val;
+}
+
+int jx_dummy_preload_first(void) {
+    return 1;
+}
+
+#elif defined(STATIC_ENV_PROBE)
+
+#include <stddef.h>
+#include <stdint.h>
+#if defined(__x86_64__)
+#include <asm/unistd_64.h>
+#elif defined(__aarch64__)
+#include <asm/unistd.h>
+#else
+#error "Unsupported architecture"
+#endif
+
+static inline long p_sc1(long nr, long a1) {
+#if defined(__x86_64__)
+    long ret;
+    __asm__ volatile("syscall" : "=a"(ret) : "a"(nr), "D"(a1) : "rcx", "r11", "memory");
+    return ret;
+#elif defined(__aarch64__)
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a1;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory");
+    return x0;
+#endif
+}
+
+static inline long p_sc3(long nr, long a1, long a2, long a3) {
+#if defined(__x86_64__)
+    long ret;
+    __asm__ volatile("syscall" : "=a"(ret) : "a"(nr), "D"(a1), "S"(a2), "d"(a3) : "rcx", "r11", "memory");
+    return ret;
+#elif defined(__aarch64__)
+    register long x8 __asm__("x8") = nr;
+    register long x0 __asm__("x0") = a1;
+    register long x1 __asm__("x1") = a2;
+    register long x2 __asm__("x2") = a3;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8), "r"(x1), "r"(x2) : "memory");
+    return x0;
+#endif
+}
+
+static void p_write_str(const char *s) {
+    size_t n = 0;
+    while (s[n]) n++;
+    (void)p_sc3(__NR_write, 1, (long)s, (long)n);
+}
+
+static int p_starts_with_ld_preload(const char *s) {
+    static const char k_pfx[] = "LD_PRELOAD=";
+    for (size_t i = 0; i < sizeof(k_pfx) - 1; i++) {
+        if (s[i] != k_pfx[i]) return 0;
+    }
+    return 1;
+}
+
+void static_probe_main(unsigned long *sp) __attribute__((used));
+void static_probe_main(unsigned long *sp) {
+    unsigned long argc = sp[0];
+    char **envp = (char **)(sp + 1 + argc + 1);
+    int found = 0;
+    for (unsigned long i = 0; envp[i]; i++) {
+        if (p_starts_with_ld_preload(envp[i])) {
+            if (!found) p_write_str("LD_PRELOAD=");
+            else p_write_str(";");
+            p_write_str(envp[i] + 11);
+            found = 1;
+        }
+    }
+    if (!found) {
+        p_write_str("LD_PRELOAD=<unset>");
+    }
+    p_write_str("\n");
+    (void)p_sc1(__NR_exit_group, 0);
+    __builtin_unreachable();
+}
+
+#if defined(__x86_64__)
+__asm__(
+    ".text\n"
+    ".globl _start\n"
+    ".type _start, @function\n"
+    "_start:\n"
+    "  mov %rsp, %rdi\n"
+    "  and $-16, %rsp\n"
+    "  call static_probe_main\n"
+    "  ud2\n"
+);
+#elif defined(__aarch64__)
+__asm__(
+    ".text\n"
+    ".globl _start\n"
+    ".type _start, @function\n"
+    "_start:\n"
+    "  mov x0, sp\n"
+    "  and sp, x0, #-16\n"
+    "  bl static_probe_main\n"
+    "  brk #0\n"
+);
+#endif
+
+#else /* main test binary */
+
 #define _GNU_SOURCE
 #include "harness.h"
 
 #include <pthread.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+
+extern __attribute__((weak)) int jx_dummy_zink_get_ctor(void);
+extern __attribute__((weak)) int jx_dummy_other_get_ctor(void);
+extern __attribute__((weak)) int jx_dummy_preload_first(void);
 
 struct execmod_mt_ctx {
     pthread_barrier_t bar;
@@ -271,9 +411,353 @@ static int run_execmod_fallback(void) {
     return 0;
 }
 
+static int run_zink_child(void) {
+    char joined[1024];
+    size_t pos = 0;
+    int found = 0;
+    for (char **ep = environ; ep && *ep; ep++) {
+        if (strncmp(*ep, "LD_PRELOAD=", 11) == 0) {
+            const char *val = *ep + 11;
+            size_t vl = strlen(val);
+            if (found && pos + 1 < sizeof(joined)) joined[pos++] = ';';
+            if (pos + vl < sizeof(joined)) {
+                memcpy(joined + pos, val, vl);
+                pos += vl;
+            }
+            found = 1;
+        }
+    }
+    joined[pos] = '\0';
+
+    int (*fn_zink)(void) = jx_dummy_zink_get_ctor;
+    int (*fn_other)(void) = jx_dummy_other_get_ctor;
+    int (*fn_first)(void) = jx_dummy_preload_first;
+    int zink_v = fn_zink ? fn_zink() : 0;
+    int other_v = fn_other ? fn_other() : 0;
+    int first_v = fn_first ? fn_first() : 0;
+
+    printf("PRELOAD=%s|ZINK=0x%x|OTHER=0x%x|FIRST=%d\n",
+           found ? joined : "<unset>", zink_v, other_v, first_v);
+    return 0;
+}
+
+static void exec_capture(const char *path, char *const argv[], char *const envp[],
+                         char *out, size_t out_sz) {
+    int p_out[2], p_err[2];
+    TEST_ASSERT(pipe(p_out) == 0);
+    TEST_ASSERT(pipe(p_err) == 0);
+    pid_t pid = fork();
+    TEST_ASSERT(pid >= 0);
+    if (pid == 0) {
+        close(p_out[0]);
+        close(p_err[0]);
+        dup2(p_out[1], STDOUT_FILENO);
+        dup2(p_err[1], STDERR_FILENO);
+        close(p_out[1]);
+        close(p_err[1]);
+        execve(path, argv, envp);
+        _exit(127);
+    }
+    close(p_out[1]);
+    close(p_err[1]);
+
+    size_t opos = 0;
+    for (;;) {
+        ssize_t n = read(p_out[0], out + opos, out_sz - 1 - opos);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        opos += (size_t)n;
+        if (opos >= out_sz - 1) break;
+    }
+    out[opos] = '\0';
+    close(p_out[0]);
+
+    char errbuf[512];
+    size_t epos = 0;
+    for (;;) {
+        ssize_t n = read(p_err[0], errbuf + epos, sizeof(errbuf) - 1 - epos);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) break;
+        epos += (size_t)n;
+        if (epos >= sizeof(errbuf) - 1) break;
+    }
+    errbuf[epos] = '\0';
+    close(p_err[0]);
+
+    int st = 0;
+    TEST_ASSERT(waitpid(pid, &st, 0) == pid);
+    if (!WIFEXITED(st) || WEXITSTATUS(st) != 0 || epos != 0) {
+        fprintf(stderr, "exec_capture failed for %s: st=0x%x stderr='%s' stdout='%s'\n",
+                path, st, errbuf, out);
+    }
+    TEST_ASSERT(WIFEXITED(st) && WEXITSTATUS(st) == 0);
+    TEST_ASSERT(epos == 0);
+    while (opos > 0 && (out[opos - 1] == '\n' || out[opos - 1] == '\r')) {
+        out[--opos] = '\0';
+    }
+}
+
+static void assert_exec_eq(const char *label, const char *path,
+                           char *const argv[], char *const envp[], const char *want) {
+    char got[1024];
+    exec_capture(path, argv, envp, got, sizeof(got));
+    if (strcmp(got, want) != 0) {
+        fprintf(stderr, "ZINK_PRELOAD FAIL (%s): want '%s', got '%s'\n", label, want, got);
+        TEST_ASSERT(0);
+    }
+}
+
+static int run_zink_preload_tests(int check_unreadable) {
+    char *child_argv[] = { "/bin/test_execmod_elf", "--zink-child", NULL };
+    char *musl_argv[]  = { "/bin/test_execmod_elf_musl", "--zink-child", NULL };
+    char *stat_argv[]  = { "/bin/static_env_probe", NULL };
+
+    const char *want_zink_only =
+        "PRELOAD=/run/user/0/libzinkkopper.so|ZINK=0x5a1c|OTHER=0x0|FIRST=2";
+    const char *want_other_then_zink =
+        "PRELOAD=/run/user/0/libother_dummy.so:/run/user/0/libzinkkopper.so|ZINK=0x5a1c|OTHER=0x7ae|FIRST=1";
+    const char *want_unset =
+        "PRELOAD=<unset>|ZINK=0x0|OTHER=0x0|FIRST=0";
+
+    if (check_unreadable) {
+        /* Case H3: unreadable shim (mode 000 on non-root host) must not be injected */
+        char *env_a[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            NULL
+        };
+        assert_exec_eq("H3-unreadable", "/bin/test_execmod_elf", child_argv, env_a, want_unset);
+        printf("ZINK_PRELOAD_UNREADABLE_OK\n");
+        return 0;
+    }
+
+    /* Case A: LD_PRELOAD stripped + WAYLAND_DISPLAY + MESA_LOADER_DRIVER_OVERRIDE=zink */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            NULL
+        };
+        assert_exec_eq("A-zink-stripped", "/bin/test_execmod_elf", child_argv, env, want_zink_only);
+    }
+
+    /* Case B1: LD_PRELOAD stripped + WAYLAND_DISPLAY + VK_DRIVER_FILES (Zink off) */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "VK_DRIVER_FILES=/some/icd.json",
+            NULL
+        };
+        assert_exec_eq("B1-vk-driver-files", "/bin/test_execmod_elf", child_argv, env, want_zink_only);
+    }
+
+    /* Case B2: LD_PRELOAD stripped + WAYLAND_DISPLAY + VK_ICD_FILENAMES (Zink off) */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "VK_ICD_FILENAMES=/some/icd.json",
+            NULL
+        };
+        assert_exec_eq("B2-vk-icd-filenames", "/bin/test_execmod_elf", child_argv, env, want_zink_only);
+    }
+
+    /* Case C: LD_PRELOAD="" (empty) -> replaced with /run/user/0/libzinkkopper.so */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "LD_PRELOAD=",
+            NULL
+        };
+        assert_exec_eq("C-empty-preload", "/bin/test_execmod_elf", child_argv, env, want_zink_only);
+    }
+
+    /* Case D: LD_PRELOAD=/run/user/0/libother_dummy.so -> appended, preserving order */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "LD_PRELOAD=/run/user/0/libother_dummy.so",
+            NULL
+        };
+        assert_exec_eq("D-append-order", "/bin/test_execmod_elf", child_argv, env, want_other_then_zink);
+    }
+
+    /* Case E1: LD_PRELOAD already exact /run/user/0/libzinkkopper.so -> not duplicated */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "LD_PRELOAD=/run/user/0/libzinkkopper.so",
+            NULL
+        };
+        assert_exec_eq("E1-already-exact", "/bin/test_execmod_elf", child_argv, env, want_zink_only);
+    }
+
+    /* Case E2: LD_PRELOAD already colon-delimited -> not duplicated */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "LD_PRELOAD=/run/user/0/libother_dummy.so:/run/user/0/libzinkkopper.so",
+            NULL
+        };
+        assert_exec_eq("E2-already-colon", "/bin/test_execmod_elf", child_argv, env, want_other_then_zink);
+    }
+
+    /* Case E3: LD_PRELOAD already space-delimited -> not duplicated */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "LD_PRELOAD=/run/user/0/libother_dummy.so /run/user/0/libzinkkopper.so",
+            NULL
+        };
+        assert_exec_eq("E3-already-space", "/bin/test_execmod_elf", child_argv, env,
+                       "PRELOAD=/run/user/0/libother_dummy.so /run/user/0/libzinkkopper.so|ZINK=0x5a1c|OTHER=0x7ae|FIRST=1");
+    }
+
+    /* Case E4: repeated LD_PRELOAD entries (first has shim, second lacks it) -> only second patched */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "LD_PRELOAD=/run/user/0/libzinkkopper.so",
+            "LD_PRELOAD=/run/user/0/libother_dummy.so",
+            NULL
+        };
+        assert_exec_eq("E4-repeated-ld-preload", "/bin/test_execmod_elf", child_argv, env,
+                       "PRELOAD=/run/user/0/libzinkkopper.so;/run/user/0/libother_dummy.so:/run/user/0/libzinkkopper.so|ZINK=0x5a1c|OTHER=0x7ae|FIRST=1");
+    }
+
+    /* Case F1: ORONIX_DISABLE_ZINK_SHIM=1 -> not injected */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "VK_DRIVER_FILES=/some/icd.json",
+            "ORONIX_DISABLE_ZINK_SHIM=1",
+            NULL
+        };
+        assert_exec_eq("F1-disable-hatch", "/bin/test_execmod_elf", child_argv, env, want_unset);
+    }
+
+    /* Case F2: ORONIX_DISABLE_ZINK_SHIM=1 with existing LD_PRELOAD -> untouched */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "LD_PRELOAD=/run/user/0/libother_dummy.so",
+            "ORONIX_DISABLE_ZINK_SHIM=1",
+            NULL
+        };
+        assert_exec_eq("F2-disable-preserves-other", "/bin/test_execmod_elf", child_argv, env,
+                       "PRELOAD=/run/user/0/libother_dummy.so|ZINK=0x0|OTHER=0x7ae|FIRST=1");
+    }
+
+    /* Case G1: Missing WAYLAND_DISPLAY -> not injected */
+    {
+        char *env[] = {
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            "VK_DRIVER_FILES=/some/icd.json",
+            NULL
+        };
+        assert_exec_eq("G1-no-wayland", "/bin/test_execmod_elf", child_argv, env, want_unset);
+    }
+
+    /* Case G2: Empty WAYLAND_DISPLAY -> not injected */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            NULL
+        };
+        assert_exec_eq("G2-empty-wayland", "/bin/test_execmod_elf", child_argv, env, want_unset);
+    }
+
+    /* Case G3: MESA_LOADER_DRIVER_OVERRIDE=swrast and no VK_* -> not injected */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=swrast",
+            NULL
+        };
+        assert_exec_eq("G3-swrast-no-vk", "/bin/test_execmod_elf", child_argv, env, want_unset);
+    }
+
+    /* Case G4: WAYLAND_DISPLAY with empty VK_DRIVER_FILES and VK_ICD_FILENAMES -> not injected */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "VK_DRIVER_FILES=",
+            "VK_ICD_FILENAMES=",
+            NULL
+        };
+        assert_exec_eq("G4-empty-vk", "/bin/test_execmod_elf", child_argv, env, want_unset);
+    }
+
+    /* Case G5: Repeated WAYLAND_DISPLAY= (empty first) then WAYLAND_DISPLAY=wayland-0 -> first wins */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=",
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            NULL
+        };
+        assert_exec_eq("G5-repeated-wayland-empty-first", "/bin/test_execmod_elf", child_argv, env, want_unset);
+    }
+
+    /* Case I: Static binary (has_interp == 0) -> not injected */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            NULL
+        };
+        assert_exec_eq("I-static-elf", "/bin/static_env_probe", stat_argv, env, "LD_PRELOAD=<unset>");
+    }
+
+    /* Case J: Non-glibc dynamic linker basename (ld-musl-*) -> not injected */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            NULL
+        };
+        assert_exec_eq("J-musl-interp", "/bin/test_execmod_elf_musl", musl_argv, env, want_unset);
+    }
+
+    /* Case H1 & H2: Absent shim & non-regular-file (directory) shim -> not injected */
+    {
+        char *env[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "MESA_LOADER_DRIVER_OVERRIDE=zink",
+            NULL
+        };
+        TEST_ASSERT(rename("/run/user/0/libzinkkopper.so", "/run/user/0/libzinkkopper.so.bak") == 0);
+        assert_exec_eq("H1-absent-shim", "/bin/test_execmod_elf", child_argv, env, want_unset);
+        TEST_ASSERT(mkdir("/run/user/0/libzinkkopper.so", 0755) == 0);
+        assert_exec_eq("H2-dir-shim", "/bin/test_execmod_elf", child_argv, env, want_unset);
+        TEST_ASSERT(rmdir("/run/user/0/libzinkkopper.so") == 0);
+        TEST_ASSERT(rename("/run/user/0/libzinkkopper.so.bak", "/run/user/0/libzinkkopper.so") == 0);
+    }
+
+    printf("ZINK_PRELOAD_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--execmod-fallback") == 0) {
         return run_execmod_fallback();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--zink-child") == 0) {
+        return run_zink_child();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--zink-preload") == 0) {
+        return run_zink_preload_tests(0);
+    }
+    if (argc >= 2 && strcmp(argv[1], "--zink-preload-unreadable") == 0) {
+        return run_zink_preload_tests(1);
     }
 
     size_t pgsz = (size_t)sysconf(_SC_PAGESIZE);
@@ -332,3 +816,5 @@ int main(int argc, char **argv) {
     printf("EXECMOD_ELF_OK\n");
     return 0;
 }
+
+#endif /* main test binary */

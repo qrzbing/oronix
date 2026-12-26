@@ -562,7 +562,8 @@ static long __attribute__((noinline)) check_open_ro(const char *host, const char
         if ((flags & O_NOFOLLOW) && S_ISLNK(st.st_mode)) return -ELOOP;
         if (acc == O_RDONLY && !(flags & (O_TRUNC | O_APPEND))) return 0;
         if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
-            S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) {
+            S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode) ||
+            vdev_is_char_placeholder(vpath, &st)) {
             return 0;
         }
         return -EROFS;
@@ -572,15 +573,45 @@ static long __attribute__((noinline)) check_open_ro(const char *host, const char
 
 /* Enforce read-only mounts on path creation/mutation (called from resolve_guest_path_bufs). */
 static int __attribute__((noinline)) check_path_ro(const char *host, const char *vpath,
-                                                   size_t vlen, int check_create) {
-    if (vlen == 0 || !vpath_or_procfd_is_ro(vpath, vlen)) return 0;
-    if (check_create) {
-        struct stat st;
-        if (sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st, AT_SYMLINK_NOFOLLOW) == 0) {
-            return -EEXIST;
+                                                   size_t vlen, int rp_flags) {
+    if (vlen == 0) return 0;
+    if (vpath_or_procfd_is_ro(vpath, vlen)) {
+        if (rp_flags & RP_CHECK_RO_CREATE) {
+            struct stat st;
+            if (sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st, AT_SYMLINK_NOFOLLOW) == 0) {
+                return -EEXIST;
+            }
+        }
+        return -EROFS;
+    }
+    if ((rp_flags & RP_CHECK_RO_DIRENT) && vlen > 1) {
+        if (dyn_mnt_active()) {
+            int parent_ro = 0;
+            if (dmnt_is_exact_mount_and_parent_ro(vpath, vlen, &parent_ro)) {
+                return parent_ro ? -EROFS : -EBUSY;
+            }
+        } else if (g_has_ro_binds) {
+            int bi = find_bind_by_guest(vpath);
+            if (bi >= 0 && g_binds[bi].guest_len == vlen) {
+                size_t slash = vlen;
+                while (slash > 0 && vpath[slash - 1] != '/') slash--;
+                size_t plen = (slash <= 1) ? 1 : (slash - 1);
+                int pbest = -1;
+                size_t pbest_len = 0;
+                for (int i = 0; i < g_nbinds; i++) {
+                    size_t gl = g_binds[i].guest_len;
+                    if (gl <= plen && gl > pbest_len &&
+                        (gl == plen ? c_memeq(g_binds[i].guest, vpath, plen)
+                                    : (c_memeq(g_binds[i].guest, vpath, gl) && vpath[gl] == '/'))) {
+                        pbest = i;
+                        pbest_len = gl;
+                    }
+                }
+                if (pbest >= 0 && g_binds[pbest].rdonly) return -EROFS;
+            }
         }
     }
-    return -EROFS;
+    return 0;
 }
 
 /* Enforce read-only mounts on access(W_OK), exempting char/blk/fifo/sock devices like Linux inode_permission. */
@@ -593,7 +624,8 @@ static long __attribute__((noinline)) check_access_w_ro(const char *host, const 
                   nofollow ? AT_SYMLINK_NOFOLLOW : 0);
     if (sr < 0) return sr;
     if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
-        S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) {
+        S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode) ||
+        vdev_is_char_placeholder(vpath, &st)) {
         return 0;
     }
     return -EROFS;
@@ -958,9 +990,9 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
         if (map_rc < 0) return map_rc;
     }
     if (sc) sc->leaf_is_pass = (uint8_t)host_is_pass;
-    if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE)) &&
+    if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE | RP_CHECK_RO_DIRENT)) &&
                          (dyn_mnt_active() || g_has_ro_binds), 0)) {
-        return check_path_ro(host_out, vpath, vlen, (flags & RP_CHECK_RO_CREATE) != 0);
+        return check_path_ro(host_out, vpath, vlen, flags);
     }
     return 0;
 }
@@ -1134,7 +1166,7 @@ static int __attribute__((noinline)) fast_prepare_leaf_op(
 
 static inline int try_fast_prepare_leaf_op(const char *guest_path, char *p1, struct scratch_slot *sc,
                                            int *op_dirfd_out, const char **op_path_out) {
-    if (__builtin_expect(dyn_mnt_active(), 0)) return FAST_NONE;
+    if (__builtin_expect(dyn_mnt_topo_dirty(), 0)) return FAST_NONE;
     if (!sc || !guest_path || guest_path[0] != '/' ||
         is_virtual_fs_path(guest_path) || is_nix_store_path(guest_path)) {
         return FAST_NONE;

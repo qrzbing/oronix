@@ -16,6 +16,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <asm/statfs.h>
 #include <sys/un.h>
 #include <sys/ucontext.h>
 
@@ -625,6 +626,9 @@ _Static_assert(sizeof(struct k_mount_attr) == 32 &&
                sizeof(struct k_statfs) == 120 &&
                offsetof(struct k_statfs, f_flags) == 80,
                "mount_setattr/cap/statfs ABI layout mismatch");
+_Static_assert(offsetof(struct statfs, f_flags) == 80 &&
+               sizeof(((struct statfs *)0)->f_flags) == sizeof(long),
+               "struct statfs.f_flags ABI layout mismatch");
 #if defined(__aarch64__)
 _Static_assert(sizeof(struct semid64_ds) == 88 && offsetof(struct semid64_ds, sem_nsems) == 64,
                "aarch64 semid64_ds layout mismatch");

@@ -30,6 +30,7 @@ public final class GuestConfigLogic {
     public static final String WL_DMABUF_MARKER = "wl-dmabuf";
     public static final String WL_DMABUF_NOSYNC_MARKER = "wl-dmabuf-nosync";
     public static final String WL_DMABUF_HEAP_MARKER = "wl-dmabuf-heap";
+    public static final String USB_SDL_HID_MARKER = "usb-sdl-hid";
     public static final String HOST_GPU_MODE_AUTO = "auto";
     public static final String HOST_GPU_MODE_SYSTEM = "system";
     public static final String HOST_GPU_MODE_CUSTOM = "custom";
@@ -68,7 +69,7 @@ public final class GuestConfigLogic {
     public static final String DEFAULT_USERNAME = "user";
 
     static final int MAX_BINDS = 128;
-    static final int RESERVED_SYSTEM_BINDS = 16;
+    static final int RESERVED_SYSTEM_BINDS = 24;
     public static final int MAX_USER_BINDS = MAX_BINDS - RESERVED_SYSTEM_BINDS;
 
     public static final String MANAGED_MENU_MARKER = "<!-- Managed by Oronix -->";

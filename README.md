@@ -28,7 +28,7 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/Era-Nova/
 - **Native Wayland & rootless X11**: Each app is an Android window, with external display, Graphics Tablet Mode, and experimental Aquicast VR/browser streaming.
 - **Optional GPU acceleration (Adreno & experimental Mali)**: Dual-side Turnip (Qualcomm Adreno) and experimental `PanVK-kbase` / System Vulkan Mode 2A (Mali v6–v14, e.g. MediaTek Dimensity & Xiaomi XRing O1) for Vulkan 1.4 & Zink OpenGL 4.6 over zero-copy `dmabuf` — with shared Global Default or per-instance Guest drivers, historical versions, local `.so`/`.zip` offline Nix repack import, and automatic CPU fallback elsewhere.
 - **Multi-instance Nix, managed bases, portable backup & zero-compile Store**: Shared `/nix`, isolated glibc roots (`Desktop` & lightweight `CLI` managed bases from `oronix-packages`), hot-updatable app compat rules, one-tap portable JSON backup/share & SAF/URL sync, `--max-jobs 0`, mirrors, and 1-click official + custom presets (Starter, CLI, Dev, Creative, Vulkan AI, Box64+Wine).
-- **Full desktop integration**: Low-latency PulseAudio ↔ AAudio (playback + opt-in mic), soft-keyboard & customizable shortcuts, key remapping, optional zero-network KeyBridge & UsbBridge (`/dev/bus/usb` OTG passthrough for `fastboot`/`dfu-util`/`openocd` + live hot-plug `/mnt/usb` removable USB storage mapping) companion APKs, rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
+- **Full desktop integration**: Low-latency PulseAudio ↔ AAudio (playback + opt-in mic), soft-keyboard & customizable shortcuts, key remapping, optional zero-network KeyBridge & UsbBridge (`/dev/bus/usb` OTG passthrough with live `NETLINK_KOBJECT_UEVENT` hotplug for `libusb`/`fastboot`/`dfu-util`/`openocd`, opt-in SDL HID `libusb` passthrough for DualSense/Switch Pro, 1-tap notification **Disconnect USB** kill-switch, plus live hot-plug `/mnt/usb` removable USB storage mapping) companion APKs, rumble gamepads, native file dialogs + Android Files, offline `xterm.js`, and Android 12+ guardrails.
 - **Tiny ~1.4 MB Gradle-free APK**: Pure Java 11 and C, zero AndroidX, and zero bundled third-party GPU drivers.
 
 ### Screenshots
@@ -131,7 +131,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **Developer docs**: [janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**Companion repos**: [`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages) (bases / GPU / presets) · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) (KeyBridge companion APK) · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge) (UsbBridge companion APK & `oronix-usb` CLI) · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) (NUR/Attic) · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast) (Web client)
+**Companion repos**: [`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages) (bases / GPU / presets / `usb-tools`) · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) (KeyBridge companion APK) · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge) (UsbBridge companion APK & `oronix-usb` / `serial` / `flash` CLIs) · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) (NUR/Attic) · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast) (Web client)
 
 ---
 

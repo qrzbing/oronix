@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="today.honkai.oronix"
-    android:versionCode="27"
-    android:versionName="0.5.10-rc1">
+    android:versionCode="28"
+    android:versionName="0.5.10-rc2">
 
     <uses-sdk android:minSdkVersion="29" android:targetSdkVersion="35" />
     <uses-permission android:name="android.permission.INTERNET" />

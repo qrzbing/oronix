@@ -13,6 +13,24 @@ static int is_valid_guest_user(const char *s) {
     return 1;
 }
 
+static int is_valid_ro_writable(const char *s) {
+    if (!s || s[0] != '/') return 0;
+    size_t len = c_strlen(s);
+    if (len >= PATH_MAX_LEN) return 0;
+    while (len > 1 && s[len - 1] == '/') len--;
+    if (len < 2) return 0; /* reject "/" */
+    size_t i = 0;
+    while (i < len) {
+        while (i < len && s[i] == '/') i++;
+        size_t start = i;
+        while (i < len && s[i] != '/') i++;
+        size_t clen = i - start;
+        if (clen == 1 && s[start] == '.') return 0;
+        if (clen == 2 && s[start] == '.' && s[start + 1] == '.') return 0;
+    }
+    return 1;
+}
+
 static void record_host_segs(unsigned long at_phdr, unsigned long at_phnum, unsigned long at_phent) {
     g_nhost_segs = 0;
     if (at_phdr && at_phnum > 0 && at_phnum <= 64 && at_phent == sizeof(Elf64_Phdr)) {
@@ -137,11 +155,27 @@ void c_main(unsigned long *init_sp) {
     }
 
     const char *guest_user = NULL;
+    int ro_root = 0;
+    const char *ro_writables[MAX_RO_WRITABLES];
+    int n_ro_writables = 0;
     int argi = 1;
     while (argi < argc && argv[argi][0] == '-') {
         if (c_strcmp(argv[argi], "--no-fake-root") == 0) {
             g_fake_root = 0;
             argi++;
+        } else if (c_strcmp(argv[argi], "--ro-root") == 0) {
+            ro_root = 1;
+            argi++;
+        } else if (c_strcmp(argv[argi], "-w") == 0) {
+            if (argi + 1 >= argc || !is_valid_ro_writable(argv[argi + 1])) {
+                write_str(2, "janux: invalid -w guest path\n");
+                sc1(__NR_exit_group, 2);
+            }
+            if (n_ro_writables >= MAX_RO_WRITABLES) {
+                die("too many -w writable paths (max 128)", 0);
+            }
+            ro_writables[n_ro_writables++] = argv[argi + 1];
+            argi += 2;
         } else if (c_strcmp(argv[argi], "--user") == 0 && argi + 1 < argc) {
             guest_user = argv[argi + 1];
             if (!is_valid_guest_user(guest_user)) {
@@ -159,8 +193,14 @@ void c_main(unsigned long *init_sp) {
             break;
         }
     }
+#if !JANUX_ENABLE_DYN_MOUNT
+    if (ro_root || n_ro_writables > 0) {
+        write_str(2, "janux: --ro-root/-w requires JANUX_ENABLE_DYN_MOUNT=1\n");
+        sc1(__NR_exit_group, 2);
+    }
+#endif
     if (argc - argi < 2) {
-        write_str(2, "usage: janux [--no-fake-root] [--user <name>] [-b host[:guest[:ro|:rw]]]... <rootfs_dir> <guest_cmd> [args...]\n");
+        write_str(2, "usage: janux [--no-fake-root] [--user <name>] [--ro-root] [-w <guest_path>]... [-b host[:guest[:ro|:rw]]]... <rootfs_dir> <guest_cmd> [args...]\n");
         sc1(__NR_exit_group, 2);
     }
 
@@ -224,6 +264,7 @@ void c_main(unsigned long *init_sp) {
     dir_cache_init();
     vinput_init();
     vusb_init();
+    if (ro_root) dmnt_init_ro_root(ro_writables, n_ro_writables);
 
     /* Provide clean default guest env and strip Android/host-path variables (e.g. Zygote TMPDIR) */
     size_t env_map_sz = page_up((size_t)(MAX_EXEC_ENVS + 1) * sizeof(char *));

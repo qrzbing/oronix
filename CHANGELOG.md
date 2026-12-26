@@ -8,6 +8,20 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 
 ### 中文
 
+#### 新增功能
+- 支持基于独立零网络权限伴生插件 `Oronix UsbBridge` 的原生 USB OTG 透传与实时热插拔
+  - 在 `janux` 新增按需激活的 `vusb` 子系统（`jx_vusb_proto.h` / `jx_vusb.c`），通过 `/dev/bus/usb/BBB/DDD` 虚拟字符设备（`189:*`）、`/sys/devices/virtual/usb` 规范软链布局与虚拟 sysfs `SYSFS_MAGIC` 补丁，经 `PtyBridge` `AF_UNIX` `SOCK_SEQPACKET` + `SCM_RIGHTS` 将 Android `UsbManager` 授权后的真实内核 `usbfs` 文件描述符零拷贝直通给容器内未修改的 `libusb` / `fastboot` / `adb` / `dfu-util` / `openocd` 等工具，`ioctl('U')` 走内核直通零 `SIGSYS` 开销（[`2b1ecd2`](https://github.com/Era-Nova/oronix/commit/2b1ecd2)、[`7f321b6`](https://github.com/Era-Nova/oronix/commit/7f321b6)）
+  - 新增零唤醒 `UsbBridgeClient`、符号链接安全 `UsbVfsManager`（与 `vinput` 共享 `/sys/dev/char` 与 `/run/udev/data` 互不覆盖）、`UsbServer` 与 **设置 → USB 设备（UsbBridge）** 管理页，并在组件中心（`UpdateHubStore` / `ComponentsActivity`）接入 `today.honkai.oronix.usbbridge` 同签名与 `PROTOCOL_VERSION` 离线检测，主包保持零新增权限与零新增 `.so`（[`1c06b3c`](https://github.com/Era-Nova/oronix/commit/1c06b3c)）
+  - 升级 `NETLINK_KOBJECT_UEVENT` 订阅为实时热插拔推送（`VUSB_OP_SUBSCRIBE_UEVENT` + `UsbServer` 非阻塞广播，授权瞬间发送 `ACTION=add` 触发 `libusb_hotplug_register_callback` 到达事件，断连经 `dup3` 静默回退避免 `poll`/`epoll` 空转），并在 `LinuxService` 前台通知新增 USB 状态与一键「断开 USB」（`ACTION_DISABLE_USB`）熔断开关（[`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe)、[`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862)）
+- 支持免重启热插拔的 `/mnt/usb` 可移动 USB 存储自动映射并优化 USB 设置页交互
+  - 新增纯 JVM `UsbStorageLogic` 与 `UsbStorageManager`（结合 `StorageManager`、API 30+ `StorageVolumeCallback` 与 `ACTION_MEDIA_*`），通过隐藏的 `/storage:/mnt/.android-storage` 底层挂载与 `/mnt/usb` 原子纯符号链接绕过 Android 11–16 `/storage` `0710` 不可列目录限制，仅映射经严格 UUID 校验的非主可移动卷，支持在 Dolphin 等文件管理器免重启热插拔读写并尊重用户自定义挂载覆盖（[`2f6cf40`](https://github.com/Era-Nova/oronix/commit/2f6cf40)、[`2f102ba`](https://github.com/Era-Nova/oronix/commit/2f102ba)、[`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862)）
+  - 重排 **设置 → USB 设备（UsbBridge）** 页面：顶部未启用态提供一键启用主按钮、将透传与存储开关卡片置前，实时展示已映射 `/mnt/usb/<卷名>` 并支持点击复制路径与一键跳转「全部文件访问权限」
+- 新增可选 SDL HID `libusb` 透传开关（适配 DualSense / Switch Pro 原生功能）
+  - 默认保持 `SDL_HINT_HIDAPI_LIBUSB=0` 以避免与 `GamepadServer` 虚拟手柄桥冲突；在 **设置 → USB 设备（UsbBridge）** 手动开启后通过 `<rtDir>/usb-sdl-hid` 标记对新启动应用生效，关闭 USB 桥接或触发通知栏一键断开时自动清理（[`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe)、[`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862)）
+- 为非 Root 实例新增只读根目录写保护，防止普通桌面应用污染 `/` 及系统目录
+  - 在 `janux` 新增 `--ro-root` 与可重复 `-w <guest_path>` 参数（最多 128 条），复用 `DMNT_RDONLY` 在启动期将 `/` 与 `-b` 挂载置为只读（保留 `/proc`、`/sys`、`/dev`、`/dev/shm` 可写），通过拆分 `g_dyn_mnt_topo_dirty` 保持 Layer 1–3 读快路径零退化；补齐 `AF_UNIX` `bind()` 写拦截、`statfs`/`fstatfs` `ST_RDONLY` 标记、挂载点 `unlink`/`rmdir`/`rename` 保护（RO 父目录 `-EROFS` / RW 父目录 `-EBUSY`）、已有只读目录 `mkdir` 返回 `-EEXIST` 兼容以及 `/dev/input/*` 与 `/dev/bus/usb/*` 虚拟字符设备占位符 `O_RDWR` 放行（[`e683572`](https://github.com/Era-Nova/oronix/commit/e683572)）
+  - `libptybridge.so` 在 `fork()` 前构造 `janux` 启动参数，对非 Root 实例（默认普通用户模式及 WPS Office 等桌面预设）自动启用 `--ro-root` 并放行 `/tmp`、`/var/tmp`、`/run/user/0`、`/home/<user>`、`/mnt`（含 `/mnt/sdcard` 与 `/mnt/usb`）及非系统自定义用户挂载，系统目录与共享 `/nix` 保持只读，内部 `GuestCommandRunner` 维护任务与显式伪 Root 实例仍保持完整可写（[`e683572`](https://github.com/Era-Nova/oronix/commit/e683572)）
+
 #### 优化改进
 - 支持 `Era-Nova` 组织迁移并兼容旧 `qrzbing` 官方源
   - 将默认官方源、更新清单、Aquicast Web 客户端与预设目录切换至 `Era-Nova/*`（保留个人仓库 `qrzbing/nur-packages`），并在 `UpdateManifestLogic`、`CastWebLogic` 与 `TemplateLogic` 中同时保留旧 `qrzbing/*` 白名单以确保平滑过渡（[`9761c70`](https://github.com/Era-Nova/oronix/commit/9761c70)）
@@ -18,8 +32,35 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - 移除主仓内嵌的 `keybridge/` 目录、`Makefile` 的 `keybridge-apk` 目标及 CI/Release 中的伴生构建上传步骤，主包继续保留键盘输入栈、`KeyBridgeClient`/`KeyBridgeHost`、4 份冻结共享契约与零无障碍权限门禁（[`2967f0a`](https://github.com/Era-Nova/oronix/commit/2967f0a)）
 - 改用 `vX.Y.Z-rcN` 预发布流程并精简发版摘要
   - 下线滚动 `prerelease` 标签，统一采用带版本号的 SemVer RC 标签（`vX.Y.Z-rcN`）向开发群组推送预发布；`.github/workflows/release.yml` 仅提取 `CHANGELOG.md` 一级概括项以避免 Telegram 截断（[`7729dbc`](https://github.com/Era-Nova/oronix/commit/7729dbc)、[`391982f`](https://github.com/Era-Nova/oronix/commit/391982f)）
+- 升级组件更新为各仓去中心化 `release-meta` 单跳直读机制并新增离线资产同步
+  - 在 `UpdateManifestLogic` 与 `UpdateHubStore` 中支持单跳直读 `Era-Nova/{oronix,oronix-keyboard,oronix-usbbridge}` 各自 `release-meta/release-manifest.json`（原生 `ETag` 304、100% 兼容 GitHub 镜像站、严格校验 `schemaVersion`/`id`/`packageName`/URL 白名单与 32 KiB 上限；后台检查按需仅请求已装伴生插件，404 或旧版自动平滑回退 `updates-v1.json` 并在同版本缺失下载字段时保底）
+  - 新增 `tools/gen-release-manifest.py` 与单元测试，`.github/workflows/release.yml` 在所有发版附加 `release-manifest.json` 资产、正式版带防降级校验与掩码鉴权自动更新孤立 `release-meta` 分支，并输出离线 `app/assets/` 与 `oronix-packages` 的非阻塞新鲜度对比
+  - 新增 `Makefile` `sync-assets` 目标（在保持 `<= v0.5.9` 兼容前提下规范化 `presets-index.json` 组织名），同步补齐离线 `app/assets/store-featured.json` 中的 `usb-tools` 条目
+- 增强 Wayland `wl_surface.set_opaque_region` 支持、原生 `wl_log` 诊断与 `PortalBridge` 系统设置项
+  - 在 `libwlbridge.so` 中实现基于防溢出 `int64_t` 与 `exact_rect` 的 `wl_surface.set_opaque_region`（覆盖 `wl_shm`、`dmabuf` 及同步子表面，规避 CSD 圆角/阴影误判），并将 `wl_display.error`、限频 GPU dmabuf 导入/提交失败及每窗口一次性首帧缓冲摘要写入进程内 `wl_log` 环，便于在屏蔽 `logcat` 的 OEM ROM 上直接排查黑屏与渲染路径（新增 `wl_opaque_region_test`）
+  - 扩展 `PortalBridge` 的 `org.freedesktop.portal.Settings` v2 纯 JVM 编码与宿主读取（补全 `org.freedesktop.appearance` 的 `contrast`/`reduced-motion` 以及 `org.gnome.desktop.interface`/`a11y` 保守键并双命名空间广播 `SettingChanged`），消除 Flutter / GTK 应用启动期的 `NotFound` 告警噪音
+
+#### Bug 修复
+- 修复从 VS Code 等剥离 `LD_PRELOAD` 的 IDE/调试器直接启动 Flutter / OpenGL / Vulkan 应用退化为 `wl_shm` 甚至黑屏的问题
+  - VS Code Extension Host（`removeDangerousEnvVariables()`）在保留 `WAYLAND_DISPLAY`、`MESA_LOADER_DRIVER_OVERRIDE=zink` 与 `VK_DRIVER_FILES` 的同时剥离 `LD_PRELOAD`，且 Nixpkgs glibc 不读取 `/etc/ld.so.preload`，导致子进程丢失 `libzinkkopper.so` 退回 `wl_shm`；`janux` 现于 `exec_guest_image()` 对 glibc 动态 ELF（`ld-linux*`）在 Wayland+GPU 环境生效且 `/run/user/0/libzinkkopper.so` 可读时自动补回（已包含时零系统调用快路径，支持 `ORONIX_DISABLE_ZINK_SHIM=1` 显式关闭，绝不注入 `libvgbm.so`，`XwaylandSupervisor` 保持显式退出）
+- 修复小米 HyperOS `SwipeUpClean` 强杀退出记录在事后诊断中漏判的问题
+  - 在 `ReliabilityLogic` 中将 `swipeupclean` / `swipe_up_clean` / `swipe-up-clean` 准确归类为 `OEM_SWIPE_FORCE_STOP` 并保留良性退出过滤，补充对应单元测试
 
 ### English
+
+#### Added
+- Add native USB OTG passthrough with live hotplug via the standalone zero-network `Oronix UsbBridge` companion APK
+  - Adds the opt-in `janux` `vusb` subsystem (`jx_vusb_proto.h` / `jx_vusb.c`) projecting virtual `/dev/bus/usb/BBB/DDD` char devices (`189:*`), canonical `/sys/devices/virtual/usb` sysfs layouts, and `SYSFS_MAGIC` `statfs`/`fstatfs` spoofing, brokering real Android `UsbManager` `usbfs` file descriptors over `PtyBridge` `AF_UNIX` `SOCK_SEQPACKET` + `SCM_RIGHTS` so unmodified Linux `libusb`, `fastboot`, `adb`, `dfu-util`, and `openocd` binaries run `ioctl('U')` natively in kernel with zero `SIGSYS` trap overhead ([`2b1ecd2`](https://github.com/Era-Nova/oronix/commit/2b1ecd2), [`7f321b6`](https://github.com/Era-Nova/oronix/commit/7f321b6))
+  - Adds zero-wake `UsbBridgeClient`, symlink-safe `UsbVfsManager` (cleanly sharing `/sys/dev/char` and `/run/udev/data` with `vinput`), `UsbServer`, and **Settings → USB Devices (UsbBridge)**, plus offline `today.honkai.oronix.usbbridge` signature & `PROTOCOL_VERSION` checks in `UpdateHubStore` / `ComponentsActivity` with zero new main-APK permissions or `.so` libraries ([`1c06b3c`](https://github.com/Era-Nova/oronix/commit/1c06b3c))
+  - Upgrades `NETLINK_KOBJECT_UEVENT` to live hotplug push (`VUSB_OP_SUBSCRIBE_UEVENT` + non-blocking `UsbServer` diff broadcasts, emitting `ACTION=add` on authorization so `libusb_hotplug_register_callback` fires `DEVICE_ARRIVED`, and `dup3` idle-socket fallback on disconnect to prevent `poll`/`epoll` busy-spin), paired with a `LinuxService` notification USB status indicator and 1-tap **Disconnect USB** (`ACTION_DISABLE_USB`) kill-switch ([`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe), [`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862))
+- Add zero-restart hot-plug `/mnt/usb` removable USB storage mapping and streamline USB settings UX
+  - Adds pure-JVM `UsbStorageLogic` and `UsbStorageManager` (`StorageManager`, API 30+ `StorageVolumeCallback`, and `ACTION_MEDIA_*`) projecting validated removable `/storage/<UUID>` volumes through hidden `/mnt/.android-storage` and atomic symlink-only `/mnt/usb` mounts — bypassing Android 11–16's `0710` `/storage` directory listing restriction for Dolphin and Linux file managers without restarting instances while honoring custom user bind overrides ([`2f6cf40`](https://github.com/Era-Nova/oronix/commit/2f6cf40), [`2f102ba`](https://github.com/Era-Nova/oronix/commit/2f102ba), [`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862))
+  - Reorders **Settings → USB Devices (UsbBridge)** with a direct 1-tap **Enable USB Bridge** primary action in the top card, switches placed upfront, live `/mnt/usb/<volume>` tap-to-copy rows, and a quick link to All Files Access when needed
+- Add opt-in SDL HID `libusb` passthrough toggle for DualSense / Switch Pro controllers
+  - Keeps `SDL_HINT_HIDAPI_LIBUSB=0` by default to prevent conflicts with `GamepadServer`; when explicitly enabled alongside USB Bridge, writes `<rtDir>/usb-sdl-hid` so newly launched apps receive `SDL_HINT_HIDAPI_LIBUSB=1`, and automatically clears the marker when USB Bridge is disabled or killed ([`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe), [`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862))
+- Add read-only rootfs write protection for non-root instances to prevent desktop apps from polluting `/` and system directories
+  - Adds `--ro-root` and repeatable `-w <guest_path>` (up to 128 entries) to `janux`, initializing `/` and CLI `-b` mounts with `DMNT_RDONLY` at startup (keeping `/proc`, `/sys`, `/dev`, and `/dev/shm` writable) while separating `g_dyn_mnt_topo_dirty` so Layer 1–3 read fast paths stay zero-overhead; closes remaining `DMNT_RDONLY` gaps with `AF_UNIX` `bind()` enforcement, `ST_RDONLY` patching on `statfs`/`fstatfs`, mountpoint `unlink`/`rmdir`/`rename` protection (`-EROFS`/`-EBUSY`), `-EEXIST` preservation on existing RO ancestors, and `O_RDWR`/`access(W_OK)` exemption for `/dev/input/*` and `/dev/bus/usb/*` virtual char-device placeholders ([`e683572`](https://github.com/Era-Nova/oronix/commit/e683572))
+  - Moves `janux` argv construction pre-`fork()` in `libptybridge.so` and automatically passes `--ro-root` with writable whitelists (`/tmp`, `/var/tmp`, `/run/user/0`, `/home/<user>`, `/mnt` incl. `/mnt/sdcard` and `/mnt/usb`, plus non-system custom user bind mounts) for non-root instances (default Regular User mode and presets such as WPS Office), keeping `/`, `/etc`, `/usr`, `/var`, `/opt`, `/root`, and shared `/nix` read-only while `GuestCommandRunner` maintenance and explicit fake-root instances remain writable ([`e683572`](https://github.com/Era-Nova/oronix/commit/e683572))
 
 #### Improved
 - Support `Era-Nova` organization migration with legacy `qrzbing` compatibility
@@ -31,6 +72,19 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - Removes `keybridge/`, the `Makefile` `keybridge-apk` target, and companion build/upload steps from CI and Release workflows while keeping the host keyboard stack, `KeyBridgeClient`/`KeyBridgeHost`, the 4 frozen shared contract files, and the main APK's zero-accessibility gates intact ([`2967f0a`](https://github.com/Era-Nova/oronix/commit/2967f0a))
 - Switch to tagged `vX.Y.Z-rcN` pre-releases and concise summary-only release notes
   - Retires the rolling `prerelease` tag in favor of SemVer RC tags (`vX.Y.Z-rcN`) delivered to the dev group, and updates `.github/workflows/release.yml` to publish only top-level `CHANGELOG.md` summary bullets so Telegram posts do not truncate ([`7729dbc`](https://github.com/Era-Nova/oronix/commit/7729dbc), [`391982f`](https://github.com/Era-Nova/oronix/commit/391982f))
+- Upgrade component updates to decentralized per-repo `release-meta` single-hop manifests with offline asset sync
+  - Extends `UpdateManifestLogic` and `UpdateHubStore` to read single-hop `release-meta/release-manifest.json` directly from `Era-Nova/{oronix,oronix-keyboard,oronix-usbbridge}` with native `ETag` 304, full GitHub mirror compatibility, strict `schemaVersion`/`id`/`packageName`/URL/32 KiB validation, installed-only passive companion checks, and graceful fallback/tie-breaking against legacy `updates-v1.json`
+  - Adds `tools/gen-release-manifest.py` + unit tests and updates `.github/workflows/release.yml` to attach `release-manifest.json` on every release, auto-publish the single-commit orphan `release-meta` branch on stable tags with anti-downgrade & masked-auth guards, and report a non-blocking offline asset freshness table in Step Summary
+  - Adds `make sync-assets` (preserving `Era-Nova/oronix-packages` in `presets-index.json` without breaking `<= v0.5.9` installs) and syncs `usb-tools` into bundled `app/assets/store-featured.json`
+- Add Wayland `wl_surface.set_opaque_region`, expanded `wl_log` diagnostics, and broader `PortalBridge` Settings v2 support
+  - Implements sound `int64_t` / `exact_rect` `wl_surface.set_opaque_region` tracking in `libwlbridge.so` across `wl_shm`, `dmabuf`, and synchronous subsurfaces (zero CSD rounded-corner false positives), and mirrors `wl_display.error`, rate-limited GPU dmabuf import/submit failures, and one-shot per-window first-frame summaries into the in-process `wl_log` ring for OEM ROMs that silence `logcat` (backed by new `wl_opaque_region_test`)
+  - Expands pure-JVM `DbusCodec` / `PortalBridge` `org.freedesktop.portal.Settings` v2 coverage (`org.freedesktop.appearance` `contrast`/`reduced-motion` plus conservative host-backed `org.gnome.desktop.interface`/`a11y` keys with dual-namespace `SettingChanged` broadcasts), eliminating noisy `NotFound` warnings on Flutter/GTK startup
+
+#### Fixed
+- Fix Flutter / OpenGL / Vulkan apps launched from VS Code (or other `LD_PRELOAD`-stripping IDEs/debuggers) falling back to `wl_shm` or black-screening
+  - VS Code's Extension Host (`removeDangerousEnvVariables()`) strips `LD_PRELOAD` while preserving `WAYLAND_DISPLAY`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, and `VK_DRIVER_FILES`, and Nixpkgs glibc ignores `/etc/ld.so.preload`, causing child processes to lose `libzinkkopper.so` and drop out of Kopper `dmabuf`; `janux` now restores `/run/user/0/libzinkkopper.so` in `exec_guest_image()` for glibc dynamic ELFs (`ld-linux*`) when Wayland+GPU env is active and the shim is readable (zero-syscall fast path when present, `ORONIX_DISABLE_ZINK_SHIM=1` opt-out, never injects `libvgbm.so`, with `XwaylandSupervisor` explicitly opted out)
+- Fix missed Xiaomi HyperOS `SwipeUpClean` force-stop classification in post-mortem reliability diagnostics
+  - Classifies `swipeupclean` / `swipe_up_clean` / `swipe-up-clean` as `OEM_SWIPE_FORCE_STOP` in `ReliabilityLogic` while preserving benign exit guards, backed by `ReliabilityLogicTest` regressions
 
 ## v0.5.9 (2026-12-26)
 

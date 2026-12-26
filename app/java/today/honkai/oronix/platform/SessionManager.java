@@ -180,6 +180,14 @@ public final class SessionManager {
                         || !new File(new File(rtDir, "bin"), GuestConfigLogic.VGBM_WRAPPER_NAME).isFile())) {
                     syncVgbmWrapper(rtDir, true);
                 }
+                boolean wantUsbSdlHid = usbRegistered
+                    && PrefsStore.isUsbBridgeEnabled(appCtx)
+                    && PrefsStore.isUsbSdlHidLibusbEnabled(appCtx)
+                    && UsbServer.isRunning();
+                boolean hasUsbSdlHid = new File(rtDir, GuestConfigLogic.USB_SDL_HID_MARKER).isFile();
+                if (rtWasMissing || wantUsbSdlHid != hasUsbSdlHid) {
+                    syncUsbSdlHidMarker(rtDir, wantUsbSdlHid);
+                }
             }
             if (xwlTimeoutMs >= 0L) {
                 ensureXwaylandReady(xwlTimeoutMs);
@@ -547,6 +555,31 @@ public final class SessionManager {
         syncRuntimeFlagFile(rtDir, GuestConfigLogic.WL_DMABUF_HEAP_MARKER, gpuAvailable && hasDmaheapImport);
     }
 
+    private static void syncUsbSdlHidMarker(File rtDir, boolean active) {
+        if (rtDir == null || !rtDir.isDirectory()) return;
+        syncRuntimeFlagFile(rtDir, GuestConfigLogic.USB_SDL_HID_MARKER, active);
+    }
+
+    /**
+     * Synchronizes {@code <rtDir>/usb-sdl-hid} across all currently running instances so toggling
+     * SDL HID via libusb (or triggering the USB kill-switch) takes effect immediately for newly
+     * launched games and emulators without disturbing existing processes.
+     */
+    public static void syncUsbSdlHidMarkerAll(Context ctx) {
+        boolean want = ctx != null
+            && PrefsStore.isUsbBridgeEnabled(ctx)
+            && PrefsStore.isUsbSdlHidLibusbEnabled(ctx)
+            && UsbServer.isRunning();
+        List<InstanceSession> sessions;
+        synchronized (SESSIONS) {
+            sessions = new ArrayList<>(SESSIONS.values());
+        }
+        for (InstanceSession sess : sessions) {
+            if (sess == null || sess.closed || sess.rtDir == null) continue;
+            syncUsbSdlHidMarker(sess.rtDir, want && sess.usbRegistered);
+        }
+    }
+
     private static void syncVgbmWrapper(File rtDir, boolean active) {
         if (rtDir == null || !rtDir.isDirectory()) return;
         File binDir = new File(rtDir, "bin");
@@ -742,6 +775,11 @@ public final class SessionManager {
                 syncDmabufMarker(rtDir, gpuAvail,
                     gpuAvail && WaylandServer.needsGuestPresentSync(),
                     gpuAvail && WaylandServer.hasDmaheapImport());
+                syncUsbSdlHidMarker(rtDir,
+                    usbRegistered
+                        && PrefsStore.isUsbBridgeEnabled(ctx)
+                        && PrefsStore.isUsbSdlHidLibusbEnabled(ctx)
+                        && UsbServer.isRunning());
                 syncVgbmWrapper(rtDir, wlOk);
             }
             String[] binds = buildSessionBinds(
@@ -899,6 +937,7 @@ public final class SessionManager {
         }
         if (sess.rtDir != null) {
             syncDmabufMarker(sess.rtDir, false, false, false);
+            syncUsbSdlHidMarker(sess.rtDir, false);
             syncVgbmWrapper(sess.rtDir, false);
             XwaylandSupervisor.cleanRuntimeFiles(sess.rtDir);
             new File(sess.rtDir, "oronix-wm.sock").delete();

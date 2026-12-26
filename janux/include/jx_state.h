@@ -24,9 +24,11 @@
 #define RP_DEFER_LEAF      4
 #define RP_CHECK_RO        8
 #define RP_CHECK_RO_CREATE 16
+#define RP_CHECK_RO_DIRENT 32
 
 #define SCRATCH_SLOTS    32U
 #define MAX_BINDS        128
+#define MAX_RO_WRITABLES 128
 #define MAX_VGROUPS      64
 #define MAX_HOST_SEGS    8
 #define MAX_VDSO_SEGS    4
@@ -163,15 +165,20 @@ static int g_vusb_enabled;
 #endif
 #if JANUX_ENABLE_DYN_MOUNT
 static int g_dyn_mnt_active;
+static int g_dyn_mnt_topo_dirty;
 static int g_dmnt_ovl_active;
 static inline int dyn_mnt_active(void) {
     return __atomic_load_n(&g_dyn_mnt_active, __ATOMIC_ACQUIRE);
+}
+static inline int dyn_mnt_topo_dirty(void) {
+    return __atomic_load_n(&g_dyn_mnt_topo_dirty, __ATOMIC_ACQUIRE);
 }
 static inline int dyn_mnt_has_overlay(void) {
     return __atomic_load_n(&g_dmnt_ovl_active, __ATOMIC_ACQUIRE);
 }
 #else
 static inline int dyn_mnt_active(void) { return 0; }
+static inline int dyn_mnt_topo_dirty(void) { return 0; }
 static inline int dyn_mnt_has_overlay(void) { return 0; }
 #endif
 

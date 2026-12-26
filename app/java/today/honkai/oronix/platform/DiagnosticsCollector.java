@@ -534,6 +534,7 @@ public final class DiagnosticsCollector {
             .gamepadRunning(GamepadServer.isRunning())
             .connectedGamepadCount(GamepadServer.connectedDeviceCount())
             .usbBridgeSummary(formatUsbBridgeSummary(app))
+            .usbSdlHidLibusb(PrefsStore.isUsbSdlHidLibusbEnabled(app))
             .usbStorageSummary(formatUsbStorageSummary(app))
             .activePortalCount(PortalBridge.activeInstanceCount())
             .runningInstanceCount(LinuxService.runningCount())
@@ -572,6 +573,8 @@ public final class DiagnosticsCollector {
             if (UsbServer.isRunning()) {
                 sb.append(" · server=running");
             }
+            sb.append(" · SDL HID libusb=")
+                .append(PrefsStore.isUsbSdlHidLibusbEnabled(app) ? "on" : "off");
             return sb.toString();
         } catch (Throwable ignored) {
             return "unknown";

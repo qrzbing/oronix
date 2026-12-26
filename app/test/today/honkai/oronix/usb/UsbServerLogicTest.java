@@ -22,6 +22,10 @@ public final class UsbServerLogicTest {
         testStatusPayload();
         testPermErrnoMapping();
         testManagedVfsEntryGuards();
+        testSubscribeUeventCodec();
+        testDiffDevicesForUevent();
+        testEncodeKernelUevent();
+        testSubscriberErrorAndAuthorizedCount();
 
         System.out.println("UsbServerLogicTest: " + passed + " checks passed");
     }
@@ -183,5 +187,159 @@ public final class UsbServerLogicTest {
         check(!UsbServerLogic.isManagedSysUsbIfaceDirName("1-3:1.0", "1-2"), "mismatched node rejected");
         check(!UsbServerLogic.isManagedSysUsbIfaceDirName("1-2:1.256", "1-2"), "ifnum > 255 rejected");
         check(!UsbServerLogic.isManagedSysUsbIfaceDirName("1-2:01.0", "1-2"), "leading zero cfg rejected");
+    }
+
+    private static void testSubscribeUeventCodec() {
+        check(UsbServerLogic.VUSB_OP_SUBSCRIBE_UEVENT == 5, "VUSB_OP_SUBSCRIBE_UEVENT == 5");
+        check(UsbServerLogic.VUSB_MAX_UEVENT_LEN == 4096, "VUSB_MAX_UEVENT_LEN == 4096");
+        check(UsbServerLogic.MAX_UEVENT_SUBSCRIBERS == 16, "MAX_UEVENT_SUBSCRIBERS == 16");
+
+        byte[] raw = UsbServerLogic.encodeRequest(UsbServerLogic.VUSB_OP_SUBSCRIBE_UEVENT, 0, 0, 0);
+        UsbServerLogic.CtlRequest req = UsbServerLogic.parseRequest(raw, 0, raw.length);
+        check(req != null && req.op == UsbServerLogic.VUSB_OP_SUBSCRIBE_UEVENT
+            && req.bus == 0 && req.dev == 0 && req.flags == 0,
+            "subscribe uevent request round-trip");
+    }
+
+    private static void testDiffDevicesForUevent() {
+        UsbBridgeLogic.UsbDeviceInfo d1Unauth = new UsbBridgeLogic.UsbDeviceInfo(
+            1, 2, 0x18D1, 0x4EE0, 0xFF, 0x42, 0x03, 1, false, "Google", "Fastboot", "", null);
+        byte[] desc1 = new byte[18];
+        desc1[0] = 18;
+        desc1[1] = 1;
+        desc1[12] = 0x10;
+        desc1[13] = 0x02; /* bcdDevice = 0x0210 */
+        UsbBridgeLogic.UsbDeviceInfo d1Auth = new UsbBridgeLogic.UsbDeviceInfo(
+            1, 2, 0x18D1, 0x4EE0, 0xFF, 0x42, 0x03, 1, true, "Google", "Fastboot", "SN123", desc1);
+        UsbBridgeLogic.UsbDeviceInfo d2 = new UsbBridgeLogic.UsbDeviceInfo(
+            1, 5, 0x0483, 0x3748, 0x00, 0x00, 0x00, 1, true, "STMicro", "ST-LINK", "ST1", null);
+        UsbBridgeLogic.UsbDeviceInfo d1Replaced = new UsbBridgeLogic.UsbDeviceInfo(
+            1, 2, 0x1A86, 0x7523, 0xFF, 0x00, 0x00, 1, false, "WCH", "CH340", "", null);
+
+        /* Empty -> empty: no events */
+        check(UsbServerLogic.diffDevicesForUevent(Collections.emptyList(), Collections.emptyList()).isEmpty(),
+            "empty -> empty produces no events");
+
+        /* Empty -> [d1Unauth]: single add */
+        List<UsbServerLogic.UeventEvent> evs = UsbServerLogic.diffDevicesForUevent(
+            Collections.emptyList(), Collections.singletonList(d1Unauth));
+        check(evs.size() == 1
+            && UsbServerLogic.UEVENT_ACTION_ADD.equals(evs.get(0).action)
+            && evs.get(0).device.devNum == 2,
+            "new device emits add");
+
+        /* Same snapshot -> no events */
+        check(UsbServerLogic.diffDevicesForUevent(
+            Collections.singletonList(d1Auth), Collections.singletonList(d1Auth)).isEmpty(),
+            "unchanged snapshot emits no events");
+
+        /* Unauthorized -> authorized + descriptors + serial -> add (libusb ignores change) */
+        evs = UsbServerLogic.diffDevicesForUevent(
+            Collections.singletonList(d1Unauth), Collections.singletonList(d1Auth));
+        check(evs.size() == 1
+            && UsbServerLogic.UEVENT_ACTION_ADD.equals(evs.get(0).action)
+            && evs.get(0).device.hasPermission,
+            "permission + descriptor upgrade re-emits add for libusb hotplug");
+
+        /* Already-authorized metadata change (e.g. product string updated) -> change */
+        UsbBridgeLogic.UsbDeviceInfo d1AuthUpdated = new UsbBridgeLogic.UsbDeviceInfo(
+            1, 2, 0x18D1, 0x4EE0, 0xFF, 0x42, 0x03, 1, true, "Google", "Fastboot v2", "SN123", desc1);
+        evs = UsbServerLogic.diffDevicesForUevent(
+            Collections.singletonList(d1Auth), Collections.singletonList(d1AuthUpdated));
+        check(evs.size() == 1
+            && UsbServerLogic.UEVENT_ACTION_CHANGE.equals(evs.get(0).action),
+            "authorized device metadata update emits change");
+
+        /* Permission revoked (authorized -> unauthorized) -> change */
+        evs = UsbServerLogic.diffDevicesForUevent(
+            Collections.singletonList(d1Auth), Collections.singletonList(d1Unauth));
+        check(evs.size() == 1
+            && UsbServerLogic.UEVENT_ACTION_CHANGE.equals(evs.get(0).action)
+            && !evs.get(0).device.hasPermission,
+            "permission revocation emits change");
+
+        /* Same bus/dev slot replaced with different VID/PID -> remove old then add new */
+        evs = UsbServerLogic.diffDevicesForUevent(
+            Collections.singletonList(d1Auth), Collections.singletonList(d1Replaced));
+        check(evs.size() == 2
+            && UsbServerLogic.UEVENT_ACTION_REMOVE.equals(evs.get(0).action)
+            && evs.get(0).device.vendorId == 0x18D1
+            && UsbServerLogic.UEVENT_ACTION_ADD.equals(evs.get(1).action)
+            && evs.get(1).device.vendorId == 0x1A86,
+            "replaced device at same bus/dev emits remove then add");
+
+        /* Disconnect all ([d1Auth, d2] -> []): two removes in deterministic order */
+        evs = UsbServerLogic.diffDevicesForUevent(
+            Arrays.asList(d1Auth, d2), Collections.emptyList());
+        check(evs.size() == 2
+            && UsbServerLogic.UEVENT_ACTION_REMOVE.equals(evs.get(0).action)
+            && evs.get(0).device.devNum == 2
+            && UsbServerLogic.UEVENT_ACTION_REMOVE.equals(evs.get(1).action)
+            && evs.get(1).device.devNum == 5,
+            "disconnect all emits deterministic removes");
+    }
+
+    private static void testEncodeKernelUevent() {
+        byte[] rawDesc = new byte[18];
+        rawDesc[0] = 18;
+        rawDesc[1] = 1;
+        rawDesc[12] = 0x34;
+        rawDesc[13] = 0x12; /* bcdDevice = 0x1234 */
+        UsbBridgeLogic.UsbDeviceInfo dev = new UsbBridgeLogic.UsbDeviceInfo(
+            2, 7, 0x054C, 0x0CE6, 0x00, 0x00, 0x00, 3, true, "Sony", "DualSense", "DS1", rawDesc);
+
+        byte[] frame = UsbServerLogic.encodeKernelUevent(UsbServerLogic.UEVENT_ACTION_ADD, dev, 42L);
+        check(frame.length >= 32 && frame.length <= UsbServerLogic.VUSB_MAX_UEVENT_LEN,
+            "uevent frame within [32, VUSB_MAX_UEVENT_LEN]");
+        check(frame[frame.length - 1] == 0, "uevent frame NUL-terminated");
+
+        String text = new String(frame, StandardCharsets.UTF_8);
+        String[] parts = text.split("\0");
+        check(parts.length == 13, "13 NUL-delimited fields (got " + parts.length + ")");
+        check("add@/devices/virtual/usb/2-7".equals(parts[0]), "header line");
+        check("ACTION=add".equals(parts[1]), "ACTION");
+        check("DEVPATH=/devices/virtual/usb/2-7".equals(parts[2]), "DEVPATH");
+        check("SUBSYSTEM=usb".equals(parts[3]), "SUBSYSTEM");
+        check("DEVTYPE=usb_device".equals(parts[4]), "DEVTYPE");
+        check("MAJOR=189".equals(parts[5]), "MAJOR");
+        check(("MINOR=" + dev.charMinor()).equals(parts[6]), "MINOR");
+        check("DEVNAME=bus/usb/002/007".equals(parts[7]), "DEVNAME");
+        check("BUSNUM=002".equals(parts[8]), "BUSNUM");
+        check("DEVNUM=007".equals(parts[9]), "DEVNUM");
+        check("PRODUCT=54c/ce6/1234".equals(parts[10]), "PRODUCT");
+        check("TYPE=0/0/0".equals(parts[11]), "TYPE");
+        check("SEQNUM=42".equals(parts[12]), "SEQNUM");
+
+        /* Non-positive seqNum clamped to 1 */
+        byte[] rmFrame = UsbServerLogic.encodeKernelUevent(UsbServerLogic.UEVENT_ACTION_REMOVE, dev, 0L);
+        String rmText = new String(rmFrame, StandardCharsets.UTF_8);
+        check(rmText.startsWith("remove@/devices/virtual/usb/2-7\0ACTION=remove\0"), "remove header");
+        check(rmText.contains("\0SEQNUM=1\0"), "non-positive seqNum clamped to 1");
+
+        /* Reject invalid action */
+        boolean threw = false;
+        try {
+            UsbServerLogic.encodeKernelUevent("bind", dev, 1L);
+        } catch (IllegalArgumentException expected) {
+            threw = true;
+        }
+        check(threw, "invalid uevent action throws");
+    }
+
+    private static void testSubscriberErrorAndAuthorizedCount() {
+        check(!UsbServerLogic.isFatalSubscriberSendError(128), "positive send rc not fatal");
+        check(!UsbServerLogic.isFatalSubscriberSendError(0), "zero send rc not fatal");
+        check(!UsbServerLogic.isFatalSubscriberSendError(UsbServerLogic.NEG_EAGAIN), "-EAGAIN transient");
+        check(UsbServerLogic.isFatalSubscriberSendError(UsbServerLogic.NEG_EPIPE), "-EPIPE fatal");
+        check(UsbServerLogic.isFatalSubscriberSendError(UsbServerLogic.NEG_ECONNRESET), "-ECONNRESET fatal");
+        check(UsbServerLogic.isFatalSubscriberSendError(UsbServerLogic.NEG_EBADF), "-EBADF fatal");
+
+        UsbBridgeLogic.UsbDeviceInfo a = new UsbBridgeLogic.UsbDeviceInfo(
+            1, 2, 0x1234, 0x5678, 0, 0, 0, 1, true, "A", "DevA", "", null);
+        UsbBridgeLogic.UsbDeviceInfo b = new UsbBridgeLogic.UsbDeviceInfo(
+            1, 3, 0x1234, 0x5679, 0, 0, 0, 1, false, "B", "DevB", "", null);
+        check(UsbServerLogic.countAuthorizedDevices(Arrays.asList(a, b, a)) == 1,
+            "deduplicated authorized count");
+        check(UsbServerLogic.countAuthorizedDevices(null) == 0, "null authorized count");
     }
 }

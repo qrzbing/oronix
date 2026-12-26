@@ -1,8 +1,11 @@
 package today.honkai.oronix.portal;
 
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.res.Configuration;
+import android.provider.Settings;
+import android.text.format.DateFormat;
 import android.util.Log;
 import java.io.File;
 import java.io.IOException;
@@ -51,6 +54,34 @@ public final class PortalBridge {
         if (cfg == null) return UiKit.isDark(ctx) ? 1 : 2;
         int mode = cfg.uiMode & Configuration.UI_MODE_NIGHT_MASK;
         return mode == Configuration.UI_MODE_NIGHT_YES ? 1 : 2;
+    }
+
+    static Boolean currentIs24HourFormat(Context ctx) {
+        if (ctx == null) return null;
+        try {
+            return DateFormat.is24HourFormat(ctx);
+        } catch (Throwable ignored) {
+            return null;
+        }
+    }
+
+    static boolean currentAnimationsEnabled(Context ctx) {
+        if (ctx == null) return true;
+        try {
+            ContentResolver cr = ctx.getContentResolver();
+            if (cr == null) return true;
+            float scale = Settings.Global.getFloat(cr, Settings.Global.ANIMATOR_DURATION_SCALE, 1.0f);
+            return Float.isNaN(scale) || scale > 0.0f;
+        } catch (Throwable ignored) {
+            return true;
+        }
+    }
+
+    static DbusCodec.PortalSettings currentPortalSettings(Context ctx, Configuration cfg) {
+        return new DbusCodec.PortalSettings(
+            currentColorScheme(ctx, cfg),
+            currentIs24HourFormat(ctx),
+            currentAnimationsEnabled(ctx));
     }
 
     public static void notifyThemeChanged(Context ctx, Configuration cfg) {
@@ -277,35 +308,20 @@ public final class PortalBridge {
 
         private void handleSettings(DbusCodec.Message m, String member) throws IOException {
             DbusCodec.Reader r = m.bodyReader();
-            int scheme = currentColorScheme(dbus.ctx, null);
-            dbus.lastColorScheme = scheme;
+            DbusCodec.PortalSettings settings = currentPortalSettings(dbus.ctx, null);
+            dbus.lastColorScheme = settings.colorScheme;
             if ("ReadAll".equals(member)) {
                 List<String> patterns = r.readStringArray();
-                DbusCodec.Writer w = new DbusCodec.Writer();
-                int[] outer = w.beginArray(8);
-                if (DbusCodec.matchesNamespace(PortalDbusSession.NS_APPEARANCE, patterns)) {
-                    w.align(8);
-                    w.writeString(PortalDbusSession.NS_APPEARANCE);
-                    int[] inner = w.beginArray(8);
-                    w.align(8);
-                    w.writeString(PortalDbusSession.KEY_COLOR_SCHEME);
-                    w.writeVariantUint32(scheme);
-                    w.endArray(inner);
-                }
-                w.endArray(outer);
-                dbus.sendReply(m, "a{sa{sv}}", w.toByteArray());
+                dbus.sendReply(m, "a{sa{sv}}", DbusCodec.encodeSettingsReadAll(settings, patterns));
             } else if ("Read".equals(member) || "ReadOne".equals(member)) {
                 String ns = r.readString();
                 String key = r.readString();
-                if (!PortalDbusSession.NS_APPEARANCE.equals(ns)
-                        || !PortalDbusSession.KEY_COLOR_SCHEME.equals(key)) {
+                byte[] body = DbusCodec.encodeSettingsValue(settings, ns, key, "Read".equals(member));
+                if (body == null) {
                     dbus.sendError(m, "org.freedesktop.portal.Error.NotFound", "Requested setting not found");
                     return;
                 }
-                DbusCodec.Writer w = new DbusCodec.Writer();
-                if ("Read".equals(member)) w.writeVariantDoubleUint32(scheme);
-                else w.writeVariantUint32(scheme);
-                dbus.sendReply(m, "v", w.toByteArray());
+                dbus.sendReply(m, "v", body);
             } else {
                 dbus.sendError(m, "org.freedesktop.DBus.Error.UnknownMethod", member);
             }

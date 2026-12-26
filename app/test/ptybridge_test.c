@@ -30,6 +30,7 @@ void pty_test_set_pulse_port(int port);
 void pty_test_format_pulse_server(char out[32], char **binds, int nbinds);
 int pty_test_has_session_bus(char **binds, int nbinds);
 int pty_test_has_wl_dmabuf(char **binds, int nbinds);
+int pty_test_has_usb_sdl_hid(char **binds, int nbinds);
 void pty_test_read_xwayland_display(char out[16], char **binds, int nbinds);
 void pty_test_read_vk_icd(char out[1024], const char *rootfs);
 int pty_test_has_custom_vk_icd_marker(const char *rootfs);
@@ -42,6 +43,9 @@ char *const *pty_test_env_items(const struct child_env *e, size_t *out_len);
 void pty_test_env_free(struct child_env *e);
 char **pty_test_build_child_envp(const char *pulse_server, int has_bus,
                                  const char *xdisplay, const char *vk_icd);
+char **pty_test_build_child_envp_usb(const char *pulse_server, int has_bus,
+                                     const char *xdisplay, const char *vk_icd,
+                                     int has_sdl_hid_libusb);
 void pty_test_free_child_envp(char **envp);
 int pty_test_path_matches_one(const char *path, const char *prefix, int allow_colon, int cmdline);
 int pty_test_path_matches_pair(const char *path, const char *raw_root, const char *raw_rt, int cmdline);
@@ -55,6 +59,11 @@ int pty_test_accept_unix_client(int listen_fd, int cancel_read_fd);
 int pty_test_recv_unix_packet(int client_fd, uint8_t *buf, size_t len, int timeout_ms);
 int pty_test_send_unix_packet_with_fd(int client_fd, const uint8_t *buf, size_t len,
                                       int fd_to_send, int timeout_ms);
+int pty_test_send_unix_packet_nowait(int client_fd, const uint8_t *buf, size_t len);
+char **pty_test_build_janux_argv(const char *janux, const char *rootfs, const char *shell,
+                                 const char *cmd, char *const *binds, int nbinds,
+                                 int fake_root, const char *user);
+void pty_test_free_child_argv(char **argv);
 
 static int g_tests_passed;
 
@@ -363,6 +372,28 @@ static void test_runtime_dir_helpers(const char *tmp) {
     assert(pty_test_has_session_bus(binds_no_rt, 1) == 0);
     close(sfd);
     unlink(bus_path);
+
+    /* has_usb_sdl_hid: regular file only (rejects symlink, dir, absent, no rt bind) */
+    char sdl_hid[PATH_MAX], sdl_hid_target[PATH_MAX];
+    fmt_str(sdl_hid, sizeof(sdl_hid), rtdir, "/usb-sdl-hid");
+    fmt_str(sdl_hid_target, sizeof(sdl_hid_target), rtdir, "/usb-sdl-hid-target");
+    assert(pty_test_has_usb_sdl_hid(binds_with_rt, 2) == 0);
+    assert(pty_test_has_usb_sdl_hid(binds_no_rt, 1) == 0);
+
+    write_file_bytes(sdl_hid_target, "1\n", 2);
+    assert(symlink(sdl_hid_target, sdl_hid) == 0);
+    assert(pty_test_has_usb_sdl_hid(binds_with_rt, 2) == 0);
+    unlink(sdl_hid);
+    unlink(sdl_hid_target);
+
+    assert(mkdir(sdl_hid, 0700) == 0);
+    assert(pty_test_has_usb_sdl_hid(binds_with_rt, 2) == 0);
+    rmdir(sdl_hid);
+
+    write_file_bytes(sdl_hid, "1\n", 2);
+    assert(pty_test_has_usb_sdl_hid(binds_with_rt, 2) == 1);
+    assert(pty_test_has_usb_sdl_hid(binds_no_rt, 1) == 0);
+    unlink(sdl_hid);
 }
 
 /* ---- Test 3: path_matches_any() / prefix boundaries / symlinks ---- */
@@ -551,6 +582,26 @@ static void test_child_env_and_builder(void) {
     assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "0") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "GTK_A11Y", &cnt), "atspi") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "NO_AT_BRIDGE", &cnt), "1") == 0 && cnt == 1);
+    pty_test_free_child_envp(envp);
+
+    /* Case E: usb-sdl-hid marker toggles SDL_HINT_HIDAPI_LIBUSB=1 vs 0 while preserving overwrite=0 */
+    char *clean_env[] = { "PATH=/usr/bin:/bin", NULL };
+    environ = clean_env;
+    envp = pty_test_build_child_envp_usb("", 0, "", "", 0);
+    assert(envp != NULL);
+    assert(strcmp(find_env_val(envp, "SDL_HINT_HIDAPI_LIBUSB", &cnt), "0") == 0 && cnt == 1);
+    pty_test_free_child_envp(envp);
+
+    envp = pty_test_build_child_envp_usb("", 0, "", "", 1);
+    assert(envp != NULL);
+    assert(strcmp(find_env_val(envp, "SDL_HINT_HIDAPI_LIBUSB", &cnt), "1") == 0 && cnt == 1);
+    pty_test_free_child_envp(envp);
+
+    char *preset_sdl_env[] = { "PATH=/usr/bin:/bin", "SDL_HINT_HIDAPI_LIBUSB=0", NULL };
+    environ = preset_sdl_env;
+    envp = pty_test_build_child_envp_usb("", 0, "", "", 1);
+    assert(envp != NULL);
+    assert(strcmp(find_env_val(envp, "SDL_HINT_HIDAPI_LIBUSB", &cnt), "0") == 0 && cnt == 1);
     pty_test_free_child_envp(envp);
 
     environ = saved_environ;
@@ -940,6 +991,247 @@ static void test_unix_seqpacket_helpers(const char *tmp) {
     assert(count_open_fds() == fds_start);
 }
 
+/* ---- Test 9: send_unix_packet_nowait() non-blocking EAGAIN + EPIPE without SIGPIPE ---- */
+static void test_send_unix_packet_nowait(void) {
+    int fds_start = count_open_fds();
+    int sv[2] = { -1, -1 };
+    assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) == 0);
+
+    /* Invalid arguments */
+    const uint8_t sample[] = "add@/devices/virtual/usb/1-2";
+    assert(pty_test_send_unix_packet_nowait(-1, sample, sizeof(sample)) == -EINVAL);
+    assert(pty_test_send_unix_packet_nowait(sv[0], NULL, sizeof(sample)) == -EINVAL);
+    assert(pty_test_send_unix_packet_nowait(sv[0], sample, 0) == -EINVAL);
+
+    /* Normal datagram delivery */
+    assert(pty_test_send_unix_packet_nowait(sv[0], sample, sizeof(sample)) == (int)sizeof(sample));
+    uint8_t rbuf[64] = {0};
+    ssize_t rn = recv(sv[1], rbuf, sizeof(rbuf), MSG_DONTWAIT);
+    assert(rn == (ssize_t)sizeof(sample) && memcmp(rbuf, sample, sizeof(sample)) == 0);
+
+    /* Saturate socket buffer with unread packets: must return -EAGAIN/-EWOULDBLOCK immediately */
+    int small_buf = 4096;
+    (void)setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small_buf, sizeof(small_buf));
+    (void)setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small_buf, sizeof(small_buf));
+    uint8_t chunk[1024];
+    memset(chunk, 'U', sizeof(chunk));
+    int hit_eagain = 0;
+    int64_t t0 = monotonic_ms();
+    for (int i = 0; i < 4096; i++) {
+        int r = pty_test_send_unix_packet_nowait(sv[0], chunk, sizeof(chunk));
+        if (r == -EAGAIN || r == -EWOULDBLOCK) {
+            hit_eagain = 1;
+            break;
+        }
+        assert(r == (int)sizeof(chunk));
+    }
+    int64_t dt = monotonic_ms() - t0;
+    assert(hit_eagain == 1 && dt < 1000);
+
+    /* Peer close returns -EPIPE / -ECONNRESET cleanly without raising SIGPIPE */
+    close(sv[1]);
+    int perr = pty_test_send_unix_packet_nowait(sv[0], sample, sizeof(sample));
+    assert(perr == -EPIPE || perr == -ECONNRESET);
+
+    close(sv[0]);
+    assert(count_open_fds() == fds_start);
+}
+
+static int argv_has_flag(char *const *argv, const char *flag) {
+    for (size_t i = 0; argv && argv[i]; i++) {
+        if (strcmp(argv[i], "--") == 0) break;
+        if (strcmp(argv[i], flag) == 0) return 1;
+    }
+    return 0;
+}
+
+static int argv_count_pair(char *const *argv, const char *flag, const char *val) {
+    int cnt = 0;
+    for (size_t i = 0; argv && argv[i]; i++) {
+        if (strcmp(argv[i], "--") == 0) break;
+        if (strcmp(argv[i], flag) == 0 && argv[i + 1] && strcmp(argv[i + 1], val) == 0) {
+            cnt++;
+            i++;
+        }
+    }
+    return cnt;
+}
+
+static int argv_count_flag(char *const *argv, const char *flag) {
+    int cnt = 0;
+    for (size_t i = 0; argv && argv[i]; i++) {
+        if (strcmp(argv[i], "--") == 0) break;
+        if (strcmp(argv[i], flag) == 0) {
+            cnt++;
+            if (argv[i + 1]) i++;
+        }
+    }
+    return cnt;
+}
+
+/* ---- Test 10: build_janux_argv() --ro-root & -w whitelist policy ---- */
+static void test_build_janux_argv(void) {
+    /* NULL required inputs return NULL */
+    assert(pty_test_build_janux_argv(NULL, "/r", "/bin/sh", "id", NULL, 0, 1, NULL) == NULL);
+    assert(pty_test_build_janux_argv("/j", NULL, "/bin/sh", "id", NULL, 0, 1, NULL) == NULL);
+    assert(pty_test_build_janux_argv("/j", "/r", NULL, "id", NULL, 0, 1, NULL) == NULL);
+
+    char *sample_binds[] = {
+        "/data/nix:/nix",
+        "/data/rt:/run/user/0",
+        "/data/vinput:/dev/input",
+        "/data/vusb:/dev/bus/usb",
+        "/data/syschar:/sys/dev/char",
+        "/data/sysusb:/sys/bus/usb/devices",
+        "/data/udev:/run/udev/data",
+        "/data/etc_ov:/etc/custom",
+        "/data/usr_ov:/usr/local",
+        "/data/root_ov:/root/.ssh",
+        "/storage/emulated/0:/mnt/sdcard",
+        "/data/usb-storage:/mnt/usb",
+        "/storage:/mnt/.android-storage",
+        "/data/ssh:/home/office/.ssh",
+        "/data/tmp_sub:/tmp/sub",
+        "/storage/emulated/0/Work:/work",
+        "/storage/emulated/0/Work2:/work/",
+        "/storage/emulated/0:/sdcard/",
+        "/storage/emulated/0/App:/opt/myproj",
+        "/storage/emulated/0/Shared:/home/shared",
+        "/data/bad1:/",
+        "/data/bad2:relative",
+        "/data/bad3:/work/../etc",
+        "/data/bad4:/work/.",
+    };
+    int n_sample = (int)(sizeof(sample_binds) / sizeof(sample_binds[0]));
+
+    /* Case A: fake_root=1 -> NO --no-fake-root, NO --ro-root, NO -w; all -b preserved */
+    char **argv = pty_test_build_janux_argv("/lib/libjanux.so", "/data/rootfs", "/bin/sh",
+                                            "echo ok", sample_binds, n_sample, 1, "office");
+    assert(argv != NULL);
+    assert(strcmp(argv[0], "/lib/libjanux.so") == 0);
+    assert(argv_has_flag(argv, "--no-fake-root") == 0);
+    assert(argv_has_flag(argv, "--ro-root") == 0);
+    assert(argv_count_flag(argv, "-w") == 0);
+    assert(argv_count_flag(argv, "-b") == n_sample);
+    size_t argc = 0;
+    while (argv[argc]) argc++;
+    assert(argc >= 5);
+    assert(strcmp(argv[argc - 5], "--") == 0);
+    assert(strcmp(argv[argc - 4], "/data/rootfs") == 0);
+    assert(strcmp(argv[argc - 3], "/bin/sh") == 0);
+    assert(strcmp(argv[argc - 2], "-lc") == 0);
+    assert(strcmp(argv[argc - 1], "echo ok") == 0);
+    pty_test_free_child_argv(argv);
+
+    /* Case B: fake_root=0, user="office" -> --no-fake-root --user office --ro-root + base & custom -w */
+    argv = pty_test_build_janux_argv("/lib/libjanux.so", "/data/rootfs", "/bin/bash",
+                                     "wps", sample_binds, n_sample, 0, "office");
+    assert(argv != NULL);
+    assert(argv_has_flag(argv, "--no-fake-root") == 1);
+    assert(argv_count_pair(argv, "--user", "office") == 1);
+    assert(argv_has_flag(argv, "--ro-root") == 1);
+
+    /* Base writable paths present exactly once */
+    assert(argv_count_pair(argv, "-w", "/tmp") == 1);
+    assert(argv_count_pair(argv, "-w", "/var/tmp") == 1);
+    assert(argv_count_pair(argv, "-w", "/run/user/0") == 1);
+    assert(argv_count_pair(argv, "-w", "/home/office") == 1);
+    assert(argv_count_pair(argv, "-w", "/mnt") == 1);
+
+    /* Custom user binds normalized, deduplicated, and whitelisted */
+    assert(argv_count_pair(argv, "-w", "/work") == 1);
+    assert(argv_count_pair(argv, "-w", "/sdcard") == 1);
+    assert(argv_count_pair(argv, "-w", "/opt/myproj") == 1);
+    assert(argv_count_pair(argv, "-w", "/home/shared") == 1);
+
+    /* System, /nix, device, /root, already-covered, and malformed binds MUST NOT appear in -w */
+    assert(argv_count_pair(argv, "-w", "/nix") == 0);
+    assert(argv_count_pair(argv, "-w", "/dev/input") == 0);
+    assert(argv_count_pair(argv, "-w", "/dev/bus/usb") == 0);
+    assert(argv_count_pair(argv, "-w", "/sys/dev/char") == 0);
+    assert(argv_count_pair(argv, "-w", "/sys/bus/usb/devices") == 0);
+    assert(argv_count_pair(argv, "-w", "/run/udev/data") == 0);
+    assert(argv_count_pair(argv, "-w", "/etc/custom") == 0);
+    assert(argv_count_pair(argv, "-w", "/usr/local") == 0);
+    assert(argv_count_pair(argv, "-w", "/root") == 0);
+    assert(argv_count_pair(argv, "-w", "/root/.ssh") == 0);
+    assert(argv_count_pair(argv, "-w", "/mnt/sdcard") == 0);
+    assert(argv_count_pair(argv, "-w", "/mnt/usb") == 0);
+    assert(argv_count_pair(argv, "-w", "/mnt/.android-storage") == 0);
+    assert(argv_count_pair(argv, "-w", "/home/office/.ssh") == 0);
+    assert(argv_count_pair(argv, "-w", "/tmp/sub") == 0);
+    assert(argv_count_pair(argv, "-w", "/") == 0);
+    assert(argv_count_pair(argv, "-w", "relative") == 0);
+    assert(argv_count_pair(argv, "-w", "/work/../etc") == 0);
+    assert(argv_count_pair(argv, "-w", "/work/.") == 0);
+    assert(argv_count_flag(argv, "-w") == 5 + 4);
+    assert(argv_count_flag(argv, "-b") == n_sample);
+    pty_test_free_child_argv(argv);
+
+    /* Case C: fake_root=0, user=NULL, cmd=NULL (interactive login shell) -> base -w uses /root and ends with -l */
+    argv = pty_test_build_janux_argv("/lib/libjanux.so", "/data/rootfs", "/bin/sh",
+                                     NULL, NULL, 0, 0, NULL);
+    assert(argv != NULL);
+    assert(argv_has_flag(argv, "--no-fake-root") == 1);
+    assert(argv_has_flag(argv, "--user") == 0);
+    assert(argv_has_flag(argv, "--ro-root") == 1);
+    assert(argv_count_pair(argv, "-w", "/root") == 1);
+    assert(argv_count_flag(argv, "-w") == 5);
+    argc = 0;
+    while (argv[argc]) argc++;
+    assert(argc >= 4 && strcmp(argv[argc - 4], "--") == 0 && strcmp(argv[argc - 1], "-l") == 0);
+    pty_test_free_child_argv(argv);
+
+    /* Case D: MAX_BINDS (128) unique custom binds caps -w at 128 without overflow and preserves all 128 -b */
+    char *many_binds[128];
+    char many_buf[128][64];
+    for (int i = 0; i < 128; i++) {
+        snprintf(many_buf[i], sizeof(many_buf[i]), "/host/d%d:/custom/d%d", i, i);
+        many_binds[i] = many_buf[i];
+    }
+    argv = pty_test_build_janux_argv("/lib/libjanux.so", "/data/rootfs", "/bin/sh",
+                                     "true", many_binds, 128, 0, "alice");
+    assert(argv != NULL);
+    assert(argv_count_flag(argv, "-w") == 128);
+    assert(argv_count_flag(argv, "-b") == 128);
+    pty_test_free_child_argv(argv);
+
+    /* Case E: :ro / :rw bind suffix handling under non-root --ro-root mode */
+    char *opt_binds[] = {
+        "/data/gpu-guest:/run/oronix/gpu:ro",
+        "/data/custom:/work:ro",
+        "/data/custom2:/work_slash/:ro",
+        "/data/custom3:/opt/rw_dir:rw",
+        "/data/custom4:/opt/rw_dir/:rw",
+        "/data/custom5:/etc/protected:rw",
+        "/data/custom6:/opt/bad_opt:bad",
+        "/data/custom7:/opt/empty_opt:",
+    };
+    int n_opt = (int)(sizeof(opt_binds) / sizeof(opt_binds[0]));
+    argv = pty_test_build_janux_argv("/lib/libjanux.so", "/data/rootfs", "/bin/sh",
+                                     "vulkaninfo", opt_binds, n_opt, 0, "alice");
+    assert(argv != NULL);
+    /* Every -b spec is passed verbatim to janux */
+    assert(argv_count_flag(argv, "-b") == n_opt);
+    assert(argv_count_pair(argv, "-b", "/data/gpu-guest:/run/oronix/gpu:ro") == 1);
+    assert(argv_count_pair(argv, "-b", "/data/custom:/work:ro") == 1);
+    assert(argv_count_pair(argv, "-b", "/data/custom3:/opt/rw_dir:rw") == 1);
+    /* :ro and invalid options MUST NEVER appear in -w (even for custom user paths like /work) */
+    assert(argv_count_pair(argv, "-w", "/run/oronix/gpu") == 0);
+    assert(argv_count_pair(argv, "-w", "/run/oronix/gpu:ro") == 0);
+    assert(argv_count_pair(argv, "-w", "/work") == 0);
+    assert(argv_count_pair(argv, "-w", "/work:ro") == 0);
+    assert(argv_count_pair(argv, "-w", "/work_slash") == 0);
+    assert(argv_count_pair(argv, "-w", "/etc/protected") == 0);
+    assert(argv_count_pair(argv, "-w", "/opt/bad_opt") == 0);
+    assert(argv_count_pair(argv, "-w", "/opt/empty_opt") == 0);
+    /* Explicit :rw custom bind strips :rw cleanly and deduplicates trailing slash */
+    assert(argv_count_pair(argv, "-w", "/opt/rw_dir") == 1);
+    assert(argv_count_pair(argv, "-w", "/opt/rw_dir:rw") == 0);
+    assert(argv_count_flag(argv, "-w") == 5 + 1);
+    pty_test_free_child_argv(argv);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/oronix_ptybridge_test_XXXXXX";
     char *tmp = mkdtemp(tmpl);
@@ -977,6 +1269,14 @@ int main(void) {
     test_unix_seqpacket_helpers(tmp);
     g_tests_passed++;
     printf("  PASS: test_unix_seqpacket_helpers\n");
+
+    test_send_unix_packet_nowait();
+    g_tests_passed++;
+    printf("  PASS: test_send_unix_packet_nowait\n");
+
+    test_build_janux_argv();
+    g_tests_passed++;
+    printf("  PASS: test_build_janux_argv\n");
 
     /* Best-effort cleanup of temp dirs */
     char cmd[PATH_MAX + 32];

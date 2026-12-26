@@ -28,7 +28,7 @@
 - **原生 Wayland 与无根 X11**：每个 Linux 应用对应独立 Android 窗口，支持外接投屏、数位板模式与实验性 Aquicast VR/浏览器串流。
 - **可选 GPU 硬件加速（Adreno 与实验性 Mali）**：高通 Adreno 支持双侧 Turnip，联发科天玑 / 小米玄戒 O1（Mali v6–v14）提供实验性 `PanVK-kbase` / 系统 Vulkan Mode 2A 加速，均经零拷贝 `dmabuf` 提供 Vulkan 与 Zink OpenGL 加速——客体侧支持全局默认共享与按实例独立模式、历史版本浏览、本地 `.so`/`.zip` 离线 Nix 重打包导入及缓存未命中自动回退，不支持的 GPU 自动回退 CPU。
 - **多实例 Nix、托管底座、便携备份与零编译商店**：共享 `/nix`、独立 glibc 实例（`Desktop` 与轻量 `CLI` 双档托管底座）、热更新应用兼容规则、一键便携 JSON 备份/分享与 SAF/URL 同步、`--max-jobs 0`、国内镜像，以及官方与自定义第三方一键预设（入门、CLI、开发、创作、AI、Box64+Wine）。
-- **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、软键盘虚拟修饰键与自定义快捷键/改键、可选零网络权限 KeyBridge 与 UsbBridge（`/dev/bus/usb` OTG 透传，支持 `fastboot`/`dfu-util`/`openocd`，并支持免重启热插拔的 `/mnt/usb` 可移动 USB 存储自动映射）伴生插件、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
+- **完整桌面集成**：低延迟 PulseAudio ↔ AAudio（播放与可选麦克风）、软键盘虚拟修饰键与自定义快捷键/改键、可选零网络权限 KeyBridge 与 UsbBridge（`/dev/bus/usb` OTG 透传与实时 `NETLINK_KOBJECT_UEVENT` 热插拔推送，支持 `libusb`/`fastboot`/`dfu-util`/`openocd`、可选 DualSense/Switch Pro 的 SDL HID `libusb` 直通、通知栏一键「断开 USB」熔断开关，并支持免重启热插拔的 `/mnt/usb` 可移动 USB 存储自动映射）伴生插件、震动虚拟手柄、原生文件框与系统文件互通、离线 `xterm.js` 及 Android 12+ 防杀护栏。
 - **约 1.4 MB 免 Gradle APK**：纯 Java 11 与 C 构建，零 AndroidX，无内置第三方 GPU 驱动。
 
 ### 界面与实机展示
@@ -131,7 +131,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **开发者文档**：[janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**配套仓库**：[`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages)（底座/驱动/预设） · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)（KeyBridge 伴生插件） · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge)（UsbBridge 伴生插件与 `oronix-usb` CLI） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast)（网页端）
+**配套仓库**：[`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages)（底座/驱动/预设/`usb-tools`） · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)（KeyBridge 伴生插件） · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge)（UsbBridge 伴生插件与 `oronix-usb` / `serial` / `flash` 工具套件） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast)（网页端）
 
 ---
 

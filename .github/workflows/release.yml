@@ -50,7 +50,9 @@ jobs:
         uses: ./.github/actions/setup-android
 
       - name: Run host tests
-        run: make test
+        run: |
+          make test
+          python3 -m unittest tools/test_gen_release_manifest.py -v
 
       - name: Build and sign release and debug APKs
         env:
@@ -95,10 +97,20 @@ jobs:
           RELEASE_SHA="build/oronix-${TAG}.apk.sha256"
           DEBUG_APK="build/oronix-${TAG}-debug.apk"
           DEBUG_SHA="build/oronix-${TAG}-debug.apk.sha256"
+          RELEASE_MANIFEST="build/release-manifest.json"
           NOTES_FILE="$RUNNER_TEMP/release-notes.md"
 
           (cd build && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_SHA")")
           (cd build && sha256sum "$(basename "$DEBUG_APK")" > "$(basename "$DEBUG_SHA")")
+
+          python3 tools/gen-release-manifest.py \
+            --manifest app/AndroidManifest.xml \
+            --apk "$RELEASE_APK" \
+            --tag "$TAG" \
+            --repo-url "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" \
+            --id oronix \
+            --changelog CHANGELOG.md \
+            --output "$RELEASE_MANIFEST"
 
           python3 - "$TAG" "$NOTES_FILE" "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}" <<'PY'
           import os, re, subprocess, sys
@@ -244,12 +256,164 @@ jobs:
             gh release upload "$TAG" \
               "$RELEASE_APK" "$RELEASE_SHA" \
               "$DEBUG_APK" "$DEBUG_SHA" \
+              "$RELEASE_MANIFEST" \
               --clobber
           else
             gh release create "$TAG" \
               "$RELEASE_APK" "$RELEASE_SHA" \
               "$DEBUG_APK" "$DEBUG_SHA" \
+              "$RELEASE_MANIFEST" \
               --title "Oronix ${TAG}" \
               --notes-file "$NOTES_FILE" \
               ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
           fi
+
+      - name: Publish release-meta branch (stable tags only)
+        if: ${{ !contains(github.ref_name, '-') }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          if [[ "$TAG" == *-* ]]; then
+            echo "Pre-release tag ${TAG}: skipping release-meta branch update."
+            exit 0
+          fi
+
+          SERVER_URL="${GITHUB_SERVER_URL%/}"
+          REMOTE_URL="${SERVER_URL}/${GITHUB_REPOSITORY}.git"
+          META_DIR="$RUNNER_TEMP/release-meta"
+          EXISTING_MANIFEST="$RUNNER_TEMP/existing-release-manifest.json"
+          cleanup_meta() {
+            unset GIT_CONFIG_COUNT GIT_CONFIG_KEY_0 GIT_CONFIG_VALUE_0 B64_AUTH || true
+            rm -rf "$META_DIR" "$EXISTING_MANIFEST"
+          }
+          trap cleanup_meta EXIT
+
+          rm -rf "$META_DIR" "$EXISTING_MANIFEST"
+          mkdir -p "$META_DIR"
+
+          B64_AUTH="$(printf 'x-access-token:%s' "$GITHUB_TOKEN" | base64 -w0)"
+          echo "::add-mask::${B64_AUTH}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0="http.${SERVER_URL}/.extraheader"
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${B64_AUTH}"
+          export GIT_TERMINAL_PROMPT=0
+
+          git -C "$META_DIR" init -q
+          git -C "$META_DIR" remote add origin "$REMOTE_URL"
+
+          LS_RC=0
+          git -C "$META_DIR" ls-remote --exit-code --heads origin release-meta >/dev/null || LS_RC=$?
+          if [ "$LS_RC" -eq 0 ]; then
+            git -C "$META_DIR" fetch --no-tags --depth=1 origin refs/heads/release-meta
+            git -C "$META_DIR" show FETCH_HEAD:release-manifest.json > "$EXISTING_MANIFEST" 2>/dev/null || rm -f "$EXISTING_MANIFEST"
+          elif [ "$LS_RC" -eq 2 ]; then
+            echo "Remote branch release-meta does not exist yet; creating initial orphan branch."
+          else
+            echo "ERROR: failed to query remote branch release-meta (exit ${LS_RC})" >&2
+            exit "$LS_RC"
+          fi
+
+          if [ -f "$EXISTING_MANIFEST" ]; then
+            CHECK_RC=0
+            python3 tools/gen-release-manifest.py \
+              --new-manifest build/release-manifest.json \
+              --check-downgrade-against "$EXISTING_MANIFEST" || CHECK_RC=$?
+            if [ "$CHECK_RC" -eq 10 ]; then
+              echo "::warning::Skipping release-meta branch update for ${TAG} (anti-downgrade guard triggered)."
+              exit 0
+            elif [ "$CHECK_RC" -ne 0 ]; then
+              echo "ERROR: release-meta downgrade check failed with exit code ${CHECK_RC}" >&2
+              exit "$CHECK_RC"
+            fi
+          fi
+
+          rm -rf "$META_DIR"
+          mkdir -p "$META_DIR"
+          cp build/release-manifest.json "$META_DIR/release-manifest.json"
+          git -C "$META_DIR" init -q -b release-meta
+          git -C "$META_DIR" config user.name "github-actions[bot]"
+          git -C "$META_DIR" config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git -C "$META_DIR" remote add origin "$REMOTE_URL"
+          git -C "$META_DIR" add release-manifest.json
+          git -C "$META_DIR" commit -q --no-gpg-sign -m "release-meta: publish Oronix ${TAG}"
+          git -C "$META_DIR" push --force origin HEAD:refs/heads/release-meta
+          echo "Published release-meta branch for ${TAG}"
+
+      - name: Check offline asset freshness (advisory)
+        continue-on-error: true
+        run: |
+          python3 - <<'PY'
+          import hashlib, os, re, urllib.request
+
+          BASE = "https://raw.githubusercontent.com/Era-Nova/oronix-packages/master"
+          PAIRS = [
+              ("app/assets/compat/app-recipes.json", "compat/app-recipes.json"),
+              ("app/assets/presets-index.json", "templates/index.json"),
+              ("app/assets/store-featured.json", "store/featured.json"),
+          ]
+
+          def normalize_upstream(upstream_rel, raw_bytes):
+              # templates/index.json retains legacy github:qrzbing/oronix-packages for Oronix <= 0.5.9
+              # clients; normalize only that top-level flakeRepo line to match make sync-assets.
+              if upstream_rel == "templates/index.json":
+                  text = raw_bytes.decode("utf-8")
+                  text = re.sub(
+                      r'^([ \t]*"flakeRepo"[ \t]*:[ \t]*)"github:qrzbing/oronix-packages"([ \t]*,?[ \t]*)$',
+                      r'\1"github:Era-Nova/oronix-packages"\2',
+                      text,
+                      count=1,
+                      flags=re.MULTILINE,
+                  )
+                  return text.encode("utf-8")
+              return raw_bytes
+
+          rows = []
+          drifted = []
+          for local_path, upstream_rel in PAIRS:
+              url = f"{BASE}/{upstream_rel}"
+              try:
+                  with open(local_path, "rb") as f:
+                      local_sha = hashlib.sha256(f.read()).hexdigest()
+              except OSError as exc:
+                  rows.append((local_path, upstream_rel, "missing", "-", f"Local error: {exc}"))
+                  continue
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "oronix-release-asset-check/1.0"})
+                  with urllib.request.urlopen(req, timeout=15) as resp:
+                      upstream_bytes = normalize_upstream(upstream_rel, resp.read())
+                      upstream_sha = hashlib.sha256(upstream_bytes).hexdigest()
+              except Exception as exc:
+                  rows.append((local_path, upstream_rel, local_sha[:12], "-", f"Unreachable ({exc})"))
+                  continue
+              if local_sha == upstream_sha:
+                  status = "Up to date"
+              else:
+                  status = "Drifted (run `make sync-assets`)"
+                  drifted.append(local_path)
+              rows.append((local_path, upstream_rel, local_sha[:12], upstream_sha[:12], status))
+
+          lines = [
+              "### Offline Bundled Asset Freshness (Advisory)",
+              "",
+              "| Local Asset | Upstream (`Era-Nova/oronix-packages`) | Local SHA-256 | Upstream SHA-256 | Status |",
+              "| :--- | :--- | :--- | :--- | :--- |",
+          ]
+          for local_path, upstream_rel, lsha, usha, status in rows:
+              lines.append(f"| `{local_path}` | `{upstream_rel}` | `{lsha}` | `{usha}` | {status} |")
+          if drifted:
+              lines.append("")
+              lines.append("> **Note**: One or more bundled offline fallback assets differ from `Era-Nova/oronix-packages/master`. Run `make sync-assets` before the next release.")
+              print(f"::warning::Offline bundled assets drifted from Era-Nova/oronix-packages: {', '.join(drifted)}")
+
+          table = "\n".join(lines) + "\n"
+          print(table)
+          summary_path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+          if summary_path:
+              try:
+                  with open(summary_path, "a", encoding="utf-8") as sf:
+                      sf.write(table)
+              except OSError as exc:
+                  print(f"Could not write GITHUB_STEP_SUMMARY: {exc}")
+          PY

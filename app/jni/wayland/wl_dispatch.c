@@ -1,5 +1,91 @@
 #include "wlbridge_priv.h"
 
+/* Sound single-rectangle / conservative bounding-box region ops:
+ * exact_rect == 1 holds ONLY when the region is provably the exact filled rectangle
+ * [x, x+w) x [y, y+h) (zero false positives for wl_surface.set_opaque_region). */
+static void wl_region_add(struct wl_region *reg, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!reg || w <= 0 || h <= 0) return;
+    int64_t bx1 = x, by1 = y;
+    int64_t bx2 = bx1 + (int64_t)w, by2 = by1 + (int64_t)h;
+    if (reg->empty) {
+        reg->x = bx1; reg->y = by1; reg->w = (int64_t)w; reg->h = (int64_t)h;
+        reg->empty = 0;
+        reg->exact_rect = 1;
+        return;
+    }
+    int64_t ax1 = reg->x, ay1 = reg->y;
+    int64_t ax2 = ax1 + reg->w, ay2 = ay1 + reg->h;
+    if (bx1 <= ax1 && by1 <= ay1 && bx2 >= ax2 && by2 >= ay2) {
+        /* New rect covers entire existing bbox -> union is exactly B */
+        reg->x = bx1; reg->y = by1; reg->w = (int64_t)w; reg->h = (int64_t)h;
+        reg->exact_rect = 1;
+        return;
+    }
+    if (reg->exact_rect) {
+        if (ax1 <= bx1 && ay1 <= by1 && ax2 >= bx2 && ay2 >= by2) {
+            return; /* Existing exact rect subsumes B */
+        }
+        if (ay1 == by1 && ay2 == by2 && bx1 <= ax2 && ax1 <= bx2) {
+            int64_t nx1 = ax1 < bx1 ? ax1 : bx1;
+            int64_t nx2 = ax2 > bx2 ? ax2 : bx2;
+            reg->x = nx1; reg->w = nx2 - nx1;
+            return;
+        }
+        if (ax1 == bx1 && ax2 == bx2 && by1 <= ay2 && ay1 <= by2) {
+            int64_t ny1 = ay1 < by1 ? ay1 : by1;
+            int64_t ny2 = ay2 > by2 ? ay2 : by2;
+            reg->y = ny1; reg->h = ny2 - ny1;
+            return;
+        }
+    }
+    int64_t nx1 = ax1 < bx1 ? ax1 : bx1;
+    int64_t ny1 = ay1 < by1 ? ay1 : by1;
+    int64_t nx2 = ax2 > bx2 ? ax2 : bx2;
+    int64_t ny2 = ay2 > by2 ? ay2 : by2;
+    reg->x = nx1; reg->y = ny1;
+    reg->w = nx2 - nx1; reg->h = ny2 - ny1;
+    reg->exact_rect = 0;
+}
+
+static void wl_region_subtract(struct wl_region *reg, int32_t x, int32_t y, int32_t w, int32_t h) {
+    if (!reg || reg->empty || w <= 0 || h <= 0) return;
+    int64_t ax1 = reg->x, ay1 = reg->y;
+    int64_t ax2 = ax1 + reg->w, ay2 = ay1 + reg->h;
+    int64_t bx1 = x, by1 = y;
+    int64_t bx2 = bx1 + (int64_t)w, by2 = by1 + (int64_t)h;
+    if (bx2 <= ax1 || bx1 >= ax2 || by2 <= ay1 || by1 >= ay2) {
+        return; /* Disjoint from bbox */
+    }
+    if (bx1 <= ax1 && by1 <= ay1 && bx2 >= ax2 && by2 >= ay2) {
+        reg->empty = 1;
+        reg->exact_rect = 0;
+        reg->x = reg->y = reg->w = reg->h = 0;
+        return;
+    }
+    if (reg->exact_rect) {
+        if (by1 <= ay1 && by2 >= ay2) {
+            if (bx1 <= ax1 && bx2 < ax2) {
+                reg->x = bx2; reg->w = ax2 - bx2;
+                return;
+            }
+            if (bx1 > ax1 && bx2 >= ax2) {
+                reg->w = bx1 - ax1;
+                return;
+            }
+        } else if (bx1 <= ax1 && bx2 >= ax2) {
+            if (by1 <= ay1 && by2 < ay2) {
+                reg->y = by2; reg->h = ay2 - by2;
+                return;
+            }
+            if (by1 > ay1 && by2 >= ay2) {
+                reg->h = by1 - ay1;
+                return;
+            }
+        }
+        reg->exact_rect = 0;
+    }
+}
+
 void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, size_t plen) {
     struct wl_client *c = &g_clients[cidx];
     struct rd r = { payload, 0, plen, 1 };
@@ -183,6 +269,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             struct wl_surf *s = calloc(1, sizeof(*s));
             if (!s) { send_error(c, 1, 2, "oom"); return; }
             s->id = sid; s->win_idx = -1; s->popup_idx = -1; s->scale = 1;
+            s->c_opaque_reg.empty = 1;
             if (!obj_set(c, sid, OBJ_SURFACE, o->ver, s, 0)) free(s);
         } else if (op == 1) { /* create_region */
             uint32_t rid = rd_u32(&r);
@@ -190,6 +277,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             struct wl_region *reg = calloc(1, sizeof(*reg));
             if (!reg) { send_error(c, 1, 2, "oom"); return; }
             reg->empty = 1;
+            reg->exact_rect = 0;
             if (!obj_set(c, rid, OBJ_REGION, 1, reg, 0)) free(reg);
         }
         break;
@@ -201,23 +289,10 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             obj_del(c, oid, 1);
         } else if (op == 1 && reg) { /* add(x,y,w,h) */
             int32_t x = rd_i32(&r), y = rd_i32(&r), w = rd_i32(&r), h = rd_i32(&r);
-            if (r.ok && w > 0 && h > 0) {
-                if (reg->empty) { reg->x = x; reg->y = y; reg->w = w; reg->h = h; reg->empty = 0; }
-                else {
-                    int32_t x2 = reg->x + reg->w, y2 = reg->y + reg->h;
-                    if (x < reg->x) reg->x = x;
-                    if (y < reg->y) reg->y = y;
-                    if (x + w > x2) x2 = x + w;
-                    if (y + h > y2) y2 = y + h;
-                    reg->w = x2 - reg->x; reg->h = y2 - reg->y;
-                }
-            }
+            if (r.ok) wl_region_add(reg, x, y, w, h);
         } else if (op == 2 && reg && !reg->empty) { /* subtract(x,y,w,h) */
             int32_t x = rd_i32(&r), y = rd_i32(&r), w = rd_i32(&r), h = rd_i32(&r);
-            if (r.ok && w > 0 && h > 0 &&
-                x <= reg->x && y <= reg->y && x + w >= reg->x + reg->w && y + h >= reg->y + reg->h) {
-                reg->empty = 1;
-            }
+            if (r.ok) wl_region_subtract(reg, x, y, w, h);
         }
         break;
     }
@@ -443,7 +518,7 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             if (!gb) { send_error(c, oid, 3, "dmabuf import failed"); return; }
             struct shm_buf *b = calloc(1, sizeof(*b));
             if (!b) { defer_free_gpu_buf(gb); send_error(c, 1, 2, "oom"); return; }
-            b->refs = 1; b->is_dmabuf = 1; b->gpu = gb; b->w = (uint32_t)w; b->h = (uint32_t)h;
+            b->refs = 1; b->is_dmabuf = 1; b->gpu = gb; b->w = (uint32_t)w; b->h = (uint32_t)h; b->format = fmt;
             if (!obj_set(c, bid, OBJ_BUFFER, 1, b, 0)) buf_unref(b);
             return;
         }

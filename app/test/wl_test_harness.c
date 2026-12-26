@@ -177,6 +177,7 @@ struct wlgpu_buf *wlgpu_import_dmabuf(int fd, uint32_t w, uint32_t h,
     b->fd = fd;
     b->w = w;
     b->h = h;
+    b->opaque = (f == 0x34325258U || f == 0x34324258U) ? 1 : 0;
     __atomic_fetch_add(&g_wl_gpu.live_gbufs, 1, __ATOMIC_RELAXED);
     return b;
 }
@@ -259,15 +260,18 @@ uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *gw, uint64_t *out_us) {
 
 int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                       int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                       int32_t z, float hz, int opaque_override,
+                       int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                        struct wlgpu_buf *b, int *out_done_fd) {
-    (void)sx; (void)sy; (void)sw; (void)sh; (void)b;
+    (void)sx; (void)sy; (void)sw; (void)sh;
     if (out_done_fd) *out_done_fd = -1;
     if (!lock_op_if_valid(gw, expected_gen, "wlgpu_present_rect")) return WLGPU_PRESENT_ABORTED;
     __atomic_fetch_add(&g_wl_gpu.cnt_present_rect, 1, __ATOMIC_RELAXED);
     g_wl_gpu.last_present_hz = hz;
+    int eff_opaque = ((b && b->opaque) || opaque_override) ? 1 : 0;
     g_wl_gpu.last_rect = (struct wl_test_gpu_call){
-        .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = 1, .hz = hz
+        .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z,
+        .visible = 1, .opaque = eff_opaque, .hz = hz
     };
     if (out_done_fd && g_wl_gpu.present_rect_done_fd >= 0) {
         *out_done_fd = g_wl_gpu.present_rect_done_fd;
@@ -288,16 +292,19 @@ int wlgpu_present_rect(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindo
 
 int wlgpu_present_rect_try(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw,
                            int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                           int32_t z, float hz, int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                           int32_t z, float hz, int opaque_override,
+                           int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                            struct wlgpu_buf *b, int mb, int *out_done_fd) {
-    (void)sx; (void)sy; (void)sw; (void)sh; (void)b;
+    (void)sx; (void)sy; (void)sw; (void)sh;
     if (out_done_fd) *out_done_fd = -1;
     if (!lock_op_if_valid(gw, expected_gen, "wlgpu_present_rect_try")) return WLGPU_PRESENT_ABORTED;
     __atomic_fetch_add(&g_wl_gpu.cnt_present_try, 1, __ATOMIC_RELAXED);
     g_wl_gpu.last_present_hz = hz;
     g_wl_gpu.last_max_busy = mb;
+    int eff_opaque = ((b && b->opaque) || opaque_override) ? 1 : 0;
     g_wl_gpu.last_rect = (struct wl_test_gpu_call){
-        .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z, .visible = 1, .hz = hz
+        .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z,
+        .visible = 1, .opaque = eff_opaque, .hz = hz
     };
     int rc;
     if (g_wl_gpu.ops.on_present_rect_try) {
@@ -333,7 +340,7 @@ int wlgpu_present_shm(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow
     g_wl_gpu.last_present_hz = hz;
     g_wl_gpu.last_shm = (struct wl_test_gpu_call){
         .gw = gw, .nw = nw, .dx = dx, .dy = dy, .dw = dw, .dh = dh, .z = z,
-        .visible = 1, .hz = hz, .w_px = bw, .h_px = bh
+        .visible = 1, .opaque = opaque ? 1 : 0, .hz = hz, .w_px = bw, .h_px = bh
     };
     int rc;
     if (g_wl_gpu.ops.on_present_shm) {

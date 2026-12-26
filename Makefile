@@ -12,6 +12,8 @@ NDK_BIN ?= $(NDK_DIR)/toolchains/llvm/prebuilt/linux-x86_64/bin
 BUILD_TOOLS ?= $(shell ls -d $(ANDROID_SDK_ROOT)/build-tools/* 2>/dev/null | sort -V | tail -n 1)
 D8_JAR ?= $(if $(wildcard $(BUILD_TOOLS)/lib/d8.jar),$(BUILD_TOOLS)/lib/d8.jar,$(BUILD_TOOLS)/d8.jar)
 ANDROID_JAR ?= $(shell ls -d $(ANDROID_SDK_ROOT)/platforms/android-*/android.jar 2>/dev/null | sort -V | tail -n 1)
+ORONIX_PACKAGES_DIR ?= ../oronix-packages
+ORONIX_GPU_DIR ?= ../oronix-gpu
 KEYSTORE_PROPERTIES ?=
 KEYSTORE ?=
 KEY_ALIAS ?=
@@ -90,6 +92,7 @@ WL_TESTS := \
 	wl_tablet_cursor_test \
 	wl_stream_test \
 	wl_log_test \
+	wl_opaque_region_test \
 	wl_desktop_proto_test \
 	wl_desktop_sink_test \
 	wl_wm_ipc_test
@@ -118,7 +121,7 @@ HOST_MOCK_DTNEEDED_SO := build/host/libmock_dtneeded_ctor.so
 HOST_DEPS := $(WL_CORE_OBJS:.o=.d) $(WL_HARNESS_OBJ:.o=.d) $(WL_TEST_OBJS:.o=.d) $(WLGPU_SC_HOST_OBJS:.o=.d) $(WLGPU_VK_HOST_OBJS:.o=.d) $(ZINK_TEST_OBJ:.o=.d) $(VGBM_TEST_OBJ:.o=.d) $(PA_HOST_OBJS:.o=.d) $(PTY_HOST_OBJS:.o=.d) $(GP_HOST_OBJS:.o=.d)
 
 .SECONDARY: $(WL_CORE_OBJS) $(WL_HARNESS_OBJ) $(WL_TEST_OBJS) $(WLGPU_SC_HOST_OBJS) $(WLGPU_VK_HOST_OBJS) $(ZINK_TEST_OBJ) $(VGBM_TEST_OBJ) $(PA_HOST_OBJS) $(PTY_HOST_OBJS) $(GP_HOST_OBJS)
-.PHONY: all i18n janux test test-janux test-jni test-java bench-janux android-bins apk clean
+.PHONY: all i18n janux test test-janux test-jni test-java bench-janux sync-assets android-bins apk clean
 
 all: janux
 
@@ -483,6 +486,32 @@ test:
 	$(MAKE) test-janux
 	$(MAKE) test-jni
 	$(MAKE) test-java
+
+sync-assets:
+	@set -e; \
+	for pair in \
+		"compat/app-recipes.json:app/assets/compat/app-recipes.json" \
+		"templates/index.json:app/assets/presets-index.json" \
+		"store/featured.json:app/assets/store-featured.json"; do \
+		src="$(ORONIX_PACKAGES_DIR)/$${pair%%:*}"; \
+		dst="$${pair#*:}"; \
+		if [ ! -f "$$src" ]; then \
+			echo "ERROR: missing upstream asset $$src (set ORONIX_PACKAGES_DIR=/path/to/oronix-packages)" >&2; \
+			exit 1; \
+		fi; \
+		mkdir -p "$$(dirname "$$dst")"; \
+		cp "$$src" "$$dst"; \
+		if [ "$$dst" = "app/assets/presets-index.json" ]; then \
+			python3 -c 'import re, sys; p = sys.argv[1]; s = open(p, "r", encoding="utf-8").read(); s2 = re.sub(r"""^([ \t]*"flakeRepo"[ \t]*:[ \t]*)"github:qrzbing/oronix-packages"([ \t]*,?[ \t]*)$$""", r"""\1"github:Era-Nova/oronix-packages"\2""", s, count=1, flags=re.MULTILINE); open(p, "w", encoding="utf-8", newline="\n").write(s2)' "$$dst"; \
+		fi; \
+		echo "Synced $$src -> $$dst"; \
+	done; \
+	gpu_rules="$(ORONIX_GPU_DIR)/catalog/v2/rules-seed.json"; \
+	if [ -f "$$gpu_rules" ]; then \
+		mkdir -p app/assets/gpu; \
+		cp "$$gpu_rules" app/assets/gpu/rules-seed.json; \
+		echo "Synced $$gpu_rules -> app/assets/gpu/rules-seed.json"; \
+	fi
 
 android-bins: $(JANUX_SRCS) app/jni/pty/ptybridge.c $(PABRIDGE_SRCS) $(PABRIDGE_HDRS) $(WLBRIDGE_SRCS) $(WLBRIDGE_HDRS) $(GPBRIDGE_SRCS) $(GPBRIDGE_HDRS) app/jni/gpu/hwstub.c app/jni/gpu/zinkkopper.c app/jni/gpu/vgbm.c
 	@rm -rf build/jni/x86_64

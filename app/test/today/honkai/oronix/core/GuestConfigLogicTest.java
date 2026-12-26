@@ -237,8 +237,8 @@ public final class GuestConfigLogicTest {
         check(hostErr != null && hostErr.hostField, "host error sets hostField=true");
         GuestConfigLogic.BindValidationError guestErr = GuestConfigLogic.validateBindPairDetailed("/a", "/");
         check(guestErr != null && !guestErr.hostField, "guest error sets hostField=false");
-        check(GuestConfigLogic.MAX_BINDS == 128 && GuestConfigLogic.RESERVED_SYSTEM_BINDS == 16
-            && GuestConfigLogic.MAX_USER_BINDS == 112, "bind limits 128/16/112");
+        check(GuestConfigLogic.MAX_BINDS == 128 && GuestConfigLogic.RESERVED_SYSTEM_BINDS == 24
+            && GuestConfigLogic.MAX_USER_BINDS == 104, "bind limits 128/24/104");
 
         List<String> sysBinds = Arrays.asList(
             "/data/nix:/nix",
@@ -298,10 +298,16 @@ public final class GuestConfigLogicTest {
             "/in/sci:/sys/class/input",
             "/in/sdi:/sys/devices/virtual/input",
             "/in/sdc:/sys/dev/char",
-            "/in/ud:/run/udev/data"
+            "/in/ud:/run/udev/data",
+            "/usb/dev:/dev/bus/usb",
+            "/usb/sdu:/sys/devices/virtual/usb",
+            "/usb/sbu:/sys/bus/usb/devices",
+            "/usb/ctl:/run/user/0/usb.sock",
+            "/storage:/mnt/.android-storage",
+            "/usb-storage/rt:/mnt/usb"
         );
-        check(fullSysBinds.size() == 13 && fullSysBinds.size() <= GuestConfigLogic.RESERVED_SYSTEM_BINDS,
-            "full system bind set (13 incl. :ro /run/oronix/gpu, libvgbm.so & shared ~/.ssh) fits within RESERVED_SYSTEM_BINDS (16)");
+        check(fullSysBinds.size() == 19 && fullSysBinds.size() <= GuestConfigLogic.RESERVED_SYSTEM_BINDS,
+            "full system bind set (19 incl. :ro /run/oronix/gpu, vinput, vusb, usb-storage, libvgbm.so & shared ~/.ssh) fits within RESERVED_SYSTEM_BINDS (24)");
 
         /* :ro system bind deduplicates user binds attempting to shadow the same guest path */
         String[] roMerged = GuestConfigLogic.mergeBinds(

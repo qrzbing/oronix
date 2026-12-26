@@ -776,9 +776,9 @@ static long __attribute__((noinline)) handle_ovl_rename_syscall(
     int sidx = ovl_scratch_acquire();
     if (sidx < 0) return -ENOMEM;
     struct scratch_slot *os = &g_scratch_pool[sidx];
-    int r1 = resolve_guest_path_slot(olddfd, oldpath, RP_CHECK_RO,
+    int r1 = resolve_guest_path_slot(olddfd, oldpath, RP_CHECK_RO | RP_CHECK_RO_DIRENT,
                                      p1, PATH_MAX_LEN, os->p1, PATH_MAX_LEN, sc);
-    int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(newdfd, newpath, RP_CHECK_RO,
+    int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(newdfd, newpath, RP_CHECK_RO | RP_CHECK_RO_DIRENT,
                                                    p2, PATH_MAX_LEN, os->p2, PATH_MAX_LEN, sc);
     if (r2 < 0) { scratch_release(sidx); return r2; }
 
@@ -987,8 +987,8 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
             break;
         }
 #endif
-        int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
-        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
         } else {
@@ -1010,8 +1010,8 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
             break;
         }
 #endif
-        int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
-        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
         } else {
@@ -1025,7 +1025,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #ifdef __NR_unlink
     case __NR_unlink: {
         int ovl_on = dyn_mnt_has_overlay();
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN,
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN,
                                          ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
@@ -1040,7 +1040,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #endif
     case __NR_unlinkat: {
         int ovl_on = dyn_mnt_has_overlay();
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN,
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN,
                                          ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
@@ -1063,7 +1063,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #ifdef __NR_rmdir
     case __NR_rmdir: {
         int ovl_on = dyn_mnt_has_overlay();
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN,
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN,
                                          ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
@@ -1398,9 +1398,16 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 
     /* --- Sockets & Ioctl --- */
     case __NR_socket:
+        if (vusb_is_enabled() && a1 == K_AF_NETLINK && a3 == K_NETLINK_KOBJECT_UEVENT &&
+            ((int)(a2 & 0xFFL) == SOCK_DGRAM || (int)(a2 & 0xFFL) == SOCK_RAW)) {
+            release_slot_now(slot_idx);
+            ret = vdev_open_uevent_socket(a2);
+            break;
+        }
         ret = sc3(__NR_socket, a1, a2, a3);
         if (vdev_uevent_enabled() && (ret == -EACCES || ret == -EPERM) &&
             a1 == K_AF_NETLINK && a3 == K_NETLINK_KOBJECT_UEVENT) {
+            release_slot_now(slot_idx);
             ret = vdev_open_uevent_socket(a2);
         }
         break;
