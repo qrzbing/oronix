@@ -427,7 +427,7 @@ public final class SettingsSearchLogic {
         entries.add(new Entry(
             TARGET_HUD, grpHud, I18n.t(S.setsec_hud_ime_state_title),
             I18n.t(S.setsec_hud_ime_overlay_title),
-            "debug overlay ime state inspector cursor rect bounds highlight translucent 调试浮窗 输入法状态 光标框 可视化 半透明"));
+            "debug overlay ime state inspector cursor rect bounds highlight translucent logcat trace log 调试浮窗 输入法状态 光标框 可视化 半透明 日志 状态机"));
 
         /* Hardware Keyboard & Shortcuts sub-settings */
         String grpKbd = I18n.t(S.main_set_keybindings);

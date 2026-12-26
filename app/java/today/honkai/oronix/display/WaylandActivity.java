@@ -500,6 +500,7 @@ public final class WaylandActivity extends Activity
     @Override public String getFloatingImeButtonLongPressAction() { return PrefsStore.getImeFloatingBtnLongPressAction(this); }
     @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, winId); }
     @Override public boolean isImeDebugActive() { return BuildFlags.DEBUG && PrefsStore.isAnyImeDebugEnabled(this); }
+    @Override public boolean isImeDebugLogEnabled() { return BuildFlags.DEBUG && PrefsStore.isDebugImeLogcatEnabled(this); }
     @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
         if (BuildFlags.DEBUG) hud.updateImeDebugSnapshot(snapshot);
     }

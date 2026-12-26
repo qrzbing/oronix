@@ -514,6 +514,17 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                     host.render();
                 })
             .toggle(
+                I18n.t(S.setsec_hud_ime_logcat_title), I18n.t(S.setsec_hud_ime_logcat_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeLogcatEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeLogcatEnabled(act, on);
+                    host.render();
+                })
+            .toggle(
                 I18n.t(S.setsec_hud_ime_overlay_title), I18n.t(S.setsec_hud_ime_overlay_sub),
                 BuildFlags.DEBUG && PrefsStore.isDebugImeOverlayEnabled(act), on -> {
                     if (!BuildFlags.DEBUG) {

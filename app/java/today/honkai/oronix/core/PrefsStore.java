@@ -80,6 +80,7 @@ public final class PrefsStore {
     static final String KEY_DEBUG_IME_BUFFER = "wayland_debug_ime_buffer";
     static final String KEY_DEBUG_IME_EVENTS = "wayland_debug_ime_events";
     static final String KEY_DEBUG_IME_OVERLAY = "wayland_debug_ime_overlay";
+    static final String KEY_DEBUG_IME_LOGCAT = "wayland_debug_ime_logcat";
     static final String KEY_DEBUG_IME_API_SIM = "wayland_debug_ime_api_sim";
 
     public static final String EXT_RES_AUTO = ExternalDisplayLogic.MODE_AUTO;
@@ -657,6 +658,14 @@ public final class PrefsStore {
     public static void setDebugImeOverlayEnabled(Context ctx, boolean enabled) {
         if (!BuildFlags.DEBUG) return;
         prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_OVERLAY, enabled).apply();
+    }
+    /** Opt-in logcat trace (tag {@code OronixIme}) of IME state-machine events; Debug builds only. */
+    public static boolean isDebugImeLogcatEnabled(Context ctx) {
+        return BuildFlags.DEBUG && prefs(ctx).getBoolean(KEY_DEBUG_IME_LOGCAT, false);
+    }
+    public static void setDebugImeLogcatEnabled(Context ctx, boolean enabled) {
+        if (!BuildFlags.DEBUG) return;
+        prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_LOGCAT, enabled).apply();
     }
     public static boolean isAnyDebugOverlayEnabled(Context ctx) {
         return isHudEnabled(ctx) || getDebugImeHudMask(ctx) != 0 || isDebugImeOverlayEnabled(ctx);

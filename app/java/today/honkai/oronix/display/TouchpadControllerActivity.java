@@ -28,6 +28,7 @@ import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import java.util.List;
 import today.honkai.oronix.GamepadServer;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.MainActivity;
@@ -922,6 +923,7 @@ public final class TouchpadControllerActivity extends Activity
 
     @Override public int getKeyWinId() { return activeWinId; }
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }
+    @Override public boolean isImeDebugLogEnabled() { return BuildFlags.DEBUG && PrefsStore.isDebugImeLogcatEnabled(this); }
     @Override public boolean isWaylandImeEnabled() { return ime != null && ime.isWaylandImeEnabled(); }
     @Override public boolean isImeComposing() { return ime != null && ime.isImeComposing(); }
     @Override public boolean isImeWindowHiddenExact() { return ime != null && ime.isImeWindowHiddenExact(); }

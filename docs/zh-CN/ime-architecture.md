@@ -346,6 +346,7 @@ sequenceDiagram
 | **Android IME 与焦点会话** | `DEBUG_IME_MOD_ANDROID` | 当前输入法与语言子类型、实时 `imeH` (px)、`EditorInfo` 摘要、`WF/VF/IC/IMM/ACC/FS/ACT` |
 | **输入缓冲与光标** | `DEBUG_IME_MOD_BUFFER` | `CUR:(x,y w×h) VIS/OFF`、`MON`、`PRE` 长度与截断预览 + `(S)`、`SURR`、`vMod`、`sup`、`defRst`、`batch`/`bRst` |
 | **IME 最近事件流** | `DEBUG_IME_MOD_EVENTS` | 最近 3 条关键动作/状态流转（如 `focusGainSync(prov) -> wlEn(ok) -> showSoftIme`） |
+| **输入法状态机日志（logcat）** | `KEY_DEBUG_IME_LOGCAT` | 需手动开启、默认关闭：把每个状态机事件与 `reconcile` 决策写入 logcat 标签 `OronixIme`，用 `adb logcat -s OronixIme` 查看。只含状态名与标志位，绝不包含输入的文字、键码或输入框内容。在所有宿主下都可用，包括屏幕 HUD 不显示输入法信息的触控板 / 投屏模式；该标签不在 `AppLogStore.LOGCAT_TAGS` 中，不会进入应用内日志或诊断上传 |
 | **光标与区域可视化浮层** | `KEY_DEBUG_IME_OVERLAY` | 半透明绘制 Wayland 光标矩形（青）、`CursorAnchorInfo` 插入线与基线（洋红）、点击重弹热区（虚线黄） |
 | **模拟低版本 Android IME API** | `KEY_DEBUG_IME_API_SIM` | 在高版本设备上模拟 API 29 / 30 / 32 的 `IMM` / `InsetsController` / `EditorBoundsInfo` 行为 |
 

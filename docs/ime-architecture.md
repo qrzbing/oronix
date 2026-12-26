@@ -336,6 +336,7 @@ Under **Settings → Service, Permissions & About → Debug & Overlays → Input
 | **Android IME & Session State** | `DEBUG_IME_MOD_ANDROID` | Active IME & language subtype, live `imeH` (px), `EditorInfo` summary, `WF/VF/IC/IMM/ACC/FS/ACT` |
 | **Input Buffer & Cursor** | `DEBUG_IME_MOD_BUFFER` | `CUR:(x,y w×h) VIS/OFF`, `MON`, `PRE` length + preview + `(S)`, `SURR`, `vMod`, `sup`, `defRst`, `batch`/`bRst` |
 | **IME Event Trail** | `DEBUG_IME_MOD_EVENTS` | Rolling trail of the last 3 key IME transitions (e.g. `focusGainSync(prov) -> wlEn(ok) -> showSoftIme`) |
+| **IME State Trace to Logcat** | `KEY_DEBUG_IME_LOGCAT` | Opt-in, off by default: writes every FSM event and `reconcile` decision to logcat tag `OronixIme` for `adb logcat -s OronixIme`. State names and flags only — never typed text, key codes, or editor contents. Works in every host, including touchpad/projection mode where the on-screen HUD has no IME lines; the tag is not in `AppLogStore.LOGCAT_TAGS`, so it never enters in-app logs or diagnostics uploads |
 | **Cursor & Bounds Visual Overlay** | `KEY_DEBUG_IME_OVERLAY` | Semi-transparent Wayland cursor box (cyan), `CursorAnchorInfo` caret/baseline (magenta), tap-to-reshow zone (dashed yellow) |
 | **Simulate Lower Android IME API** | `KEY_DEBUG_IME_API_SIM` | Exercises API 29 / 30 / 32 platform paths on newer devices |
 

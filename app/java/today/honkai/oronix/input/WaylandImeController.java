@@ -12,6 +12,7 @@ import android.graphics.RectF;
 import android.os.Build;
 import android.os.SystemClock;
 import android.view.MotionEvent;
+import android.util.Log;
 import android.view.View;
 import android.view.inputmethod.CursorAnchorInfo;
 import android.view.inputmethod.EditorBoundsInfo;
@@ -38,6 +39,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private static final long IME_LOCKED_MOD_RESTART_DEBOUNCE_MS = 250L;
     /** Lets the client answer a tap (enable / cursor / surrounding) before the tap is judged. */
     private static final long TAP_SETTLE_MS = 100L;
+    /** Logcat tag of the opt-in Debug-build state-machine trace (see WaylandImeHost#isImeDebugLogEnabled). */
+    private static final String DEBUG_LOG_TAG = "OronixIme";
 
     private final WaylandImeHost host;
     private final WaylandInputConnection.SurroundingState surr = new WaylandInputConnection.SurroundingState();
@@ -230,7 +233,17 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     private void recordDebugEvent(String ev) {
-        if (!BuildFlags.DEBUG || ev == null || ev.isEmpty() || !host.isImeDebugActive()) return;
+        if (!BuildFlags.DEBUG || ev == null || ev.isEmpty()) return;
+        if (host.isImeDebugLogEnabled()) {
+            /* State names and flags only: never typed text, key codes or editor contents. */
+            Log.d(DEBUG_LOG_TAG, "ev " + ev + " | win=" + winId() + " wlEn=" + wlEnabled
+                + " disPend=" + wlDisablePending + " prov=" + provisionalWlBind
+                + " mem=" + hadWaylandEditorBeforeFocusLoss + " ovr=" + userOverride
+                + " bind=" + currentBinding + " ui=" + currentSoftUi + " ins=" + imeInsetsVisible
+                + " wf=" + hasWindowFocus() + " ic=" + (activeIc != null)
+                + " native=" + WaylandServer.hasActiveTextInput(winId()));
+        }
+        if (!host.isImeDebugActive()) return;
         if (debugEventRing == null) debugEventRing = new String[3];
         debugEventRing[debugEventCount % 3] = ev;
         debugEventCount++;
@@ -955,6 +968,13 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         ImePolicyLogic.SoftUiIntent prevSoftUi = currentSoftUi;
 
         boolean bindingChanged = dec.binding != prevBinding;
+        if (BuildFlags.DEBUG && host.isImeDebugLogEnabled()) {
+            Log.d(DEBUG_LOG_TAG, "reconcile target=" + target + " hw=" + hwKbd + " lvl=" + dec.effectiveLevel
+                + "(auto=" + dec.autoLevel + ") " + prevBinding + "->" + dec.binding
+                + " ui " + prevSoftUi + "->" + dec.softUi + " fShow=" + forceShowIfShow
+                + " fHide=" + forceHideIfNotShow + " fRst=" + forceRestartIfBound + " dirty=" + bindingDirty
+                + " wf=" + hasWindowFocus() + " ins=" + imeInsetsVisible);
+        }
         /* Leaving BOUND_WAYLAND: clear any guest preedit NOW, while isWaylandImeEnabled() still
          * reports the old binding. Once currentBinding flips below, the old connection's
          * closeConnection() can no longer reach zwp_text_input_v3 and would only reset locally,
@@ -1091,6 +1111,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void onImeState(int state, int hint, int purpose, boolean suppressAuto) {
         View target = targetView();
         if (state == 0) {
+            recordDebugEvent("wlDis");
             if (!wlEnabled) { cancelPendingImeDisable(); return; }
             wlDisablePending = true;
             if (target != null) {

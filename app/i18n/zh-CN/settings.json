@@ -507,6 +507,8 @@
   "setsec.hud_ime_buffer_title": "输入缓冲与光标",
   "setsec.hud_ime_events_sub": "实时记录最近 3 条关键 IME 动作与状态流转（弹起/收起/重启/分屏交接）",
   "setsec.hud_ime_events_title": "IME 最近事件流",
+  "setsec.hud_ime_logcat_sub": "把状态机事件写入 logcat（标签 OronixIme），便于用 adb 排查。只含状态名，不含输入的文字或按键。默认关闭",
+  "setsec.hud_ime_logcat_title": "输入法状态机日志（logcat）",
   "setsec.hud_ime_overlay_sub": "青色框 = Wayland 光标矩形，洋红线 = CursorAnchorInfo 插入线，淡黄虚线框 = 点击重弹判定区",
   "setsec.hud_ime_overlay_title": "输入法光标与区域可视化浮层",
   "setsec.hud_ime_state_sub": "目标协议、层级与用户锁存、L1/L2 绑定、序号与内部过渡标志",

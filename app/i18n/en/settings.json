@@ -507,6 +507,8 @@
   "setsec.hud_ime_buffer_title": "Input Buffer & Cursor",
   "setsec.hud_ime_events_sub": "Rolling trail of recent IME transitions (show/hide/restartInput/focus handoff)",
   "setsec.hud_ime_events_title": "IME Event Trail",
+  "setsec.hud_ime_logcat_sub": "Writes state-machine events to logcat (tag OronixIme) for adb debugging. State names only: no typed text or keys. Off by default",
+  "setsec.hud_ime_logcat_title": "IME State Trace to Logcat",
   "setsec.hud_ime_overlay_sub": "Cyan box = Wayland cursor rect; magenta line = CursorAnchorInfo caret; dashed yellow = tap-to-reshow zone",
   "setsec.hud_ime_overlay_title": "IME Cursor & Bounds Visual Overlay",
   "setsec.hud_ime_state_sub": "GuestTarget, LVL(auto/ovr), L1/L2 binding, seq/content_type & internal transition flags",

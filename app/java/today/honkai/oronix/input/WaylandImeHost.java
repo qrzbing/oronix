@@ -74,6 +74,9 @@ public interface WaylandImeHost {
     /** True when either IME Debug HUD or IME Cursor Visual Overlay is enabled. */
     default boolean isImeDebugActive() { return false; }
 
+    /** True when the user opted into the logcat trace of IME state-machine events (Debug builds). */
+    default boolean isImeDebugLogEnabled() { return false; }
+
     /** Receives reactive IME debug snapshots while {@link #isImeDebugActive()} is true. */
     default void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {}
 
