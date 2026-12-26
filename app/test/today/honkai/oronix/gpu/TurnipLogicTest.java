@@ -469,7 +469,7 @@ public final class TurnipLogicTest {
 
     private static void testParseDriversCatalog() throws Exception {
         check(TurnipLogic.DRIVERS_MANIFEST_URL.equals(
-            "https://raw.githubusercontent.com/qrzbing/oronix-packages/master/drivers/drivers.json"),
+            "https://raw.githubusercontent.com/Era-Nova/oronix-packages/master/drivers/drivers.json"),
             "DRIVERS_MANIFEST_URL points to oronix-packages raw drivers.json");
 
         TurnipLogic.DriverCatalog catEn = TurnipLogic.parseDriversCatalog(SAMPLE_DRIVERS_JSON, false);
@@ -879,7 +879,7 @@ public final class TurnipLogicTest {
             && installCmd.contains("nix build --max-jobs 1 --offline --no-link --print-out-paths")
             && !installCmd.contains("--option fallback true"),
             "flake cmd uses two-phase zero-compile dry-run + error preservation + relaxed timeouts on both dry-run and nix-store -r + --max-jobs 1 --offline");
-        check(installCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-turnip-8g2-oneui'"),
+        check(installCmd.contains("'github:Era-Nova/oronix-packages#opengl-driver-turnip-8g2-oneui'"),
             "flake cmd quotes flakeRef#attr");
         check(installCmd.contains("'/nix/var/nix/gcroots/oronix/nix-3/opengl-driver'"),
             "flake cmd targets instance gcroot path");
@@ -905,7 +905,7 @@ public final class TurnipLogicTest {
 
         String panvkInstallCmd = TurnipLogic.buildFlakeOpenGlDriverInstallCmd(
             "nix-3", NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL, "opengl-driver-panvk-universal");
-        check(panvkInstallCmd.contains("'github:qrzbing/oronix-packages#opengl-driver-panvk-universal'")
+        check(panvkInstallCmd.contains("'github:Era-Nova/oronix-packages#opengl-driver-panvk-universal'")
             && panvkInstallCmd.contains(relaxedOpts),
             "panvk flake cmd quotes panvk attr with relaxed remote timeouts");
 
@@ -924,7 +924,7 @@ public final class TurnipLogicTest {
         check(resetCmd.contains("mkdir -p \"$(dirname \"$GC_TARGET\")\" && ln -sfn \"$1\" \"$GC_TARGET\""),
             "reset cmd atomically pins opengl-driver");
         String resetDefaultCmd = TurnipLogic.buildResetOpenGlDriverToMesaCmd("nix-3");
-        check(resetDefaultCmd.contains("'github:qrzbing/oronix-packages#bases.desktop.opengl-driver'")
+        check(resetDefaultCmd.contains("'github:Era-Nova/oronix-packages#bases.desktop.opengl-driver'")
             && resetDefaultCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30"),
             "default reset cmd targets oronix-packages#bases.desktop.opengl-driver with relaxed timeouts");
 

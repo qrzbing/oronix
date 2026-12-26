@@ -24,8 +24,8 @@ public final class UpdateManifestLogicTest {
     private static final String VALID_REV = "0123456789abcdef0123456789abcdef01234567";
     private static final String VALID_SHA = "ea351ea7b15f25b289879c8d8ae07518ce51b7769a09a7892c75516dd553dcff";
     private static final String UPPER_SHA = "EA351EA7B15F25B289879C8D8AE07518CE51B7769A09A7892C75516DD553DCFF";
-    private static final String VALID_APK = "https://github.com/qrzbing/oronix/releases/download/v1.2.0/oronix-1.2.0.apk";
-    private static final String VALID_REL = "https://github.com/qrzbing/oronix/releases/tag/v1.2.0";
+    private static final String VALID_APK = "https://github.com/Era-Nova/oronix/releases/download/v1.2.0/oronix-1.2.0.apk";
+    private static final String VALID_REL = "https://github.com/Era-Nova/oronix/releases/tag/v1.2.0";
 
     public static void main(String[] args) {
         testConstants();
@@ -40,7 +40,7 @@ public final class UpdateManifestLogicTest {
     }
 
     private static void testConstants() {
-        check("https://raw.githubusercontent.com/qrzbing/oronix-packages/master/catalog/updates-v1.json"
+        check("https://raw.githubusercontent.com/Era-Nova/oronix-packages/master/catalog/updates-v1.json"
             .equals(UpdateManifestLogic.UPDATES_MANIFEST_URL), "official updates manifest URL");
         check(UpdateManifestLogic.SCHEMA_VERSION == 1, "schemaVersion == 1");
         check(UpdateManifestLogic.MAX_MANIFEST_BYTES == 256 * 1024, "MAX_MANIFEST_BYTES == 256 KiB");
@@ -98,13 +98,19 @@ public final class UpdateManifestLogicTest {
     private static void testOfficialUrlAllowlistMatrix() {
         /* { url, allowOfficial, allowRelease, label } */
         Object[][] urlCases = {
-            { VALID_APK, true, true, "official github release APK download" },
-            { VALID_REL, true, true, "official github release tag page" },
-            { "https://github.com/qrzbing/oronix", false, true, "repo root allowed for releaseUrl only" },
-            { "https://github.com/qrzbing/oronix/releases", true, true, "releases list page" },
+            { VALID_APK, true, true, "official Era-Nova github release APK download" },
+            { VALID_REL, true, true, "official Era-Nova github release tag page" },
+            { "https://github.com/Era-Nova/oronix-keyboard/releases/download/v1.0.0/oronix-keybridge-v1.0.0.apk", true, true, "official Era-Nova/oronix-keyboard release APK" },
+            { "https://github.com/Era-Nova/oronix-keyboard/releases/tag/v1.0.0", true, true, "official Era-Nova/oronix-keyboard tag page" },
+            { "https://github.com/ERA-NOVA/oronix", false, true, "case-insensitive Era-Nova repo root allowed for releaseUrl only" },
+            { "https://raw.githubusercontent.com/Era-Nova/oronix-packages/master/apk/kb.apk", true, false, "raw Era-Nova official download" },
+            { "https://github.com/era-nova-evil/oronix/releases/download/v1/a.apk", false, false, "rejects Era-Nova owner suffix spoof" },
+            { "https://github.com/qrzbing/oronix/releases/download/v0.5.9/oronix-v0.5.9.apk", true, true, "legacy qrzbing github release APK download" },
+            { "https://github.com/qrzbing/oronix", false, true, "legacy qrzbing repo root allowed for releaseUrl only" },
+            { "https://github.com/qrzbing/oronix/releases", true, true, "legacy qrzbing releases list page" },
             { UpdateManifestLogic.UPDATES_MANIFEST_URL, true, false, "raw.githubusercontent.com official manifest" },
-            { "https://raw.githubusercontent.com/qrzbing/oronix-packages/master/apk/kb.apk", true, false, "raw official download" },
-            { "https://GITHUB.COM/qrzbing/oronix/releases/download/v1/a.apk", true, true, "case-insensitive github host" },
+            { "https://raw.githubusercontent.com/qrzbing/oronix-packages/master/apk/kb.apk", true, false, "legacy raw official download" },
+            { "https://GITHUB.COM/Era-Nova/oronix/releases/download/v1/a.apk", true, true, "case-insensitive github host" },
             { "http://github.com/qrzbing/oronix/releases/download/v1/a.apk", false, false, "rejects cleartext http" },
             { "http://raw.githubusercontent.com/qrzbing/oronix-packages/master/a.apk", false, false, "rejects cleartext raw http" },
             { "https://user:pass@github.com/qrzbing/oronix/releases/download/v1/a.apk", false, false, "rejects user:pass@" },

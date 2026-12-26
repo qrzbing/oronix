@@ -399,7 +399,7 @@ public final class InstanceProvisioner {
                     SharedNixStore.ensureSharedNix(ctx);
                     FlakeAssetSync.syncRuntimeConfig(ctx, inst);
                     if (listener != null) {
-                        listener.onStage(I18n.t(S.repo_stage_fetch_flake_meta, "qrzbing/oronix-packages"), 95);
+                        listener.onStage(I18n.t(S.repo_stage_fetch_flake_meta, "Era-Nova/oronix-packages"), 95);
                     }
                     String metaCmd = NixCommonLogic.buildFlakeMetadataCmd(flakeUrl);
                     GuestCommandRunner.CmdResult r = runStageCmd(
@@ -671,7 +671,7 @@ public final class InstanceProvisioner {
                     SharedNixStore.ensureSharedNix(ctx);
                     FlakeAssetSync.syncRuntimeConfig(ctx, runner);
                     if (listener != null) {
-                        listener.onStage(I18n.t(S.repo_stage_fetch_flake_meta, "qrzbing/oronix-packages"), 18);
+                        listener.onStage(I18n.t(S.repo_stage_fetch_flake_meta, "Era-Nova/oronix-packages"), 18);
                     }
                     String metaCmd = NixCommonLogic.buildFlakeMetadataCmd(NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL);
                     GuestCommandRunner.CmdResult r = runStageCmd(

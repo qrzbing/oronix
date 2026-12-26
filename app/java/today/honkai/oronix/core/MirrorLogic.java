@@ -47,8 +47,8 @@ public final class MirrorLogic {
         "NAME=\"Oronix Linux\"\n"
         + "ID=oronix\n"
         + "PRETTY_NAME=\"Oronix Linux\"\n"
-        + "HOME_URL=\"https://github.com/qrzbing/oronix\"\n"
-        + "BUG_REPORT_URL=\"https://github.com/qrzbing/oronix/issues\"\n";
+        + "HOME_URL=\"https://github.com/Era-Nova/oronix\"\n"
+        + "BUG_REPORT_URL=\"https://github.com/Era-Nova/oronix/issues\"\n";
 
     public static final class ConfigFileSpec {
         public final String label;

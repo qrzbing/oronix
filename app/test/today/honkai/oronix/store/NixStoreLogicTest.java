@@ -421,12 +421,12 @@ public final class NixStoreLogicTest {
             && MirrorLogic.EXTRA_CACHE_ID_HONKAI.equals(builtins.get(2).cacheId)
             && builtins.get(2).isFlake() && builtins.get(2).builtin,
             "built-in sources include nixos-unstable, oronix-packages, and qrzbing/nur-packages with prebuilt indexUrls");
-        check("https://raw.githubusercontent.com/qrzbing/oronix-packages/master/store/index.json".equals(
+        check("https://raw.githubusercontent.com/Era-Nova/oronix-packages/master/store/index.json".equals(
                 NixStoreLogic.ORONIX_PACKAGES_INDEX_URL)
             && "https://raw.githubusercontent.com/qrzbing/nur-packages/main/store/index.json".equals(
                 NixStoreLogic.QRZ_NUR_INDEX_URL),
             "prebuilt flake indexUrl constants match expected GitHub raw URLs");
-        check("https://raw.githubusercontent.com/qrzbing/oronix-packages/master".equals(
+        check("https://raw.githubusercontent.com/Era-Nova/oronix-packages/master".equals(
                 NixStoreLogic.ORONIX_PACKAGES_RAW_BASE),
             "ORONIX_PACKAGES_RAW_BASE points to master raw base");
         check(NixStoreLogic.isValidSourceId(NixStoreLogic.QRZ_NUR_SOURCE_ID)
@@ -437,6 +437,9 @@ public final class NixStoreLogicTest {
             && !NixStoreLogic.isBuiltinSourceId("custom-nur"),
             "isBuiltinSourceId guards built-in source IDs");
         check(NixStoreLogic.isBuiltinOronixPackagesSource(builtins.get(1))
+            && NixStoreLogic.isBuiltinOronixPackagesSource(new NixStoreLogic.SourceSpec(
+                NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "LegacyBuiltin", NixStoreLogic.SOURCE_TYPE_FLAKE,
+                NixCommonLogic.LEGACY_ORONIX_PACKAGES_FLAKE_URL, "", "", "", true))
             && !NixStoreLogic.isBuiltinOronixPackagesSource(builtins.get(0))
             && !NixStoreLogic.isBuiltinOronixPackagesSource(builtins.get(2))
             && !NixStoreLogic.isBuiltinOronixPackagesSource(new NixStoreLogic.SourceSpec(
@@ -445,7 +448,7 @@ public final class NixStoreLogicTest {
             && !NixStoreLogic.isBuiltinOronixPackagesSource(new NixStoreLogic.SourceSpec(
                 NixStoreLogic.ORONIX_PACKAGES_SOURCE_ID, "EvilUrl", NixStoreLogic.SOURCE_TYPE_FLAKE,
                 "github:evil/oronix-packages", "", "", "", true)),
-            "isBuiltinOronixPackagesSource requires builtin oronix-packages github:qrzbing/oronix-packages");
+            "isBuiltinOronixPackagesSource requires builtin oronix-packages Era-Nova or legacy qrzbing flake");
         String longPreset = "preset-" + "a".repeat(58);
         check(NixStoreLogic.isTrustedOronixGlueAttr("box64-wine")
             && NixStoreLogic.isTrustedOronixGlueAttr("packages.aarch64-linux.box64-wine")

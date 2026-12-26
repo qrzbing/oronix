@@ -144,7 +144,7 @@ public final class NixStoreLogic {
     static boolean isBuiltinOronixPackagesSource(SourceSpec spec) {
         return spec != null && spec.builtin && spec.isFlake()
             && ORONIX_PACKAGES_SOURCE_ID.equals(spec.id)
-            && ORONIX_PACKAGES_FLAKE_URL.equals(spec.flakeUrl);
+            && NixCommonLogic.isOfficialOronixPackagesFlakeUrl(spec.flakeUrl);
     }
 
     private static boolean isValidPresetSlug(String s, String prefix, int maxLen) {

@@ -655,8 +655,8 @@ public final class MirrorLogicTest {
         check(osRel.contains("ID=oronix\n")
             && osRel.contains("NAME=\"Oronix Linux\"\n")
             && osRel.contains("PRETTY_NAME=\"Oronix Linux\"\n")
-            && osRel.contains("HOME_URL=\"https://github.com/qrzbing/oronix\"\n")
-            && osRel.contains("BUG_REPORT_URL=\"https://github.com/qrzbing/oronix/issues\"\n")
+            && osRel.contains("HOME_URL=\"https://github.com/Era-Nova/oronix\"\n")
+            && osRel.contains("BUG_REPORT_URL=\"https://github.com/Era-Nova/oronix/issues\"\n")
             && osRel.endsWith("\n"),
             "GUEST_OS_RELEASE has Oronix identity fields");
         check(!osRel.toLowerCase(Locale.US).contains("alpine"),

@@ -47,7 +47,8 @@ import today.honkai.oronix.platform.UpdateHubStore;
  * and a quick link to update policy settings.
  */
 public final class ComponentsActivity extends OronixActivity {
-    private static final String FALLBACK_RELEASES_ORONIX = "https://github.com/qrzbing/oronix/releases";
+    private static final String FALLBACK_RELEASES_ORONIX = "https://github.com/Era-Nova/oronix/releases";
+    private static final String FALLBACK_RELEASES_KEYBRIDGE = "https://github.com/Era-Nova/oronix-keyboard/releases";
 
     public static Intent intent(Context ctx) {
         return new Intent(ctx, ComponentsActivity.class);
@@ -823,7 +824,7 @@ public final class ComponentsActivity extends OronixActivity {
                 p.surfaceMuted, p.textSecondary), UiKit.lpMatchWrap(this, 0, 8));
         }
 
-        String releaseUrl = (st != null && !st.releaseUrl.isEmpty()) ? st.releaseUrl : FALLBACK_RELEASES_ORONIX;
+        String releaseUrl = (st != null && !st.releaseUrl.isEmpty()) ? st.releaseUrl : FALLBACK_RELEASES_KEYBRIDGE;
         String copyUrl = (st != null && st.hasDirectDownload()) ? st.downloadUrl : releaseUrl;
         boolean canInstallDirect = st != null && st.hasDirectDownload()
             && st.state != ComponentHubLogic.InstallState.REQUIRES_HOST_UPDATE

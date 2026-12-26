@@ -18,6 +18,7 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.distro.DesktopEntryLogic;
 import today.honkai.oronix.input.ImePolicyLogic;
@@ -734,7 +735,7 @@ public final class TemplateLogic {
                 if (official) {
                     if (js.peekNonWs() == '"') {
                         String flakeRepo = NixStoreLogic.normalizeFlakeUrl(js.readString());
-                        if (!NixStoreLogic.ORONIX_PACKAGES_FLAKE_URL.equals(flakeRepo)) {
+                        if (!NixCommonLogic.isOfficialOronixPackagesFlakeUrl(flakeRepo)) {
                             throw new IOException(I18n.t(S.tpl_err_catalog_invalid));
                         }
                     } else {

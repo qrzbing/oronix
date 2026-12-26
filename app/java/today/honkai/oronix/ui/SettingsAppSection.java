@@ -43,7 +43,7 @@ final class SettingsAppSection implements SettingsSectionActivity.SectionControl
     private static final int REQ_SYNC_CREATE_FILE = 323;
 
     private static final String URL_TELEGRAM = "https://t.me/oro_nix";
-    private static final String URL_GITHUB = "https://github.com/qrzbing/oronix";
+    private static final String URL_GITHUB = "https://github.com/Era-Nova/oronix";
     private static final String URL_AFDIAN = "https://afdian.com/a/qrzbing";
     private static final String URL_ALIPAY_QR = "https://qr.alipay.com/fkx18110zkzbgh6rypcmw45";
 

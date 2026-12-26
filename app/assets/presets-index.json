@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "flakeRepo": "github:qrzbing/oronix-packages",
+  "flakeRepo": "github:Era-Nova/oronix-packages",
   "presets": [
     {
       "id": "starter-desktop",

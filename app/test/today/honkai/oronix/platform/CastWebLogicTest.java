@@ -44,13 +44,19 @@ public final class CastWebLogicTest {
         checkEq(CastWebLogic.DEFAULT_BUNDLE_URL, m.url, "manifest.url");
         checkEq("2026-12-24T12:00:00Z", m.updatedAt, "manifest.updatedAt");
 
-        /* github.com release asset URL accepted */
-        String ghReleaseUrl = "https://github.com/qrzbing/aquicast/releases/download/v1.1.0/index.html";
+        /* github.com release asset URL accepted (both Era-Nova and legacy qrzbing) */
+        String ghReleaseUrl = "https://github.com/Era-Nova/aquicast/releases/download/v1.1.0/index.html";
         CastWebLogic.WebManifest mGh = CastWebLogic.parseManifest("{"
             + "\"schemaVersion\":1,\"protocolMajor\":1,\"version\":\"1.1.0\","
             + "\"sha256\":\"" + SHA_B + "\",\"size\":1024,\"url\":\"" + ghReleaseUrl + "\"}");
         check(mGh != null && ghReleaseUrl.equals(mGh.url) && "".equals(mGh.updatedAt),
-            "github.com URL accepted and updatedAt optional");
+            "Era-Nova github.com URL accepted and updatedAt optional");
+        String legacyRawUrl = "https://raw.githubusercontent.com/qrzbing/aquicast/main/web/dist/index.html";
+        CastWebLogic.WebManifest mLegacy = CastWebLogic.parseManifest("{"
+            + "\"schemaVersion\":1,\"protocolMajor\":1,\"version\":\"1.1.0\","
+            + "\"sha256\":\"" + SHA_B + "\",\"size\":1024,\"url\":\"" + legacyRawUrl + "\"}");
+        check(mLegacy != null && legacyRawUrl.equals(mLegacy.url),
+            "legacy qrzbing raw URL remains accepted during org migration");
 
         /* protocolMajor == 2 MUST be rejected */
         String v2Json = "{"
@@ -92,10 +98,18 @@ public final class CastWebLogicTest {
     private static void testSsrfAndUrlAllowlist() {
         check(CastWebLogic.isAllowedBundleUrl(CastWebLogic.MANIFEST_URL), "MANIFEST_URL allowed");
         check(CastWebLogic.isAllowedBundleUrl(CastWebLogic.DEFAULT_BUNDLE_URL), "DEFAULT_BUNDLE_URL allowed");
+        check(CastWebLogic.isAllowedBundleUrl("https://github.com/Era-Nova/aquicast/releases/download/v1/index.html"),
+            "Era-Nova github.com release URL allowed");
+        check(CastWebLogic.isAllowedBundleUrl("HTTPS://RAW.GITHUBUSERCONTENT.COM/ERA-NOVA/aquicast/main/index.html"),
+            "uppercase Era-Nova HTTPS host allowed");
         check(CastWebLogic.isAllowedBundleUrl("https://github.com/qrzbing/aquicast/releases/download/v1/index.html"),
-            "github.com release URL allowed");
+            "legacy qrzbing github.com release URL allowed");
         check(CastWebLogic.isAllowedBundleUrl("HTTPS://RAW.GITHUBUSERCONTENT.COM/qrzbing/aquicast/main/index.html"),
-            "uppercase HTTPS host allowed");
+            "legacy uppercase HTTPS host allowed");
+        check(!CastWebLogic.isAllowedBundleUrl("https://github.com/Era-Nova-evil/aquicast/releases/download/v1/index.html"),
+            "Era-Nova owner suffix spoof rejected");
+        check(!CastWebLogic.isAllowedBundleUrl("https://github.com/Era-Nova/aquicast-evil/releases/download/v1/index.html"),
+            "Era-Nova repo prefix spoof rejected");
 
         /* SSRF & scheme/authority bypass rejections */
         check(!CastWebLogic.isAllowedBundleUrl(null), "null rejected");

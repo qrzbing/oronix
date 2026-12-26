@@ -123,7 +123,7 @@
   "tpl.err_json_too_large": "Template JSON exceeds 2 MB limit",
   "tpl.err_schema_missing": "Template is missing schemaVersion (only schemaVersion: 1 is supported)",
   "tpl.err_schema_unsupported": "Unsupported template schemaVersion=%d (only 1 is supported)",
-  "tpl.footer_note": "Official presets are served from github:qrzbing/oronix-packages. Custom third-party template sources are isolated without local builds and always require security review before applying.",
+  "tpl.footer_note": "Official presets are served from github:Era-Nova/oronix-packages. Custom third-party template sources are isolated without local builds and always require security review before applying.",
   "tpl.no_extra_pkgs": "No extra packages (pure Nix graphical base only)",
   "tpl.no_instances": "No instances available; create an instance on the home screen first",
   "tpl.pick_target_instance": "Select Target Instance",

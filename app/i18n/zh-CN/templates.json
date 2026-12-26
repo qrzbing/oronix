@@ -123,7 +123,7 @@
   "tpl.err_json_too_large": "模板 JSON 超过 2 MB 上限",
   "tpl.err_schema_missing": "模板缺少 schemaVersion 字段（仅支持 schemaVersion: 1）",
   "tpl.err_schema_unsupported": "不支持的模板版本 schemaVersion=%d（当前仅支持 1）",
-  "tpl.footer_note": "官方预设来自 github:qrzbing/oronix-packages。第三方自定义模板源已隔离禁用本地构建，应用前始终强制安全审查。",
+  "tpl.footer_note": "官方预设来自 github:Era-Nova/oronix-packages。第三方自定义模板源已隔离禁用本地构建，应用前始终强制安全审查。",
   "tpl.no_extra_pkgs": "无额外安装包（仅纯 Nix 图形底座）",
   "tpl.no_instances": "暂无可用实例，请先在主页创建实例",
   "tpl.pick_target_instance": "选择目标实例",

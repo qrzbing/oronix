@@ -17,15 +17,18 @@ public final class CastWebLogic {
     public static final int SCHEMA_VERSION = 1;
     public static final int PROTOCOL_MAJOR = CastProtocolLogic.PROTOCOL_VERSION;
     public static final String MANIFEST_URL =
-        "https://raw.githubusercontent.com/qrzbing/aquicast/main/web/dist/web-v1.json";
+        "https://raw.githubusercontent.com/Era-Nova/aquicast/main/web/dist/web-v1.json";
     public static final String DEFAULT_BUNDLE_URL =
-        "https://raw.githubusercontent.com/qrzbing/aquicast/main/web/dist/index.html";
+        "https://raw.githubusercontent.com/Era-Nova/aquicast/main/web/dist/index.html";
     public static final int MAX_MANIFEST_BYTES = 32 * 1024;
     public static final int MAX_BUNDLE_BYTES = 512 * 1024;
     public static final int MAX_REDIRECT_HOPS = 5;
 
-    private static final String PREFIX_RAW_GH_REPO = "https://raw.githubusercontent.com/qrzbing/aquicast/";
-    private static final String PREFIX_GH_REPO = "https://github.com/qrzbing/aquicast/";
+    /* All prefixes MUST stay lowercase because isAllowedBundleUrl matches against lower = url.toLowerCase(Locale.ROOT). */
+    private static final String PREFIX_RAW_GH_REPO = "https://raw.githubusercontent.com/era-nova/aquicast/";
+    private static final String PREFIX_GH_REPO = "https://github.com/era-nova/aquicast/";
+    private static final String PREFIX_RAW_GH_REPO_LEGACY = "https://raw.githubusercontent.com/qrzbing/aquicast/";
+    private static final String PREFIX_GH_REPO_LEGACY = "https://github.com/qrzbing/aquicast/";
 
     private CastWebLogic() {}
 
@@ -126,9 +129,10 @@ public final class CastWebLogic {
     }
 
     /**
-     * Allows only HTTPS URLs pinned to {@code qrzbing/aquicast/} on {@code raw.githubusercontent.com}
-     * or {@code github.com}, with a clean non-empty subpath and zero whitespace, control chars,
-     * userinfo ({@code @}), backslashes, fragments, or path-traversal ({@code ..}) segments.
+     * Allows only HTTPS URLs pinned to {@code Era-Nova/aquicast/} (or legacy {@code qrzbing/aquicast/}
+     * during org migration) on {@code raw.githubusercontent.com} or {@code github.com}, with a clean
+     * non-empty subpath and zero whitespace, control chars, userinfo ({@code @}), backslashes,
+     * fragments, or path-traversal ({@code ..}) segments.
      */
     public static boolean isAllowedBundleUrl(String url) {
         if (url == null || url.isEmpty() || url.length() > 2048) return false;
@@ -144,6 +148,10 @@ public final class CastWebLogic {
             pathStart = PREFIX_RAW_GH_REPO.length();
         } else if (lower.startsWith(PREFIX_GH_REPO)) {
             pathStart = PREFIX_GH_REPO.length();
+        } else if (lower.startsWith(PREFIX_RAW_GH_REPO_LEGACY)) {
+            pathStart = PREFIX_RAW_GH_REPO_LEGACY.length();
+        } else if (lower.startsWith(PREFIX_GH_REPO_LEGACY)) {
+            pathStart = PREFIX_GH_REPO_LEGACY.length();
         } else {
             return false;
         }

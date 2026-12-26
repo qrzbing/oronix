@@ -248,7 +248,7 @@
   "setsec.cast_web_manage_missing_sub": "未安装 · 前往「扩展与核心组件」按需下载与管理",
   "setsec.cast_web_manage_ok_sub": "已安装（%s）· 前往「扩展与核心组件」更新或移除",
   "setsec.cast_web_manage_upd_sub": "发现新版本 %s · 点击前往「扩展与核心组件」更新",
-  "setsec.cast_web_missing_sub": "按需从 qrzbing/aquicast 下载（协议 v1，强制 SHA-256 校验），以保持安装包精简。未安装时浏览器会显示引导安装页面。",
+  "setsec.cast_web_missing_sub": "按需从 Era-Nova/aquicast 下载（协议 v1，强制 SHA-256 校验），以保持安装包精简。未安装时浏览器会显示引导安装页面。",
   "setsec.cast_web_removed": "已移除本地缓存的 Web 客户端",
   "setsec.cast_web_stage_download": "正在下载 Web 客户端（%s）...",
   "setsec.cast_web_stage_manifest": "正在获取 Web 客户端清单...",

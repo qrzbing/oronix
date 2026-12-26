@@ -248,7 +248,7 @@
   "setsec.cast_web_manage_missing_sub": "Not installed · Download & manage in Extensions & Core Components",
   "setsec.cast_web_manage_ok_sub": "Installed (%s) · Update or remove in Extensions & Core Components",
   "setsec.cast_web_manage_upd_sub": "Update %s available · Tap to update in Extensions & Core Components",
-  "setsec.cast_web_missing_sub": "Downloaded on demand from qrzbing/aquicast (protocol v1, SHA-256 verified) to keep the APK minimal. Without it, browsers show a setup page.",
+  "setsec.cast_web_missing_sub": "Downloaded on demand from Era-Nova/aquicast (protocol v1, SHA-256 verified) to keep the APK minimal. Without it, browsers show a setup page.",
   "setsec.cast_web_removed": "Removed cached Web Client",
   "setsec.cast_web_stage_download": "Downloading Web Client (%s)...",
   "setsec.cast_web_stage_manifest": "Fetching Web Client manifest...",

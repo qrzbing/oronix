@@ -707,7 +707,7 @@ public final class TemplateLogicTest {
         /* 12. Preset baseProfile & instance.extraEnv parsing, sanitization, and merging */
         String baseAndEnvCatalog = "{\n"
             + "  \"schemaVersion\": 1,\n"
-            + "  \"flakeRepo\": \"github:qrzbing/oronix-packages\",\n"
+            + "  \"flakeRepo\": \"github:Era-Nova/oronix-packages\",\n"
             + "  \"presets\": [\n"
             + "    {\n"
             + "      \"id\": \"cli-tools\",\n"

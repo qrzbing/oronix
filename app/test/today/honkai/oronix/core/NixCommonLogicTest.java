@@ -78,8 +78,15 @@ public final class NixCommonLogicTest {
     }
 
     private static void testNixCommonLogic() throws Exception {
-        check("github:qrzbing/oronix-packages".equals(NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL), "flake url");
-        check("https://raw.githubusercontent.com/qrzbing/oronix-packages/master".equals(NixCommonLogic.ORONIX_PACKAGES_RAW_BASE), "raw base");
+        check("github:Era-Nova/oronix-packages".equals(NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL), "flake url");
+        check("github:qrzbing/oronix-packages".equals(NixCommonLogic.LEGACY_ORONIX_PACKAGES_FLAKE_URL), "legacy flake url");
+        check(NixCommonLogic.isOfficialOronixPackagesFlakeUrl("github:Era-Nova/oronix-packages")
+            && NixCommonLogic.isOfficialOronixPackagesFlakeUrl("github:era-nova/oronix-packages")
+            && NixCommonLogic.isOfficialOronixPackagesFlakeUrl("github:qrzbing/oronix-packages")
+            && !NixCommonLogic.isOfficialOronixPackagesFlakeUrl("github:evil/oronix-packages")
+            && !NixCommonLogic.isOfficialOronixPackagesFlakeUrl("github:Era-Nova/oronix-packages/evil"),
+            "isOfficialOronixPackagesFlakeUrl accepts Era-Nova & legacy qrzbing only");
+        check("https://raw.githubusercontent.com/Era-Nova/oronix-packages/master".equals(NixCommonLogic.ORONIX_PACKAGES_RAW_BASE), "raw base");
         check("default-opengl-driver".equals(NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_NAME), "default opengl-driver gcroot name");
         check("/nix/var/nix/gcroots/oronix/default-opengl-driver".equals(NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_PATH),
             "default opengl-driver gcroot path");
@@ -482,7 +489,7 @@ public final class NixCommonLogicTest {
         String fmCmd = NixCommonLogic.buildFlakeMetadataCmd(NixCommonLogic.ORONIX_PACKAGES_FLAKE_URL);
         check(fmCmd.contains("nix flake metadata --refresh --json")
             && fmCmd.contains("--option connect-timeout 15 --option stalled-download-timeout 30")
-            && fmCmd.contains("'github:qrzbing/oronix-packages'"),
+            && fmCmd.contains("'github:Era-Nova/oronix-packages'"),
             "NixCommonLogic.buildFlakeMetadataCmd emits refresh + relaxed timeouts");
         String parsedPath = NixCommonLogic.parseFlakeMetadataStorePath(
             "warning: ignoring untrusted\n{\"path\":\"/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source\",\"locked\":{}}\n");

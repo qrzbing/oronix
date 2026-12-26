@@ -19,7 +19,7 @@ public final class UpdateManifestLogic {
     private UpdateManifestLogic() {}
 
     public static final String UPDATES_MANIFEST_URL =
-        "https://raw.githubusercontent.com/qrzbing/oronix-packages/master/catalog/updates-v1.json";
+        NixCommonLogic.ORONIX_PACKAGES_RAW_BASE + "/catalog/updates-v1.json";
     public static final int SCHEMA_VERSION = 1;
     public static final int MAX_MANIFEST_BYTES = 256 * 1024;
     public static final long MAX_APK_BYTES = 64L * 1024L * 1024L;
@@ -37,8 +37,11 @@ public final class UpdateManifestLogic {
     public static final String KEYBRIDGE_PACKAGE = "today.honkai.oronix.keybridge";
     public static final int HOST_KEYBRIDGE_PROTOCOL_VERSION = 1;
 
-    private static final String PREFIX_GITHUB_OFFICIAL = "https://github.com/qrzbing/";
-    private static final String PREFIX_RAW_OFFICIAL = "https://raw.githubusercontent.com/qrzbing/";
+    /* All prefixes MUST stay lowercase because validateOfficialUrl matches against lower = url.toLowerCase(Locale.ROOT). */
+    private static final String PREFIX_GITHUB_ERA_NOVA = "https://github.com/era-nova/";
+    private static final String PREFIX_RAW_ERA_NOVA = "https://raw.githubusercontent.com/era-nova/";
+    private static final String PREFIX_GITHUB_LEGACY = "https://github.com/qrzbing/";
+    private static final String PREFIX_RAW_LEGACY = "https://raw.githubusercontent.com/qrzbing/";
     private static final int MAX_URL_LEN = 2048;
     private static final int MAX_PACKAGE_ENTRIES = 64;
 
@@ -89,8 +92,8 @@ public final class UpdateManifestLogic {
     /**
      * Validates an official GitHub download URL: strictly HTTPS-only, zero userinfo/control/
      * fragment/traversal chars, non-loopback host, and strictly allowlisted to
-     * {@code https://github.com/qrzbing/} or {@code https://raw.githubusercontent.com/qrzbing/}
-     * with a valid {@code <repo>/<path>} subpath.
+     * {@code https://github.com/Era-Nova/} / {@code https://raw.githubusercontent.com/Era-Nova/}
+     * (plus legacy {@code qrzbing/} during org migration) with a valid {@code <repo>/<path>} subpath.
      */
     public static boolean isAllowedOfficialUrl(String url) {
         return validateOfficialUrl(url, true, 2);
@@ -98,7 +101,8 @@ public final class UpdateManifestLogic {
 
     /**
      * Validates an official GitHub release page URL: strictly HTTPS-only, zero userinfo/control/
-     * fragment/traversal chars, and strictly allowlisted to {@code https://github.com/qrzbing/}.
+     * fragment/traversal chars, and strictly allowlisted to {@code https://github.com/Era-Nova/}
+     * (plus legacy {@code qrzbing/} during org migration).
      */
     public static boolean isAllowedReleaseUrl(String url) {
         return validateOfficialUrl(url, false, 1);
@@ -115,11 +119,17 @@ public final class UpdateManifestLogic {
         String lower = url.toLowerCase(Locale.ROOT);
         int pathStart;
         String expectedHost;
-        if (lower.startsWith(PREFIX_GITHUB_OFFICIAL)) {
-            pathStart = PREFIX_GITHUB_OFFICIAL.length();
+        if (lower.startsWith(PREFIX_GITHUB_ERA_NOVA)) {
+            pathStart = PREFIX_GITHUB_ERA_NOVA.length();
             expectedHost = "github.com";
-        } else if (allowRawHost && lower.startsWith(PREFIX_RAW_OFFICIAL)) {
-            pathStart = PREFIX_RAW_OFFICIAL.length();
+        } else if (lower.startsWith(PREFIX_GITHUB_LEGACY)) {
+            pathStart = PREFIX_GITHUB_LEGACY.length();
+            expectedHost = "github.com";
+        } else if (allowRawHost && lower.startsWith(PREFIX_RAW_ERA_NOVA)) {
+            pathStart = PREFIX_RAW_ERA_NOVA.length();
+            expectedHost = "raw.githubusercontent.com";
+        } else if (allowRawHost && lower.startsWith(PREFIX_RAW_LEGACY)) {
+            pathStart = PREFIX_RAW_LEGACY.length();
             expectedHost = "raw.githubusercontent.com";
         } else {
             return false;
