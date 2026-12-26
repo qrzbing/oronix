@@ -4,6 +4,8 @@
 
 Oronix (`today.honkai.oronix`, `arm64-v8a`, `minSdk=29`, `targetSdk=35`) is built in pure Java 11 and C **without Gradle** (~1.4 MB release APK, zero AndroidX, zero bundled third-party GPU drivers). It pairs an in-process Linux syscall runtime (`janux`) with native Android bridges for Wayland/X11, GPU acceleration, audio, input, and desktop portals.
 
+> Deep-dive specifications: [GPU Acceleration](./gpu-acceleration.md) · [Desktop & Casting](./desktop-and-casting.md) · [IME Bridge Architecture & State Machine](./ime-architecture.md) · [Security & Limitations](./security-and-limitations.md)
+
 ---
 
 ## High-Level Overview

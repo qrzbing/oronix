@@ -15,6 +15,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.Arrays;
 import java.util.List;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
@@ -28,6 +29,8 @@ import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.HudLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.input.ImePolicyLogic;
+import today.honkai.oronix.input.KeyBridgeClient;
 import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastProtocolLogic;
 import today.honkai.oronix.platform.CastServer;
@@ -298,14 +301,17 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 }
             }));
 
-        /* Physical Keyboard */
+        /* Physical Keyboard (External Display Override) */
         List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(
+            FormBuilder.RadioOption.of("",
+                I18n.t(S.setsec_ext_hw_kbd_follow_title),
+                I18n.t(S.setsec_ext_hw_kbd_follow_sub, PrefsStore.hwKbdModeLabel(PrefsStore.getLocalHwKbdMode(act)))),
             FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_DIRECT,
                 I18n.t(S.setsec_ext_hw_kbd_direct_title), I18n.t(S.setsec_ext_hw_kbd_direct_sub)),
             FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_ANDROID_IME,
                 I18n.t(S.setsec_ext_hw_kbd_android_title), I18n.t(S.setsec_ext_hw_kbd_android_sub))
         );
-        form.radioSection(I18n.t(S.setsec_ext_sec_hw_kbd), hwKbdOpts, PrefsStore.getExtHwKbdMode(act), key -> {
+        form.radioSection(I18n.t(S.setsec_ext_sec_hw_kbd), hwKbdOpts, PrefsStore.getExtHwKbdModeOverride(act), key -> {
             PrefsStore.setExtHwKbdMode(act, key);
             ExternalDisplayController.getInstance().onHwKbdSettingsChanged();
             host.render();
@@ -424,29 +430,149 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
     private void renderHud(FormBuilder form) {
         Activity act = host.activity();
+        UiKit.Palette p = host.palette();
         host.page().setTitle(I18n.t(S.main_set_hud));
         host.page().setSubtitle(I18n.t(S.setsec_hud_sub));
 
-        form.card(6, card -> card.toggle(
-            I18n.t(S.setsec_hud_enable_title), I18n.t(S.setsec_hud_enable_sub),
-            PrefsStore.isHudEnabled(act), on -> {
-                PrefsStore.setHudEnabled(act, on);
-                WaylandServer.refreshDisplaySettings();
-                host.render();
-            }));
+        /* 1. Render & FPS */
+        String curPos = PrefsStore.getHudPosition(act);
+        form.section(I18n.t(S.setsec_hud_sec_render), card -> card
+            .toggle(
+                I18n.t(S.setsec_hud_enable_title), I18n.t(S.setsec_hud_enable_sub),
+                PrefsStore.isHudEnabled(act), on -> {
+                    PrefsStore.setHudEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .nav(
+                I18n.t(S.setsec_hud_sec_pos), null,
+                PrefsStore.hudPositionLabel(curPos),
+                () -> {
+                    List<SelectionDialog.Option> posOpts = Arrays.asList(
+                        SelectionDialog.Option.of(HudLogic.POS_TOP_END,
+                            I18n.t(S.distro_hud_pos_top_end), I18n.t(S.setsec_hud_pos_top_end_sub)),
+                        SelectionDialog.Option.of(HudLogic.POS_TOP_START,
+                            I18n.t(S.distro_hud_pos_top_start), I18n.t(S.setsec_hud_pos_top_start_sub))
+                    );
+                    SelectionDialog.showSingleChoice(
+                        act, p, I18n.t(S.setsec_hud_sec_pos), null, posOpts, curPos, opt -> {
+                            PrefsStore.setHudPosition(act, opt.key);
+                            WaylandServer.refreshDisplaySettings();
+                            host.render();
+                        });
+                }));
 
-        List<FormBuilder.RadioOption> opts = Arrays.asList(
-            FormBuilder.RadioOption.of(HudLogic.POS_TOP_END,
-                I18n.t(S.distro_hud_pos_top_end), I18n.t(S.setsec_hud_pos_top_end_sub)),
-            FormBuilder.RadioOption.of(HudLogic.POS_TOP_START,
-                I18n.t(S.distro_hud_pos_top_start), I18n.t(S.setsec_hud_pos_top_start_sub))
-        );
-        form.radioSection(I18n.t(S.setsec_hud_sec_pos), opts, PrefsStore.getHudPosition(act), key -> {
-            PrefsStore.setHudPosition(act, key);
-            WaylandServer.refreshDisplaySettings();
-            host.render();
-        });
-        form.footer(I18n.t(S.setsec_hud_footer));
+        /* 2. Input Method (IME) */
+        int curApiSim = PrefsStore.getDebugImeApiSim(act);
+        form.section(I18n.t(S.setsec_hud_sec_ime), card -> card
+            .toggle(
+                I18n.t(S.setsec_hud_ime_state_title), I18n.t(S.setsec_hud_ime_state_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeHudEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeHudEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_android_title), I18n.t(S.setsec_hud_ime_android_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeAndroidEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeAndroidEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_buffer_title), I18n.t(S.setsec_hud_ime_buffer_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeBufferEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeBufferEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_events_title), I18n.t(S.setsec_hud_ime_events_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeEventsEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeEventsEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_logcat_title), I18n.t(S.setsec_hud_ime_logcat_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeLogcatEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeLogcatEnabled(act, on);
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_overlay_title), I18n.t(S.setsec_hud_ime_overlay_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeOverlayEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeOverlayEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .nav(
+                I18n.t(S.setsec_hud_ime_api_sim_title), I18n.t(S.setsec_hud_ime_api_sim_sub),
+                PrefsStore.debugImeApiSimLabel(curApiSim),
+                () -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    List<SelectionDialog.Option> apiOpts = Arrays.asList(
+                        SelectionDialog.Option.of(
+                            Integer.toString(ImePolicyLogic.DEBUG_IME_API_NATIVE),
+                            I18n.t(S.setsec_hud_ime_api_native, android.os.Build.VERSION.SDK_INT),
+                            I18n.t(S.setsec_hud_ime_api_native_sub)),
+                        SelectionDialog.Option.of(
+                            Integer.toString(ImePolicyLogic.DEBUG_IME_API_29),
+                            I18n.t(S.setsec_hud_ime_api_29),
+                            I18n.t(S.setsec_hud_ime_api_29_sub)),
+                        SelectionDialog.Option.of(
+                            Integer.toString(ImePolicyLogic.DEBUG_IME_API_30),
+                            I18n.t(S.setsec_hud_ime_api_30),
+                            I18n.t(S.setsec_hud_ime_api_30_sub)),
+                        SelectionDialog.Option.of(
+                            Integer.toString(ImePolicyLogic.DEBUG_IME_API_32),
+                            I18n.t(S.setsec_hud_ime_api_32),
+                            I18n.t(S.setsec_hud_ime_api_32_sub))
+                    );
+                    SelectionDialog.showSingleChoice(
+                        act, p, I18n.t(S.setsec_hud_ime_api_sim_title),
+                        I18n.t(S.setsec_hud_ime_api_sim_sub),
+                        apiOpts, Integer.toString(curApiSim), opt -> {
+                            int v = ImePolicyLogic.DEBUG_IME_API_NATIVE;
+                            try { v = Integer.parseInt(opt.key); } catch (NumberFormatException ignored) {}
+                            PrefsStore.setDebugImeApiSim(act, v);
+                            WaylandServer.refreshDisplaySettings();
+                            host.render();
+                        });
+                }));
     }
 
     /* ======================== AQUICAST ======================== */

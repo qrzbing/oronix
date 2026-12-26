@@ -59,6 +59,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.GamepadServer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
@@ -70,6 +71,7 @@ import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
+import today.honkai.oronix.display.WaylandHudController;
 import today.honkai.oronix.display.WaylandTaskController;
 import today.honkai.oronix.display.WaylandWindowRegistry;
 import today.honkai.oronix.distro.AppCatalog;
@@ -156,6 +158,18 @@ public final class DesktopHostActivity extends Activity implements
 
     final WaylandImeController ime = new WaylandImeController(this);
     final WaylandInputController input = new WaylandInputController(this);
+    private final WaylandHudController hud = new WaylandHudController(new WaylandHudController.Host() {
+        @Override public Activity getHostActivity() { return DesktopHostActivity.this; }
+        @Override public FrameLayout getHudRoot() { return root; }
+        @Override public int getHudWinId() { return getImeWinId(); }
+        @Override public int dp(int v) { return DesktopHostActivity.this.dp(v); }
+        @Override public int getCutoutTop() { return safeTopPx; }
+        @Override public int getCutoutLeft() { return safeLeftPx; }
+        @Override public int getCutoutRight() { return safeRightPx; }
+        @Override public ImePolicyLogic.ImeDebugSnapshot queryImeDebugSnapshot() {
+            return BuildFlags.DEBUG ? ime.buildDebugSnapshot() : null;
+        }
+    });
     private DesktopSessionHost sessionHost;
     private WaylandTaskController.DesktopStartMenuHandle startMenu;
 
@@ -224,14 +238,19 @@ public final class DesktopHostActivity extends Activity implements
         buildFallbackOverlay(root);
         updateFallbackOverlay(false, "", DesktopWmSupervisor.State.STARTING, sessionHost.desktopWm);
 
+        ime.attachManualImeButton(root);
         input.attachModifierRail(root);
         startMenu = WaylandTaskController.createDesktopStartMenu(this);
         if (startMenu != null) {
             root.addView(startMenu.getRootView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> input.clampModifierRail());
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+            ime.clampKbdButton(false);
+            input.clampModifierRail();
+        });
         ime.syncHwX11Ime(getResources().getConfiguration());
+        ime.syncManualImeButton();
         setContentView(root);
         applyWindowChrome(getResources().getConfiguration(), true);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -443,6 +462,7 @@ public final class DesktopHostActivity extends Activity implements
         }
         requestHighRefreshRate(false);
         ime.onResume();
+        hud.onResume();
         WaylandServer.setForeground(this, true);
         if (LinuxService.isMicFgsDeferred()) LinuxService.syncMicPolicy(this);
         input.onResume();
@@ -462,6 +482,7 @@ public final class DesktopHostActivity extends Activity implements
         input.onPause();
         syncGamepadFocus(false);
         ime.onPause();
+        hud.onPause();
         if (displayListenerRegistered && displayManager != null) {
             displayListenerRegistered = false;
             try { displayManager.unregisterDisplayListener(this); } catch (Throwable ignored) {}
@@ -485,6 +506,7 @@ public final class DesktopHostActivity extends Activity implements
         syncGamepadFocus(false);
         input.onDestroy();
         ime.onDestroy();
+        hud.onDestroy();
         if (sessionHost != null) {
             teardownSurfaceSink(false);
             sessionHost.destroy();
@@ -749,6 +771,7 @@ public final class DesktopHostActivity extends Activity implements
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void installWindowInsets(FrameLayout container) {
         container.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -767,6 +790,7 @@ public final class DesktopHostActivity extends Activity implements
                 imeVisible = insets.isVisible(WindowInsets.Type.ime());
                 imeBottomPx = imeVisible ? imeIns.bottom : 0;
                 ime.onImeInsetsChanged(imeVisible);
+                ime.updateKbdButtonImeMargin(imeBottomPx);
                 input.onViewportInsetsChanged(imeBottomPx);
                 if (sessionHost != null) sessionHost.onInsetsChanged(safeLeftPx, safeTopPx, safeRightPx, safeBottomPx, imeBottomPx, imeVisible);
                 return WindowInsets.CONSUMED;
@@ -776,6 +800,14 @@ public final class DesktopHostActivity extends Activity implements
             safeTopPx = dc != null ? dc.getSafeInsetTop() : 0;
             safeRightPx = dc != null ? dc.getSafeInsetRight() : 0;
             safeBottomPx = dc != null ? dc.getSafeInsetBottom() : 0;
+            /* API 29 has no WindowInsets.Type.ime(): infer IME visibility from the adjustResize
+             * bottom inset so the IME state machine can tell shown from dismissed. */
+            float density = getResources().getDisplayMetrics().density;
+            boolean imeVis = insets.getSystemWindowInsetBottom() > Math.round(120f * density);
+            if (imeVisible != imeVis) {
+                imeVisible = imeVis;
+                ime.onImeInsetsChanged(imeVis);
+            }
             if (sessionHost != null) sessionHost.onInsetsChanged(safeLeftPx, safeTopPx, safeRightPx, safeBottomPx, 0, false);
             return v.onApplyWindowInsets(insets);
         });
@@ -1053,6 +1085,7 @@ public final class DesktopHostActivity extends Activity implements
     @SuppressWarnings("deprecation") @Override public void onBackPressed() { handleBackAction(); }
 
     private void handleBackAction() {
+        if (ime.dismissActionMenuIfOpen()) return;
         if (isStartMenuOpen()) { startMenu.dismiss(); return; }
         if (sessionHost != null && sessionHost.sendBack()) return;
         int wid = sessionHost != null ? sessionHost.focusedWinId : 0;
@@ -1080,13 +1113,20 @@ public final class DesktopHostActivity extends Activity implements
         input.onPointerLockChanged(newWinId > 0 && WaylandWindowRegistry.isWindowPointerLocked(newWinId));
         input.syncPointerCapture();
         input.updateKeyBridgeHost();
+        hud.onActiveWindowChanged();
     }
 
-    void onRequestShowIme(int winId) { if (isHostAlive() && winId > 0 && !imeVisible) ime.toggleManualIme(); }
+    void onRequestShowIme(int winId) {
+        if (isHostAlive() && winId > 0 && !imeVisible) {
+            ime.dispatchImeAction(ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI, null);
+        }
+    }
 
     void onRequestHideIme() {
         if (!isHostAlive()) return;
-        if (imeVisible && getImeWinId() > 0) ime.toggleManualIme();
+        if (imeVisible && getImeWinId() > 0) {
+            ime.dispatchImeAction(ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI, null);
+        }
         if (sv != null && sv.getWindowToken() != null) {
             try {
                 InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -1106,6 +1146,8 @@ public final class DesktopHostActivity extends Activity implements
         applyWindowChrome(getResources().getConfiguration(), true);
         if (root != null) root.requestApplyInsets();
         ime.syncHardwareKeyboardPolicy();
+        hud.syncSettings();
+        ime.refreshDebugSnapshot();
         input.syncInputSettings();
     }
 
@@ -1130,20 +1172,43 @@ public final class DesktopHostActivity extends Activity implements
     @Override public void sendPlainKey(int evdev, boolean shift) { input.sendPlainKey(evdev, shift); }
     @Override public void sendIsolatedChordNoConsume(int evdev, int chordMods) { input.sendIsolatedChord(evdev, chordMods, false); }
     @Override public void consumeVirtualModifiersAfterKey() { input.consumeVirtualModifiersAfterKey(); }
-    @Override public boolean hasOpenPopups() { return sessionHost != null && sessionHost.hasOpenPopups(); }
+    @Override public boolean hasModalPopup() {
+        return sessionHost != null && sessionHost.hasOpenPopups() && WaylandServer.hasGrabbedPopups(0);
+    }
     @Override public int getImeGestureInsetLeft() { return gestureLeftPx; }
     @Override public int getImeGestureInsetRight() { return gestureRightPx; }
     @Override public int getImeOverlayBottomInset() { return imeBottomPx; }
     @Override public int getActiveVirtualModMask() { return input.getActiveVirtualModMask(); }
+    @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, getImeWinId()); }
+    @Override public String getImeAutoShow() { return WaylandServer.windowImeAutoShow(this, getImeWinId()); }
     @Override public String getHwKbdMode() {
         Display d = resolveActivityDisplay();
-        return (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
-            ? PrefsStore.getExtHwKbdMode(this) : ExternalDisplayLogic.HW_KBD_ANDROID_IME;
+        String dispOv = (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
+            ? PrefsStore.getExtHwKbdModeOverride(this) : "";
+        return WaylandServer.windowHwKbdMode(this, getImeWinId(), dispOv);
     }
-    @Override public String getHwKbdImeWindowMode() {
+    @Override public boolean isHwKbdAutoShowImeEnabled() {
+        Display d = resolveActivityDisplay();
+        return (d == null || d.getDisplayId() == Display.DEFAULT_DISPLAY)
+            && WaylandServer.windowHwKbdAutoShow(this, getImeWinId());
+    }
+    @Override public String getFloatingImeButtonMode() {
         Display d = resolveActivityDisplay();
         return (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
-            ? ImePolicyLogic.HW_KBD_IME_WIN_OFF : PrefsStore.getLocalHwKbdImeWindowMode(this);
+            ? ImePolicyLogic.FLOATING_BTN_NEVER
+            : WaylandServer.windowFloatingBtnMode(this, getImeWinId());
+    }
+    @Override public String getFloatingImeButtonTapAction() { return PrefsStore.getImeFloatingBtnTapAction(this); }
+    @Override public String getFloatingImeButtonLongPressAction() { return PrefsStore.getImeFloatingBtnLongPressAction(this); }
+    @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, getImeWinId()); }
+    @Override public boolean isImeDebugActive() { return BuildFlags.DEBUG && PrefsStore.isAnyImeDebugEnabled(this); }
+    @Override public boolean isImeDebugLogEnabled() { return BuildFlags.DEBUG && PrefsStore.isDebugImeLogcatEnabled(this); }
+    @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
+        if (BuildFlags.DEBUG) hud.updateImeDebugSnapshot(snapshot);
+    }
+    @Override public boolean getImeCursorTransform(float[] outOffsetScale) {
+        int wid = getImeWinId();
+        return wid > 0 && WaylandServer.wmIpcGetWindowTransform(wid, outOffsetScale);
     }
 
     @Override public Context getHostContext() { return this; }

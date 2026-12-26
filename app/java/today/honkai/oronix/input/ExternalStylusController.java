@@ -36,7 +36,7 @@ public final class ExternalStylusController {
         boolean isDockLayoutVisible();
         boolean isMmbArmed();
         boolean isGuestPointerLocked();
-        boolean hasOpenPopups();
+        boolean hasModalPopup();
         int getImeSeq();
         boolean hasWindowFocus();
         boolean isActivityAlive();
@@ -67,7 +67,7 @@ public final class ExternalStylusController {
     private final int touchSlopSq;
     private float tapDownExtX = 0f, tapDownExtY = 0f;
     private long tapDownTimeMs = 0L;
-    private boolean tapMoved = false, tapWasPopupOpen = false;
+    private boolean tapMoved = false, tapWasModalPopupOpen = false;
     private int tapDownImeSeq = 0;
 
     /* Pre-allocated OLED-safe overlay drawing state (zero allocations in onDraw) */
@@ -156,7 +156,7 @@ public final class ExternalStylusController {
 
             @Override public void onStylusTapDown(int p, float extX, float extY, long timeMs) {
                 tapDownExtX = extX; tapDownExtY = extY; tapDownTimeMs = timeMs;
-                tapMoved = false; tapWasPopupOpen = host.hasOpenPopups(); tapDownImeSeq = host.getImeSeq();
+                tapMoved = false; tapWasModalPopupOpen = host.hasModalPopup(); tapDownImeSeq = host.getImeSeq();
             }
 
             @Override public void onStylusTapMoved(int p, float extX, float extY) {
@@ -173,7 +173,7 @@ public final class ExternalStylusController {
                 }
                 if (!tapMoved) {
                     host.onStylusTapCompleted(tapDownExtX, tapDownExtY, tapDownTimeMs,
-                        false, tapWasPopupOpen, tapDownImeSeq, timeMs);
+                        false, tapWasModalPopupOpen, tapDownImeSeq, timeMs);
                 }
             }
 

@@ -858,6 +858,25 @@ int wl_wm_ipc_wants_vsync(void) {
     return __atomic_load_n(&g_ipc.wants_vsync, __ATOMIC_ACQUIRE);
 }
 
+int wl_wm_ipc_get_hit_rect(uint32_t win_id, struct orwm_hit_rect *out) {
+    if (win_id == 0U || !out) return 0;
+    int found = 0;
+    pthread_mutex_lock(&g_ipc.hit_lock);
+    for (uint32_t i = 0; i < g_ipc.hit_count; i++) {
+        const struct orwm_hit_rect *r = &g_ipc.hit_rects[i];
+        if (r->win_id == win_id &&
+            wm_f32_finite(r->dst_x) && wm_f32_finite(r->dst_y) &&
+            wm_f32_finite(r->dst_w) && wm_f32_finite(r->dst_h) &&
+            r->dst_w > 0.0f && r->dst_h > 0.0f) {
+            *out = *r;
+            found = 1;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_ipc.hit_lock);
+    return found;
+}
+
 /* --- Hit-rect helpers & zero-roundtrip C input fast-path --- */
 
 static int hit_rect_contains(const struct orwm_hit_rect *r, float x, float y) {

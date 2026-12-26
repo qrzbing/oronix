@@ -42,6 +42,8 @@ JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeStreamLo
     JNIEnv *env, jclass cls, jlong ptsUs, jlongArray jOutMeta);
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeUpdateDisplayInfo(
     JNIEnv *env, jclass cls, jint w, jint h, jint mmW, jint mmH, jint scale120, jint refreshMhz);
+JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeHasGrabbedPopups(
+    JNIEnv *env, jclass cls, jint winId);
 JNIEXPORT jboolean JNICALL Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(
     JNIEnv *env, jclass cls, jint winId);
 JNIEXPORT void JNICALL Java_today_honkai_oronix_WaylandServer_nativeSetFocus(

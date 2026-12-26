@@ -1975,6 +1975,29 @@ Java_today_honkai_oronix_WaylandServer_nativeUpdateDisplayInfo(
     pthread_mutex_unlock(&g_lock);
 }
 
+/* A grabbing (xdg_popup.grab) popup is modal: a press outside it dismisses it instead of reaching
+ * the window. Ungrabbed popups (tooltips, GTK text-selection handles) leave the window interactive.
+ * winId <= 0 asks about any window. */
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeHasGrabbedPopups(JNIEnv *env, jclass cls, jint winId) {
+    (void)env; (void)cls;
+    jboolean found = JNI_FALSE;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *win = winId > 0 ? find_win(winId) : NULL;
+    if (winId <= 0 || win) {
+        int wi = win ? (int)(win - g_wins) : -1;
+        for (int i = 0; i < MAX_POPUPS; i++) {
+            struct wl_popup *p = &g_popups[i];
+            if (!p->in_use || p->done_sent || !p->grabbed) continue;
+            if (wi >= 0 && p->win_idx != wi) continue;
+            found = JNI_TRUE;
+            break;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+    return found;
+}
+
 JNIEXPORT jboolean JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(JNIEnv *env, jclass cls, jint winId) {
     (void)cls;
@@ -2285,6 +2308,28 @@ JNIEXPORT jboolean JNICALL
 Java_today_honkai_oronix_WaylandServer_nativeWmIpcWantsVsync(JNIEnv *env, jclass cls) {
     (void)env; (void)cls;
     return wl_wm_ipc_wants_vsync() ? JNI_TRUE : JNI_FALSE;
+}
+
+JNIEXPORT jboolean JNICALL
+Java_today_honkai_oronix_WaylandServer_nativeWmIpcGetWindowTransform(
+    JNIEnv *env, jclass cls, jint winId, jfloatArray jOut4) {
+    (void)cls;
+    if (winId <= 0 || !jOut4 || (*env)->GetArrayLength(env, jOut4) < 4) return JNI_FALSE;
+    struct orwm_hit_rect r;
+    if (!wl_wm_ipc_get_hit_rect((uint32_t)winId, &r)) return JNI_FALSE;
+    int32_t phys_w = 0, phys_h = 0;
+    pthread_mutex_lock(&g_lock);
+    struct wl_win *w = find_win((int)winId);
+    if (w && w->in_use) {
+        phys_w = w->phys_w;
+        phys_h = w->phys_h;
+    }
+    pthread_mutex_unlock(&g_lock);
+    float sx = (phys_w > 0) ? (r.dst_w / (float)phys_w) : 1.0f;
+    float sy = (phys_h > 0) ? (r.dst_h / (float)phys_h) : 1.0f;
+    jfloat out[4] = { r.dst_x, r.dst_y, sx, sy };
+    (*env)->SetFloatArrayRegion(env, jOut4, 0, 4, out);
+    return JNI_TRUE;
 }
 
 JNIEXPORT void JNICALL

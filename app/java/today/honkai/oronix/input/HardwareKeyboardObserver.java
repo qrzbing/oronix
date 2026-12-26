@@ -145,6 +145,10 @@ final class HardwareKeyboardObserver {
             hwKbd, host.getHwKbdMode(), manualOverride);
     }
 
+    boolean getLastHwKbdActive() {
+        return lastHwKbdActive;
+    }
+
     boolean consumeNewlyConnected(boolean hwKbd) {
         boolean newlyConnected = !lastHwKbdActive && hwKbd;
         lastHwKbdActive = hwKbd;

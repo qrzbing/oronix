@@ -43,6 +43,7 @@ import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCatalog;
+import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
@@ -160,8 +161,12 @@ public final class ConfigTransferHelper {
         d.statusBarMode = PrefsStore.getStatusBarMode(app);
         d.cutoutMaxDp = PrefsStore.getCutoutMaxDp(app);
         d.imeMode = PrefsStore.getImeMode(app);
+        d.imeAutoShow = PrefsStore.getImeAutoShow(app);
+        d.imeDismissPolicy = PrefsStore.getImeDismissPolicy(app);
         d.backMode = PrefsStore.getBackMode(app);
         d.hudEnabled = PrefsStore.isHudEnabled(app);
+        d.debugImeHud = PrefsStore.isDebugImeHudEnabled(app);
+        d.debugImeOverlay = PrefsStore.isDebugImeOverlayEnabled(app);
         d.hudPosition = PrefsStore.getHudPosition(app);
         d.extDisplayMode = PrefsStore.getExtDisplayMode(app);
         d.extAutoProject = PrefsStore.isExtAutoProjectEnabled(app);
@@ -169,9 +174,13 @@ public final class ConfigTransferHelper {
         d.extOledDim = PrefsStore.isExtOledDimEnabled(app);
         d.extModBarRight = PrefsStore.isExtModBarRight(app);
         d.extDockPos = PrefsStore.getExtDockPos(app);
-        d.extHwKbdMode = PrefsStore.getExtHwKbdMode(app);
+        d.extHwKbdMode = PrefsStore.getExtHwKbdModeOverride(app);
         d.localHwKbdMode = PrefsStore.getLocalHwKbdMode(app);
-        d.localHwKbdImeWindow = PrefsStore.getLocalHwKbdImeWindowMode(app);
+        d.hwKbdAutoShow = PrefsStore.isHwKbdAutoShowImeEnabled(app);
+        d.imeFloatingBtnMode = PrefsStore.getImeFloatingBtnMode(app);
+        d.imeFloatingBtnTapAction = PrefsStore.getImeFloatingBtnTapAction(app);
+        d.imeFloatingBtnLongPressAction = PrefsStore.getImeFloatingBtnLongPressAction(app);
+        d.imeSwitchToast = PrefsStore.isImeSwitchToastEnabled(app);
         d.fileDialogMode = PrefsStore.getFileDialogMode(app);
         d.castCodec = PrefsStore.getCastCodec(app);
         d.castResCap = PrefsStore.getCastResCap(app);
@@ -295,6 +304,11 @@ public final class ConfigTransferHelper {
             dst.orientation = src.orientation != null ? src.orientation : "";
             dst.imeMode = src.imeMode != null ? src.imeMode : "";
             dst.disableAutoIme = src.disableAutoIme;
+            dst.imeAutoPopup = src.imeAutoPopup != null ? src.imeAutoPopup : "";
+            dst.hwKbdMode = src.hwKbdMode != null ? src.hwKbdMode : "";
+            dst.hwKbdAutoShow = src.hwKbdAutoShow != null ? src.hwKbdAutoShow : "";
+            dst.floatingBtnMode = src.floatingBtnMode != null ? src.floatingBtnMode : "";
+            dst.imeDismissPolicy = src.imeDismissPolicy != null ? src.imeDismissPolicy : "";
             dst.backMode = src.backMode != null ? src.backMode : "";
             dst.windowSize = src.windowSize != null ? src.windowSize : "";
             dst.recipe = src.recipe != null ? src.recipe : "";
@@ -978,8 +992,12 @@ public final class ConfigTransferHelper {
             if (d.statusBarMode != null) PrefsStore.setStatusBarMode(app, d.statusBarMode);
             if (d.cutoutMaxDp != null) PrefsStore.setCutoutMaxDp(app, d.cutoutMaxDp);
             if (d.imeMode != null) PrefsStore.setImeMode(app, d.imeMode);
+            if (d.imeAutoShow != null) PrefsStore.setImeAutoShow(app, d.imeAutoShow);
+            if (d.imeDismissPolicy != null) PrefsStore.setImeDismissPolicy(app, d.imeDismissPolicy);
             if (d.backMode != null) PrefsStore.setBackMode(app, d.backMode);
             if (d.hudEnabled != null) PrefsStore.setHudEnabled(app, d.hudEnabled);
+            if (d.debugImeHud != null) PrefsStore.setDebugImeHudEnabled(app, d.debugImeHud);
+            if (d.debugImeOverlay != null) PrefsStore.setDebugImeOverlayEnabled(app, d.debugImeOverlay);
             if (d.hudPosition != null) PrefsStore.setHudPosition(app, d.hudPosition);
             if (d.extDisplayMode != null) PrefsStore.setExtDisplayMode(app, d.extDisplayMode);
             if (d.extAutoProject != null) PrefsStore.setExtAutoProjectEnabled(app, d.extAutoProject);
@@ -989,7 +1007,21 @@ public final class ConfigTransferHelper {
             if (d.extDockPos != null) PrefsStore.setExtDockPos(app, d.extDockPos);
             if (d.extHwKbdMode != null) PrefsStore.setExtHwKbdMode(app, d.extHwKbdMode);
             if (d.localHwKbdMode != null) PrefsStore.setLocalHwKbdMode(app, d.localHwKbdMode);
-            if (d.localHwKbdImeWindow != null) PrefsStore.setLocalHwKbdImeWindowMode(app, d.localHwKbdImeWindow);
+            if (d.hwKbdAutoShow != null) {
+                PrefsStore.setHwKbdAutoShowImeEnabled(app, d.hwKbdAutoShow);
+            } else if (d.localHwKbdImeWindow != null) {
+                PrefsStore.setHwKbdAutoShowImeEnabled(app,
+                    ImePolicyLogic.migrateLegacyHwKbdAutoShow(false, false, true, d.localHwKbdImeWindow));
+            }
+            if (d.imeFloatingBtnMode != null) {
+                PrefsStore.setImeFloatingBtnMode(app, d.imeFloatingBtnMode);
+            } else if (d.localHwKbdImeWindow != null) {
+                PrefsStore.setImeFloatingBtnMode(app,
+                    ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, d.localHwKbdImeWindow));
+            }
+            if (d.imeFloatingBtnTapAction != null) PrefsStore.setImeFloatingBtnTapAction(app, d.imeFloatingBtnTapAction);
+            if (d.imeFloatingBtnLongPressAction != null) PrefsStore.setImeFloatingBtnLongPressAction(app, d.imeFloatingBtnLongPressAction);
+            if (d.imeSwitchToast != null) PrefsStore.setImeSwitchToastEnabled(app, d.imeSwitchToast);
             if (d.fileDialogMode != null) PrefsStore.setFileDialogMode(app, d.fileDialogMode);
             if (d.castCodec != null) PrefsStore.setCastCodec(app, d.castCodec);
             if (d.castResCap != null) PrefsStore.setCastResCap(app, d.castResCap);

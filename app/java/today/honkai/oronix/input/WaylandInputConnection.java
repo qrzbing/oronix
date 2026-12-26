@@ -34,7 +34,9 @@ final class WaylandInputConnection extends BaseInputConnection {
         void sendPlainKeys(int evdev, int count);
         void sendManualText(String text);
         void scheduleDeferredRestartInput(WaylandInputConnection conn);
+        boolean onRequestCursorUpdates(WaylandInputConnection conn, int cursorUpdateMode);
         void onConnectionClosed(WaylandInputConnection conn);
+        default void onInputConnectionActivity() {}
     }
 
     /** Tracks client-reported zwp_text_input_v3 surrounding text and UTF-16 selection offsets. */
@@ -45,6 +47,7 @@ final class WaylandInputConnection extends BaseInputConnection {
         private int anchor = 0;
 
         boolean hasSurrounding() { return hasSurr; }
+        int length() { return hasSurr && text != null ? text.length() : 0; }
         int getCursor() { return cursor; }
         int getAnchor() { return anchor; }
 
@@ -292,12 +295,36 @@ final class WaylandInputConnection extends BaseInputConnection {
         return !composing.isEmpty() || sentPreedit;
     }
 
+    int composingLength() {
+        return composing.length();
+    }
+
+    String composingText() {
+        return composing;
+    }
+
+    boolean hasSentPreedit() {
+        return sentPreedit;
+    }
+
     boolean hasSuppressedComposing() {
         return !suppressedComposing.isEmpty();
     }
 
+    int suppressedComposingLength() {
+        return suppressedComposing.length();
+    }
+
     boolean isInBatchEdit() {
         return batchDepth > 0;
+    }
+
+    int batchDepth() {
+        return batchDepth;
+    }
+
+    boolean hasPendingRestartAfterBatch() {
+        return pendingRestartAfterBatch;
     }
 
     void markPendingRestartAfterBatch() {
@@ -309,6 +336,23 @@ final class WaylandInputConnection extends BaseInputConnection {
     void clearSuppressedComposing() {
         suppressedComposing = "";
         pendingRestartAfterBatch = false;
+    }
+
+    void clearPreeditOnly() {
+        suppressedComposing = "";
+        pendingRestartAfterBatch = false;
+        if (host.isWaylandImeEnabled() && (sentPreedit || !composing.isEmpty())) {
+            composing = "";
+            composingCursor = 0;
+            pendCommit.setLength(0);
+            pendDelBeforeBytes = 0;
+            pendDelAfterBytes = 0;
+            batchDepth = 0;
+            dirty = true;
+            flushNow();
+        } else {
+            resetLocal();
+        }
     }
 
     void resetLocal() {
@@ -477,6 +521,7 @@ final class WaylandInputConnection extends BaseInputConnection {
         pendingRestartAfterBatch = false;
         composing = s;
         composingCursor = newCursorPosition > 0 ? s.length() : 0;
+        if (!s.isEmpty()) host.onInputConnectionActivity();
         if (!host.isWaylandImeEnabled()) return true;
         dirty = true;
         maybeFlush();
@@ -509,6 +554,7 @@ final class WaylandInputConnection extends BaseInputConnection {
         }
         composing = "";
         composingCursor = 0;
+        if (!s.isEmpty()) host.onInputConnectionActivity();
         commitPlainText(s, hadComp);
         return true;
     }
@@ -581,6 +627,7 @@ final class WaylandInputConnection extends BaseInputConnection {
 
     @Override
     public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
+        if (ImePlatformAdapter.effectiveApiLevel(host.getHostActivity()) < 31) return null;
         return surr.toSurroundingText(beforeLength, afterLength);
     }
 
@@ -592,6 +639,11 @@ final class WaylandInputConnection extends BaseInputConnection {
         flushNow();
         host.sendPlainKey(ImePolicyLogic.EVDEV_ENTER, false);
         return true;
+    }
+
+    @Override
+    public boolean requestCursorUpdates(int cursorUpdateMode) {
+        return host.onRequestCursorUpdates(this, cursorUpdateMode);
     }
 
     @Override

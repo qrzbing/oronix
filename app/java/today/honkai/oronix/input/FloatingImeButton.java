@@ -5,6 +5,7 @@ import android.graphics.Color;
 import android.graphics.Rect;
 import android.graphics.drawable.GradientDrawable;
 import android.view.Gravity;
+import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
@@ -16,7 +17,8 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 
 /**
- * Draggable, edge-snapping floating IME toggle button attached to WaylandActivity's root FrameLayout.
+ * Draggable, edge-snapping floating IME button supporting configurable tap and long-press
+ * actions and displaying all 3 realizable IME levels (DIRECT / BRIDGE / SHOW).
  */
 final class FloatingImeButton extends ImageButton {
     interface Host {
@@ -25,19 +27,35 @@ final class FloatingImeButton extends ImageButton {
         int getGestureInsetRight();
         int getOverlayBottomInset();
         void setExclusionRect(Rect rect);
-        void onToggleRequested();
+        boolean hasLongPressAction();
+        void onTapRequested(View anchor);
+        void onLongPressRequested(View anchor);
     }
 
     private final Host host;
     private final GradientDrawable bg;
     private int dragSlopSq;
+    private long longPressTimeoutMs;
     private float downRawX, downRawY, startTx, startTy;
     private boolean dragging;
+    private boolean longPressed;
 
-    FloatingImeButton(Context ctx, Host host, int dragSlopSq) {
+    private final Runnable longPressTask = this::triggerLongPress;
+
+    private void triggerLongPress() {
+        if (dragging || !isAttachedToWindow() || getVisibility() != View.VISIBLE) return;
+        longPressed = true;
+        setScaleX(1f);
+        setScaleY(1f);
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        host.onLongPressRequested(this);
+    }
+
+    FloatingImeButton(Context ctx, Host host, int dragSlopSq, long longPressTimeoutMs) {
         super(ctx);
         this.host = host;
         this.dragSlopSq = dragSlopSq;
+        this.longPressTimeoutMs = Math.max(250L, longPressTimeoutMs);
 
         bg = new GradientDrawable();
         bg.setShape(GradientDrawable.OVAL);
@@ -52,11 +70,15 @@ final class FloatingImeButton extends ImageButton {
         setElevation(dp(4));
         setFocusable(false);
         setFocusableInTouchMode(false);
-        setOnClickListener(v -> host.onToggleRequested());
+        setOnClickListener(v -> host.onTapRequested(this));
     }
 
     void setDragSlopSq(int dragSlopSq) {
         this.dragSlopSq = dragSlopSq;
+    }
+
+    void setLongPressTimeoutMs(long longPressTimeoutMs) {
+        this.longPressTimeoutMs = Math.max(250L, longPressTimeoutMs);
     }
 
     void attachTo(FrameLayout root) {
@@ -65,6 +87,12 @@ final class FloatingImeButton extends ImageButton {
         FrameLayout.LayoutParams klp = new FrameLayout.LayoutParams(sz, sz, Gravity.BOTTOM | Gravity.END);
         klp.setMargins(dp(12), dp(12), dp(12), dp(72));
         root.addView(this, klp);
+    }
+
+    @Override
+    protected void onDetachedFromWindow() {
+        removeCallbacks(longPressTask);
+        super.onDetachedFromWindow();
     }
 
     @Override
@@ -77,11 +105,24 @@ final class FloatingImeButton extends ImageButton {
                 startTx = getTranslationX();
                 startTy = getTranslationY();
                 dragging = false;
+                longPressed = false;
+                removeCallbacks(longPressTask);
+                setScaleX(0.94f);
+                setScaleY(0.94f);
+                if (host.hasLongPressAction()) {
+                    postDelayed(longPressTask, longPressTimeoutMs);
+                }
                 return true;
             case MotionEvent.ACTION_MOVE: {
+                if (longPressed) return true;
                 float dx = ev.getRawX() - downRawX;
                 float dy = ev.getRawY() - downRawY;
-                if (!dragging && dx * dx + dy * dy > dragSlopSq) dragging = true;
+                if (!dragging && dx * dx + dy * dy > dragSlopSq) {
+                    dragging = true;
+                    removeCallbacks(longPressTask);
+                    setScaleX(1f);
+                    setScaleY(1f);
+                }
                 if (dragging) {
                     setTranslationX(startTx + dx);
                     setTranslationY(startTy + dy);
@@ -90,13 +131,24 @@ final class FloatingImeButton extends ImageButton {
                 return true;
             }
             case MotionEvent.ACTION_UP:
-                if (dragging) clampPosition(true);
-                else performClick();
+                removeCallbacks(longPressTask);
+                setScaleX(1f);
+                setScaleY(1f);
+                if (dragging) {
+                    clampPosition(true);
+                } else if (!longPressed) {
+                    performClick();
+                }
                 dragging = false;
+                longPressed = false;
                 return true;
             case MotionEvent.ACTION_CANCEL:
+                removeCallbacks(longPressTask);
+                setScaleX(1f);
+                setScaleY(1f);
                 if (dragging) clampPosition(true);
                 dragging = false;
+                longPressed = false;
                 return true;
             default:
                 return false;
@@ -150,21 +202,38 @@ final class FloatingImeButton extends ImageButton {
         host.setExclusionRect(new Rect(l, t, l + bw, t + bh));
     }
 
-    void syncState(boolean show, boolean active, boolean autoDisabled) {
+    void syncState(ImePolicyLogic.FloatingBtnState state) {
+        boolean show = state != null && state != ImePolicyLogic.FloatingBtnState.HIDDEN;
         setVisibility(show ? View.VISIBLE : View.GONE);
         if (!show) {
+            removeCallbacks(longPressTask);
             host.setExclusionRect(null);
             return;
         }
-        bg.setColor(active ? 0xE62563EB : (autoDisabled ? 0xCC1C1F26 : 0x991C1F26));
-        bg.setStroke(dp(1), active ? 0x99FFFFFF : (autoDisabled ? 0x80FFFFFF : 0x4DFFFFFF));
-        setAlpha(active ? 0.96f : (autoDisabled ? 0.86f : 0.72f));
-        setContentDescription(I18n.t(active ? S.wayland_ime_hide : S.wayland_ime_show));
+        if (state == ImePolicyLogic.FloatingBtnState.SHOW) {
+            bg.setColor(0xE62563EB);
+            bg.setStroke(dp(1), 0x99FFFFFF);
+            setColorFilter(Color.WHITE);
+            setAlpha(0.96f);
+            setContentDescription(I18n.t(S.wayland_ime_hide));
+        } else if (state == ImePolicyLogic.FloatingBtnState.BRIDGE) {
+            bg.setColor(0xCC1E3A5F);
+            bg.setStroke(Math.max(2, dp(1.5f)), 0xCC60A5FA);
+            setColorFilter(0xFFDBEAFE);
+            setAlpha(0.90f);
+            setContentDescription(I18n.t(S.wayland_ime_bridge));
+        } else {
+            bg.setColor(0x991C1F26);
+            bg.setStroke(dp(1), 0x4DFFFFFF);
+            setColorFilter(Color.WHITE);
+            setAlpha(0.74f);
+            setContentDescription(I18n.t(S.wayland_ime_show));
+        }
         View root = host.getRootView();
         if (root != null) root.post(() -> clampPosition(false));
     }
 
-    private int dp(int v) {
+    private int dp(float v) {
         float d = getResources().getDisplayMetrics().density;
         return Math.max(1, Math.round(v * d));
     }
