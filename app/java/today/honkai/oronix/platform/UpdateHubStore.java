@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import java.io.File;
@@ -449,15 +450,17 @@ public final class UpdateHubStore {
         /* 2. Oronix KeyBridge Companion */
         CompanionPackageVerifier.VerifiedPackage kbVp =
             CompanionPackageVerifier.verifySameSignaturePackage(
-                app, UpdateManifestLogic.KEYBRIDGE_PACKAGE, 0, false);
+                app, UpdateManifestLogic.KEYBRIDGE_PACKAGE, PackageManager.GET_META_DATA, false);
         ComponentHubLogic.LocalPackageStatus kbLoc = mapCompanionStatus(pm, kbVp);
         int kbCode = safeVersionCode(kbVp.packageInfo);
         String kbName = (kbVp.packageInfo != null && kbVp.packageInfo.versionName != null)
             ? kbVp.packageInfo.versionName : "";
+        int kbProtoVer = readMetaPositiveInt(
+            kbVp.packageInfo, "today.honkai.oronix.keybridge.PROTOCOL_VERSION");
         ComponentHubLogic.ComponentStatus kbStatus = ComponentHubLogic.evaluateCompanionApk(
             UpdateManifestLogic.ID_KEYBRIDGE, kbLoc,
             kbCode, kbName,
-            0,
+            kbProtoVer,
             false,
             hostVersionCode,
             UpdateManifestLogic.HOST_KEYBRIDGE_PROTOCOL_VERSION,
@@ -901,6 +904,22 @@ public final class UpdateHubStore {
         long vc = pi.getLongVersionCode();
         if (vc <= 0L) return 0;
         return vc > Integer.MAX_VALUE ? Integer.MAX_VALUE : (int) vc;
+    }
+
+    private static int readMetaPositiveInt(PackageInfo pi, String key) {
+        if (pi == null || pi.applicationInfo == null || key == null || key.isEmpty()) return 0;
+        Bundle meta = pi.applicationInfo.metaData;
+        if (meta == null || !meta.containsKey(key)) return 0;
+        try {
+            int val = meta.getInt(key, 0);
+            if (val > 0) return val;
+            String raw = meta.getString(key);
+            if (raw != null && !raw.trim().isEmpty()) {
+                int parsed = Integer.parseInt(raw.trim());
+                return parsed > 0 ? parsed : 0;
+            }
+        } catch (Throwable ignored) {}
+        return 0;
     }
 
     private static boolean isCancelled(HttpClient.CancelToken cancel) {
