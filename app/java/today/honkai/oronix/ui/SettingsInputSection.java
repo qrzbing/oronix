@@ -177,6 +177,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
 
     private void renderImeMode(FormBuilder form) {
         Activity act = host.activity();
+        UiKit.Palette p = host.palette();
         host.page().setTitle(I18n.t(S.main_set_ime_mode));
         host.page().setSubtitle(I18n.t(S.setsec_ime_sub));
 
@@ -234,7 +235,18 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                 });
         }
 
-        /* 5. Manual dismiss recovery policy (latch vs auto_reset) */
+        /* 5. Toggle Android IME shortcut (live status & direct key recorder) */
+        KeybindingLogic.Config kbCfg = PrefsStore.getKeybindings(act);
+        KeybindingLogic.Action toggleAct = KeybindingLogic.Action.TOGGLE_IME;
+        KeybindingLogic.KeyChord toggleChord = kbCfg.chordFor(toggleAct);
+        String toggleVal = toggleChord.isDisabled() ? I18n.t(S.common_disabled) : toggleChord.format();
+        String toggleTitle = actionTitle(toggleAct);
+        String toggleSub = actionSubtitle(toggleAct);
+        form.section(I18n.t(S.setsec_ime_sec_shortcut), card -> card.nav(
+            toggleTitle, toggleSub, toggleVal,
+            () -> KeyRecorderDialog.show(act, p, kbCfg, toggleAct, toggleTitle, toggleSub, this::saveKeybindings)));
+
+        /* 6. Manual dismiss recovery policy (latch vs auto_reset) */
         List<FormBuilder.RadioOption> dismissOpts = Arrays.asList(
             FormBuilder.RadioOption.of(ImePolicyLogic.IME_DISMISS_LATCH,
                 I18n.t(S.setsec_ime_dismiss_latch_title), I18n.t(S.setsec_ime_dismiss_latch_sub)),
