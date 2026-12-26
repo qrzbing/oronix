@@ -502,6 +502,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         return currentBinding.isBound();
     }
 
+    /** True while the Android IME is bound and its soft keyboard / IME panel is shown or requested. */
+    public boolean isSoftImeShown() {
+        return currentBinding.isBound()
+            && (currentSoftUi == ImePolicyLogic.SoftUiIntent.SHOW || imeInsetsVisible);
+    }
+
     public InputConnection createInputConnection(View target, EditorInfo outAttrs) {
         cancelDeferredRestartInput();
         cursorMonitorActive = false;

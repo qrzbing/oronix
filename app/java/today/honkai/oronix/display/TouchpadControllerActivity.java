@@ -898,8 +898,10 @@ public final class TouchpadControllerActivity extends Activity
     }
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
     @Override public void onImeButtonStateChanged(ImePolicyLogic.FloatingBtnState btnState, boolean en, boolean ad) {
-        imeBtnActive = btnState == ImePolicyLogic.FloatingBtnState.SHOW
-            || btnState == ImePolicyLogic.FloatingBtnState.BRIDGE;
+        /* The top-bar icon is always present, so it reflects whether the soft keyboard is
+         * shown/requested rather than the floating-button presentation state (which is HIDDEN
+         * in AUTO mode with a hardware keyboard or with auto-popup on). */
+        imeBtnActive = ime != null && ime.isSoftImeShown();
         syncKbdButton();
     }
     @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, activeWinId); }
