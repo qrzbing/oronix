@@ -1211,6 +1211,19 @@ public final class ImePolicyLogic {
     }
 
     /**
+     * A provisional rebind (see {@link #shouldProvisionalRebindOnFocusGain}) is only a guess that
+     * the Linux editor survived the focus loss. It is confirmed by the client's next
+     * {@code zwp_text_input_v3.enable}; if the client closed the editor while unfocused it sends
+     * neither enable nor disable, so no event would ever correct the guess. Returns true when the
+     * guess must be revoked because the compositor reports no enabled text input for the window
+     * at a moment the binding is actually being used (an IME write or a settled tap).
+     */
+    public static boolean shouldRevokeProvisionalBind(boolean provisionalBind,
+                                                      boolean clientTextInputActive) {
+        return provisionalBind && !clientTextInputActive;
+    }
+
+    /**
      * Computes the exact view-coordinate tap-near-IME-cursor bounding box used by
      * {@link #isTapNearImeCursor}, allowing the visual IME debug overlay to render the real hit zone.
      */

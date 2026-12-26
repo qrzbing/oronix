@@ -1016,6 +1016,11 @@ public final class ImePolicyLogicTest {
         check(ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
                 true, true, false, true, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
             "resumed hwKbd android_ime host with pre-focus-loss editor provisionally rebinds");
+        check(ImePolicyLogic.shouldRevokeProvisionalBind(true, false)
+            && !ImePolicyLogic.shouldRevokeProvisionalBind(true, true)
+            && !ImePolicyLogic.shouldRevokeProvisionalBind(false, false)
+            && !ImePolicyLogic.shouldRevokeProvisionalBind(false, true),
+            "provisional rebind is revoked only when the client has no enabled text input");
         check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
                 true, true, false, true, cfgDirectAlwaysBtn, ImePolicyLogic.UserOverride.AUTO),
             "hwKbd direct mode does not provisionally rebind");

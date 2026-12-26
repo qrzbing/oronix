@@ -36,6 +36,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private static final long IME_DISABLE_DEBOUNCE_MS = 150L;
     private static final long IME_MANUAL_GRACE_MS = 500L;
     private static final long IME_LOCKED_MOD_RESTART_DEBOUNCE_MS = 250L;
+    /** Lets the client answer a tap (enable / cursor / surrounding) before the tap is judged. */
+    private static final long TAP_SETTLE_MS = 100L;
 
     private final WaylandImeHost host;
     private final WaylandInputConnection.SurroundingState surr = new WaylandInputConnection.SurroundingState();
@@ -104,6 +106,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     private final Runnable imeDisableTask = this::commitImeDisable;
     private final Runnable imeDeferredRestartTask = this::runDeferredRestartInput;
+    private final Runnable provisionalValidateTask = this::validateProvisionalBinding;
 
     public WaylandImeController(WaylandImeHost host) {
         this.host = host;
@@ -254,6 +257,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     @Override public void onInputConnectionActivity() {
         imeInputActive = true;
+        if (provisionalWlBind) {
+            /* The IME is writing through a binding the client has not confirmed yet. Validate
+             * outside this InputConnection call (revoking restarts input). */
+            View target = targetView();
+            if (target != null) target.post(provisionalValidateTask);
+        }
         if (BuildFlags.DEBUG && host.isImeDebugActive()) {
             emitDebugSnapshotIfActive();
         }
@@ -326,6 +335,28 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             guestFocusPreservedWhileUnfocused = false;
             host.onImeSessionLostWhileUnfocused();
         }
+    }
+
+    /**
+     * Checks a provisional split-screen rebind against the compositor's real text-input state
+     * and revokes it when the client no longer has an enabled editor. Event-driven: runs when
+     * the provisional binding is first used (IME write) or after a tap has settled.
+     */
+    private void validateProvisionalBinding() {
+        if (!isHostAlive() || !provisionalWlBind) return;
+        if (!ImePolicyLogic.shouldRevokeProvisionalBind(true, WaylandServer.hasActiveTextInput(winId()))) {
+            return;
+        }
+        recordDebugEvent("provRevoke");
+        cancelPendingImeDisable();
+        commitImeDisable();
+        /* The editor is known to be gone: never re-arm it from memory on the next focus gain. */
+        hadWaylandEditorBeforeFocusLoss = false;
+    }
+
+    private void cancelProvisionalValidation() {
+        View target = targetView();
+        if (target != null) target.removeCallbacks(provisionalValidateTask);
     }
 
     private void runDeferredRestartInput() {
@@ -694,6 +725,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         guestFocusPreservedWhileUnfocused = false;
         hadWaylandEditorBeforeFocusLoss = false;
         provisionalWlBind = false;
+        cancelProvisionalValidation();
         cancelDeferredRestartInput();
         if (userOverride == ImePolicyLogic.UserOverride.PIN_SHOW) {
             userOverride = ImePolicyLogic.UserOverride.AUTO;
@@ -718,6 +750,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         guestFocusPreservedWhileUnfocused = false;
         hadWaylandEditorBeforeFocusLoss = false;
         provisionalWlBind = false;
+        cancelProvisionalValidation();
         userOverride = ImePolicyLogic.UserOverride.AUTO;
     }
 
@@ -786,6 +819,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         wlSuppressAuto = false;
         hadWaylandEditorBeforeFocusLoss = false;
         provisionalWlBind = false;
+        cancelProvisionalValidation();
         imeHint = 0;
         imePurpose = 0;
         hasImeCursor = false;
@@ -1342,6 +1376,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                                        boolean tapMoved, boolean tapWasPopupOpen, int tapDownImeSeq,
                                        long tapUpTime) {
         View target = targetView();
+        if (provisionalWlBind && target != null) {
+            target.removeCallbacks(provisionalValidateTask);
+            target.postDelayed(provisionalValidateTask, TAP_SETTLE_MS);
+        }
         if (popupId != 0 || tapMoved || tapWasPopupOpen || target == null
             || (tapUpTime - tapDownTime) >= longPressTimeoutMs
             || !canTapReshowIme()) {
@@ -1376,7 +1414,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                 }
             }
             if (!autoPopup ? near : (imeSeq != seq || near)) tryAutoReshowIme();
-        }, 100L);
+        }, TAP_SETTLE_MS);
     }
 
     private void tryAutoReshowIme() {
