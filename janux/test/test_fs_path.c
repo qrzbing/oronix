@@ -157,7 +157,30 @@ static void test_leaf_symlinks_in_dir(const char *dir) {
     TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, reg_file, F_OK, 0) == 0);
     TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, valid_link, F_OK, 0) == 0);
     TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, dangle_link, F_OK, 0) == -1 && errno == ENOENT);
+    /* AT_SYMLINK_NOFOLLOW on dangling symlink MUST succeed for F_OK/R_OK/W_OK/X_OK */
+    TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, dangle_link, F_OK, AT_SYMLINK_NOFOLLOW) == 0);
+    TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, dangle_link, R_OK, AT_SYMLINK_NOFOLLOW) == 0);
+    TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, dangle_link, W_OK, AT_SYMLINK_NOFOLLOW) == 0);
+    TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, dangle_link, X_OK, AT_SYMLINK_NOFOLLOW) == 0);
+    /* valid_link -> /etc/os-release (0644): X_OK follows -> EACCES, NOFOLLOW checks symlink (0777) -> 0 */
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, valid_link, X_OK, 0), EACCES);
+    TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, valid_link, X_OK, AT_SYMLINK_NOFOLLOW) == 0);
+    /* Invalid flags and invalid mode MUST fail EINVAL (even on F_OK fast path) */
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, reg_file, F_OK, 0x10000), EINVAL);
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, reg_file, R_OK, AT_SYMLINK_FOLLOW), EINVAL);
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, reg_file, 8, 0), EINVAL);
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, reg_file, -1, 0), EINVAL);
+    /* AT_EMPTY_PATH on open fd and invalid fd */
+    {
+        int rfd = open(reg_file, O_RDONLY);
+        TEST_ASSERT(rfd >= 0);
+        TEST_ASSERT(syscall(SYS_faccessat2, rfd, "", F_OK, AT_EMPTY_PATH) == 0);
+        TEST_ASSERT(syscall(SYS_faccessat2, rfd, "", R_OK, AT_EMPTY_PATH) == 0);
+        close(rfd);
+        TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, -1, "", F_OK, AT_EMPTY_PATH), EBADF);
+    }
 #endif
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat, AT_FDCWD, reg_file, 8), EINVAL);
 
     TEST_ASSERT(unlink(valid_link) == 0);
     TEST_ASSERT(unlink(dangle_link) == 0);
@@ -305,11 +328,84 @@ int main(int argc, char **argv) {
     TEST_ASSERT(mkdir("/tmp/trail_dir/", 0755) == 0);
     TEST_ASSERT(rmdir("/tmp/trail_dir") == 0);
     TEST_ASSERT_ERRNO(access("/etc/os-release/sub", F_OK), ENOTDIR);
+    /* Trailing slash on non-directory MUST fail ENOTDIR across stat/lstat/open/access/faccessat2/nix/procfd */
+    TEST_ASSERT_ERRNO(stat("/etc/os-release/", &st), ENOTDIR);
+    TEST_ASSERT_ERRNO(lstat("/etc/os-release/", &st), ENOTDIR);
+    TEST_ASSERT_ERRNO(open("/etc/os-release/", O_RDONLY), ENOTDIR);
+    TEST_ASSERT_ERRNO(access("/etc/os-release/", F_OK), ENOTDIR);
+    TEST_ASSERT_ERRNO(stat("/etc/os-release///", &st), ENOTDIR);
+    TEST_ASSERT_ERRNO(stat("/etc/os-release/.", &st), ENOTDIR);
+    TEST_ASSERT_ERRNO(stat("/tmp/abs_link/", &st), ENOTDIR);
+    TEST_ASSERT_ERRNO(lstat("/tmp/abs_link/", &st), ENOTDIR);
+    TEST_ASSERT_ERRNO(stat("/nix/store/ro-pkg/share/icons/ok.txt/", &st), ENOTDIR);
+    TEST_ASSERT(stat("/nix/store/ro-pkg/share/icons/", &st) == 0 && S_ISDIR(st.st_mode));
+    TEST_ASSERT(stat("/etc/", &st) == 0 && S_ISDIR(st.st_mode));
+    TEST_ASSERT(stat("/etc/.", &st) == 0 && S_ISDIR(st.st_mode));
+#ifdef SYS_faccessat2
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, "/etc/os-release/", F_OK, 0), ENOTDIR);
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, "/etc/os-release/", F_OK, AT_SYMLINK_NOFOLLOW), ENOTDIR);
+#endif
+    {
+        int rfd = open("/etc/os-release", O_RDONLY);
+        int dfd_etc = open("/etc", O_RDONLY | O_DIRECTORY);
+        TEST_ASSERT(rfd >= 0 && dfd_etc >= 0);
+        char pfd_reg[64], pfd_dir[64];
+        snprintf(pfd_reg, sizeof(pfd_reg), "/proc/self/fd/%d/", rfd);
+        snprintf(pfd_dir, sizeof(pfd_dir), "/proc/self/fd/%d/", dfd_etc);
+        TEST_ASSERT_ERRNO(stat(pfd_reg, &st), ENOTDIR);
+        TEST_ASSERT(stat(pfd_dir, &st) == 0 && S_ISDIR(st.st_mode));
+        close(rfd);
+        close(dfd_etc);
+    }
     TEST_ASSERT_ERRNO(open("/tmp/no_such_parent/file", O_CREAT | O_WRONLY, 0644), ENOENT);
     int dfd = open("/tmp/dangling", O_CREAT | O_WRONLY | O_TRUNC, 0644);
     TEST_ASSERT(dfd >= 0);
     close(dfd);
     TEST_ASSERT(unlink("/nonexistent-target") == 0);
+
+    /* 3b. linkat(AT_EMPTY_PATH): regular fd, O_PATH fd, symlink O_PATH|O_NOFOLLOW fd, dir EPERM, EBADF, EINVAL */
+    {
+        (void)unlink("/tmp/lat_src");
+        (void)unlink("/tmp/lat_dst1");
+        (void)unlink("/tmp/lat_dst2");
+        (void)unlink("/tmp/lat_sym_src");
+        (void)unlink("/tmp/lat_sym_dst");
+        int sfd = open("/tmp/lat_src", O_CREAT | O_RDWR | O_TRUNC, 0644);
+        TEST_ASSERT(sfd >= 0 && write(sfd, "empty-path-ok", 13) == 13);
+        TEST_ASSERT(linkat(sfd, "", AT_FDCWD, "/tmp/lat_dst1", AT_EMPTY_PATH) == 0);
+        struct stat st1, st2;
+        TEST_ASSERT(fstat(sfd, &st1) == 0 && stat("/tmp/lat_dst1", &st2) == 0);
+        TEST_ASSERT(st1.st_ino == st2.st_ino && st2.st_size == 13);
+        TEST_ASSERT_ERRNO(linkat(sfd, "", AT_FDCWD, "/tmp/lat_dst1", AT_EMPTY_PATH), EEXIST);
+        TEST_ASSERT_ERRNO(linkat(sfd, "", AT_FDCWD, "/tmp/lat_badfl", 0x9999), EINVAL);
+        close(sfd);
+
+        int pfd = open("/tmp/lat_src", O_PATH);
+        TEST_ASSERT(pfd >= 0);
+        TEST_ASSERT(linkat(pfd, "", AT_FDCWD, "/tmp/lat_dst2", AT_EMPTY_PATH) == 0);
+        TEST_ASSERT(stat("/tmp/lat_dst2", &st2) == 0 && st2.st_ino == st1.st_ino);
+        close(pfd);
+
+        TEST_ASSERT(symlink("/etc/os-release", "/tmp/lat_sym_src") == 0);
+        int symfd = open("/tmp/lat_sym_src", O_PATH | O_NOFOLLOW);
+        TEST_ASSERT(symfd >= 0);
+        TEST_ASSERT(linkat(symfd, "", AT_FDCWD, "/tmp/lat_sym_dst", AT_EMPTY_PATH) == 0);
+        TEST_ASSERT(lstat("/tmp/lat_sym_dst", &st2) == 0 && S_ISLNK(st2.st_mode));
+        close(symfd);
+
+        int dtmp = open("/tmp", O_RDONLY | O_DIRECTORY);
+        TEST_ASSERT(dtmp >= 0);
+        TEST_ASSERT_ERRNO(linkat(dtmp, "", AT_FDCWD, "/tmp/lat_dir_dst", AT_EMPTY_PATH), EPERM);
+        TEST_ASSERT_ERRNO(linkat(AT_FDCWD, "", AT_FDCWD, "/tmp/lat_cwd_dst", AT_EMPTY_PATH), EPERM);
+        TEST_ASSERT_ERRNO(linkat(-1, "", AT_FDCWD, "/tmp/lat_badfd_dst", AT_EMPTY_PATH), EBADF);
+        close(dtmp);
+
+        TEST_ASSERT(unlink("/tmp/lat_src") == 0);
+        TEST_ASSERT(unlink("/tmp/lat_dst1") == 0);
+        TEST_ASSERT(unlink("/tmp/lat_dst2") == 0);
+        TEST_ASSERT(unlink("/tmp/lat_sym_src") == 0);
+        TEST_ASSERT(unlink("/tmp/lat_sym_dst") == 0);
+    }
 
     /* 4. Immutable /nix/store cache (RO entry, negative cache, empty dir, symlink, .. escape, RW entry) */
     TEST_ASSERT(access("/nix/store/ro-pkg/share/icons/ok.txt", F_OK) == 0);

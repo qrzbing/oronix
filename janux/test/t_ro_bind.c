@@ -182,6 +182,8 @@ static void check_ro_and_nested_rw(int is_dyn) {
     TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, "/run/test-ro/hello.txt", W_OK, 0), EROFS);
     TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, "/run/test-ro/nonexistent", W_OK, 0), ENOENT);
     TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, "/run/test-ro/nonexistent", W_OK, AT_SYMLINK_NOFOLLOW), ENOENT);
+    TEST_ASSERT(syscall(SYS_faccessat2, AT_FDCWD, "/run/test-ro/dangle_ro", F_OK, AT_SYMLINK_NOFOLLOW) == 0);
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, AT_FDCWD, "/run/test-ro/dangle_ro", W_OK, AT_SYMLINK_NOFOLLOW), EROFS);
 #endif
 
     /* AF_UNIX bind on RO bind MUST fail EROFS (both abs and cwd-relative) */
@@ -215,6 +217,19 @@ static void check_ro_and_nested_rw(int is_dyn) {
     TEST_ASSERT_ERRNO(futimens(ro_fd, ts), EROFS);
     TEST_ASSERT_ERRNO(syscall(SYS_utimensat, ro_fd, (const char *)NULL, ts, 0), EROFS);
     TEST_ASSERT_ERRNO(fchownat(ro_fd, "", 0, 0, AT_EMPTY_PATH), EROFS);
+#ifdef SYS_faccessat2
+    TEST_ASSERT(syscall(SYS_faccessat2, ro_fd, "", R_OK, AT_EMPTY_PATH) == 0);
+    TEST_ASSERT_ERRNO(syscall(SYS_faccessat2, ro_fd, "", W_OK, AT_EMPTY_PATH), EROFS);
+#endif
+    /* linkat(AT_EMPTY_PATH) MUST NOT escape RO bind into RW dir (EXDEV) or create links inside RO bind (EROFS) */
+    TEST_ASSERT_ERRNO(linkat(ro_fd, "", AT_FDCWD, "/tmp/ro_empty_escape", AT_EMPTY_PATH), EXDEV);
+    TEST_ASSERT_ERRNO(linkat(ro_fd, "", ro_dfd, "empty_in_ro", AT_EMPTY_PATH), EROFS);
+    {
+        int rw_fd = open("/tmp/ro_test_src.txt", O_RDONLY);
+        TEST_ASSERT(rw_fd >= 0);
+        TEST_ASSERT_ERRNO(linkat(rw_fd, "", ro_dfd, "rw_empty_in_ro", AT_EMPTY_PATH), EROFS);
+        close(rw_fd);
+    }
 
     char pfd_path[128], pdir_path[256];
     snprintf(pfd_path, sizeof(pfd_path), "/proc/self/fd/%d", ro_fd);

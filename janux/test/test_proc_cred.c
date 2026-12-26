@@ -139,11 +139,17 @@ static int run_proc_identity(int argc, char **argv) {
     }
     TEST_ASSERT(cp > 0 && waitpid(cp, &st, 0) == cp && WIFEXITED(st) && WEXITSTATUS(st) == 0);
 
-    /* 6. Failed execve (ENOENT, ENOEXEC) must leave caller's comm and cmdline untouched */
+    /* 6. Failed execve (ENOENT, EACCES on non-exec 0644, ENOEXEC on exec non-ELF) must leave comm/cmdline untouched */
     char *fail1[] = { "/tmp/no_such_bin_xyz", "nope", NULL };
     TEST_ASSERT_ERRNO(execv("/tmp/no_such_bin_xyz", fail1), ENOENT);
     char *fail2[] = { "/etc/os-release", "nope", NULL };
-    TEST_ASSERT_ERRNO(execv("/etc/os-release", fail2), ENOEXEC);
+    TEST_ASSERT_ERRNO(execv("/etc/os-release", fail2), EACCES);
+    int bfd = open("/tmp/bad_exec_text", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+    TEST_ASSERT(bfd >= 0 && write(bfd, "not-an-elf\n", 11) == 11);
+    close(bfd);
+    char *fail3[] = { "/tmp/bad_exec_text", "nope", NULL };
+    TEST_ASSERT_ERRNO(execv("/tmp/bad_exec_text", fail3), ENOEXEC);
+    TEST_ASSERT(unlink("/tmp/bad_exec_text") == 0);
     read_proc_comm("/proc/self/comm", pcomm2, sizeof(pcomm2));
     read_proc_stat_comm("/proc/self/stat", cscomm, sizeof(cscomm));
     pn2 = read_proc_cmdline("/proc/self/cmdline", pcmd2, sizeof(pcmd2));
@@ -247,6 +253,69 @@ int main(int argc, char **argv) {
                 TEST_ASSERT_ERRNO(setgid(0), EPERM);
                 TEST_ASSERT_ERRNO(setuid(0), EPERM);
             }
+#ifdef SYS_setfsuid
+            {
+                uid_t cur_u = getuid();
+                uid_t other_u = (cur_u == 65534) ? 65533 : 65534;
+                TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)-1) == (long)cur_u);
+                TEST_ASSERT(syscall(SYS_setfsuid, cur_u) == (long)cur_u);
+                TEST_ASSERT(syscall(SYS_setfsuid, other_u) == (long)cur_u);
+                TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)-1) == (long)cur_u);
+            }
+#endif
+#ifdef SYS_setfsgid
+            {
+                gid_t cur_g = getgid();
+                gid_t other_g = (cur_g == 65534) ? 65533 : 65534;
+                TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)-1) == (long)cur_g);
+                TEST_ASSERT(syscall(SYS_setfsgid, cur_g) == (long)cur_g);
+                TEST_ASSERT(syscall(SYS_setfsgid, other_g) == (long)cur_g);
+                TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)-1) == (long)cur_g);
+            }
+#endif
+            /* --no-fake-root execve checks: dir, 0644 file, 0645 (no u+x) -> EACCES; 0755 -> succeeds */
+            {
+                char *da[] = { "/tmp", NULL };
+                TEST_ASSERT_ERRNO(execv("/tmp", da), EACCES);
+                char *oa[] = { "/etc/os-release", NULL };
+                TEST_ASSERT_ERRNO(execv("/etc/os-release", oa), EACCES);
+
+                (void)unlink("/tmp/nfr_exec_copy");
+                int src = open("/usr/bin/test_proc_cred", O_RDONLY);
+                int dst = open("/tmp/nfr_exec_copy", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+                TEST_ASSERT(src >= 0 && dst >= 0);
+                char cbuf[8192];
+                ssize_t nr;
+                while ((nr = read(src, cbuf, sizeof(cbuf))) > 0) {
+                    ssize_t off = 0;
+                    while (off < nr) {
+                        ssize_t nw = write(dst, cbuf + off, (size_t)(nr - off));
+                        TEST_ASSERT(nw > 0);
+                        off += nw;
+                    }
+                }
+                TEST_ASSERT(nr == 0);
+                close(src);
+                close(dst);
+
+                char *ca[] = { "/tmp/nfr_exec_copy", "--exec-ok", NULL };
+                TEST_ASSERT_ERRNO(execv("/tmp/nfr_exec_copy", ca), EACCES);
+                if (getuid() != 0) {
+                    /* Owner lacks u+x (0645 = rw-r--r-x): must fail EACCES under --no-fake-root */
+                    TEST_ASSERT(chmod("/tmp/nfr_exec_copy", 0645) == 0);
+                    TEST_ASSERT_ERRNO(execv("/tmp/nfr_exec_copy", ca), EACCES);
+                }
+                TEST_ASSERT(chmod("/tmp/nfr_exec_copy", 0755) == 0);
+                pid_t np = fork();
+                if (np == 0) {
+                    execv("/tmp/nfr_exec_copy", ca);
+                    _exit(127);
+                }
+                int nst = 0;
+                TEST_ASSERT(np > 0 && waitpid(np, &nst, 0) == np &&
+                            WIFEXITED(nst) && WEXITSTATUS(nst) == 44);
+                TEST_ASSERT(unlink("/tmp/nfr_exec_copy") == 0);
+            }
             /* Main PIE image stays below top-down mmap/shared libraries in /proc/self/maps. */
             void *probe = mmap(NULL, 4096, PROT_READ, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
             TEST_ASSERT(probe != MAP_FAILED && (uintptr_t)&main < (uintptr_t)probe);
@@ -319,6 +388,10 @@ int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--execveat-memfd") == 0) {
         TEST_ASSERT(strcmp(argv[0], "memfd_guest") == 0);
         return 43;
+    }
+
+    if (argc >= 2 && strcmp(argv[1], "--exec-ok") == 0) {
+        return 44;
     }
 
     if (argc >= 2 && strcmp(argv[1], "--big-args") == 0) {
@@ -473,11 +546,25 @@ int main(int argc, char **argv) {
         assert_cmdline_exact(cmd, cn, want, 1);
     }
 
-    /* 1. Virtual supplementary groups + permanent privilege drop (sshd permanently_set_uid) */
+    /* 1. Virtual supplementary groups, setfsuid/setfsgid, & permanent privilege drop (sshd permanently_set_uid) */
     gid_t grps[8] = {0};
     TEST_ASSERT(getgroups(8, grps) == 1 && grps[0] == 0);
     pid_t cpid = fork();
     if (cpid == 0) {
+#ifdef SYS_setfsuid
+        TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)-1) == 0);
+        TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)1234) == 0);
+        TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)-1) == 1234);
+        TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)0) == 1234);
+        TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)-1) == 0);
+#endif
+#ifdef SYS_setfsgid
+        TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)-1) == 0);
+        TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)2345) == 0);
+        TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)-1) == 2345);
+        TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)0) == 2345);
+        TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)-1) == 0);
+#endif
         gid_t g1 = 65534;
         TEST_ASSERT(setgroups(1, &g1) == 0);
         TEST_ASSERT(setresgid(65534, 65534, 65534) == 0);
@@ -490,6 +577,16 @@ int main(int argc, char **argv) {
         TEST_ASSERT_ERRNO(seteuid(0), EPERM);
         TEST_ASSERT_ERRNO(setgroups(0, NULL), EPERM);
         TEST_ASSERT_ERRNO(chroot("/"), EPERM);
+#ifdef SYS_setfsuid
+        TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)-1) == 65534);
+        TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)0) == 65534);
+        TEST_ASSERT(syscall(SYS_setfsuid, (uid_t)-1) == 65534);
+#endif
+#ifdef SYS_setfsgid
+        TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)-1) == 65534);
+        TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)0) == 65534);
+        TEST_ASSERT(syscall(SYS_setfsgid, (gid_t)-1) == 65534);
+#endif
         _exit(0);
     }
     int cst = 0;
@@ -632,6 +729,98 @@ int main(int argc, char **argv) {
         too_many[16386] = NULL;
         TEST_ASSERT_ERRNO(execve("/bin/test_proc_cred", too_many, environ), E2BIG);
         free(too_many);
+    }
+
+    /* 7. execve/execveat S_ISDIR, !S_ISREG, X_OK, and #! interpreter permission checks under --fake-root */
+    {
+        char *da[] = { "/tmp", NULL };
+        TEST_ASSERT_ERRNO(execve("/tmp", da, environ), EACCES);
+        int tmp_dfd = open("/tmp", O_RDONLY | O_DIRECTORY);
+        TEST_ASSERT(tmp_dfd >= 0);
+        TEST_ASSERT_ERRNO(syscall(SYS_execveat, tmp_dfd, "", da, environ, AT_EMPTY_PATH), EACCES);
+        close(tmp_dfd);
+
+        /* Direct execve on FIFO must return EACCES immediately without blocking */
+        (void)unlink("/tmp/exec_direct_fifo");
+        TEST_ASSERT(mkfifo("/tmp/exec_direct_fifo", 0755) == 0);
+        char *fa[] = { "/tmp/exec_direct_fifo", NULL };
+        TEST_ASSERT_ERRNO(execve("/tmp/exec_direct_fifo", fa, environ), EACCES);
+        TEST_ASSERT(unlink("/tmp/exec_direct_fifo") == 0);
+
+        /* Non-executable 0644 regular ELF & 0644 #! script -> EACCES; 0645 (any exec bit) succeeds as fake-root */
+        (void)unlink("/tmp/fr_perm_elf");
+        int src = open("/usr/bin/test_proc_cred", O_RDONLY);
+        int dst = open("/tmp/fr_perm_elf", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        TEST_ASSERT(src >= 0 && dst >= 0);
+        char cbuf[8192];
+        ssize_t nr;
+        while ((nr = read(src, cbuf, sizeof(cbuf))) > 0) {
+            ssize_t off = 0;
+            while (off < nr) {
+                ssize_t nw = write(dst, cbuf + off, (size_t)(nr - off));
+                TEST_ASSERT(nw > 0);
+                off += nw;
+            }
+        }
+        TEST_ASSERT(nr == 0);
+        close(src);
+        close(dst);
+
+        char *pa[] = { "/tmp/fr_perm_elf", "--exec-ok", NULL };
+        TEST_ASSERT_ERRNO(execve("/tmp/fr_perm_elf", pa, environ), EACCES);
+        int p0644 = open("/tmp/fr_perm_elf", O_RDONLY);
+        TEST_ASSERT(p0644 >= 0);
+        TEST_ASSERT_ERRNO(syscall(SYS_execveat, p0644, "", pa, environ, AT_EMPTY_PATH), EACCES);
+        close(p0644);
+
+        /* 0644 #! script -> EACCES */
+        int scf = open("/tmp/fr_noexec_sc.sh", O_CREAT | O_WRONLY | O_TRUNC, 0644);
+        TEST_ASSERT(scf >= 0 && write(scf, "#!/bin/test_proc_cred --child\n", 30) == 30);
+        close(scf);
+        char *sca[] = { "/tmp/fr_noexec_sc.sh", NULL };
+        TEST_ASSERT_ERRNO(execve("/tmp/fr_noexec_sc.sh", sca, environ), EACCES);
+        TEST_ASSERT(unlink("/tmp/fr_noexec_sc.sh") == 0);
+
+        /* 0755 #! script pointing to 0644 interpreter -> EACCES; pointing to directory -> EACCES */
+        scf = open("/tmp/fr_bad_interp.sh", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+        TEST_ASSERT(scf >= 0 && write(scf, "#!/tmp/fr_perm_elf --child\n", 27) == 27);
+        close(scf);
+        char *bia[] = { "/tmp/fr_bad_interp.sh", NULL };
+        TEST_ASSERT_ERRNO(execve("/tmp/fr_bad_interp.sh", bia, environ), EACCES);
+        TEST_ASSERT(unlink("/tmp/fr_bad_interp.sh") == 0);
+
+        scf = open("/tmp/fr_dir_interp.sh", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+        TEST_ASSERT(scf >= 0 && write(scf, "#!/tmp\n", 7) == 7);
+        close(scf);
+        char *dia[] = { "/tmp/fr_dir_interp.sh", NULL };
+        TEST_ASSERT_ERRNO(execve("/tmp/fr_dir_interp.sh", dia, environ), EACCES);
+        TEST_ASSERT(unlink("/tmp/fr_dir_interp.sh") == 0);
+
+        /* 0755 non-ELF text -> ENOEXEC (proves X_OK passes and ELF probe runs) */
+        scf = open("/tmp/fr_not_elf", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+        TEST_ASSERT(scf >= 0 && write(scf, "plain text\n", 11) == 11);
+        close(scf);
+        char *nea[] = { "/tmp/fr_not_elf", NULL };
+        TEST_ASSERT_ERRNO(execve("/tmp/fr_not_elf", nea, environ), ENOEXEC);
+        TEST_ASSERT(unlink("/tmp/fr_not_elf") == 0);
+
+        /* memfd with fchmod(0644) -> EACCES on execveat(AT_EMPTY_PATH) */
+        int mfd = (int)syscall(SYS_memfd_create, "noexec_mfd", 1U /* MFD_CLOEXEC */);
+        TEST_ASSERT(mfd >= 0);
+        TEST_ASSERT(write(mfd, "#!/bin/test_proc_cred --child\n", 30) == 30);
+        TEST_ASSERT(fchmod(mfd, 0644) == 0);
+        TEST_ASSERT_ERRNO(syscall(SYS_execveat, mfd, "", pa, environ, AT_EMPTY_PATH), EACCES);
+        close(mfd);
+
+        /* Fake-root root (euid=0) honors POSIX CAP_DAC_OVERRIDE: 0645 (any exec bit set) succeeds */
+        TEST_ASSERT(chmod("/tmp/fr_perm_elf", 0645) == 0);
+        ep = fork();
+        if (ep == 0) {
+            execve("/tmp/fr_perm_elf", pa, environ);
+            _exit(127);
+        }
+        TEST_ASSERT(ep > 0 && waitpid(ep, &st, 0) == ep && WIFEXITED(st) && WEXITSTATUS(st) == 44);
+        TEST_ASSERT(unlink("/tmp/fr_perm_elf") == 0);
     }
 
     printf("PROC_CRED_OK\n");

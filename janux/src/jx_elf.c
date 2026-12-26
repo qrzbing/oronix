@@ -754,6 +754,52 @@ static void maybe_restore_zink_preload(int has_interp, const char *probe_interp,
     *spos_p = spos;
 }
 
+static int __attribute__((noinline)) exec_procfd_is_noexec(int pfd) {
+    char hbuf[PATH_MAX_LEN];
+    char vbuf[PATH_MAX_LEN];
+    if (get_base_vpath(pfd, vbuf, sizeof(vbuf), hbuf, sizeof(hbuf)) != 0) return 0;
+    if (c_strncmp(hbuf, "/memfd:", 7) == 0 || ends_with(hbuf, " (deleted)")) return 0;
+    return dmnt_is_noexec(vbuf, c_strlen(vbuf));
+}
+
+static int exec_vpath_is_noexec(const char *vpath, int is_unlinked_fd) {
+    if (!dyn_mnt_active() || is_unlinked_fd || !vpath || vpath[0] == '\0') return 0;
+    int pfd = -1;
+    if (dmnt_parse_proc_self_fd(vpath, &pfd)) {
+        return exec_procfd_is_noexec(pfd);
+    }
+    return dmnt_is_noexec(vpath, c_strlen(vpath));
+}
+
+/* Enforce POSIX regular-file & execute permission checks (fake-root root/non-root and --no-fake-root). */
+static int exec_check_perm(const struct stat *st, const char *host_path,
+                           int is_preopened, int is_unlinked_fd) {
+    if (!S_ISREG(st->st_mode)) return -EACCES;
+    if ((st->st_mode & 0111) == 0) return -EACCES;
+    if (g_fake_root) {
+        if (g_euid == 0) return 0;
+        uint32_t fuid = (st->st_uid == g_real_uid) ? 0U : st->st_uid;
+        uint32_t fgid = (st->st_gid == g_real_gid) ? 0U : st->st_gid;
+        if (fuid == g_euid) return (st->st_mode & 0100) ? 0 : -EACCES;
+        int in_grp = (fgid == g_egid);
+        for (int i = 0; !in_grp && i < g_nvgroups; i++) {
+            if (g_vgroups[i] == fgid) in_grp = 1;
+        }
+        if (in_grp) return (st->st_mode & 0010) ? 0 : -EACCES;
+        return (st->st_mode & 0001) ? 0 : -EACCES;
+    }
+    if (!is_preopened || (!is_unlinked_fd && host_path[0] == '/' &&
+                          c_strncmp(host_path, "/proc/self/fd/", 14) != 0)) {
+        long ar = sc3(__NR_faccessat, AT_FDCWD, (long)host_path, X_OK);
+        if (ar < 0) return (int)ar;
+        return 0;
+    }
+    if (g_real_uid == 0) return 0;
+    if (st->st_uid == g_real_uid) return (st->st_mode & 0100) ? 0 : -EACCES;
+    if (st->st_gid == g_real_gid) return (st->st_mode & 0010) ? 0 : -EACCES;
+    return (st->st_mode & 0001) ? 0 : -EACCES;
+}
+
 /* Stage argv/envp into dynamic mmap, handle #! shebangs & binfmt, replace guest memory, return entry+sp. */
 static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_argv,
                             char *const *u_envp, int exec_flags, int unmap_old, int *committed,
@@ -772,6 +818,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
     int argc = 0, envc = 0;
     int rc = 0;
     int preopened_fd = -1;
+    int cur_unlinked = 0;
     int fd = -1;
     int ifd = -1;
 
@@ -820,7 +867,12 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
             host_path[rl] = '\0';
             int is_unlinked = (c_strncmp(host_path, "/memfd:", 7) == 0) ||
                               ends_with(host_path, " (deleted)");
+            cur_unlinked = is_unlinked;
             if (host_path[0] == '/' && !is_unlinked &&
+                __builtin_expect(dyn_mnt_active(), 0) &&
+                dmnt_dfd_lookup(dirfd, host_path, cur_vpath, sizeof(cur_vpath))) {
+                /* virtual path recovered from fd table (preserves mountpoint flags) */
+            } else if (host_path[0] == '/' && !is_unlinked &&
                 strip_rootfs_prefix(host_path, cur_vpath, sizeof(cur_vpath)) == 1) {
                 /* virtual path recovered */
             } else if (host_path[0] == '/' && !is_unlinked &&
@@ -830,6 +882,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
                 memcpy(cur_vpath, fd_path, pos + 1);
             }
         } else {
+            cur_unlinked = 1;
             memcpy(host_path, fd_path, pos + 1);
             memcpy(cur_vpath, fd_path, pos + 1);
         }
@@ -864,15 +917,35 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
 
     int binfmt_hops = 0;
     for (int depth = 0; depth < 6; depth++) {
-        if (depth == 0 && preopened_fd >= 0) {
+        struct stat st;
+        int is_preopened = (depth == 0 && preopened_fd >= 0);
+        if (is_preopened) {
             fd = preopened_fd;
             preopened_fd = -1;
+            if (sc2(__NR_fstat, fd, (long)&st) != 0) { rc = -EACCES; goto out; }
+            if (!S_ISREG(st.st_mode)) { rc = -EACCES; goto out; }
+            if (exec_vpath_is_noexec(cur_vpath, cur_unlinked)) { rc = -EACCES; goto out; }
+            rc = exec_check_perm(&st, host_path, 1, cur_unlinked);
+            if (rc < 0) goto out;
         } else {
-            int oflags = O_RDONLY;
-            if (depth == 0 && (exec_flags & AT_SYMLINK_NOFOLLOW)) oflags |= O_NOFOLLOW;
+            int nofollow = (depth == 0 && (exec_flags & AT_SYMLINK_NOFOLLOW));
+            long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)host_path, (long)&st,
+                          nofollow ? AT_SYMLINK_NOFOLLOW : 0);
+            if (sr < 0) { rc = (int)sr; goto out; }
+            if (nofollow && S_ISLNK(st.st_mode)) { rc = -ELOOP; goto out; }
+            if (!S_ISREG(st.st_mode)) { rc = -EACCES; goto out; }
+            if (exec_vpath_is_noexec(cur_vpath, 0)) { rc = -EACCES; goto out; }
+            rc = exec_check_perm(&st, host_path, 0, 0);
+            if (rc < 0) goto out;
+            int oflags = O_RDONLY | O_NONBLOCK | O_NOCTTY;
+            if (nofollow) oflags |= O_NOFOLLOW;
             /* Opened without O_CLOEXEC so close_cloexec_fds() does not close it before load_elf_file */
             fd = (int)sc4(__NR_openat, AT_FDCWD, (long)host_path, oflags, 0);
             if (fd < 0) { rc = fd; goto out; }
+            if (sc2(__NR_fstat, fd, (long)&st) != 0 || !S_ISREG(st.st_mode) || (st.st_mode & 0111) == 0) {
+                rc = -EACCES;
+                goto out;
+            }
         }
 
         char hdr[256];
@@ -929,6 +1002,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
             rc = resolve_guest_path(AT_FDCWD, interp, RP_FOLLOW | RP_EXIST, host_path, sizeof(host_path),
                                     cur_vpath, sizeof(cur_vpath));
             if (rc < 0) goto out;
+            cur_unlinked = 0;
             continue;
         }
 
@@ -959,6 +1033,7 @@ static int exec_guest_image(int dirfd, const char *guest_path, char *const *u_ar
                                     host_path, sizeof(host_path),
                                     cur_vpath, sizeof(cur_vpath));
             if (rc < 0) goto out;
+            cur_unlinked = 0;
             continue;
         }
         break;

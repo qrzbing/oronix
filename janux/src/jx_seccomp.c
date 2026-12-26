@@ -526,6 +526,12 @@ static void install_seccomp_and_sigsys(void) {
         /* Trap cold cred setters even without --fake-root so Android Zygote seccomp cannot reject no-op setgid(getgid()). */
         __NR_setuid, __NR_setgid, __NR_setreuid, __NR_setregid,
         __NR_setresuid, __NR_setresgid, __NR_setgroups,
+#ifdef __NR_setfsuid
+        __NR_setfsuid,
+#endif
+#ifdef __NR_setfsgid
+        __NR_setfsgid,
+#endif
     };
     static const uint32_t fake_root_trapped[] = {
         __NR_fchown, __NR_sendmsg,

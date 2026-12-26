@@ -631,6 +631,21 @@ static long __attribute__((noinline)) check_access_w_ro(const char *host, const 
     return -EROFS;
 }
 
+/* Cold path: enforce POSIX ENOTDIR when a resolved path ended with a trailing slash on a non-directory. */
+static int __attribute__((noinline)) check_trailing_slash_dir(const char *host_path,
+                                                              int is_pass, int flags) {
+    struct stat st;
+    long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)host_path, (long)&st,
+                  is_pass ? 0 : AT_SYMLINK_NOFOLLOW);
+    if (sr == 0) {
+        if (S_ISDIR(st.st_mode)) return 0;
+        if (flags & RP_CHECK_RO_CREATE) return 0;
+        return -ENOTDIR;
+    }
+    if (sr == -ENOENT) return (flags & RP_EXIST) ? -ENOENT : 0;
+    return 0;
+}
+
 /*
  * Resolve (dirfd, guest_path) inside the virtual root, following symlinks in userspace
  * so absolute symlinks (e.g., /lib64/ld-linux-x86-64.so.2 -> /usr/lib/...) stay jailed.
@@ -698,6 +713,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
     int nix_dir_seen = 0;
     int host_valid = 0;
     int host_is_pass = 0;
+    int had_trailing_slash = 0;
     uint8_t parent_ck = NC_EMPTY;
     size_t off = 0;
 
@@ -758,9 +774,11 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
         int is_last = (rem[next_off] == '\0');
 
         if (comp_len == 1 && rem[comp_start] == '.') {
+            if (trailing_slash) had_trailing_slash = 1;
             continue;
         }
         if (comp_len == 2 && rem[comp_start] == '.' && rem[comp_start + 1] == '.') {
+            had_trailing_slash = trailing_slash;
 #if JANUX_ENABLE_DIR_CACHE
             dc_clean = 0;
             dc_pending_len = 0;
@@ -790,6 +808,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
         vlen += comp_len;
         vpath[vlen] = '\0';
         host_valid = 0;
+        had_trailing_slash = trailing_slash;
         if (immut_root_len) vhash = nix_hash_step(vhash, vpath + prev_vlen, vlen - prev_vlen);
 
         int should_follow = (!is_last) || trailing_slash || follow_last;
@@ -892,6 +911,7 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
             memcpy(rem, target, (size_t)tlen);
             off = 0;
             host_valid = 0;
+            had_trailing_slash = 0;
             immut_root_len = 0;
             parent_ck = NC_EMPTY;
             nix_dir_seen = 0;
@@ -990,6 +1010,10 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
         if (map_rc < 0) return map_rc;
     }
     if (sc) sc->leaf_is_pass = (uint8_t)host_is_pass;
+    if (__builtin_expect(had_trailing_slash && vlen > 1, 0)) {
+        int trc = check_trailing_slash_dir(host_out, host_is_pass, flags);
+        if (trc < 0) return trc;
+    }
     if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE | RP_CHECK_RO_DIRENT)) &&
                          (dyn_mnt_active() || g_has_ro_binds), 0)) {
         return check_path_ro(host_out, vpath, vlen, flags);

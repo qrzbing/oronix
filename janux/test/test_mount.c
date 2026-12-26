@@ -62,6 +62,9 @@
 #ifndef MOUNT_ATTR_NODEV
 #define MOUNT_ATTR_NODEV 0x00000004ULL
 #endif
+#ifndef MOUNT_ATTR_NOEXEC
+#define MOUNT_ATTR_NOEXEC 0x00000008ULL
+#endif
 #ifndef CLONE_NEWCGROUP
 #define CLONE_NEWCGROUP 0x02000000
 #endif
@@ -378,6 +381,65 @@ static void test_binds_tmpfs_ro_and_rec(void) {
         read_file_str("/proc/self/mountinfo", mi, sizeof(mi));
         TEST_ASSERT(strstr(mi, " /tmp/m_tmp1 ") != NULL);
         TEST_ASSERT(strstr(mi, " /tmp/m_tmp1/dst_rec ro") != NULL);
+
+        /* DMNT_NOEXEC enforcement on MS_BIND|MS_NOEXEC, execveat(AT_EMPTY_PATH), #! interpreter, MS_REMOUNT, mount_setattr */
+        TEST_ASSERT(mkdir("/tmp/m_tmp1/nx_src", 0755) == 0);
+        TEST_ASSERT(mkdir("/tmp/m_tmp1/nx_mnt", 0755) == 0);
+        {
+            int bsrc = open("/bin/test_mount", O_RDONLY);
+            int bdst = open("/tmp/m_tmp1/nx_src/bin_nx", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+            TEST_ASSERT(bsrc >= 0 && bdst >= 0);
+            char xbuf[8192];
+            ssize_t xnr;
+            while ((xnr = read(bsrc, xbuf, sizeof(xbuf))) > 0) {
+                ssize_t xoff = 0;
+                while (xoff < xnr) {
+                    ssize_t xnw = write(bdst, xbuf + xoff, (size_t)(xnr - xoff));
+                    TEST_ASSERT(xnw > 0);
+                    xoff += xnw;
+                }
+            }
+            TEST_ASSERT(xnr == 0);
+            close(bsrc);
+            close(bdst);
+        }
+        TEST_ASSERT(mount("/tmp/m_tmp1/nx_src", "/tmp/m_tmp1/nx_mnt", NULL, MS_BIND | MS_NOEXEC, NULL) == 0);
+        {
+            char *nxa[] = { "/tmp/m_tmp1/nx_mnt/bin_nx", "--ovl-exec-check", "/tmp/m_tmp1/nx_mnt/bin_nx", NULL };
+            TEST_ASSERT_ERRNO(execv("/tmp/m_tmp1/nx_mnt/bin_nx", nxa), EACCES);
+            int nxfd = open("/tmp/m_tmp1/nx_mnt/bin_nx", O_RDONLY);
+            TEST_ASSERT(nxfd >= 0);
+            TEST_ASSERT_ERRNO(syscall(SYS_execveat, nxfd, "", nxa, environ, AT_EMPTY_PATH), EACCES);
+            close(nxfd);
+
+            /* #! script on exec mount pointing to interpreter on noexec mount -> EACCES */
+            int scfd = open("/tmp/m_tmp1/call_nx_interp.sh", O_CREAT | O_WRONLY | O_TRUNC, 0755);
+            TEST_ASSERT(scfd >= 0);
+            const char *nxsc = "#!/tmp/m_tmp1/nx_mnt/bin_nx --ovl-exec-check\n";
+            TEST_ASSERT(write(scfd, nxsc, strlen(nxsc)) == (ssize_t)strlen(nxsc));
+            close(scfd);
+            char *sca[] = { "/tmp/m_tmp1/call_nx_interp.sh", NULL };
+            TEST_ASSERT_ERRNO(execv("/tmp/m_tmp1/call_nx_interp.sh", sca), EACCES);
+
+            /* Remount clearing MS_NOEXEC allows execve to succeed */
+            TEST_ASSERT(mount(NULL, "/tmp/m_tmp1/nx_mnt", NULL, MS_REMOUNT | MS_BIND, NULL) == 0);
+            pid_t nxp = fork();
+            if (nxp == 0) {
+                execv("/tmp/m_tmp1/nx_mnt/bin_nx", nxa);
+                _exit(127);
+            }
+            int nxst = 0;
+            TEST_ASSERT(nxp > 0 && waitpid(nxp, &nxst, 0) == nxp && WIFEXITED(nxst) && WEXITSTATUS(nxst) == 0);
+
+            /* Re-applying MOUNT_ATTR_NOEXEC via mount_setattr blocks execve with EACCES again */
+            int nxdfd = open("/tmp/m_tmp1/nx_mnt", O_RDONLY | O_PATH | O_CLOEXEC);
+            TEST_ASSERT(nxdfd >= 0);
+            struct test_mount_attr nx_attr = { .attr_set = MOUNT_ATTR_NOEXEC, .attr_clr = 0, .propagation = 0, .userns_fd = 0 };
+            TEST_ASSERT(syscall(__NR_mount_setattr, nxdfd, "", AT_EMPTY_PATH, &nx_attr, sizeof(nx_attr)) == 0);
+            close(nxdfd);
+            TEST_ASSERT_ERRNO(execv("/tmp/m_tmp1/nx_mnt/bin_nx", nxa), EACCES);
+            TEST_ASSERT(umount2("/tmp/m_tmp1/nx_mnt", 0) == 0);
+        }
 
         /* Non-detach umount2 must fail EBUSY when child mount exists; MNT_DETACH succeeds */
         TEST_ASSERT_ERRNO(umount2("/tmp/m_tmp1/dst_rec", 0), EBUSY);
@@ -2397,6 +2459,16 @@ static void test_overlay_redteam_edges(void) {
         TEST_ASSERT_ERRNO(rename("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/mnt2/same_x.txt"), EXDEV);
         TEST_ASSERT_ERRNO(link("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/mnt2/same_l.txt"), EXDEV);
         TEST_ASSERT_ERRNO(rename("/tmp/ovl_rt/mnt/same.txt", "/tmp/ovl_rt/outside.txt"), EXDEV);
+        {
+            /* OverlayFS linkat(AT_EMPTY_PATH): intra-overlay succeeds (copies up lower), cross-mount -> EXDEV */
+            int ov_fd = open("/tmp/ovl_rt/mnt/same.txt", O_RDONLY);
+            TEST_ASSERT(ov_fd >= 0);
+            TEST_ASSERT(linkat(ov_fd, "", AT_FDCWD, "/tmp/ovl_rt/mnt/same_empty_lnk.txt", AT_EMPTY_PATH) == 0);
+            TEST_ASSERT(stat("/tmp/ovl_rt/mnt/same_empty_lnk.txt", &st) == 0 && S_ISREG(st.st_mode));
+            TEST_ASSERT_ERRNO(linkat(ov_fd, "", AT_FDCWD, "/tmp/ovl_rt/outside_empty_lnk.txt", AT_EMPTY_PATH), EXDEV);
+            close(ov_fd);
+            TEST_ASSERT(unlink("/tmp/ovl_rt/mnt/same_empty_lnk.txt") == 0);
+        }
         TEST_ASSERT(umount2("/tmp/ovl_rt/mnt2", 0) == 0);
 
         /* utimensat(AT_SYMLINK_NOFOLLOW) and lchown on lower symlink copy up without mutating lower */

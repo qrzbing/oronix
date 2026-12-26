@@ -638,9 +638,10 @@ static void sigsys_handler(int sig, siginfo_t *info, void *ucontext) {
                 if (check_guest_bpf_trap(sig, info, (ucontext_t *)ucontext)) return;
             }
         } else if (uc_get_nr((const ucontext_t *)ucontext) == __NR_copy_file_range ||
+                   uc_get_nr((const ucontext_t *)ucontext) == __NR_faccessat2 ||
                    __atomic_load_n(&g_probing_host_syscall, __ATOMIC_ACQUIRE)) {
-            /* Silently return -ENOSYS for copy_file_range (trapped on Android <14 Zygote)
-             * and during startup host-syscall availability probes (e.g. statx on Android 10). */
+            /* Silently return -ENOSYS for copy_file_range (trapped on Android <14 Zygote),
+             * faccessat2 (Android <12 Zygote), and startup host-syscall probes (e.g. statx). */
             uc_set_ret((ucontext_t *)ucontext, -ENOSYS);
             return;
         }

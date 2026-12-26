@@ -610,6 +610,19 @@ static int dmnt_is_ro(const char *vpath, size_t vlen) {
     }
 }
 
+static int dmnt_is_noexec(const char *vpath, size_t vlen) {
+    if (!dyn_mnt_active() || !vpath || vlen == 0) return 0;
+    for (;;) {
+        uint32_t s1 = dmnt_read_begin();
+        int bi = dmnt_find_best_internal(vpath, vlen);
+        uint32_t fl = (bi >= 0) ? g_dmnt.mounts[bi].flags : g_dmnt.root_flags;
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (s1 == __atomic_load_n(&g_dmnt.seq, __ATOMIC_RELAXED)) {
+            return (fl & DMNT_NOEXEC) != 0;
+        }
+    }
+}
+
 static int dmnt_host_is_ro(const char *host, size_t hlen) {
     if (!host || hlen == 0) return 0;
     for (;;) {
@@ -2032,6 +2045,7 @@ static inline int dyn_mnt_in_vuserns(void) { return 0; }
 static inline uint32_t dyn_mnt_vns_mask(void) { return 0U; }
 static inline int dyn_mnt_in_vnetns(void) { return 0; }
 static inline int dmnt_holds_lock(uint64_t self_id) { (void)self_id; return 0; }
+static inline int dmnt_is_noexec(const char *v, size_t vl) { (void)v; (void)vl; return 0; }
 static inline void dmnt_dfd_set(int fd, const char *h, const char *v) { (void)fd; (void)h; (void)v; }
 static inline void dmnt_record_open_fd(int fd, char *p1, const char *p2) { (void)fd; (void)p1; (void)p2; }
 static inline void dmnt_dfd_dup(int oldfd, int newfd) { (void)oldfd; (void)newfd; }

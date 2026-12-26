@@ -366,6 +366,46 @@ static int run_linkat_fallback(int expect_cfr_errno) {
     TEST_ASSERT_ERRNO(linkat(AT_FDCWD, "/tmp/no_such_link_src", AT_FDCWD, "/tmp/no_such_link_dst", 0),
                       ENOENT);
 
+    /* 7. linkat(AT_EMPTY_PATH) under SELinux EACCES fallback: reg fd (preserving offset), O_PATH, symlink, dir/badfd */
+    (void)unlink("/tmp/link_empty_path_dst1");
+    (void)unlink("/tmp/link_empty_path_dst2");
+    (void)unlink("/tmp/link_empty_path_sym");
+    {
+        int sfd = open("/tmp/link_dst1.bin", O_RDONLY);
+        TEST_ASSERT(sfd >= 0);
+        TEST_ASSERT(lseek(sfd, 123, SEEK_SET) == 123);
+        TEST_ASSERT(linkat(sfd, "", AT_FDCWD, "/tmp/link_empty_path_dst1", AT_EMPTY_PATH) == 0);
+        TEST_ASSERT(lseek(sfd, 0, SEEK_CUR) == 123);
+        verify_file_exact("/tmp/link_empty_path_dst1", payload, PAYLOAD_LEN);
+        TEST_ASSERT_ERRNO(linkat(sfd, "", AT_FDCWD, "/tmp/link_empty_path_dst1", AT_EMPTY_PATH), EEXIST);
+        close(sfd);
+
+        int pfd = open("/tmp/link_dst1.bin", O_PATH);
+        TEST_ASSERT(pfd >= 0);
+        TEST_ASSERT(linkat(pfd, "", AT_FDCWD, "/tmp/link_empty_path_dst2", AT_EMPTY_PATH) == 0);
+        verify_file_exact("/tmp/link_empty_path_dst2", payload, PAYLOAD_LEN);
+        close(pfd);
+
+        int symfd = open("/tmp/link_sym_src", O_PATH | O_NOFOLLOW);
+        TEST_ASSERT(symfd >= 0);
+        TEST_ASSERT(linkat(symfd, "", AT_FDCWD, "/tmp/link_empty_path_sym", AT_EMPTY_PATH) == 0);
+        TEST_ASSERT(lstat("/tmp/link_empty_path_sym", &lst) == 0 && S_ISLNK(lst.st_mode));
+        memset(target, 0, sizeof(target));
+        tl = readlink("/tmp/link_empty_path_sym", target, sizeof(target) - 1);
+        TEST_ASSERT(tl > 0 && strcmp(target, "/etc/os-release") == 0);
+        close(symfd);
+
+        int dirfd = open("/tmp/link_dir", O_RDONLY | O_DIRECTORY);
+        TEST_ASSERT(dirfd >= 0);
+        TEST_ASSERT_ERRNO(linkat(dirfd, "", AT_FDCWD, "/tmp/link_empty_dir_dst", AT_EMPTY_PATH), EPERM);
+        close(dirfd);
+        TEST_ASSERT_ERRNO(linkat(-1, "", AT_FDCWD, "/tmp/link_empty_bad_dst", AT_EMPTY_PATH), EBADF);
+
+        TEST_ASSERT(unlink("/tmp/link_empty_path_dst1") == 0);
+        TEST_ASSERT(unlink("/tmp/link_empty_path_dst2") == 0);
+        TEST_ASSERT(unlink("/tmp/link_empty_path_sym") == 0);
+    }
+
     printf("LINKAT_FALLBACK_OK\n");
     return 0;
 }
