@@ -2,7 +2,7 @@
 set -euo pipefail
 
 # Zero-dependency static architecture boundary gate for Oronix Java sources.
-# Enforces (7 gates):
+# Enforces (8 gates):
 #   1. Package-directory consistency & no wildcard internal imports
 #   2. Root Manifest/JNI anchor pinning
 #   3. core/ package boundary (no ui/store/template/gpu/portal/x11/desktop/usb imports)
@@ -10,6 +10,7 @@ set -euo pipefail
 #   5. Pure-JVM zero-Android boundary across all pure-JVM classes
 #   6. Zero AndroidX & zero legacy AlertDialog/Spinner widgets
 #   7. Manifest & Accessibility hygiene (main APK zero BIND_ACCESSIBILITY_SERVICE / AccessibilityService)
+#   8. Agent docs gate (AGENTS.md / CLAUDE.md / .agents/maps/*.md budgets, prose wall, liveness & ownership)
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
@@ -150,7 +151,7 @@ else
     fi
 fi
 if [ "$c1_err" -eq 0 ]; then
-    pass "1. Package-directory consistency & zero wildcard internal imports (${#ALL_SRC_FILES[@]} app, ${#ALL_TEST_FILES[@]} tests)"
+    pass "[1/8] Package-directory consistency & zero wildcard internal imports (${#ALL_SRC_FILES[@]} app, ${#ALL_TEST_FILES[@]} tests)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -183,7 +184,7 @@ for cls in "${ROOT_ANCHORS[@]}"; do
     fi
 done
 if [ "$c2_err" -eq 0 ]; then
-    pass "2. Root Manifest/JNI anchor pinning (${#ROOT_ANCHORS[@]} classes in today.honkai.oronix)"
+    pass "[2/8] Root Manifest/JNI anchor pinning (${#ROOT_ANCHORS[@]} classes in today.honkai.oronix)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -199,7 +200,7 @@ if [ -n "$matches" ]; then
     c3_err=1
 fi
 if [ "$c3_err" -eq 0 ]; then
-    pass "3. core/ boundary (no dependency on ui/store/template/gpu/portal/x11/desktop/usb)"
+    pass "[3/8] core/ boundary (no dependency on ui/store/template/gpu/portal/x11/desktop/usb)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -221,7 +222,7 @@ if [ -n "$matches" ]; then
     c4_err=1
 fi
 if [ "$c4_err" -eq 0 ]; then
-    pass "4. store/ isolation (no imports from core/distro/gpu/display/input/x11/portal/platform/desktop/usb)"
+    pass "[4/8] store/ isolation (no imports from core/distro/gpu/display/input/x11/portal/platform/desktop/usb)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -299,7 +300,7 @@ if [ -n "$matches" ]; then
     c5_err=1
 fi
 if [ "$c5_err" -eq 0 ]; then
-    pass "5. Pure-JVM zero-Android boundary (${#PURE_JVM_FILES[@]} classes)"
+    pass "[5/8] Pure-JVM zero-Android boundary (${#PURE_JVM_FILES[@]} classes)"
 fi
 
 # ---------------------------------------------------------------------------
@@ -315,7 +316,7 @@ if [ -n "$matches" ]; then
     c6_err=1
 fi
 if [ "$c6_err" -eq 0 ]; then
-    pass "6. Zero AndroidX & zero legacy AlertDialog/Spinner widgets"
+    pass "[6/8] Zero AndroidX & zero legacy AlertDialog/Spinner widgets"
 fi
 
 # ---------------------------------------------------------------------------
@@ -350,7 +351,24 @@ if [ -n "$c7_out" ]; then
     done <<< "$c7_out"
 fi
 if [ "$c7_err" -eq 0 ]; then
-    pass "7. Manifest & Accessibility hygiene (main APK zero BIND_ACCESSIBILITY_SERVICE / AccessibilityService)"
+    pass "[7/8] Manifest & Accessibility hygiene (main APK zero BIND_ACCESSIBILITY_SERVICE / AccessibilityService)"
+fi
+
+# ---------------------------------------------------------------------------
+# 8. Agent docs gate (AGENTS.md / CLAUDE.md / .agents/maps/*.md)
+# ---------------------------------------------------------------------------
+c8_err=0
+c8_out="$(python3 "$ROOT_DIR/tools/check-agents.py" --root "$ROOT_DIR" 2>&1)" || c8_err=1
+if [ "$c8_err" -ne 0 ]; then
+    if [ -n "$c8_out" ]; then
+        while IFS= read -r m; do
+            fail "$m"
+        done <<< "$c8_out"
+    else
+        fail "[8/8] Agent docs gate failed (tools/check-agents.py exited non-zero)"
+    fi
+else
+    pass "[8/8] Agent docs gate ($c8_out)"
 fi
 
 if [ "$FAILURES" -gt 0 ]; then
