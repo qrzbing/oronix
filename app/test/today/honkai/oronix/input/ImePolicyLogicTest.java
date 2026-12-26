@@ -47,6 +47,13 @@ public final class ImePolicyLogicTest {
             && "resize".equals(ImePolicyLogic.resolveImeMode("overlay", "resize"))
             && "overlay".equals(ImePolicyLogic.resolveImeMode("overlay", ""))
             && "resize".equals(ImePolicyLogic.resolveImeMode("resize", "")), "resolveImeMode");
+        check("pan".equals(ImePolicyLogic.normalizeImeMode("pan"))
+            && "pan".equals(ImePolicyLogic.normalizeImeModeOverride("pan"))
+            && "pan".equals(ImePolicyLogic.resolveImeMode("resize", "pan"))
+            && "pan".equals(ImePolicyLogic.resolveImeMode("pan", ""))
+            && "overlay".equals(ImePolicyLogic.resolveImeMode("pan", "overlay")), "pan layout mode normalize/resolve");
+        check(ImePolicyLogic.isImeOverlay("pan") && ImePolicyLogic.isImePan("pan")
+            && !ImePolicyLogic.isImePan("overlay") && !ImePolicyLogic.isImePan("resize"), "pan is a non-resizing layout");
         check(ImePolicyLogic.isImeOverlay("overlay") && !ImePolicyLogic.isImeOverlay("resize") && !ImePolicyLogic.isImeOverlay(""),
             "isImeOverlay");
 

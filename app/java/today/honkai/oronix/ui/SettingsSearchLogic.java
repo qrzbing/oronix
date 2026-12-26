@@ -401,6 +401,10 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_ime_hw_kbd_direct_title),
             "physical hardware keyboard local direct passthrough android ime bridge xr desktop 本机 实体键盘 物理键盘 直通 输入法桥接"));
         entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.distro_ime_pan),
+            I18n.t(S.setsec_ime_sec_layout),
+            "pan follow caret cursor shift view keyboard covers text menu closes resize overlay 平移 跟随光标 上移 键盘挡住 菜单消失 悬浮覆盖"));
+        entries.add(new Entry(
             TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_auto_popup),
             I18n.t(S.setsec_ime_auto_show_focus_title) + " \u00b7 " + I18n.t(S.setsec_ime_auto_show_tap_title)
                 + " \u00b7 " + I18n.t(S.setsec_ime_auto_show_manual_title),

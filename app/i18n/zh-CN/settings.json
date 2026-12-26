@@ -566,6 +566,7 @@
   "setsec.ime_nav_bypass_sub": "默认关闭（需 Android 11+）。仅用于绕过部分输入法缺陷（如 Xime 剪贴板建议未弹出候选条却在后台拦截左/右/Home/End 且按 Esc 无法退出）：在屏幕上无可见输入法窗口且未组字时直接将水平方向键交给 Linux。正常输入法无需开启。",
   "setsec.ime_nav_bypass_title": "绕过隐藏输入法吞掉方向键",
   "setsec.ime_overlay_sub": "软键盘直接覆盖在画面上方，不触发窗口尺寸重排，适合游戏与全屏应用",
+  "setsec.ime_pan_sub": "窗口不缩放；软键盘弹出时画面上移，让光标停在键盘上方合适的位置。适合 VS Code 等菜单会因窗口缩放而关闭的应用",
   "setsec.ime_reset_confirm_msg": "确定将本页的全局输入法策略与悬浮按钮配置恢复为默认值吗？（不会影响单应用覆盖与快捷键绑定）",
   "setsec.ime_reset_confirm_title": "恢复输入法默认设置？",
   "setsec.ime_reset_done": "已恢复默认输入法设置",

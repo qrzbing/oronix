@@ -425,4 +425,38 @@ public final class ViewportLayoutLogic {
         }
         return 1.0f;
     }
+
+    /**
+     * Overlay soft-keyboard layout: how far (px, {@code >= 0}) the guest surface is shifted up so
+     * the text caret stays visible above the keyboard. The guest window itself is never resized,
+     * so showing or hiding the keyboard cannot disturb the client (a resize makes Chromium/Electron
+     * close menus and re-focus the editor, which re-shows the keyboard).
+     * <p>All coordinates are in the host content area with no shift applied. The current shift is
+     * kept whenever the caret is already fully visible under it (no jitter while typing), and a
+     * client that reports no caret leaves the shift untouched (plain overlay when it never does).
+     */
+    /**
+     * Breathing room kept between the caret and the keyboard (and the top edge) in Pan layout:
+     * a quarter of the visible band, so the line being typed sits clear of the keyboard with a
+     * few lines of context below it, bounded so small and huge bands both stay sensible.
+     */
+    public static int computeImePanMargin(int visibleBandPx, int minPx, int maxPx) {
+        int lo = Math.max(0, minPx);
+        int hi = Math.max(lo, maxPx);
+        return Math.max(lo, Math.min(visibleBandPx / 4, hi));
+    }
+
+    public static int computeImeOverlayPan(int currentPanPx, boolean hasCaret,
+                                           int caretTopPx, int caretBottomPx,
+                                           int visibleTopPx, int visibleBottomPx,
+                                           int imeInsetPx, int marginPx) {
+        if (imeInsetPx <= 0) return 0;
+        int cur = Math.max(0, Math.min(currentPanPx, imeInsetPx));
+        if (!hasCaret) return cur;
+        int margin = Math.max(0, marginPx);
+        int minPan = caretBottomPx + margin - visibleBottomPx;  /* reveal the caret's bottom edge */
+        int maxPan = caretTopPx - margin - visibleTopPx;        /* keep the caret's top edge on screen */
+        int pan = Math.max(minPan, Math.min(cur, maxPan));
+        return Math.max(0, Math.min(pan, imeInsetPx));
+    }
 }

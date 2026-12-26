@@ -13,6 +13,29 @@ public final class ViewportLayoutLogicTest {
     }
 
     public static void main(String[] args) {
+        check(ViewportLayoutLogic.computeImePanMargin(800, 24, 96) == 96, "pan margin capped");
+        check(ViewportLayoutLogic.computeImePanMargin(200, 24, 96) == 50, "pan margin quarter of band");
+        check(ViewportLayoutLogic.computeImePanMargin(40, 24, 96) == 24, "pan margin floor");
+        check(ViewportLayoutLogic.computeImePanMargin(-5, 24, 10) == 24, "pan margin degenerate bounds");
+        /* Overlay keyboard: caret-follow pan (content 0..1000, keyboard 400 px => visible 0..600) */
+        check(ViewportLayoutLogic.computeImeOverlayPan(0, true, 100, 130, 0, 600, 400, 20) == 0,
+            "pan: caret above the keyboard needs no shift");
+        check(ViewportLayoutLogic.computeImeOverlayPan(0, true, 700, 730, 0, 600, 400, 20) == 150,
+            "pan: caret under the keyboard is lifted just above it");
+        check(ViewportLayoutLogic.computeImeOverlayPan(150, true, 660, 690, 0, 600, 400, 20) == 150,
+            "pan: shift kept while the caret stays visible under it");
+        check(ViewportLayoutLogic.computeImeOverlayPan(150, true, 100, 130, 0, 600, 400, 20) == 80,
+            "pan: caret scrolled off the top pulls the shift back");
+        check(ViewportLayoutLogic.computeImeOverlayPan(0, true, 980, 1000, 0, 600, 400, 20) == 400,
+            "pan: never shifts further than the keyboard height");
+        check(ViewportLayoutLogic.computeImeOverlayPan(150, true, 700, 730, 0, 600, 0, 20) == 0,
+            "pan: keyboard hidden resets the shift");
+        check(ViewportLayoutLogic.computeImeOverlayPan(150, false, 0, 0, 0, 600, 400, 20) == 150,
+            "pan: caret temporarily unknown keeps the shift");
+        check(ViewportLayoutLogic.computeImeOverlayPan(0, false, 0, 0, 0, 600, 400, 20) == 0,
+            "pan: a client that never reports a caret is plain overlay");
+        check(ViewportLayoutLogic.computeImeOverlayPan(0, true, 100, 900, 0, 600, 400, 20) == 320,
+            "pan: a caret taller than the visible area keeps its bottom visible");
         I18n.initFromDirectory(new File("build/i18n-assets/i18n"), "en", Locale.US);
 
         /* 1. Scale and orientation override helpers */

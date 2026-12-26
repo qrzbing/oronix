@@ -57,6 +57,9 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private int imeHint;
     private int imePurpose;
     private boolean hasImeCursor;
+    /* Last tap on guest content (target-view px): the pan anchor for clients that never report a caret. */
+    private boolean hasTapAnchor;
+    private float tapAnchorX, tapAnchorY;
     private int imeCurX, imeCurY, imeCurW, imeCurH;
 
     /* Orthogonal 3-level lattice FSM state */
@@ -1106,6 +1109,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         }
         bindingDirty = true;
         reconcile(hostConfig(), withinManualGrace, false, false);
+        host.onImeCursorRectChanged();
     }
 
     public void onImeState(int state, int hint, int purpose, boolean suppressAuto) {
@@ -1206,7 +1210,38 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         } else if (cursorMonitorActive) {
             emitCursorAnchorInfo(false);
         }
+        host.onImeCursorRectChanged();
         emitDebugSnapshotIfActive();
+    }
+
+    /**
+     * Writes the guest caret rectangle in target-view pixels to {@code out} ({@code x, y, w, h}).
+     * Returns false when the client has reported none for the active editor.
+     */
+    public boolean getImeCursorRectInTarget(int[] out) {
+        if (out == null || out.length < 4) return false;
+        if (!hasImeCursor || !wlEnabled) {
+            /* Clients such as Electron never send set_cursor_rectangle. The place the user last
+             * tapped is where they are looking and, for a text field, where the caret went. */
+            View target = targetView();
+            if (!hasTapAnchor || target == null) return false;
+            int half = Math.round(12f * target.getResources().getDisplayMetrics().density);
+            out[0] = Math.round(tapAnchorX);
+            out[1] = Math.round(tapAnchorY) - half;
+            out[2] = 0;
+            out[3] = half * 2;
+            return true;
+        }
+        cursorTransformBuf[0] = 0f;
+        cursorTransformBuf[1] = 0f;
+        cursorTransformBuf[2] = 1f;
+        cursorTransformBuf[3] = 1f;
+        if (!host.getImeCursorTransform(cursorTransformBuf)) return false;
+        out[0] = Math.round(cursorTransformBuf[0] + imeCurX * cursorTransformBuf[2]);
+        out[1] = Math.round(cursorTransformBuf[1] + imeCurY * cursorTransformBuf[3]);
+        out[2] = Math.round(imeCurW * cursorTransformBuf[2]);
+        out[3] = Math.round(imeCurH * cursorTransformBuf[3]);
+        return true;
     }
 
     /** Re-emits CursorAnchorInfo and debug overlay after host surface or focused desktop window moves/resizes. */

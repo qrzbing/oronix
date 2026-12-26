@@ -9,6 +9,8 @@ import today.honkai.oronix.display.ExternalDisplayLogic;
 public final class ImePolicyLogic {
     public static final String IME_MODE_RESIZE = "resize";
     public static final String IME_MODE_OVERLAY = "overlay";
+    /** Overlay (the guest window is never resized) plus a view pan that keeps the caret above the keyboard. */
+    public static final String IME_MODE_PAN = "pan";
 
     public static final String HW_KBD_IME_WIN_OFF = "off";
     public static final String HW_KBD_IME_WIN_MANUAL = "manual";
@@ -207,7 +209,7 @@ public final class ImePolicyLogic {
         }
 
         public boolean isLayoutOverlay() {
-            return IME_MODE_OVERLAY.equals(layoutMode);
+            return isImeOverlay(layoutMode);
         }
     }
 
@@ -697,12 +699,15 @@ public final class ImePolicyLogic {
     }
 
     public static String normalizeImeMode(String v) {
-        return IME_MODE_OVERLAY.equals(v) ? IME_MODE_OVERLAY : IME_MODE_RESIZE;
+        if (IME_MODE_OVERLAY.equals(v)) return IME_MODE_OVERLAY;
+        if (IME_MODE_PAN.equals(v)) return IME_MODE_PAN;
+        return IME_MODE_RESIZE;
     }
 
     public static String normalizeImeModeOverride(String v) {
         if (IME_MODE_RESIZE.equals(v)) return IME_MODE_RESIZE;
         if (IME_MODE_OVERLAY.equals(v)) return IME_MODE_OVERLAY;
+        if (IME_MODE_PAN.equals(v)) return IME_MODE_PAN;
         return "";
     }
 
@@ -711,8 +716,13 @@ public final class ImePolicyLogic {
         return !ov.isEmpty() ? ov : normalizeImeMode(globalMode);
     }
 
+    /** True for every layout that leaves the guest window size alone while the keyboard is up. */
     public static boolean isImeOverlay(String mode) {
-        return IME_MODE_OVERLAY.equals(mode);
+        return IME_MODE_OVERLAY.equals(mode) || IME_MODE_PAN.equals(mode);
+    }
+
+    public static boolean isImePan(String mode) {
+        return IME_MODE_PAN.equals(mode);
     }
 
     public static String normalizeHwKbdImeWindowMode(String raw) {

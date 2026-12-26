@@ -24,6 +24,7 @@ import java.util.ArrayList;
 import java.util.List;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.input.ImePolicyLogic;
 
 /**
  * Manages WaylandActivity viewport sizing, surface attachment, window chrome,
@@ -130,6 +131,31 @@ final class WaylandViewportController {
     int getRawCutoutLeft() { return rawCutoutLeft; }
     int getRawCutoutTop() { return rawCutoutTop; }
     int getRawCutoutRight() { return rawCutoutRight; }
+
+    /** Current upward shift of the guest surface in overlay layout (see computeImeOverlayPan). */
+    private int imeOverlayPanPx;
+    private final int[] caretRectBuf = new int[4];
+
+    /** Overlay layout: shifts the guest surface so the caret stays visible above the soft keyboard. */
+    void syncImeOverlayPan() {
+        if (act.sv == null || act.root == null || act.ime == null) return;
+        int pan = 0;
+        if (imeInsetBottom > 0 && ImePolicyLogic.isImePan(WaylandServer.windowImeLayoutMode(act, act.winId))) {
+            boolean hasCaret = act.ime.getImeCursorRectInTarget(caretRectBuf);
+            int top = act.sv.getTop();
+            int bandTop = act.root.getPaddingTop();
+            int bandBottom = act.root.getHeight() - imeInsetBottom;
+            pan = ViewportLayoutLogic.computeImeOverlayPan(imeOverlayPanPx, hasCaret,
+                top + caretRectBuf[1], top + caretRectBuf[1] + caretRectBuf[3],
+                bandTop, bandBottom, imeInsetBottom,
+                ViewportLayoutLogic.computeImePanMargin(bandBottom - bandTop, act.dp(24), act.dp(96)));
+        }
+        if (pan == imeOverlayPanPx && act.sv.getTranslationY() == -pan) return;
+        imeOverlayPanPx = pan;
+        act.sv.setTranslationY(-pan);
+        if (act.dropOverlay != null) act.dropOverlay.setTranslationY(-pan);
+        act.ime.notifyCursorAnchorViewportChanged();
+    }
 
     boolean isImeOverlay() {
         return WaylandServer.isWindowImeOverlay(act, act.winId);
@@ -343,6 +369,7 @@ final class WaylandViewportController {
                 : Gravity.CENTER);
 
         boolean sizeChanged = applyViewportLayoutParams(act.sv, wantW, wantH, wantGravity);
+        syncImeOverlayPan();
         if (act.dropOverlay != null) applyViewportLayoutParams(act.dropOverlay, wantW, wantH, wantGravity);
 
         Surface s = act.sv.getHolder().getSurface();

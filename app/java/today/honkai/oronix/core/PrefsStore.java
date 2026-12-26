@@ -527,8 +527,9 @@ public final class PrefsStore {
         prefs(ctx).edit().putString(KEY_IME_MODE, ImePolicyLogic.normalizeImeMode(v)).apply();
     }
     public static String imeModeLabel(String mode) {
-        return ImePolicyLogic.isImeOverlay(ImePolicyLogic.normalizeImeMode(mode))
-            ? I18n.t(S.distro_ime_overlay) : I18n.t(S.distro_ime_resize);
+        String m = ImePolicyLogic.normalizeImeMode(mode);
+        if (ImePolicyLogic.isImePan(m)) return I18n.t(S.distro_ime_pan);
+        return ImePolicyLogic.isImeOverlay(m) ? I18n.t(S.distro_ime_overlay) : I18n.t(S.distro_ime_resize);
     }
     /** Touch soft-keyboard auto-show threshold: focus / tap / manual. */
     public static String getImeAutoShow(Context ctx) {

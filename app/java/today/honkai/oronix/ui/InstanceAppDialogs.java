@@ -41,7 +41,7 @@ final class InstanceAppDialogs {
     };
 
     private static final String[] IME_MODE_KEYS = {
-        "", ImePolicyLogic.IME_MODE_RESIZE, ImePolicyLogic.IME_MODE_OVERLAY
+        "", ImePolicyLogic.IME_MODE_RESIZE, ImePolicyLogic.IME_MODE_OVERLAY, ImePolicyLogic.IME_MODE_PAN
     };
 
     private static final String[] AUTO_POPUP_KEYS = {
@@ -179,7 +179,8 @@ final class InstanceAppDialogs {
             String[] imeLabels = {
                 I18n.t(S.inst_ime_opt_follow, PrefsStore.imeModeLabel(PrefsStore.getImeMode(act))),
                 I18n.t(S.inst_ime_opt_resize),
-                I18n.t(S.inst_ime_opt_overlay)
+                I18n.t(S.inst_ime_opt_overlay),
+                I18n.t(S.inst_ime_opt_pan)
             };
             imeModeField = singleChoiceField(act, p, I18n.t(S.inst_app_ime_layout),
                 IME_MODE_KEYS, imeLabels, cur.imeMode);

@@ -186,7 +186,9 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             FormBuilder.RadioOption.of(ImePolicyLogic.IME_MODE_RESIZE,
                 I18n.t(S.setsec_ime_resize_title), I18n.t(S.setsec_ime_resize_sub)),
             FormBuilder.RadioOption.of(ImePolicyLogic.IME_MODE_OVERLAY,
-                I18n.t(S.distro_ime_overlay), I18n.t(S.setsec_ime_overlay_sub))
+                I18n.t(S.distro_ime_overlay), I18n.t(S.setsec_ime_overlay_sub)),
+            FormBuilder.RadioOption.of(ImePolicyLogic.IME_MODE_PAN,
+                I18n.t(S.distro_ime_pan), I18n.t(S.setsec_ime_pan_sub))
         );
         form.radioSection(I18n.t(S.setsec_ime_sec_layout), layoutOpts, PrefsStore.getImeMode(act), key -> {
             PrefsStore.setImeMode(act, key);

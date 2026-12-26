@@ -80,6 +80,9 @@ public interface WaylandImeHost {
     /** Receives reactive IME debug snapshots while {@link #isImeDebugActive()} is true. */
     default void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {}
 
+    /** The guest caret rectangle (or whether one is known) changed; see {@code getImeCursorRectInTarget}. */
+    default void onImeCursorRectChanged() {}
+
     /**
      * Called when guest Wayland focus was preserved across a transient window-focus loss
      * (e.g. an IME-owned dialog) and Android later deactivated our IME session while this

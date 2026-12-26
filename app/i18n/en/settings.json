@@ -566,6 +566,7 @@
   "setsec.ime_nav_bypass_sub": "Off by default (Android 11+). Workaround for buggy IMEs (such as Xime's clipboard suggestions) that enter an internal candidate state without showing their window, silently swallowing Left/Right/Home/End and ignoring Esc. When no IME bar is visible and no preedit text is active, passes those keys straight to Linux. Normal IMEs do not need this.",
   "setsec.ime_nav_bypass_title": "Bypass Hidden IME Swallowing Arrow Keys",
   "setsec.ime_overlay_sub": "Floats keyboard over content without resizing the window; best for games and fullscreen apps",
+  "setsec.ime_pan_sub": "Never resizes the window; shifts the view up so the text cursor rests comfortably above the keyboard. Best for apps such as VS Code whose menus close when the window resizes",
   "setsec.ime_reset_confirm_msg": "Restore all global IME policies and floating button settings on this page to their default values? Per-app overrides and keyboard shortcuts are kept.",
   "setsec.ime_reset_confirm_title": "Reset IME Settings?",
   "setsec.ime_reset_done": "Restored default IME settings",
