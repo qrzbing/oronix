@@ -194,6 +194,8 @@ stateDiagram-v2
 
 编辑点击是状态机的一等事件，而不是旁路。`shouldShowOnEditTap` 判定它在当前阈值下是否有效（触屏：`autoShow != manual`；实体键盘：`android_ime` + `hwKbdAutoShow`），且永不覆盖显式的 `PIN_DIRECT`。`nextOverrideOnEditTap` 随后用能到达 `SHOW` 的最弱覆写完成转移：`autoLevel` 本身已是 `SHOW` 时只撤销收起锁存（`→ AUTO`），否则为当前输入框会话置 `PIN_SHOW`（按既有的 `PIN_SHOW` 规则释放：软键盘收起、输入框停用、切换窗口、切后台）。
 
+被**模态弹窗**吃掉的点击永远不算编辑点击：落点在弹窗上，或按下时 / 点击沉降后存在持有 `xdg_popup.grab` 的弹窗（菜单）——这样的点击是在关闭或操作菜单，并没有到达输入框。只有抢占输入的弹窗才算数（`WaylandServer.hasGrabbedPopups` → `WaylandImeHost.hasModalPopup`）。不抢占输入的弹窗不影响窗口本身的交互，不能否决点击：GTK4 的文本选择手柄（光标下的水滴）就是一个不抢占输入的弹窗，只要光标可见就一直开着，若把“有弹窗开着”一概视为模态，`GtkTextView`（GNOME Text Editor）里的每一次点击都会被丢弃。
+
 | 情形（触屏、输入框已激活） | `focus` | `tap` | `manual` |
 | :--- | :---: | :---: | :---: |
 | 输入框未经触摸获得焦点（启动自动聚焦、切换窗口） | 弹出 | — | — |

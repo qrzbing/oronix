@@ -192,6 +192,8 @@ On a touch screen the host cannot observe "the user wants to type"; it can only 
 
 An edit tap is a first-class FSM event, not a side path. `shouldShowOnEditTap` decides whether it counts under the current threshold (touch: `autoShow != manual`; hardware keyboard: `android_ime` + `hwKbdAutoShow`), and it never overrides an explicit `PIN_DIRECT`. `nextOverrideOnEditTap` then reaches `SHOW` with the weakest override that does so: drop a dismissal latch (`→ AUTO`) when `autoLevel` already is `SHOW`, otherwise `PIN_SHOW` for the current editor session (released by the usual `PIN_SHOW` rules: soft UI hidden, editor disabled, window change, pause).
 
+A tap is never an edit tap when a **modal popup** consumed it: the press landed on a popup, or a popup holding an `xdg_popup.grab` (a menu) was open at touch-down or is open once the tap settles — such a press dismisses or drives the menu instead of reaching the editor. Only grabbing popups count (`WaylandServer.hasGrabbedPopups` → `WaylandImeHost.hasModalPopup`). Ungrabbed popups leave the window interactive and must not veto the tap: GTK4 keeps its text-selection handles open as ungrabbed popups for as long as the caret is shown, so treating “any popup is open” as modal would discard every tap inside a `GtkTextView` (GNOME Text Editor).
+
 | Situation (touch, editor active) | `focus` | `tap` | `manual` |
 | :--- | :---: | :---: | :---: |
 | Editor gains focus without a touch (launch auto-focus, window switch) | show | — | — |
