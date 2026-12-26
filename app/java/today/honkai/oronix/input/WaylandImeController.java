@@ -911,6 +911,13 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         ImePolicyLogic.SoftUiIntent prevSoftUi = currentSoftUi;
 
         boolean bindingChanged = dec.binding != prevBinding;
+        /* Leaving BOUND_WAYLAND: clear any guest preedit NOW, while isWaylandImeEnabled() still
+         * reports the old binding. Once currentBinding flips below, the old connection's
+         * closeConnection() can no longer reach zwp_text_input_v3 and would only reset locally,
+         * leaving stale underlined preedit text in the Linux client. */
+        if (bindingChanged && prevBinding == ImePolicyLogic.BindingState.BOUND_WAYLAND && activeIc != null) {
+            activeIc.clearPreeditOnly();
+        }
         currentAutoLevel = dec.autoLevel;
         currentEffectiveLevel = dec.effectiveLevel;
         currentBinding = dec.binding;
@@ -952,8 +959,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             pendingPlatformSync = false;
             pendingPlatformHide = false;
             if (!currentBinding.isBound()) {
-                /* Unbinding: hide soft UI and restartInput WITHOUT resetLocal() so closeConnection()
-                 * flushes/clears any active Wayland preedit cleanly and detaches the IME session. */
+                /* Unbinding: hide soft UI and restartInput to detach the IME session. Any Wayland
+                 * preedit was already cleared above, before the binding flipped. */
                 if (prevSoftUi != ImePolicyLogic.SoftUiIntent.HIDE || effForceHide || imeInsetsVisible) {
                     recordDebugEvent("hideSoftIme(UNB)");
                     ImePlatformAdapter.hideSoftIme(imm, targetV);
@@ -967,7 +974,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                 boolean needRestart = bindingChanged || bindingDirty || forceRestartIfBound || activeIc == null;
                 if (needRestart && targetV != null && targetV.getWindowToken() != null) {
                     if (!targetV.hasFocus()) targetV.requestFocus();
-                    if (!bindingChanged && activeIc != null) activeIc.resetLocal();
+                    /* Forced restart on an unchanged binding (IME actions, content-type change):
+                     * clearPreeditOnly() tells the guest the preedit is gone before the IME
+                     * session restarts; resetLocal() alone would forget it without sending. */
+                    if (!bindingChanged && activeIc != null) activeIc.clearPreeditOnly();
                     bindingDirty = false;
                     restartInputNow(targetV);
                 }
