@@ -167,16 +167,20 @@ stateDiagram-v2
     PIN_BRIDGE --> PIN_DIRECT : TOGGLE_BRIDGE\n(when autoLevel > 0)
     PIN_BRIDGE --> PIN_SHOW : TOGGLE_SOFT_UI\n(when autoLevel < 2 & hidden)
 
-    PIN_SHOW --> AUTO : Soft UI hidden (insets)\nor TOGGLE_SOFT_UI (autoLevel < 2)\nor window change / onPause / hwKbd attached
+    PIN_SHOW --> AUTO : Soft UI hidden (insets, autoLevel < 2)\nor TOGGLE_SOFT_UI (autoLevel < 2)\nor window change / onPause / hwKbd attached
     PIN_SHOW --> PIN_BRIDGE : TOGGLE_SOFT_UI\n(when autoLevel == 2 & shown)
     PIN_SHOW --> PIN_DIRECT : TOGGLE_BRIDGE\n(when autoLevel > 0)
 
+    AUTO --> PIN_BRIDGE : User dismissal\n(touch & autoLevel == 2)
+    PIN_SHOW --> PIN_BRIDGE : User dismissal\n(touch & autoLevel == 2)
     AUTO --> PIN_SHOW : EDIT_TAP\n(threshold reached & autoLevel < 2)
     PIN_BRIDGE --> AUTO : EDIT_TAP\n(threshold reached & autoLevel == 2)
     PIN_BRIDGE --> PIN_SHOW : EDIT_TAP\n(threshold reached & autoLevel < 2)
 ```
 
 > **Non-FSM actions**: `SHOW_IME_PICKER` and `SHOW_ACTION_MENU` leave `UserOverride` untouched.
+
+> **User dismissal is an FSM fact**: Back and the IME's own hide key never reach the app, so a dismissal is inferred (`isUserSoftUiDismissal`) from the soft UI disappearing while the host window still holds focus (a focus loss hides the IME by itself) and the FSM still wanted `SHOW` (so the hide was not ours). On touch, a dismissal that would otherwise leave `autoLevel == SHOW` in force latches `PIN_BRIDGE` (`nextOverrideOnSoftUiHidden`): the editor stays bound and the keyboard stays down until evidence at least as strong arrives — a fresh editor focus, an edit tap, a host trigger, or a window change. Android window focus bouncing (notification shade, dialogs) is not such evidence. With a hardware keyboard the "soft UI" is a candidate bar that IMEs hide on their own, so its disappearance carries no intent and is not latched.
 
 ### 3.1 Auto-Show Threshold & the `EDIT_TAP` Event
 
@@ -317,6 +321,7 @@ sequenceDiagram
 ### 5.4 Hardware-Keyboard Xime Wakeup & Zero-Focus-Loss `ImeActionMenu`
 
 - **Xime Compatibility (`hwKbdAutoShow`)**: Gboard manages hardware-keyboard candidate bars natively; `hwKbdAutoShow` targets IMEs like Xime that stay invisible under `L1=BOUND, L2=PASSIVE`. `WaylandKeyboardController` invokes `onPhysicalTypingKeyToIme()` → `ImePolicyLogic.shouldAutoShowOnHwTyping()` to proactively wake Xime on printable keys.
+- **`UNBOUND` bypasses the Android IME for hardware keys**: The IME is part of the key path only while L1 is bound. Unbinding leaves an IME session attached to the view with a null editor, and IMEs such as Fcitx5 still consume physical keys there (re-showing their own window and composing into a connection that does not exist). `ImePolicyLogic.shouldInterceptKeyPreIme(imeBound, …)` therefore intercepts every hardware key in `onKeyPreIme()` while L1 is `UNBOUND`, so `DIRECT` does not depend on how an IME treats keys it should never see. Soft-keyboard, system, and gamepad keys are untouched.
 - **Why `ImeActionMenu` avoids `PopupMenu`/`PopupWindow`**: `PopupWindow` steals `hasWindowFocus()` from the host Activity, blurring the Linux app and breaking `showInputMethodPicker()`. [ImeActionMenu.java](../app/java/today/honkai/oronix/input/ImeActionMenu.java) mounts directly inside the root `FrameLayout` with **zero focus loss** and automatic IME-height avoidance.
 
 ---

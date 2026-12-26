@@ -169,16 +169,20 @@ stateDiagram-v2
     PIN_BRIDGE --> PIN_DIRECT : TOGGLE_BRIDGE\n(当 autoLevel > 0)
     PIN_BRIDGE --> PIN_SHOW : TOGGLE_SOFT_UI\n(当 autoLevel < 2 且未显)
 
-    PIN_SHOW --> AUTO : 软键盘收起 (insets hidden)\n或 TOGGLE_SOFT_UI (autoLevel < 2)\n或 切窗 / onPause / 接入实体键盘
+    PIN_SHOW --> AUTO : 软键盘收起 (insets hidden, autoLevel < 2)\n或 TOGGLE_SOFT_UI (autoLevel < 2)\n或 切窗 / onPause / 接入实体键盘
     PIN_SHOW --> PIN_BRIDGE : TOGGLE_SOFT_UI\n(当 autoLevel == 2 且已显)
     PIN_SHOW --> PIN_DIRECT : TOGGLE_BRIDGE\n(当 autoLevel > 0)
 
+    AUTO --> PIN_BRIDGE : 用户收起\n(触屏且 autoLevel == 2)
+    PIN_SHOW --> PIN_BRIDGE : 用户收起\n(触屏且 autoLevel == 2)
     AUTO --> PIN_SHOW : EDIT_TAP\n(达到阈值且 autoLevel < 2)
     PIN_BRIDGE --> AUTO : EDIT_TAP\n(达到阈值且 autoLevel == 2)
     PIN_BRIDGE --> PIN_SHOW : EDIT_TAP\n(达到阈值且 autoLevel < 2)
 ```
 
 > **非 FSM 动作**：`SHOW_IME_PICKER`（系统输入法切换器）与 `SHOW_ACTION_MENU`（窗口内菜单）不修改 `UserOverride`。
+
+> **用户收起是状态机里的事实**：返回键与输入法自带的收起键不会送达应用，因此“用户收起”只能推断（`isUserSoftUiDismissal`）：软键盘消失时宿主窗口仍持有焦点（失焦本身就会让输入法隐藏），且状态机当时仍期望 `SHOW`（说明不是我们自己发起的隐藏）。触屏下，如果收起后 `autoLevel == SHOW` 仍会生效，则锁存为 `PIN_BRIDGE`（`nextOverrideOnSoftUiHidden`）：输入框保持绑定、键盘保持收起，直到出现至少同等强度的证据——输入框重新获得焦点、编辑点击、宿主触发器或切换窗口。Android 窗口焦点的来回（下拉通知栏、对话框）不属于这类证据。接入实体键盘时，“软键盘”只是输入法会自行收起的候选栏，它的消失不代表用户意图，不做锁存。
 
 ### 3.1 自动弹出阈值与 `EDIT_TAP` 事件
 
@@ -327,6 +331,7 @@ sequenceDiagram
 ### 5.4 实体键盘 `hwKbdAutoShow`（Xime 兼容唤醒）与 `ImeActionMenu` 零失焦设计
 
 - **Xime 兼容唤醒**：Gboard 在实体键盘下自带正常的候选条管理，无需开启 `hwKbdAutoShow`；该选项专为 Xime 等在 `L1=BOUND, L2=PASSIVE` 下不会自动弹出候选条的输入法准备。在 [WaylandKeyboardController.java](../../app/java/today/honkai/oronix/input/WaylandKeyboardController.java) 放行可打印物理键给 IME 时，通过 `ImePolicyLogic.shouldAutoShowOnHwTyping()` 主动唤醒 IME 窗口，彻底解决 `PIN_BRIDGE` / X11 `BRIDGE` 下盲打无候选条的问题。
+- **`UNBOUND` 时实体按键绕过 Android 输入法**：只有 L1 处于绑定状态时，输入法才是按键路径的一部分。解除绑定后，视图上仍挂着一个编辑框为空的输入法会话，Fcitx5 等输入法在这种会话里依然会吃掉实体按键（自行重新弹出窗口，并向一个不存在的连接组字）。因此 `ImePolicyLogic.shouldInterceptKeyPreIme(imeBound, …)` 在 L1 为 `UNBOUND` 时于 `onKeyPreIme()` 截走全部实体按键，`DIRECT` 不再依赖输入法如何处理它本不该看到的按键。软键盘自身的按键、系统键与手柄按键不受影响。
 - **为什么 `ImeActionMenu` 不用 `PopupMenu` / `PopupWindow`**：`PopupWindow` 会抢走宿主 Activity 的 `hasWindowFocus()`，导致 `WaylandServer.setFocus(winId, false)` 触发 Linux 失焦以及 `showInputMethodPicker()` 客户端校验失败。[ImeActionMenu.java](../../app/java/today/honkai/oronix/input/ImeActionMenu.java) 直接作为子视图挂载在根 `FrameLayout` 内，实现**零焦点丢失**，并自动避让软键盘高度。
 
 ---
