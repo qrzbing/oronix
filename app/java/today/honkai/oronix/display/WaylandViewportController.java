@@ -160,6 +160,10 @@ final class WaylandViewportController {
         act.root.setSystemGestureExclusionRects(rects);
     }
 
+    /** API 29 only: last IME visibility inferred from the adjustResize bottom inset. */
+    private boolean legacyImeVisible;
+
+    @SuppressWarnings("deprecation")
     void installWindowInsets(FrameLayout root) {
         if (Build.VERSION.SDK_INT >= 30) {
             root.setOnApplyWindowInsetsListener((v, insets) -> {
@@ -199,6 +203,15 @@ final class WaylandViewportController {
                 rawCutoutTop = dc != null ? dc.getSafeInsetTop() : 0;
                 rawCutoutRight = dc != null ? dc.getSafeInsetRight() : 0;
                 WindowInsets out = v.onApplyWindowInsets(insets);
+                /* API 29 has no WindowInsets.Type.ime(): infer IME visibility from the adjustResize
+                 * bottom inset so the IME state machine can tell shown from dismissed. */
+                float density = act.getResources().getDisplayMetrics().density;
+                boolean imeVis = insets.getSystemWindowInsetBottom() > Math.round(120f * density);
+                if (legacyImeVisible != imeVis) {
+                    legacyImeVisible = imeVis;
+                    act.ime.onImeInsetsChanged(imeVis);
+                    act.ime.syncManualImeButton();
+                }
                 act.hud.updateInsets();
                 return out;
             });

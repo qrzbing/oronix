@@ -771,6 +771,7 @@ public final class DesktopHostActivity extends Activity implements
         }
     }
 
+    @SuppressWarnings("deprecation")
     private void installWindowInsets(FrameLayout container) {
         container.setOnApplyWindowInsetsListener((v, insets) -> {
             if (Build.VERSION.SDK_INT >= 30) {
@@ -799,6 +800,14 @@ public final class DesktopHostActivity extends Activity implements
             safeTopPx = dc != null ? dc.getSafeInsetTop() : 0;
             safeRightPx = dc != null ? dc.getSafeInsetRight() : 0;
             safeBottomPx = dc != null ? dc.getSafeInsetBottom() : 0;
+            /* API 29 has no WindowInsets.Type.ime(): infer IME visibility from the adjustResize
+             * bottom inset so the IME state machine can tell shown from dismissed. */
+            float density = getResources().getDisplayMetrics().density;
+            boolean imeVis = insets.getSystemWindowInsetBottom() > Math.round(120f * density);
+            if (imeVisible != imeVis) {
+                imeVisible = imeVis;
+                ime.onImeInsetsChanged(imeVis);
+            }
             if (sessionHost != null) sessionHost.onInsetsChanged(safeLeftPx, safeTopPx, safeRightPx, safeBottomPx, 0, false);
             return v.onApplyWindowInsets(insets);
         });
