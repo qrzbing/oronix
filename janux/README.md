@@ -32,7 +32,9 @@
   - **Anti-pattern warning**: never combine this fallback with `MOZ_SHM_NO_SEALS=1` on Linux ≥ 6.3 (`MFD_NOEXEC_SEAL` implicitly clears `F_SEAL_SEAL`, causing Firefox's `Freeze()` to skip `F_SEAL_FUTURE_WRITE` on the duplicated fd).
 - **In-Process Dynamic Mount Table, Virtual Namespaces & Userspace OverlayFS (`src/jx_mount.c`, `src/jx_overlay.c`, `JANUX_ENABLE_DYN_MOUNT=1`)**:
   - Zero overhead in static mode; lazily promotes `/`, `-b` binds, and implicit `/proc`/`/sys`/`/dev`/`/dev/shm` into a 512-entry `.bss` mount table (256 KiB string arena, seqlock readers, fork-safe spinlock writer, compaction GC) on the first `clone(CLONE_NEW*)`/`unshare`/`mount`/`pivot_root`/`mount_setattr`, or at startup when `--ro-root` is passed.
-  - **Read-only rootfs write protection (`--ro-root` + repeatable `-w <guest_path>`)**: Initializes `/` and all CLI `-b` mounts with `DMNT_RDONLY` (keeping `/proc`, `/sys`, `/dev`, and `/dev/shm` writable), resolves symlinks on each `-w` target, clears `DMNT_RDONLY` on exact/descendant mounts (up to 128 `-w` entries), exposes `ST_RDONLY` via `statfs`/`fstatfs`, blocks `AF_UNIX` `bind()` and mountpoint `unlink`/`rmdir`/`rename` on RO parents (`-EROFS`/`-EBUSY`), keeps virtual char-device placeholders (`/dev/input/event*`, `/dev/hidraw*`, `/dev/bus/usb/BBB/DDD`) usable for `O_RDWR`/`access(W_OK)`, and leaves `g_dyn_mnt_topo_dirty == 0` so Layer 1–3 read fast paths incur zero overhead.
+  - **Read-only CLI binds (`-b host:guest:ro` / `:rw`) & rootfs write protection (`--ro-root` + repeatable `-w <guest_path>`)**:
+    - CLI `-b host:guest:ro` binds (such as `/run/oronix/gpu:ro`) enforce `-EROFS` in both static and dynamic mount modes with an immutable `DMNT_LOCK_RDONLY` lock that neither `--ro-root`/`-w` nor guest `MS_REMOUNT`/`mount_setattr` can clear (`-EPERM`), trap `fchmod`/`fchown`/`fsetxattr`/`fremovexattr` (including under `--no-fake-root`) and `fstatfs` (`ST_RDONLY`), and enforce RO containment across `/proc/(self|thread-self|<pid>)[/task/<tid>]/(fd|cwd|root|map_files|exe)` magic symlinks.
+    - `--ro-root` initializes `/` and all CLI `-b` mounts with `DMNT_RDONLY` (preserving `DMNT_LOCK_RDONLY` on `:ro` binds and keeping `/proc`, `/sys`, `/dev`, and `/dev/shm` writable), resolves symlinks on each `-w` target (up to 128 entries) without overriding `DMNT_LOCK_RDONLY` mounts, exposes `ST_RDONLY` via `statfs`/`fstatfs`, blocks `AF_UNIX` `bind()` and mountpoint `unlink`/`rmdir`/`rename` on RO parents (`-EROFS`/`-EBUSY`), keeps virtual char-device placeholders (`/dev/input/event*`, `/dev/hidraw*`, `/dev/bus/usb/BBB/DDD`) usable for `O_RDWR`/`access(W_OK)`, and leaves `g_dyn_mnt_topo_dirty == 0` so Layer 1–3 read fast paths incur zero overhead.
   - Supports real `bwrap` (including `--overlay`, `--tmp-overlay`, `--ro-overlay`, `--unshare-net`, `--unshare-all`, and `--seccomp <fd>`) and Nix `buildFHSEnv` without host mount/userns syscalls or `close()`/`write()`/`recvfrom()`/`lseek()` traps (`MS_BIND`/`MS_REC`, single-file binds, `tmpfs` under `<ipc_dir>/mnt/<pid>-<seq>`, `proc`/`devpts`/`sysfs`, multi-lower RW/RO `overlay` with atomic workdir copy-up, collision-free `<workdir>/.jx_wh/` whiteouts/opaques, and merged `getdents64`, `MS_REMOUNT`, `MS_MOVE`, `mount_setattr`, `umount2(MNT_DETACH)`, classic and stacked `.`/`.` two-stage `pivot_root`, `DMNT_RDONLY` `-EROFS` enforcement, live-verified `fd -> vpath` cache, `memfd`-backed `uid_map`/`gid_map`/`setgroups`, synthetic `/proc/self/mountinfo`, virtual `CLONE_NEWNET` Netlink loopback ACK swap + Android `SIOCGIFINDEX` `AF_INET` fallback, and Android SELinux `/proc/sys/kernel/overflow{u,g}id` fallbacks).
   - **Scope & limits**: `unshare(CLONE_NEWTIME)` and unsupported kernel filesystems (`ext4`/`fuse`/`squashfs`) honestly return `-EPERM`; virtual OverlayFS supports up to 32 active mounts and 16 lowers per mount, enforces Linux `redirect_dir=off` (`-EXDEV` on lower/merged dir rename), keeps `upperdir` free of `.wh*`/`.jx_*` metadata, and treats sub-directory bind-mounts of an overlay as binding the resolved layer; `CLONE_NEWPID` and `CLONE_NEWNET` are emulated in-process for `bwrap` compatibility without kernel PID or network isolation (and without mutating host network interfaces).
 
@@ -48,13 +50,15 @@ janux/
 │   ├── jx_uapi.h          # Kernel UAPI constants, ABI structs, _Static_assert checks
 │   ├── jx_state.h         # Core constants, structs, linker symbols, global runtime state
 │   ├── jx_internal.h      # Minimal cross-module forward prototypes
-│   └── jx_vinput_proto.h  # Canonical virtual evdev/hidraw wire protocol contract
+│   ├── jx_vinput_proto.h  # Canonical virtual evdev/hidraw wire protocol contract
+│   └── jx_vusb_proto.h    # Canonical virtual USB (vusb) SOCK_SEQPACKET wire contract
 ├── src/
 │   ├── jx_arch.c          # x86_64 / aarch64 raw syscalls, icache/TLS, stack pivot, _start
 │   ├── jx_base.c          # Freestanding libc, fmt_u64/fmt_proc_fd, scratch pool
 │   ├── jx_nix_cache.c     # Lock-free 2-way seqlock cache for read-only /nix/store paths
 │   ├── jx_dir_cache.c     # Cross-process coherent rootfs directory non-symlink cache (Layer 3)
 │   ├── jx_vinput.c        # Virtual /dev/input/event*, /dev/hidraw*, uevent fallback
+│   ├── jx_vusb.c          # Virtual /dev/bus/usb/BBB/DDD, sysfs, live uevent & SCM_RIGHTS broker
 │   ├── jx_path.c          # Virtual rootfs, -b bind mounts, layered fast-path & symlink-jailing resolver
 │   ├── jx_net_tcp.c       # Cross-process TCP socket registry & Android SELinux /proc/net/tcp[6] fallback
 │   ├── jx_procfs.c        # Unified jx_maps_iter() /proc/self/maps parser, /proc,/sys & SELinux memfd DupReadOnly fallbacks
@@ -98,7 +102,7 @@ make -C janux
 # Build with feature flags / strict warnings
 make -C janux clean && make -C janux EXTRA_CFLAGS="-DJANUX_ENABLE_VINPUT=0 -Werror"
 
-# Run full regression suite (or a single suite: fs, proc, sig, sysv, execmod, android, vinput, mount)
+# Run full regression suite (or a single suite: fs, proc, sig, sysv, execmod, android, vinput, vusb, mount, robind)
 make -C janux test
 make -C janux test SUITE=fs
 
@@ -113,11 +117,11 @@ make -C janux clean
 ## CLI Usage
 
 ```bash
-./janux/janux [--no-fake-root] [--user <name>] [--ro-root] [-w <guest_path>]... [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+./janux/janux [--no-fake-root] [--user <name>] [--ro-root] [-w <guest_path>]... [-b host[:guest[:ro|:rw]]]... <rootfs_dir> <guest_cmd> [args...]
 ```
 
 Example:
 
 ```bash
-./janux/janux --no-fake-root --user alice --ro-root -w /tmp -w /var/tmp -w /home/alice -w /mnt -b "$HOME/nix:/nix" -b "$HOME/work:/mnt/work" ./work/rootfs /bin/sh -l
+./janux/janux --no-fake-root --user alice --ro-root -w /tmp -w /var/tmp -w /home/alice -w /mnt -b "$HOME/nix:/nix" -b "$HOME/gpu-guest:/run/oronix/gpu:ro" -b "$HOME/work:/mnt/work" ./work/rootfs /bin/sh -l
 ```

@@ -91,13 +91,13 @@ Example with bind mounts:
 | Command | Toolchain | What It Verifies |
 | :--- | :--- | :--- |
 | `make test` | C toolchain + JDK 11+ | Full suite: runs `test-janux`, `test-jni`, and `test-java` |
-| `make test-janux` / `make -C janux test` | `gcc`, `readelf`, `make` | Builds `janux` (0 relocations, 0 `PT_INTERP`) and runs all C regression suites (`fs`, `proc`, `sig`, `sysv`, `execmod`, `android`, `vinput`, `vusb`, `mount`) |
+| `make test-janux` / `make -C janux test` | `gcc`, `readelf`, `make` | Builds `janux` (0 relocations, 0 `PT_INTERP`) and runs all 10 C regression suites (`fs`, `proc`, `sig`, `sysv`, `execmod`, `android`, `vinput`, `vusb`, `mount`, `robind`) |
 | `make -C janux test SUITE=<name>` | `gcc`, `readelf`, `make` | Runs a single `janux` suite (equivalent to `./janux/test/run.sh --suite <name>`) |
 | `make bench-janux` / `make -C janux bench` | `gcc`, `readelf`, `make` | Runs the `janux` microbenchmark (`./janux/test/run.sh --bench`, supports `--markdown` / `--json`; see [Benchmarks](./benchmarks.md)) |
 | `make test-jni` | `gcc`, `readelf`, `make` | Builds and runs all 23 host-side C bridge test suites (16 Wayland incl. `wl_log_test`, `wl_opaque_region_test`, `wl_desktop_proto_test`, `wl_desktop_sink_test` & `wl_wm_ipc_test`, `wlgpu_sc`, `wlgpu_vk_mode`, `zinkkopper`, `vgbm`, `pabridge_latency`, `ptybridge`, `gpbridge`) and verifies host `libzinkkopper_host.so` & `libvgbm_host.so` have 0 `DT_NEEDED` and 0 Android/RELR relocations |
-| `make test-java` | JDK 11+ | Runs `./tools/check-arch.sh`, compiles i18n tables (`make i18n`), and executes all 46 pure-JVM Java unit tests under `--release 11 -Xlint:deprecation` |
+| `make test-java` | JDK 11+ | Runs `./tools/check-arch.sh`, compiles i18n tables (`make i18n`), and executes all 48 pure-JVM Java unit tests under `--release 11 -Xlint:deprecation` |
 | `./tools/check-arch.sh` | `bash`, `awk`, `python3` | Static architecture boundary gate enforcing all 7 package, anchor, isolation, pure-JVM, zero-AndroidX, and manifest/accessibility hygiene invariants |
 | `python3 -m unittest tools/test_gen_release_manifest.py -v` | `python3` | Verifies decentralized `release-meta` schema v1 manifest generation, bilingual changelog extraction, URL allowlists, and anti-downgrade guards |
-| `make sync-assets` | `python3`, sibling `../oronix-packages` | Syncs offline bundled fallback catalogs (`app/assets/{compat/app-recipes.json,presets-index.json,store-featured.json}`) from `ORONIX_PACKAGES_DIR` while preserving `Era-Nova/oronix-packages` |
+| `make sync-assets` | `python3`, sibling `../oronix-packages` (optional `../oronix-gpu`) | Syncs offline bundled fallback catalogs (`app/assets/{compat/app-recipes.json,presets-index.json,store-featured.json}` from `ORONIX_PACKAGES_DIR`, plus `app/assets/gpu/rules-seed.json` when `ORONIX_GPU_DIR` is present) while preserving `Era-Nova/oronix-packages` |
 
 Before opening a pull request, see [`CONTRIBUTING.md`](../CONTRIBUTING.md) for contribution guidelines and dual-licensing terms, [`AGENTS.md`](../AGENTS.md) for engineering invariants, and [`app/i18n/README.md`](../app/i18n/README.md) for translation validation.
