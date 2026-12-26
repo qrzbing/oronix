@@ -46,6 +46,23 @@ public final class DbusCodec {
     static final String IFACE_OPEN_URI = "org.freedesktop.portal.OpenURI";
     static final String IFACE_FILE_CHOOSER = "org.freedesktop.portal.FileChooser";
     static final String IFACE_SETTINGS = "org.freedesktop.portal.Settings";
+    static final String NS_APPEARANCE = "org.freedesktop.appearance";
+    static final String NS_GNOME_INTERFACE = "org.gnome.desktop.interface";
+    static final String NS_GNOME_A11Y_INTERFACE = "org.gnome.desktop.a11y.interface";
+    static final String KEY_COLOR_SCHEME = "color-scheme";
+    static final String KEY_CONTRAST = "contrast";
+    static final String KEY_REDUCED_MOTION = "reduced-motion";
+    static final String KEY_CLOCK_FORMAT = "clock-format";
+    static final String KEY_ENABLE_ANIMATIONS = "enable-animations";
+    static final String KEY_TEXT_SCALING_FACTOR = "text-scaling-factor";
+    static final String KEY_HIGH_CONTRAST = "high-contrast";
+    static final int COLOR_SCHEME_NO_PREFERENCE = 0;
+    static final int COLOR_SCHEME_PREFER_DARK = 1;
+    static final int COLOR_SCHEME_PREFER_LIGHT = 2;
+    static final int CONTRAST_NO_PREFERENCE = 0;
+    static final int REDUCED_MOTION_NO_PREFERENCE = 0;
+    static final int REDUCED_MOTION_REDUCED = 1;
+    static final double DEFAULT_TEXT_SCALING_FACTOR = 1.0;
 
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
     private static final String XML_HEAD =
@@ -549,6 +566,18 @@ public final class DbusCodec {
             len += 4;
         }
 
+        void writeUint64(long v) {
+            align(8);
+            grow(8);
+            putIntLE(len, (int) v);
+            putIntLE(len + 4, (int) (v >>> 32));
+            len += 8;
+        }
+
+        void writeDouble(double v) {
+            writeUint64(Double.doubleToRawLongBits(v));
+        }
+
         private void putIntLE(int off, int v) {
             buf[off] = (byte) v;
             buf[off + 1] = (byte) (v >>> 8);
@@ -585,6 +614,49 @@ public final class DbusCodec {
         void writeVariantUint32(int v) {
             writeSignature("u");
             writeUint32(v);
+        }
+
+        void writeVariantBool(boolean v) {
+            writeSignature("b");
+            writeBool(v);
+        }
+
+        void writeVariantString(String v) {
+            writeSignature("s");
+            writeString(v);
+        }
+
+        void writeVariantDouble(double v) {
+            writeSignature("d");
+            writeDouble(v);
+        }
+
+        void writeVariant(Variant v) {
+            if (v == null || v.sig == null) {
+                throw new IllegalArgumentException("Null D-Bus variant");
+            }
+            switch (v.sig) {
+                case "u":
+                    writeVariantUint32(((Number) v.value).intValue());
+                    break;
+                case "b":
+                    writeVariantBool(Boolean.TRUE.equals(v.value));
+                    break;
+                case "s":
+                    writeVariantString((String) v.value);
+                    break;
+                case "d":
+                    writeVariantDouble(((Number) v.value).doubleValue());
+                    break;
+                default:
+                    throw new IllegalArgumentException("Unsupported D-Bus variant signature: " + v.sig);
+            }
+        }
+
+        /* Deprecated org.freedesktop.portal.Settings.Read wraps the value in two variant layers. */
+        void writeDoubleWrappedVariant(Variant v) {
+            writeSignature("v");
+            writeVariant(v);
         }
 
         /* Deprecated org.freedesktop.portal.Settings.Read wraps the value in two variant layers. */
@@ -946,5 +1018,117 @@ public final class DbusCodec {
         if (IFACE_SETTINGS.equals(iface)) return 2;
         if (IFACE_PEER.equals(iface) || IFACE_INTROSPECT.equals(iface) || IFACE_PROPS.equals(iface)) return 0;
         return -1;
+    }
+
+    /** Host-derived snapshot used by {@code org.freedesktop.portal.Settings}. */
+    static final class PortalSettings {
+        final int colorScheme;
+        final Boolean is24HourClock;
+        final boolean animationsEnabled;
+
+        PortalSettings(int colorScheme, Boolean is24HourClock, boolean animationsEnabled) {
+            this.colorScheme = normalizeColorScheme(colorScheme);
+            this.is24HourClock = is24HourClock;
+            this.animationsEnabled = animationsEnabled;
+        }
+    }
+
+    static int normalizeColorScheme(int colorScheme) {
+        if (colorScheme == COLOR_SCHEME_PREFER_DARK || colorScheme == COLOR_SCHEME_PREFER_LIGHT) {
+            return colorScheme;
+        }
+        return COLOR_SCHEME_NO_PREFERENCE;
+    }
+
+    static String gnomeColorScheme(int colorScheme) {
+        int norm = normalizeColorScheme(colorScheme);
+        if (norm == COLOR_SCHEME_PREFER_DARK) return "prefer-dark";
+        if (norm == COLOR_SCHEME_PREFER_LIGHT) return "prefer-light";
+        return "default";
+    }
+
+    /**
+     * Builds the deterministic {@code namespace -> (key -> Variant)} table served consistently
+     * by {@code Settings.ReadAll}, {@code Settings.Read}, and {@code Settings.ReadOne}.
+     *
+     * <p>Answers official {@code org.freedesktop.appearance} keys ({@code color-scheme},
+     * {@code contrast}=0u, {@code reduced-motion}=0u/1u) plus a conservative host-backed/neutral
+     * subset of {@code org.gnome.desktop.interface} and {@code org.gnome.desktop.a11y.interface}
+     * ({@code color-scheme}, {@code clock-format} when known from host, {@code enable-animations},
+     * {@code text-scaling-factor}=1.0, {@code high-contrast}=false). Intentionally omits
+     * {@code accent-color}, {@code font-name}, {@code gtk-theme}, {@code icon-theme},
+     * {@code cursor-theme}, and {@code gtk-enable-primary-paste} so guest toolkits keep their own
+     * fonts, themes, and {@code settings.ini}.
+     */
+    static Map<String, Map<String, Variant>> buildPortalSettingsMap(PortalSettings s) {
+        PortalSettings eff = s != null
+            ? s : new PortalSettings(COLOR_SCHEME_NO_PREFERENCE, null, true);
+
+        Map<String, Map<String, Variant>> out = new LinkedHashMap<>();
+
+        Map<String, Variant> appearance = new LinkedHashMap<>();
+        appearance.put(KEY_COLOR_SCHEME, new Variant("u", eff.colorScheme));
+        appearance.put(KEY_CONTRAST, new Variant("u", CONTRAST_NO_PREFERENCE));
+        appearance.put(KEY_REDUCED_MOTION, new Variant("u",
+            eff.animationsEnabled ? REDUCED_MOTION_NO_PREFERENCE : REDUCED_MOTION_REDUCED));
+        out.put(NS_APPEARANCE, appearance);
+
+        Map<String, Variant> gnomeInterface = new LinkedHashMap<>();
+        gnomeInterface.put(KEY_COLOR_SCHEME, new Variant("s", gnomeColorScheme(eff.colorScheme)));
+        if (eff.is24HourClock != null) {
+            gnomeInterface.put(KEY_CLOCK_FORMAT, new Variant("s", eff.is24HourClock ? "24h" : "12h"));
+        }
+        gnomeInterface.put(KEY_ENABLE_ANIMATIONS, new Variant("b", eff.animationsEnabled));
+        gnomeInterface.put(KEY_TEXT_SCALING_FACTOR, new Variant("d", DEFAULT_TEXT_SCALING_FACTOR));
+        out.put(NS_GNOME_INTERFACE, gnomeInterface);
+
+        Map<String, Variant> gnomeA11y = new LinkedHashMap<>();
+        gnomeA11y.put(KEY_HIGH_CONTRAST, new Variant("b", Boolean.FALSE));
+        out.put(NS_GNOME_A11Y_INTERFACE, gnomeA11y);
+
+        return out;
+    }
+
+    static Variant lookupPortalSetting(PortalSettings s, String ns, String key) {
+        if (ns == null || key == null) return null;
+        Map<String, Variant> entries = buildPortalSettingsMap(s).get(ns);
+        return entries != null ? entries.get(key) : null;
+    }
+
+    /** Encodes {@code org.freedesktop.portal.Settings.ReadAll} reply body ({@code a{sa{sv}}}). */
+    static byte[] encodeSettingsReadAll(PortalSettings s, List<String> patterns) {
+        Map<String, Map<String, Variant>> all = buildPortalSettingsMap(s);
+        Writer w = new Writer(256);
+        int[] outer = w.beginArray(8);
+        for (Map.Entry<String, Map<String, Variant>> nsEntry : all.entrySet()) {
+            String ns = nsEntry.getKey();
+            Map<String, Variant> keys = nsEntry.getValue();
+            if (keys.isEmpty() || !matchesNamespace(ns, patterns)) continue;
+            w.align(8);
+            w.writeString(ns);
+            int[] inner = w.beginArray(8);
+            for (Map.Entry<String, Variant> kv : keys.entrySet()) {
+                w.align(8);
+                w.writeString(kv.getKey());
+                w.writeVariant(kv.getValue());
+            }
+            w.endArray(inner);
+        }
+        w.endArray(outer);
+        return w.toByteArray();
+    }
+
+    /**
+     * Encodes {@code org.freedesktop.portal.Settings.Read} ({@code doubleWrap=true}, {@code v(v)})
+     * or {@code ReadOne} ({@code doubleWrap=false}, {@code v}) reply body, or returns {@code null}
+     * when the requested setting is absent.
+     */
+    static byte[] encodeSettingsValue(PortalSettings s, String ns, String key, boolean doubleWrap) {
+        Variant v = lookupPortalSetting(s, ns, key);
+        if (v == null) return null;
+        Writer w = new Writer(32);
+        if (doubleWrap) w.writeDoubleWrappedVariant(v);
+        else w.writeVariant(v);
+        return w.toByteArray();
     }
 }

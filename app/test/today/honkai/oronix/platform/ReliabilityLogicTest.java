@@ -665,6 +665,80 @@ public final class ReliabilityLogicTest {
                 ReliabilityLogic.EXIT_REASON_OTHER, 0,
                 "camilletta process exit"),
             "OTHER substring containing millet inside letters -> NONE");
+
+        /* Xiaomi HyperOS SwipeUpClean force-stop (real Redmi K70 Pro / Android 17 HyperOS trace) */
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to SwipeUpClean"),
+            "USER_REQUESTED HyperOS SwipeUpClean -> OEM_SWIPE_FORCE_STOP");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to SWIPEUPCLEAN"),
+            "case-insensitive USER_REQUESTED SWIPEUPCLEAN -> OEM_SWIPE_FORCE_STOP");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to swipe_up_clean"),
+            "USER_REQUESTED swipe_up_clean -> OEM_SWIPE_FORCE_STOP");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to swipe-up-clean"),
+            "USER_REQUESTED swipe-up-clean -> OEM_SWIPE_FORCE_STOP");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to SwipeUpClean"),
+            "OTHER HyperOS SwipeUpClean -> OEM_SWIPE_FORCE_STOP");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_OTHER, 0,
+                "UserDefined:SwipeUpClean"),
+            "OTHER UserDefined:SwipeUpClean -> OEM_SWIPE_FORCE_STOP");
+
+        /* Negative & benign guards around SwipeUpClean */
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to clear data"),
+            "USER_REQUESTED clear data stays NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to SwipeUpClean clear data"),
+            "benign clear data takes precedence over SwipeUpClean");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[ISOLATED NOT NEEDED] SwipeUpClean"),
+            "benign [ISOLATED NOT NEEDED] takes precedence over SwipeUpClean");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to remove task"),
+            "USER_REQUESTED generic remove task stays NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to swipe"),
+            "USER_REQUESTED bare swipe stays NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to clean"),
+            "USER_REQUESTED bare clean stays NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_CRASH, 0,
+                "[FORCE STOP] stop today.honkai.oronix due to SwipeUpClean"),
+            "CRASH with SwipeUpClean text stays NONE");
+        checkEq(ReliabilityLogic.AppExitHint.NONE,
+            ReliabilityLogic.classifyAppExitReason(
+                ReliabilityLogic.EXIT_REASON_SIGNALED, 11,
+                "SwipeUpClean"),
+            "SIGNALED(11) SIGSEGV stays NONE even if desc mentions SwipeUpClean");
     }
 
     private static void testMainAppProcessAndSelectPreviousAppExit() {
@@ -834,6 +908,24 @@ public final class ReliabilityLogicTest {
         checkEq(ts064910, selMiFull.newestMainExitTs, "OX-CD3EA7 full list advances newestMainExitTs to package update");
         checkEq(null, selMiFull.selectedRecord, "OX-CD3EA7 package update suppresses older pre-update wakelock kill");
         checkEq(ReliabilityLogic.AppExitHint.NONE, selMiFull.hint, "OX-CD3EA7 package update hint is NONE");
+
+        /* Real Xiaomi Redmi K70 Pro HyperOS (Android 17) 5-record SwipeUpClean trace */
+        long tsK70Latest = 1798256000000L;
+        ReliabilityLogic.AppExitRecord k70Iso = new ReliabilityLogic.AppExitRecord(
+            webviewProc, tsK70Latest + 20L, ReliabilityLogic.EXIT_REASON_OTHER, 0,
+            "[ISOLATED NOT NEEDED] isolated not needed");
+        ReliabilityLogic.AppExitRecord k70Swipe0 = new ReliabilityLogic.AppExitRecord(
+            pkg, tsK70Latest, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+            "[FORCE STOP] stop today.honkai.oronix due to SwipeUpClean");
+        ReliabilityLogic.AppExitRecord k70Swipe1 = new ReliabilityLogic.AppExitRecord(
+            pkg, tsK70Latest - 600_000L, ReliabilityLogic.EXIT_REASON_USER_REQUESTED, 0,
+            "[FORCE STOP] stop today.honkai.oronix due to SwipeUpClean");
+        ReliabilityLogic.AppExitSelection selK70 = ReliabilityLogic.selectPreviousAppExit(
+            Arrays.asList(k70Iso, k70Swipe0, k70Swipe1), pkg, 0L, tsK70Latest + 30_000L, maxAge);
+        checkEq(tsK70Latest, selK70.newestMainExitTs, "K70 Pro SwipeUpClean newestMainExitTs ignores +20ms isolated");
+        checkEq(k70Swipe0, selK70.selectedRecord, "K70 Pro selects newest SwipeUpClean main record");
+        checkEq(ReliabilityLogic.AppExitHint.OEM_SWIPE_FORCE_STOP, selK70.hint,
+            "K70 Pro SwipeUpClean hint is OEM_SWIPE_FORCE_STOP");
 
         /* Post-mortem Diagnosis builder checks */
         ReliabilityLogic.Diagnosis dOemBg = ReliabilityLogic.buildAppExitDiagnosis(

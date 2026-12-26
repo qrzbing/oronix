@@ -47,8 +47,8 @@ final class PortalDbusSession {
     static final String CHANNEL_ID = "oronix_portal";
     static final String BUS_NAME = "org.freedesktop.portal.Desktop";
     static final String IFACE_REQUEST = "org.freedesktop.portal.Request";
-    static final String NS_APPEARANCE = "org.freedesktop.appearance";
-    static final String KEY_COLOR_SCHEME = "color-scheme";
+    static final String NS_APPEARANCE = DbusCodec.NS_APPEARANCE;
+    static final String KEY_COLOR_SCHEME = DbusCodec.KEY_COLOR_SCHEME;
     static final String USE_ANDROID_FILECHOOSER_MARKER = GuestConfigLogic.PORTAL_USE_ANDROID_MARKER;
     static final String LEGACY_NO_FILECHOOSER_MARKER = "portal-no-filechooser";
 
@@ -598,19 +598,27 @@ final class PortalDbusSession {
     }
 
     void maybeEmitColorScheme(int scheme) {
-        if (!ready || closed.get() || scheme == lastColorScheme) return;
-        lastColorScheme = scheme;
+        int norm = DbusCodec.normalizeColorScheme(scheme);
+        if (!ready || closed.get() || norm == lastColorScheme) return;
+        lastColorScheme = norm;
         Thread t = new Thread(() -> {
-            DbusCodec.Writer w = new DbusCodec.Writer();
-            w.writeString(NS_APPEARANCE);
-            w.writeString(KEY_COLOR_SCHEME);
-            w.writeVariantUint32(scheme);
-            sendRaw(DbusCodec.buildMessage(DbusCodec.TYPE_SIGNAL, 0, serialGen.getAndIncrement(),
-                DbusCodec.PORTAL_PATH, DbusCodec.IFACE_SETTINGS, "SettingChanged",
-                null, 0, null, "ssv", w.toByteArray()));
+            emitSettingChanged(DbusCodec.NS_APPEARANCE, DbusCodec.KEY_COLOR_SCHEME,
+                new DbusCodec.Variant("u", norm));
+            emitSettingChanged(DbusCodec.NS_GNOME_INTERFACE, DbusCodec.KEY_COLOR_SCHEME,
+                new DbusCodec.Variant("s", DbusCodec.gnomeColorScheme(norm)));
         }, "PortalTheme");
         t.setDaemon(true);
         t.start();
+    }
+
+    private void emitSettingChanged(String ns, String key, DbusCodec.Variant value) {
+        DbusCodec.Writer w = new DbusCodec.Writer();
+        w.writeString(ns);
+        w.writeString(key);
+        w.writeVariant(value);
+        sendRaw(DbusCodec.buildMessage(DbusCodec.TYPE_SIGNAL, 0, serialGen.getAndIncrement(),
+            DbusCodec.PORTAL_PATH, DbusCodec.IFACE_SETTINGS, "SettingChanged",
+            null, 0, null, "ssv", w.toByteArray()));
     }
 
     void postPortalNotif(int notifId, String title, String text, Intent intent) {
