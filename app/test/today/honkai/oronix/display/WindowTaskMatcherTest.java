@@ -282,6 +282,26 @@ public final class WindowTaskMatcherTest {
         check(stack.onPaused(actA, alive), "pausing last activity A empties stack");
         check(stack.top(alive) == null && stack.size(alive) == 0, "close all -> null");
 
+        /* 9. BAL transition grace delay during brief onPause -> onResume window launch gaps */
+        long grace = WindowTaskMatcher.BAL_TRANSITION_GRACE_MS;
+        check(grace > 0L, "BAL_TRANSITION_GRACE_MS positive");
+        check(WindowTaskMatcher.balTransitionDelayMs(true, 1009L, 1000L, grace) == grace - 9L,
+            "in-flight launch 9ms ago returns remaining grace");
+        check(WindowTaskMatcher.balTransitionDelayMs(true, 1000L, 1000L, grace) == grace,
+            "in-flight launch at exact launch timestamp returns full grace");
+        check(WindowTaskMatcher.balTransitionDelayMs(true, 995L, 1000L, grace) == 0L,
+            "negative elapsed returns 0 (no deferral on invalid timestamp)");
+        check(WindowTaskMatcher.balTransitionDelayMs(true, 1000L + grace, 1000L, grace) == 0L,
+            "elapsed == grace returns 0 (no further deferral)");
+        check(WindowTaskMatcher.balTransitionDelayMs(true, 1000L + grace + 50L, 1000L, grace) == 0L,
+            "elapsed > grace returns 0");
+        check(WindowTaskMatcher.balTransitionDelayMs(false, 1009L, 1000L, grace) == 0L,
+            "no in-flight launch returns 0 immediately");
+        check(WindowTaskMatcher.balTransitionDelayMs(true, 1009L, 0L, grace) == 0L
+            && WindowTaskMatcher.balTransitionDelayMs(true, 1009L, -5L, grace) == 0L
+            && WindowTaskMatcher.balTransitionDelayMs(true, 1009L, 1000L, 0L) == 0L,
+            "non-positive lastLaunch or grace returns 0");
+
         System.out.println("WindowTaskMatcherTest: " + passed + " checks passed");
     }
 }

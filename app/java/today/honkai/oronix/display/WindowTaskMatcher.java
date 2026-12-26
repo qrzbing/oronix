@@ -15,6 +15,7 @@ import today.honkai.oronix.S;
  */
 public final class WindowTaskMatcher {
     static final long SPLASH_MAX_OPEN_MS = 15_000L;
+    static final long BAL_TRANSITION_GRACE_MS = 600L;
 
     private WindowTaskMatcher() {}
 
@@ -156,6 +157,20 @@ public final class WindowTaskMatcher {
                                            boolean hasNewerWindow) {
         return parentWinId <= 0 && !closeRequested && !userInteracted && !hasNewerWindow
             && openDurationMs >= 0L && openDurationMs < SPLASH_MAX_OPEN_MS;
+    }
+
+    /**
+     * Returns remaining grace delay (ms, 1..graceMs) when another {@code WaylandActivity} launch is
+     * still in flight within {@code graceMs}, avoiding spurious BAL notifications for rapid secondary
+     * windows opened during an Activity {@code onPause -> onResume} transition. Returns 0 when the
+     * BAL notification should be posted immediately.
+     */
+    static long balTransitionDelayMs(boolean hasInFlightLaunch, long nowUptimeMs,
+                                     long lastLaunchUptimeMs, long graceMs) {
+        if (!hasInFlightLaunch || graceMs <= 0L || lastLaunchUptimeMs <= 0L) return 0L;
+        long elapsed = nowUptimeMs - lastLaunchUptimeMs;
+        if (elapsed < 0L || elapsed >= graceMs) return 0L;
+        return graceMs - elapsed;
     }
 
     /**

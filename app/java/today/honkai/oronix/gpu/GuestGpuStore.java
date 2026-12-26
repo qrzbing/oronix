@@ -34,6 +34,7 @@ import java.util.zip.ZipFile;
 import org.json.JSONObject;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
+import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.GuestCommandRunner;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
@@ -407,6 +408,7 @@ public final class GuestGpuStore {
                 manifest.vulkanApiVersion, source, guestEnv, setAsGlobalCurrent);
 
             applyPostInstallSync(app, committed.packId, setAsGlobalCurrent, pinInstanceIdOrNull);
+            logGuestPackInstalled(committed, setAsGlobalCurrent, pinInstanceIdOrNull);
             return committed;
         } finally {
             tempSo.delete();
@@ -510,6 +512,7 @@ public final class GuestGpuStore {
                 family, "", version, soSha, "", apiVer, SOURCE_LOCAL, guestEnv, setAsGlobalCurrent);
 
             applyPostInstallSync(app, committed.packId, setAsGlobalCurrent, pinInstanceIdOrNull);
+            logGuestPackInstalled(committed, setAsGlobalCurrent, pinInstanceIdOrNull);
             return committed;
         } finally {
             tempSo.delete();
@@ -534,6 +537,21 @@ public final class GuestGpuStore {
         if (setAsGlobalCurrent) {
             GuestFsSync.syncAllInstalled(app);
         }
+    }
+
+    private static void logGuestPackInstalled(InstalledPack pack,
+                                              boolean setAsGlobalCurrent,
+                                              String pinInstanceIdOrNull) {
+        if (pack == null) return;
+        String targetInst = pinInstanceIdOrNull != null ? pinInstanceIdOrNull.trim() : "";
+        StringBuilder sb = new StringBuilder("Installed Guest GPU pack: ");
+        sb.append(pack.packId).append(" (family=").append(pack.family);
+        if (!pack.channel.isEmpty()) sb.append(", channel=").append(pack.channel);
+        sb.append(", source=").append(pack.source);
+        if (setAsGlobalCurrent) sb.append(", global");
+        if (!targetInst.isEmpty()) sb.append(", pinned");
+        sb.append(')');
+        AppLogStore.append(targetInst, AppLogStore.CAT_EVENT, "gpu", sb.toString());
     }
 
     private static InstalledPack commitPackAtomically(Context app,
@@ -770,6 +788,7 @@ public final class GuestGpuStore {
             flipCurrentSymlinkLocked(root, packId);
         }
         GuestFsSync.syncAllInstalled(app);
+        AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", "Switched global Guest GPU pack: " + packId);
     }
 
     /** Clears the global {@code current} Guest pack symlink and resyncs all installed instances. */
@@ -777,10 +796,15 @@ public final class GuestGpuStore {
         if (ctx == null) return;
         Context app = ctx.getApplicationContext();
         File link = currentLink(app);
+        boolean hadLink;
         synchronized (GUEST_GPU_LOCK) {
+            hadLink = PosixFs.existsLstat(link);
             PosixFs.removeIfFileOrSymlink(link);
         }
         GuestFsSync.syncAllInstalled(app);
+        if (hadLink) {
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", "Cleared global Guest GPU pack");
+        }
     }
 
     /**
@@ -791,6 +815,7 @@ public final class GuestGpuStore {
         if (ctx == null || !GpuCatalogLogic.isValidPackId(packId)) return false;
         File root = guestGpuRootDir(ctx);
         File packs = new File(root, PACKS_DIR_NAME);
+        boolean removed;
         synchronized (GUEST_GPU_LOCK) {
             if (packId.equals(readCurrentPackIdLocked(root))) return false;
             if (instances != null) {
@@ -804,8 +829,12 @@ public final class GuestGpuStore {
             File dir = new File(packs, packId);
             if (!PosixFs.existsLstat(dir)) return false;
             PosixFs.deleteRecursive(dir);
-            return !PosixFs.existsLstat(dir);
+            removed = !PosixFs.existsLstat(dir);
         }
+        if (removed) {
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", "Removed Guest GPU pack: " + packId);
+        }
+        return removed;
     }
 
     /**
@@ -817,6 +846,7 @@ public final class GuestGpuStore {
         if (ctx == null) return 0;
         File root = guestGpuRootDir(ctx);
         File packs = new File(root, PACKS_DIR_NAME);
+        int removed = 0;
         synchronized (GUEST_GPU_LOCK) {
             if (!packs.isDirectory() || PosixFs.isSymlink(packs)) return 0;
             Set<String> inUse = new HashSet<>();
@@ -832,7 +862,6 @@ public final class GuestGpuStore {
             }
             File[] children = packs.listFiles();
             if (children == null) return 0;
-            int removed = 0;
             long now = System.currentTimeMillis();
             for (File child : children) {
                 if (child == null) continue;
@@ -848,8 +877,12 @@ public final class GuestGpuStore {
                     if (!PosixFs.existsLstat(child)) removed++;
                 }
             }
-            return removed;
         }
+        if (removed > 0) {
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu",
+                "Cleaned up " + removed + " unused Guest GPU pack(s)");
+        }
+        return removed;
     }
 
     private static String readCurrentPackIdLocked(File root) {

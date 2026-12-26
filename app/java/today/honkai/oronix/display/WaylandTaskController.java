@@ -73,6 +73,7 @@ public final class WaylandTaskController {
     }
 
     private static long activeSeq = 0;
+    private static long lastWindowLaunchMs = 0L;
     private static int lastAutoLiftId = 0;
     private static long lastAutoLiftMs = 0L;
     private static int lastMoveBackId = 0;
@@ -409,6 +410,68 @@ public final class WaylandTaskController {
             WaylandServer.MAIN.removeCallbacks(e.launchWatchdog);
             e.launchWatchdog = null;
         }
+        cancelPendingBalNotif(e);
+    }
+
+    static void cancelPendingBalNotif(WaylandWindowRegistry.WindowEntry e) {
+        if (e != null && e.balNotifTask != null) {
+            WaylandServer.MAIN.removeCallbacks(e.balNotifTask);
+            e.balNotifTask = null;
+        }
+    }
+
+    private static boolean hasInFlightWindowLaunch(int excludeWinId) {
+        SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
+        for (int i = 0; i < windows.size(); i++) {
+            WaylandWindowRegistry.WindowEntry w = windows.valueAt(i);
+            if (w != null && w.winId != excludeWinId && w.launchWatchdog != null
+                    && w.activity == null && !w.pendingBal) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static void deferBackgroundWindow(Context ctx, WaylandWindowRegistry.WindowEntry e, String logInst) {
+        e.pendingBal = true;
+        cancelPendingBalNotif(e);
+        long delayMs = WindowTaskMatcher.balTransitionDelayMs(
+            hasInFlightWindowLaunch(e.winId),
+            SystemClock.uptimeMillis(),
+            lastWindowLaunchMs,
+            WindowTaskMatcher.BAL_TRANSITION_GRACE_MS);
+        if (delayMs <= 0L) {
+            postBalNotif(ctx, e);
+            AppLogStore.append(logInst, AppLogStore.CAT_EVENT, "wayland",
+                "Deferred background window #" + e.winId + " (notification sent)");
+            return;
+        }
+        Runnable task = () -> {
+            WaylandWindowRegistry.WindowEntry cur = WaylandWindowRegistry.WINDOWS.get(e.winId);
+            if (cur != e) return;
+            cur.balNotifTask = null;
+            if (!cur.pendingBal || cur.activity != null || cur.externalHost != null
+                    || WaylandWindowRegistry.isStreamingWindow(cur.winId)
+                    || WaylandWindowRegistry.isDesktopHosted(cur.winId)) {
+                return;
+            }
+            Activity fgNow = foregroundActivity();
+            if (fgNow != null && !fgNow.isFinishing() && !ExternalDisplayController.isProjecting()) {
+                cur.pendingBal = false;
+                launchWindow(fgNow, cur);
+                if (!cur.pendingBal) {
+                    if (handoffWinId > 0) finishHandoff();
+                    WaylandWindowRegistry.notifyWindowChanged(cur.winId);
+                }
+                return;
+            }
+            Context c = WaylandServer.appContext();
+            if (c != null) postBalNotif(c, cur);
+            AppLogStore.append(WaylandWindowRegistry.effectiveInstanceId(cur), AppLogStore.CAT_EVENT, "wayland",
+                "Deferred background window #" + cur.winId + " (notification sent)");
+        };
+        e.balNotifTask = task;
+        WaylandServer.MAIN.postDelayed(task, delayMs);
     }
 
     public static void moveWindowChainToBack(int winId, WaylandActivity act) {
@@ -779,6 +842,7 @@ public final class WaylandTaskController {
                 }
             };
             e.launchWatchdog = wd;
+            lastWindowLaunchMs = SystemClock.uptimeMillis();
             WaylandServer.MAIN.postDelayed(wd, LAUNCH_WATCHDOG_MS);
         } catch (Throwable t) {
             Log.w(WaylandServer.TAG, "Failed to launch WaylandActivity id=" + e.winId + ": " + t);
@@ -821,6 +885,9 @@ public final class WaylandTaskController {
     }
 
     static void cancelBalNotif(int winId) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cancelPendingBalNotif(WaylandWindowRegistry.getWindowEntry(winId));
+        }
         Context ctx = WaylandServer.appContext();
         if (ctx == null) return;
         try {
@@ -896,11 +963,16 @@ public final class WaylandTaskController {
 
     public static void resetOnStop() {
         finishHandoff();
+        lastWindowLaunchMs = 0L;
         lastAutoLiftId = 0;
         lastAutoLiftMs = 0L;
         lastMoveBackId = 0;
         lastMoveBackMs = 0L;
         suppressedLegacyLiftParentId = 0;
+        SparseArray<WaylandWindowRegistry.WindowEntry> windows = WaylandWindowRegistry.WINDOWS;
+        for (int i = 0; i < windows.size(); i++) {
+            cancelLaunchWatchdog(windows.valueAt(i));
+        }
     }
 
     public static void onWindowOpen(int winId, String title, String appId) {
@@ -977,10 +1049,7 @@ public final class WaylandTaskController {
                     launchWindow(fg, e);
                     if (!e.pendingBal && handoffWinId > 0) finishHandoff();
                 } else {
-                    e.pendingBal = true;
-                    postBalNotif(ctx, e);
-                    AppLogStore.append(logInst, AppLogStore.CAT_EVENT, "wayland",
-                        "Deferred background window #" + winId + " (notification sent)");
+                    deferBackgroundWindow(ctx, e, logInst);
                 }
                 if (castFull) {
                     Toast.makeText(ctx, I18n.t(S.wl_toast_cast_limit_local, CastServer.maxWindowCapacity()),

@@ -13,12 +13,38 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - 在 `NixCommonLogic` 中新增 `ProfileConflict` 解析与多行 `extractError()` 保留（覆盖 `nix profile install`/`add` 冲突文件、已有/新包路径与优先级，以及以 `:`/`;` 结尾的多行 Nix 构建错误），`GuestCommandRunner` 同步将冲突摘要写入日志（[`3efb77c`](https://github.com/Era-Nova/oronix/commit/3efb77c)）
   - 在 `NixStoreLogic` / `NixStoreRepo` / `StorePackageDialog` 中解析 `manifest.json` 优先级、计算跨全 profile 防二次撞车的共存优先级并弹出冲突裁决对话框（支持「共存并优先新包」「共存并保留旧包」离线秒级重试及「卸载冲突包」），更新或回滚已有包时自动沿用原优先级，并在替换安装失败时通过 `OLD_PROF` 校验安全执行 `nix profile rollback` 防止误删旧包（[`3efb77c`](https://github.com/Era-Nova/oronix/commit/3efb77c)）
 
+#### 优化改进
+- 为宿主与客体 GPU 驱动安装、切换及清理补充脱敏诊断事件日志
+  - 在 `TurnipStore` 与 `GuestGpuStore` 中于锁外向 `AppLogStore`（`CAT_EVENT` / `"gpu"`）记录驱动家族、频道、来源、包 ID 与短 SHA-256 摘要（不记录本地用户文件路径），提升一键诊断报告中 GPU 状态变更的可追溯性
+
+#### Bug 修复
+- 修复软件 Lavapipe Vulkan ICD 跨层误触发 Zink / Electron ANGLE Vulkan / `libzinkkopper.so` 注入及缺驱动时误扫 DRM-only ICD 的问题
+  - 在 `Instance`、`GuestConfigLogic`、`DesktopEntryLogic`、`libptybridge.so` 与 `janux` 全链路显式识别软件 Lavapipe / `swrast` ICD（`lvp_*` / `lvp.*` / `swrast*`）：在「默认 Mesa」或尚未安装硬件客体驱动包时自动回退并导出 `lvp_icd.aarch64.json`（绕过原厂 Mesa 中 `libvulkan_powervr_mesa.so` 等 DRM-only ICD 的 `EACCES` 扫描），同时严禁对纯软件 ICD 启用 Zink、`libzinkkopper.so` 预载、Electron `--use-gl=angle --use-angle=vulkan` 或 `vGBM`
+- 修复应用启动瞬间连续弹出子窗口时误报「后台窗口延迟打开」通知的问题
+  - 在 `WindowTaskMatcher` 与 `WaylandTaskController` 新增 600 ms 窗口启动过渡宽限期（`BAL_TRANSITION_GRACE_MS`），避免另一 `WaylandActivity` 处于 `onPause → onResume` 短暂过渡间隙时对紧随其后的对话框（如 `pdfarranger` 的 `Note` 弹窗）误发 BAL 通知，待宿主 Activity 恢复前台后自动取消通知并直接拉起窗口
+- 修复离线官方预设缓存中残留 `vkcube-wayland` 与旧实例缺失 `user-dirs.dirs` 兜底的问题
+  - `TemplateLogic.readCustomApps()` 针对官方预设目录同步通过 `DesktopEntryLogic.migrateLegacyPresetCustomAppExec()` 将历史 `vkcube-wayland` 规范化为 `vkcube --wsi wayland`（保持第三方自定义目录原样不变）
+  - 在 `GuestConfigLogic.buildFallbackUserDirsProfile()` 与 `GuestFsSync` 旧底座回退分支中补充幂等且 `set -eu` 安全的 `~/.config/user-dirs.dirs` 与标准 XDG 目录初始化，覆盖 v0.5.7 之前创建且尚未更新底座的实例
+
 ### English
 
 #### Added
 - Add interactive Nix profile file-conflict resolution, priority coexistence, and automatic priority preservation in Package Store
   - Adds `NixCommonLogic.ProfileConflict` parsing and bounded multi-line `extractError()` preservation (surfacing conflicting files, existing/new package names, and priority for `nix profile install`/`add` collisions as well as trailing `:`/`;` Nix errors), with conflict summaries logged via `GuestCommandRunner` ([`3efb77c`](https://github.com/Era-Nova/oronix/commit/3efb77c))
   - Parses per-element `priority` from `manifest.json`, computes collision-free coexistence priorities across the live profile, and surfaces a conflict dialog in `StorePackageDialog` (coexist preferring new/existing via offline `--priority <N>` retry, or uninstall conflicting package); preserves non-default priorities automatically on single/batch updates and rollbacks, and guards failed replacement installs with an `OLD_PROF`-verified `nix profile rollback` ([`3efb77c`](https://github.com/Era-Nova/oronix/commit/3efb77c))
+
+#### Improved
+- Log sanitized Host/Guest GPU driver install, switch, and cleanup events for diagnostics
+  - Appends redacted `AppLogStore.CAT_EVENT` (`"gpu"`) entries outside locks in `TurnipStore` and `GuestGpuStore` capturing driver family, channel, source, pack ID, and short SHA-256 (omitting raw user file paths) so diagnostic reports clearly trace GPU driver changes
+
+#### Fixed
+- Isolate software Lavapipe Vulkan ICDs from Zink, Electron ANGLE-Vulkan, vGBM, and `libzinkkopper.so` across all layers
+  - Explicitly recognizes software Lavapipe / `swrast` ICDs (`lvp_*` / `lvp.*` / `swrast*`) across `Instance`, `GuestConfigLogic`, `DesktopEntryLogic`, `libptybridge.so`, and `janux`: falls back cleanly to `lvp_icd.aarch64.json` when no hardware Guest pack is active or in Stock Mesa mode (bypassing broken DRM-only Mesa ICDs such as `libvulkan_powervr_mesa.so` that fail with `EACCES`), while never enabling Zink, `libzinkkopper.so`, Electron `--use-gl=angle --use-angle=vulkan`, or `vGBM` on software-only ICDs
+- Suppress spurious "Deferred background window" BAL notifications during rapid window launch transitions
+  - Adds a 600 ms launch-transition grace window (`WindowTaskMatcher.BAL_TRANSITION_GRACE_MS` in `WaylandTaskController`) when another `WaylandActivity` is still transitioning through `onPause → onResume`, preventing false BAL notifications for rapid secondary dialogs (such as `pdfarranger`'s `Note` dialog) while still delivering genuine background notifications
+- Normalize legacy `vkcube-wayland` in cached official preset catalogs and add `user-dirs.dirs` fallback for pre-v0.5.7 instances
+  - Applies `DesktopEntryLogic.migrateLegacyPresetCustomAppExec()` in `TemplateLogic.readCustomApps()` for official catalogs so stale offline `presets-index.json` caches normalize `vkcube-wayland` to `vkcube --wsi wayland` without altering third-party catalogs
+  - Adds an idempotent, `set -eu`-safe `GuestConfigLogic.buildFallbackUserDirsProfile()` snippet to `GuestFsSync`'s legacy profile fallback branch so pre-v0.5.7 instances initialize `~/.config/user-dirs.dirs` and standard XDG directories even before updating their managed base
 
 ## v0.5.10 (2026-12-26)
 

@@ -530,6 +530,20 @@ public final class GuestConfigLogicTest {
                         + "|ARGS=[--use-gl=angle][--use-angle=vulkan][--render-node-override=/dev/dri/renderD191][--ozone-platform=wayland]"),
                     "vgbm wrapper avoids duplicating user --ozone-platform: " + explicitOzoneOut);
 
+                /* Software Lavapipe / swrast ICDs must keep vGBM inert even when all markers exist */
+                String lvpWrapOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, GuestConfigLogic.LVP_VK_ICD, null, "--lvp");
+                check(("LD=" + zinkPath + "|ARGS=[--lvp]").equals(lvpWrapOut),
+                    "vgbm wrapper stays inert for software Lavapipe ICD: " + lvpWrapOut);
+                String multiSwWrapOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath,
+                    GuestConfigLogic.LVP_VK_ICD + ":/usr/share/vulkan/icd.d/swrast_icd.json", null, "--sw");
+                check(("LD=" + zinkPath + "|ARGS=[--sw]").equals(multiSwWrapOut),
+                    "vgbm wrapper stays inert for colon-separated software ICDs: " + multiSwWrapOut);
+                String mixedWrapOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath,
+                    GuestConfigLogic.LVP_VK_ICD + ":" + sampleIcd, null, "--mix");
+                check(mixedWrapOut.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|")
+                        && mixedWrapOut.contains("[--render-node-override=/dev/dri/renderD191]"),
+                    "vgbm wrapper still activates when hardware ICD accompanies Lavapipe: " + mixedWrapOut);
+
                 /* Missing wl-dmabuf-heap marker suppresses injection */
                 new File(tmpRt, GuestConfigLogic.WL_DMABUF_HEAP_MARKER).delete();
                 String noHeapOut = runVgbmWrapper(wrapFile, fakeBin, zinkPath, sampleIcd, null, "--bar");
@@ -989,6 +1003,102 @@ public final class GuestConfigLogicTest {
                     "present wl-dmabuf exports managed pack ICD and safe quirk vars: " + outOn);
             } finally {
                 deleteRec(tmpRt);
+            }
+        }
+
+        /* 15. Software Lavapipe Vulkan ICD detection & profile isolation (never Zink / zinkkopper / vGBM) */
+        check(GuestConfigLogic.isSoftwareVkIcdSpec(GuestConfigLogic.LVP_VK_ICD)
+            && GuestConfigLogic.isSoftwareVkIcdSpec("/etc/vulkan/LVP_icd.json")
+            && GuestConfigLogic.isSoftwareVkIcdSpec("/etc/vulkan/lvp.json")
+            && GuestConfigLogic.isSoftwareVkIcdSpec("/usr/share/vulkan/icd.d/swrast_icd.json")
+            && GuestConfigLogic.isSoftwareVkIcdSpec(GuestConfigLogic.LVP_VK_ICD + ":/tmp/swrast_icd.json")
+            && !GuestConfigLogic.isSoftwareVkIcdSpec(sampleIcd)
+            && !GuestConfigLogic.isSoftwareVkIcdSpec(GuestConfigLogic.LVP_VK_ICD + ":" + sampleIcd)
+            && !GuestConfigLogic.isSoftwareVkIcdSpec(sampleIcd + ":" + GuestConfigLogic.LVP_VK_ICD)
+            && !GuestConfigLogic.isSoftwareVkIcdSpec(null)
+            && !GuestConfigLogic.isSoftwareVkIcdSpec("")
+            && !GuestConfigLogic.isSoftwareVkIcdSpec(":"),
+            "isSoftwareVkIcdSpec accurately distinguishes software-only vs hardware/mixed ICD specs");
+
+        String gpLvp = GuestConfigLogic.buildGpuProfile(GuestConfigLogic.LVP_VK_ICD, true, true, true, false, mixedQuirkEnv);
+        check(!gpLvp.contains(GuestConfigLogic.WL_DMABUF_MARKER)
+            && !gpLvp.contains("MESA_LOADER_DRIVER_OVERRIDE=zink")
+            && !gpLvp.contains("GALLIUM_DRIVER=zink")
+            && !gpLvp.contains(GuestConfigLogic.ZINK_SHIM_GUEST)
+            && gpLvp.contains("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER")
+            && gpLvp.contains(GuestConfigLogic.VGBM_SHIM_GUEST)
+            && !gpLvp.contains("TU_DEBUG"),
+            "managed software Lavapipe profile omits wl-dmabuf gate, Zink, zinkkopper, and HW quirks while stripping vGBM");
+
+        String gpCustomLvp = GuestConfigLogic.buildGpuProfile(GuestConfigLogic.LVP_VK_ICD, true, true, true, true, null);
+        check(gpCustomLvp.contains("export VK_DRIVER_FILES=")
+            && gpCustomLvp.contains(GuestConfigLogic.WL_DMABUF_MARKER),
+            "explicit customIcd=true retains explicit user semantics");
+
+        if (new File("/bin/sh").canExecute()) {
+            File tmpLvp = java.nio.file.Files.createTempDirectory("oronix-lvp-prof-").toFile();
+            try {
+                File fakeLvp = new File(tmpLvp, "lvp_icd.aarch64.json");
+                String vgbmPath = tmpLvp.getAbsolutePath() + "/libvgbm.so";
+                String rwLvp = GuestConfigLogic.buildGpuProfile(fakeLvp.getAbsolutePath(), true, true, true)
+                    .replace(GuestConfigLogic.VGBM_SHIM_GUEST, vgbmPath);
+
+                /* Missing lvp_icd file: unsets VK vars and stale Zink vars */
+                check("VK=unset|ICD=unset|DRI3=stale|MESA=unset|GAL=unset".equals(evalGpuEnv(rwLvp, true)),
+                    "managed Lavapipe profile unsets VK/Zink when lvp_icd file is missing: " + evalGpuEnv(rwLvp, true));
+
+                /* Readable lvp_icd file: exports VK vars even without wl-dmabuf, unsets Zink, strips libvgbm.so */
+                java.nio.file.Files.write(fakeLvp.toPath(), "{}\n".getBytes(StandardCharsets.UTF_8));
+                check(("VK=" + fakeLvp.getAbsolutePath() + "|ICD=" + fakeLvp.getAbsolutePath()
+                        + "|DRI3=stale|MESA=unset|GAL=unset").equals(evalGpuEnv(rwLvp, true)),
+                    "managed Lavapipe profile exports VK vars and clears Zink when readable: " + evalGpuEnv(rwLvp, true));
+                check("/opt/keep.so".equals(evalGpuProfilePreload(vgbmPath + ":/opt/keep.so", rwLvp)),
+                    "managed Lavapipe profile strips inherited libvgbm.so without injecting zinkkopper");
+            } finally {
+                deleteRec(tmpLvp);
+            }
+
+            /* 16. Fallback user-dirs.dirs initialization snippet (pre-v0.5.7 instances) */
+            String fallbackUserDirs = GuestConfigLogic.buildFallbackUserDirsProfile();
+            File tmpHome = java.nio.file.Files.createTempDirectory("oronix-udirs-").toFile();
+            try {
+                File homeDir = new File(tmpHome, "home");
+                check(homeDir.mkdirs(), "created temp home");
+
+                /* First run under set -eu creates standard XDG folders and user-dirs.dirs */
+                ProcessBuilder pbUd1 = new ProcessBuilder("/bin/sh", "-eu", "-c", fallbackUserDirs);
+                pbUd1.environment().put("HOME", homeDir.getAbsolutePath());
+                pbUd1.environment().remove("XDG_CONFIG_HOME");
+                check(pbUd1.start().waitFor() == 0, "fallback user-dirs exits 0 on fresh HOME under set -eu");
+                File udFile = new File(homeDir, ".config/user-dirs.dirs");
+                check(udFile.isFile() && new File(homeDir, "Downloads").isDirectory()
+                    && new File(homeDir, "Documents").isDirectory(),
+                    "fallback user-dirs creates user-dirs.dirs and XDG directories");
+                String udContent = new String(java.nio.file.Files.readAllBytes(udFile.toPath()), StandardCharsets.UTF_8);
+                check(udContent.contains("XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"\n")
+                    && udContent.contains("XDG_DOCUMENTS_DIR=\"$HOME/Documents\"\n")
+                    && udContent.contains("XDG_DESKTOP_DIR=\"$HOME/Desktop\"\n"),
+                    "fallback user-dirs writes literal $HOME XDG entries");
+
+                /* Second run preserves existing customized user-dirs.dirs */
+                String customUd = "XDG_DOWNLOAD_DIR=\"$HOME/CustomDl\"\n";
+                java.nio.file.Files.write(udFile.toPath(), customUd.getBytes(StandardCharsets.UTF_8));
+                ProcessBuilder pbUd2 = new ProcessBuilder("/bin/sh", "-eu", "-c", fallbackUserDirs);
+                pbUd2.environment().put("HOME", homeDir.getAbsolutePath());
+                pbUd2.environment().remove("XDG_CONFIG_HOME");
+                check(pbUd2.start().waitFor() == 0, "fallback user-dirs idempotent under set -eu");
+                check(customUd.equals(new String(java.nio.file.Files.readAllBytes(udFile.toPath()), StandardCharsets.UTF_8)),
+                    "fallback user-dirs never overwrites existing user-dirs.dirs");
+
+                /* Missing/unset HOME exits 0 cleanly under set -eu */
+                ProcessBuilder pbUdMissing = new ProcessBuilder("/bin/sh", "-eu", "-c", fallbackUserDirs);
+                pbUdMissing.environment().put("HOME", new File(tmpHome, "nonexistent").getAbsolutePath());
+                check(pbUdMissing.start().waitFor() == 0, "fallback user-dirs handles missing HOME under set -eu");
+                ProcessBuilder pbUdUnset = new ProcessBuilder("/bin/sh", "-eu", "-c", fallbackUserDirs);
+                pbUdUnset.environment().remove("HOME");
+                check(pbUdUnset.start().waitFor() == 0, "fallback user-dirs handles unset HOME under set -eu");
+            } finally {
+                deleteRec(tmpHome);
             }
         }
 

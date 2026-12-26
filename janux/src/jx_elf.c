@@ -610,6 +610,43 @@ static int __attribute__((noinline)) probe_guest_readable_regfile(const char *gu
     return sc3(__NR_faccessat, AT_FDCWD, (long)host_buf, R_OK) == 0;
 }
 
+static int vk_icd_ci_prefix(const char *s, size_t len, const char *pfx) {
+    for (size_t i = 0; pfx[i]; i++) {
+        if (i >= len) return 0;
+        unsigned char a = (unsigned char)s[i];
+        unsigned char b = (unsigned char)pfx[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+/* True when VK_DRIVER_FILES / VK_ICD_FILENAMES contains at least one non-software ICD entry
+ * (ignoring Mesa software Lavapipe / swrast JSONs so libzinkkopper.so is never preloaded for CPU Vulkan). */
+static int is_hw_vk_icd_env(const char *val) {
+    if (!val || val[0] == '\0') return 0;
+    const char *p = val;
+    while (*p) {
+        const char *seg = p;
+        while (*p && *p != ':') p++;
+        size_t slen = (size_t)(p - seg);
+        if (slen > 0) {
+            const char *base = seg;
+            for (size_t i = 0; i < slen; i++) {
+                if (seg[i] == '/') base = seg + i + 1;
+            }
+            size_t blen = (size_t)((seg + slen) - base);
+            if (!vk_icd_ci_prefix(base, blen, "lvp_") &&
+                !vk_icd_ci_prefix(base, blen, "lvp.") &&
+                !vk_icd_ci_prefix(base, blen, "swrast")) {
+                return 1;
+            }
+        }
+        if (*p == ':') p++;
+    }
+    return 0;
+}
+
 /* Restore LD_PRELOAD=/run/user/0/libzinkkopper.so for glibc dynamic ELFs when stripped by
  * parent runtimes (e.g. VS Code removeDangerousEnvVariables()) while Wayland + GPU env is active. */
 static void maybe_restore_zink_preload(int has_interp, const char *probe_interp,
@@ -666,8 +703,8 @@ static void maybe_restore_zink_preload(int has_interp, const char *probe_interp,
 
     int has_gpu_env =
         (mesa_override && c_strcmp(mesa_override, k_zink) == 0) ||
-        (vk_driver_files && vk_driver_files[0] != '\0') ||
-        (vk_icd_files && vk_icd_files[0] != '\0');
+        is_hw_vk_icd_env(vk_driver_files) ||
+        is_hw_vk_icd_env(vk_icd_files);
     if (!has_gpu_env) return;
 
     /* Zero-syscall fast path: LD_PRELOAD is present and every entry already includes the shim. */

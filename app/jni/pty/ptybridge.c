@@ -447,11 +447,54 @@ static int has_custom_vk_icd_marker(const char *rootfs) {
     return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
 
+static int ascii_ci_starts_with(const char *s, size_t len, const char *pfx) {
+    size_t i = 0;
+    while (pfx[i] != '\0') {
+        if (i >= len) return 0;
+        unsigned char a = (unsigned char)s[i];
+        unsigned char b = (unsigned char)pfx[i];
+        if (a >= 'A' && a <= 'Z') a = (unsigned char)(a - 'A' + 'a');
+        if (b >= 'A' && b <= 'Z') b = (unsigned char)(b - 'A' + 'a');
+        if (a != b) return 0;
+        i++;
+    }
+    return 1;
+}
+
+static int is_software_vk_icd(const char *spec) {
+    if (!spec || spec[0] == '\0') return 0;
+    const char *p = spec;
+    int saw_any = 0;
+    while (*p) {
+        const char *seg = p;
+        while (*p && *p != ':') p++;
+        size_t slen = (size_t)(p - seg);
+        if (slen > 0) {
+            saw_any = 1;
+            const char *base = seg;
+            for (size_t i = 0; i < slen; i++) {
+                if (seg[i] == '/') base = seg + i + 1;
+            }
+            size_t blen = (size_t)((seg + slen) - base);
+            if (!ascii_ci_starts_with(base, blen, "lvp_") &&
+                !ascii_ci_starts_with(base, blen, "lvp.") &&
+                !ascii_ci_starts_with(base, blen, "swrast")) {
+                return 0;
+            }
+        }
+        if (*p == ':') p++;
+    }
+    return saw_any;
+}
+
 static void resolve_spawn_vk_icd(char out[1024], const char *rootfs,
                                  char *binds[MAX_BINDS], int nbinds) {
     out[0] = '\0';
-    if (!has_custom_vk_icd_marker(rootfs) && !has_wl_dmabuf(binds, nbinds)) return;
     read_vk_icd(out, rootfs);
+    if (out[0] == '\0') return;
+    if (!has_custom_vk_icd_marker(rootfs) && !has_wl_dmabuf(binds, nbinds) && !is_software_vk_icd(out)) {
+        out[0] = '\0';
+    }
 }
 
 struct child_env {

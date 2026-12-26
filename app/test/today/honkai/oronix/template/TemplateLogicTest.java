@@ -876,6 +876,50 @@ public final class TemplateLogicTest {
             && optBoth.appOverrides.size() == 2,
             "copySpecWithOptions(true, true) includes both customApps and safe extraEnv/extraArgs");
 
+        /* 15. Official cached catalog normalizes legacy vkcube-wayland; third-party catalogs remain untouched */
+        String staleOfficialJson = "{\n"
+            + "  \"schemaVersion\": 1,\n"
+            + "  \"flakeRepo\": \"github:Era-Nova/oronix-packages\",\n"
+            + "  \"presets\": [\n"
+            + "    {\n"
+            + "      \"id\": \"starter-desktop\",\n"
+            + "      \"name\": \"Starter\",\n"
+            + "      \"packages\": [],\n"
+            + "      \"customApps\": [\n"
+            + "        {\"key\": \"builtin:starter-vkcube\", \"name\": \"vkcube\", \"exec\": \"vkcube-wayland\"},\n"
+            + "        {\"key\": \"builtin:gpu-vkcube\", \"name\": \"vkcube GPU\", \"exec\": \"  vkcube-wayland  \"},\n"
+            + "        {\"key\": \"builtin:other\", \"name\": \"Other\", \"exec\": \"vkcube-wayland\"}\n"
+            + "      ]\n"
+            + "    }\n"
+            + "  ]\n"
+            + "}\n";
+        List<TemplateLogic.TemplateSpec> staleOfficial = TemplateLogic.parseCatalogJson(staleOfficialJson, false);
+        check(staleOfficial.size() == 1 && staleOfficial.get(0).customApps.size() == 3
+            && "vkcube --wsi wayland".equals(staleOfficial.get(0).customApps.get(0).exec)
+            && "vkcube --wsi wayland".equals(staleOfficial.get(0).customApps.get(1).exec)
+            && "vkcube-wayland".equals(staleOfficial.get(0).customApps.get(2).exec),
+            "official parseCatalogJson normalizes legacy builtin vkcube-wayland entries only");
+
+        String thirdPartyVkcubeJson = "{\n"
+            + "  \"schemaVersion\": 1,\n"
+            + "  \"flakeRepo\": \"github:alice/oronix-community\",\n"
+            + "  \"presets\": [\n"
+            + "    {\n"
+            + "      \"id\": \"vk-test\",\n"
+            + "      \"name\": \"VK Test\",\n"
+            + "      \"packages\": [],\n"
+            + "      \"customApps\": [\n"
+            + "        {\"key\": \"builtin:starter-vkcube\", \"name\": \"vkcube\", \"exec\": \"vkcube-wayland\"}\n"
+            + "      ]\n"
+            + "    }\n"
+            + "  ]\n"
+            + "}\n";
+        List<TemplateLogic.TemplateSpec> thirdPartyVk = TemplateLogic.parseCustomCatalogJson(
+            thirdPartyVkcubeJson, false, customSrc, userNixSources);
+        check(thirdPartyVk.size() == 1 && thirdPartyVk.get(0).customApps.size() == 1
+            && "vkcube-wayland".equals(thirdPartyVk.get(0).customApps.get(0).exec),
+            "third-party parseCustomCatalogJson does not rewrite customApp exec");
+
         System.out.println("TemplateLogicTest: " + passed + " checks passed");
     }
 }

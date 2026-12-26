@@ -341,6 +341,50 @@ public final class GuestConfigLogic {
         return lower.contains("panfrost") || lower.contains("panvk");
     }
 
+    /**
+     * Returns true when {@code icd} is non-empty and every colon-separated entry names a
+     * Mesa software Vulkan ICD ({@code lvp_*} / {@code lvp.*} / {@code swrast*}).
+     */
+    public static boolean isSoftwareVkIcdSpec(String icd) {
+        if (icd == null) return false;
+        String s = icd.trim();
+        if (s.isEmpty()) return false;
+        boolean sawAny = false;
+        for (String part : s.split(":")) {
+            String t = part.trim();
+            if (t.isEmpty()) continue;
+            sawAny = true;
+            int sl = t.lastIndexOf('/');
+            String base = (sl >= 0 ? t.substring(sl + 1) : t).toLowerCase(Locale.US);
+            if (!base.startsWith("lvp_") && !base.startsWith("lvp.") && !base.startsWith("swrast")) {
+                return false;
+            }
+        }
+        return sawAny;
+    }
+
+    /**
+     * POSIX shell snippet setting {@code _oronix_hw_vk=1} iff {@code VK_DRIVER_FILES} /
+     * {@code VK_ICD_FILENAMES} contains at least one non-software (non-Lavapipe / non-swrast)
+     * Vulkan ICD entry.
+     */
+    public static String buildHwVkIcdCheckSnippet() {
+        return "_oronix_vk=\"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\"\n"
+            + "_oronix_hw_vk=0\n"
+            + "_oronix_vk_rem=\"$_oronix_vk\"\n"
+            + "while [ -n \"$_oronix_vk_rem\" ]; do\n"
+            + "  case \"$_oronix_vk_rem\" in\n"
+            + "    *:*) _oronix_vk_seg=\"${_oronix_vk_rem%%:*}\"; _oronix_vk_rem=\"${_oronix_vk_rem#*:}\" ;;\n"
+            + "    *) _oronix_vk_seg=\"$_oronix_vk_rem\"; _oronix_vk_rem=\"\" ;;\n"
+            + "  esac\n"
+            + "  case \"$_oronix_vk_seg\" in\n"
+            + "    \"\"|*/[Ll][Vv][Pp]_*|[Ll][Vv][Pp]_*|*/[Ll][Vv][Pp].*|[Ll][Vv][Pp].*|*/[Ss][Ww][Rr][Aa][Ss][Tt]*|[Ss][Ww][Rr][Aa][Ss][Tt]*) ;;\n"
+            + "    *) _oronix_hw_vk=1; break ;;\n"
+            + "  esac\n"
+            + "done\n"
+            + "unset _oronix_vk _oronix_vk_rem _oronix_vk_seg\n";
+    }
+
     /** Closed safe GPU quirk environment variable key allowlist (mirrors {@code GpuCatalogLogic}). */
     public static boolean isSafeGpuEnvKey(String key) {
         if (key == null || !SAFE_GPU_ENV_KEY_RE.matcher(key).matches()) return false;
@@ -384,6 +428,21 @@ public final class GuestConfigLogic {
         String clean = icd != null ? icd.trim() : "";
         if (clean.isEmpty()) return "";
         String quoted = shQuote(clean);
+        if (!customIcd && isSoftwareVkIcdSpec(clean)) {
+            /* Managed software Lavapipe ICD: bypass DRM-only Mesa ICDs (e.g. powervr_mesa) even
+             * without wl-dmabuf, keep OpenGL on native llvmpipe (never Zink / libzinkkopper.so),
+             * and strip any inherited libvgbm.so. */
+            StringBuilder sb = new StringBuilder();
+            sb.append("if [ -r ").append(quoted).append(" ]; then\n")
+                .append("  export VK_DRIVER_FILES=").append(quoted).append('\n')
+                .append("  export VK_ICD_FILENAMES=").append(quoted).append('\n')
+                .append("else\n")
+                .append("  unset VK_DRIVER_FILES VK_ICD_FILENAMES\n")
+                .append("fi\n")
+                .append("unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");
+            appendVgbmPreloadStrip(sb);
+            return sb.toString();
+        }
         boolean isPanvk = isPanvkIcdSpec(clean);
         Map<String, String> safeEnv = filterSafeGpuEnv(extraSafeGpuEnv);
         boolean emitLegacyPanvkDri3 = isPanvk && !safeEnv.containsKey("PANVK_KBASE_DRI3");
@@ -442,6 +501,19 @@ public final class GuestConfigLogic {
             }
             sb.append("fi\n");
         }
+        appendVgbmPreloadStrip(sb);
+        /* libzinkkopper.so handles both Zink/Kopper EGL and KGSL Turnip VK_KHR_display filtering,
+         * and passes through transparently on musl; keep LD_PRELOAD strictly inside login profile. */
+        sb.append("if [ -r ").append(ZINK_SHIM_GUEST).append(" ]; then\n")
+            .append("  case \":${LD_PRELOAD:-}:\" in\n")
+            .append("    *:").append(ZINK_SHIM_GUEST).append(":*) ;;\n")
+            .append("    *) export LD_PRELOAD=\"").append(ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
+            .append("  esac\n")
+            .append("fi\n");
+        return sb.toString();
+    }
+
+    private static void appendVgbmPreloadStrip(StringBuilder sb) {
         /* Layer 1 defense: strip libvgbm.so if inherited from a parent Electron/VS Code process into
          * an integrated login shell (never add libvgbm.so globally here), tokenizing on both ':' and
          * space while preserving glob state, IFS, and all other entries. */
@@ -463,15 +535,6 @@ public final class GuestConfigLogic {
             .append("    unset _oronix_lp _oronix_e _oronix_ifs _oronix_has_ifs _oronix_noglob\n")
             .append("    ;;\n")
             .append("esac\n");
-        /* libzinkkopper.so handles both Zink/Kopper EGL and KGSL Turnip VK_KHR_display filtering,
-         * and passes through transparently on musl; keep LD_PRELOAD strictly inside login profile. */
-        sb.append("if [ -r ").append(ZINK_SHIM_GUEST).append(" ]; then\n")
-            .append("  case \":${LD_PRELOAD:-}:\" in\n")
-            .append("    *:").append(ZINK_SHIM_GUEST).append(":*) ;;\n")
-            .append("    *) export LD_PRELOAD=\"").append(ZINK_SHIM_GUEST).append("${LD_PRELOAD:+:$LD_PRELOAD}\" ;;\n")
-            .append("  esac\n")
-            .append("fi\n");
-        return sb.toString();
     }
 
     /** Generates the opt-in {@code /run/user/0/bin/oronix-vgbm} CLI wrapper for Chromium/Electron apps. */
@@ -505,8 +568,9 @@ public final class GuestConfigLogic {
             + "  esac\n"
             + "done\n"
             + "[ -n \"$_prev\" ] && _skip=1\n"
+            + buildHwVkIcdCheckSnippet()
             + "if [ \"$_skip\" -eq 0 ] && [ \"${ORONIX_DISABLE_VGBM:-0}\" != 1 ] \\\n"
-            + "  && [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ] \\\n"
+            + "  && [ \"$_oronix_hw_vk\" -eq 1 ] \\\n"
             + "  && [ ! -r /dev/dri/renderD128 ] \\\n"
             + "  && [ -e /run/user/0/" + WL_DMABUF_MARKER + " ] && [ -e /run/user/0/" + WL_DMABUF_HEAP_MARKER + " ] \\\n"
             + "  && { [ -r /dev/kgsl-3d0 ] || [ -r /dev/mali0 ]; } \\\n"
@@ -991,6 +1055,34 @@ public final class GuestConfigLogic {
             + "  esac\n"
             + "done\n"
             + "unset _oronix_cd\n";
+    }
+
+    /**
+     * Generates an idempotent, {@code set -eu}-safe POSIX sh snippet that initializes
+     * {@code ${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs} and standard XDG user folders
+     * when missing (fallback for pre-v0.5.7 instances whose managed {@code config/profile.d}
+     * predates {@code user-dirs.dirs} initialization).
+     */
+    public static String buildFallbackUserDirsProfile() {
+        return "if [ -n \"${HOME:-}\" ] && [ -d \"$HOME\" ] && [ -w \"$HOME\" ]; then\n"
+            + "  _oronix_ucfg=\"${XDG_CONFIG_HOME:-$HOME/.config}\"\n"
+            + "  if [ ! -e \"$_oronix_ucfg/user-dirs.dirs\" ]; then\n"
+            + "    mkdir -p \"$_oronix_ucfg\" \"$HOME/Desktop\" \"$HOME/Downloads\" \"$HOME/Templates\" \"$HOME/Public\" \"$HOME/Documents\" \"$HOME/Music\" \"$HOME/Pictures\" \"$HOME/Videos\" 2>/dev/null || true\n"
+            + "    if [ -d \"$_oronix_ucfg\" ] && [ -w \"$_oronix_ucfg\" ]; then\n"
+            + "      printf '%s\\n' \\\n"
+            + "        'XDG_DESKTOP_DIR=\"$HOME/Desktop\"' \\\n"
+            + "        'XDG_DOWNLOAD_DIR=\"$HOME/Downloads\"' \\\n"
+            + "        'XDG_TEMPLATES_DIR=\"$HOME/Templates\"' \\\n"
+            + "        'XDG_PUBLICSHARE_DIR=\"$HOME/Public\"' \\\n"
+            + "        'XDG_DOCUMENTS_DIR=\"$HOME/Documents\"' \\\n"
+            + "        'XDG_MUSIC_DIR=\"$HOME/Music\"' \\\n"
+            + "        'XDG_PICTURES_DIR=\"$HOME/Pictures\"' \\\n"
+            + "        'XDG_VIDEOS_DIR=\"$HOME/Videos\"' \\\n"
+            + "        > \"$_oronix_ucfg/user-dirs.dirs\" 2>/dev/null || true\n"
+            + "    fi\n"
+            + "  fi\n"
+            + "  unset _oronix_ucfg\n"
+            + "fi\n";
     }
 
     private static String stripTrailingSlash(String path) {

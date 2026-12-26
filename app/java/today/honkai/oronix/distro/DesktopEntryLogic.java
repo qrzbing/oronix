@@ -534,17 +534,24 @@ public final class DesktopEntryLogic {
          * AFTER extraEnv so per-app VK_DRIVER_FILES, ORONIX_ENABLE_VGBM, ORONIX_DISABLE_VGBM,
          * and PASEO_ELECTRON_FLAGS overrides take effect cleanly. */
         if (recipe == RECIPE_ELECTRON) {
+            boolean needHwVkCheck = electronWantRenderNode
+                || (electronPaseo
+                    ? (electronPaseoEnv == null && electronWantAngle)
+                    : electronWantAngle);
+            if (needHwVkCheck) {
+                sb.append(GuestConfigLogic.buildHwVkIcdCheckSnippet());
+            }
             if (electronPaseo) {
                 if (electronPaseoEnv == null && (!electronPaseoBaseFlags.isEmpty() || electronWantAngle)) {
                     sb.append("ORONIX_PASEO_FLAGS=").append(GuestConfigLogic.shQuote(electronPaseoBaseFlags)).append('\n');
                     if (electronWantAngle) {
-                        sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_PASEO_FLAGS=\"${ORONIX_PASEO_FLAGS:+$ORONIX_PASEO_FLAGS }--use-gl=angle --use-angle=vulkan\"; fi\n");
+                        sb.append("if [ \"$_oronix_hw_vk\" -eq 1 ]; then ORONIX_PASEO_FLAGS=\"${ORONIX_PASEO_FLAGS:+$ORONIX_PASEO_FLAGS }--use-gl=angle --use-angle=vulkan\"; fi\n");
                     }
                     sb.append("if [ -n \"$ORONIX_PASEO_FLAGS\" ]; then export PASEO_ELECTRON_FLAGS=\"${PASEO_ELECTRON_FLAGS:-$ORONIX_PASEO_FLAGS}\"; fi\n");
                 }
             } else if (electronWantAngle) {
                 sb.append("ORONIX_GPU_ARGS=''\n");
-                sb.append("if [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]; then ORONIX_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
+                sb.append("if [ \"$_oronix_hw_vk\" -eq 1 ]; then ORONIX_GPU_ARGS='--use-gl=angle --use-angle=vulkan'; fi\n");
             }
             if (electronWantRenderNode) {
                 if (!electronPaseo) {
@@ -554,7 +561,7 @@ public final class DesktopEntryLogic {
                     ? "[ \"${ORONIX_DISABLE_VGBM:-0}\" != 1 ]"
                     : "[ \"${ORONIX_ENABLE_VGBM:-0}\" = 1 ] && [ \"${ORONIX_DISABLE_VGBM:-0}\" != 1 ]";
                 sb.append("if ").append(enableCond)
-                    .append(" && [ -n \"${VK_DRIVER_FILES:-${VK_ICD_FILENAMES:-}}\" ]")
+                    .append(" && [ \"$_oronix_hw_vk\" -eq 1 ]")
                     .append(" && [ ! -r /dev/dri/renderD128 ]")
                     .append(" && [ -e /run/user/0/").append(GuestConfigLogic.WL_DMABUF_MARKER).append(" ]")
                     .append(" && [ -e /run/user/0/").append(GuestConfigLogic.WL_DMABUF_HEAP_MARKER).append(" ]")

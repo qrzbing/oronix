@@ -283,8 +283,30 @@ static void test_read_vk_icd(const char *tmp) {
     write_file_bytes(file, "relative.json\n", 14);
     pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
     assert(out[0] == '\0');
-
     unlink(custom_marker);
+
+    /* Managed software Lavapipe / swrast ICDs -> exported even when wl-dmabuf is absent */
+    const char *lvp = "/run/opengl-driver/share/vulkan/icd.d/lvp_icd.aarch64.json";
+    snprintf(buf, sizeof(buf), "%s\n", lvp);
+    write_file_bytes(file, buf, strlen(buf));
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(strcmp(out, lvp) == 0);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_no_rt, 1);
+    assert(strcmp(out, lvp) == 0);
+
+    const char *sw_multi = "/run/opengl-driver/share/vulkan/icd.d/LVP_icd.json:/usr/share/vulkan/icd.d/swrast_icd.json";
+    snprintf(buf, sizeof(buf), "%s\n", sw_multi);
+    write_file_bytes(file, buf, strlen(buf));
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(strcmp(out, sw_multi) == 0);
+
+    /* Mixed hardware + software ICD without wl-dmabuf -> still suppressed */
+    char mixed[512];
+    snprintf(mixed, sizeof(mixed), "%s:%s\n", valid, lvp);
+    write_file_bytes(file, mixed, strlen(mixed));
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(out[0] == '\0');
+
     unlink(file);
     rmdir(rtdir);
 }

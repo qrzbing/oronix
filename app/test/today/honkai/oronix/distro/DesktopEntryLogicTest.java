@@ -558,6 +558,38 @@ public final class DesktopEntryLogicTest {
             check(rNoHeap.startsWith("LD=" + zinkPath + "|") && !rNoHeap.contains("libvgbm.so")
                 && !rNoHeap.contains("--render-node-override"),
                 "missing wl-dmabuf-heap marker keeps vGBM atomically inert: " + rNoHeap);
+
+            /* 8b. Software Lavapipe / swrast ICDs never enable ANGLE-Vulkan or vGBM for Chromium or Paseo */
+            java.nio.file.Files.write(new File(tmp, GuestConfigLogic.WL_DMABUF_HEAP_MARKER).toPath(),
+                "1\n".getBytes(StandardCharsets.UTF_8));
+            String rLvpChrom = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, globOn, zinkPath, GuestConfigLogic.LVP_VK_ICD);
+            check(rLvpChrom.startsWith("LD=" + zinkPath + "|")
+                && !rLvpChrom.contains("libvgbm.so")
+                && !rLvpChrom.contains("--use-gl=angle")
+                && !rLvpChrom.contains("--use-angle=vulkan")
+                && !rLvpChrom.contains("--render-node-override"),
+                "Chromium stays off ANGLE-Vulkan and vGBM when VK_DRIVER_FILES is software Lavapipe: " + rLvpChrom);
+
+            String rSwColonChrom = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, globOn, zinkPath,
+                GuestConfigLogic.LVP_VK_ICD + ":/usr/share/vulkan/icd.d/swrast_icd.json");
+            check(rSwColonChrom.startsWith("LD=" + zinkPath + "|")
+                && !rSwColonChrom.contains("--use-angle=vulkan")
+                && !rSwColonChrom.contains("--render-node-override"),
+                "Chromium stays off ANGLE-Vulkan and vGBM for colon-separated software ICDs: " + rSwColonChrom);
+
+            String rLvpPaseo = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, paseoOn, zinkPath, GuestConfigLogic.LVP_VK_ICD);
+            check(rLvpPaseo.startsWith("LD=" + zinkPath + "|")
+                && !rLvpPaseo.contains("libvgbm.so")
+                && !rLvpPaseo.contains("--use-angle=vulkan")
+                && !rLvpPaseo.contains("--render-node-override"),
+                "Paseo stays off ANGLE-Vulkan and vGBM when VK_DRIVER_FILES is software Lavapipe: " + rLvpPaseo);
+
+            String rMixedChrom = runSandboxedLaunch(tmp, fakeDev, fakeDri, fakeHeap, globOn, zinkPath,
+                GuestConfigLogic.LVP_VK_ICD + ":" + icd);
+            check(rMixedChrom.startsWith("LD=" + vgbmPath + ":" + zinkPath + "|")
+                && rMixedChrom.contains("[--use-gl=angle][--use-angle=vulkan]")
+                && rMixedChrom.contains("[--render-node-override=/dev/dri/renderD191]"),
+                "Chromium enables ANGLE-Vulkan and vGBM when hardware ICD accompanies Lavapipe: " + rMixedChrom);
         } finally {
             deleteRec(tmp);
         }

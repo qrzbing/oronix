@@ -561,6 +561,31 @@ static int run_zink_preload_tests(int check_unreadable) {
         assert_exec_eq("B2-vk-icd-filenames", "/bin/test_execmod_elf", child_argv, env, want_zink_only);
     }
 
+    /* Case B3: Software-only Lavapipe / swrast Vulkan ICD -> NOT injected */
+    {
+        char *env_lvp[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/lvp_icd.aarch64.json",
+            NULL
+        };
+        assert_exec_eq("B3-vk-lvp-only", "/bin/test_execmod_elf", child_argv, env_lvp, want_unset);
+
+        char *env_sw[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "VK_ICD_FILENAMES=/run/opengl-driver/share/vulkan/icd.d/LVP_icd.json:/usr/share/vulkan/icd.d/swrast_icd.json",
+            NULL
+        };
+        assert_exec_eq("B4-vk-swrast-colon", "/bin/test_execmod_elf", child_argv, env_sw, want_unset);
+
+        /* Mixed hardware + Lavapipe ICD -> still injected */
+        char *env_mix[] = {
+            "WAYLAND_DISPLAY=wayland-0",
+            "VK_DRIVER_FILES=/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json:/run/opengl-driver/share/vulkan/icd.d/lvp_icd.aarch64.json",
+            NULL
+        };
+        assert_exec_eq("B5-vk-mixed-hw-lvp", "/bin/test_execmod_elf", child_argv, env_mix, want_zink_only);
+    }
+
     /* Case C: LD_PRELOAD="" (empty) -> replaced with /run/user/0/libzinkkopper.so */
     {
         char *env[] = {

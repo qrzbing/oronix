@@ -840,7 +840,7 @@ public final class TemplateLogic {
             } else if ("appOverrides".equals(k) && js.peekNonWs() == '{') {
                 readAppOverrides(js, spec, official);
             } else if ("customApps".equals(k) && js.peekNonWs() == '[') {
-                readCustomApps(js, spec.customApps);
+                readCustomApps(js, spec.customApps, official);
             } else {
                 js.skipValue(0);
             }
@@ -1053,7 +1053,8 @@ public final class TemplateLogic {
         }
     }
 
-    private static void readCustomApps(NixStoreLogic.JsonStream js, List<TemplateCustomApp> out) throws IOException {
+    private static void readCustomApps(NixStoreLogic.JsonStream js, List<TemplateCustomApp> out,
+                                       boolean official) throws IOException {
         js.expect('[');
         Set<String> seen = new HashSet<>();
         while (!js.tryConsume(']')) {
@@ -1071,6 +1072,9 @@ public final class TemplateLogic {
                     else if ("terminal".equals(fk)) terminal = js.readBooleanOrSkip();
                     else js.skipValue(0);
                     if (!js.tryConsume(',')) { js.expect('}'); break; }
+                }
+                if (official) {
+                    exec = DesktopEntryLogic.migrateLegacyPresetCustomAppExec(key, exec);
                 }
                 TemplateCustomApp ca = new TemplateCustomApp(key, name, exec, terminal, workDir);
                 if (ca.isValid() && seen.add(ca.key)) out.add(ca);

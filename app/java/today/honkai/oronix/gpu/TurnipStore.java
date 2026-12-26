@@ -27,6 +27,7 @@ import org.json.JSONObject;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.MirrorLogic;
@@ -723,6 +724,18 @@ public final class TurnipStore {
             .remove(PrefsStore.KEY_HOST_TURNIP_BLOCKED)
             .remove(PrefsStore.KEY_HOST_TURNIP_ERR)
             .commit();
+        String fam = (meta != null && !meta.family.isEmpty())
+            ? meta.family : TurnipLogic.inferFamilyFromFileName(dst != null ? dst.getName() : "");
+        String src = (meta != null && !meta.source.isEmpty()) ? meta.source : "local";
+        StringBuilder sb = new StringBuilder("Installed Host GPU driver: ").append(fam);
+        sb.append(" (source=").append(src);
+        if (meta != null && !meta.channel.isEmpty()) sb.append(", channel=").append(meta.channel);
+        if (meta != null && "catalog".equals(src) && !meta.version.isEmpty()) {
+            sb.append(", version=").append(meta.version);
+        }
+        if (sha != null && sha.length() >= 8) sb.append(", sha=").append(sha.substring(0, 8));
+        sb.append(')');
+        AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", sb.toString());
     }
 
     /** Imports a local Host Vulkan .so or .zip archive (Spec v1, AdrenoTools, or raw .so). */
@@ -788,21 +801,26 @@ public final class TurnipStore {
     static void removeHostTurnip(Context ctx) {
         Context app = ctx.getApplicationContext();
         File dir = hostTurnipDir(app);
+        boolean hadDriver = false;
         synchronized (HOST_TURNIP_LOCK) {
-            new File(dir, HOST_TURNIP_ACTIVE_FILE).delete();
+            if (new File(dir, HOST_TURNIP_ACTIVE_FILE).delete()) hadDriver = true;
             File[] files = dir.listFiles();
             if (files != null) {
                 for (File f : files) {
                     if (f != null && isManagedHostDriverSo(f.getName())) {
-                        f.delete();
+                        if (f.delete()) hadDriver = true;
                     }
                 }
             }
             cachedHostSha = null;
         }
+        if (PrefsStore.prefs(app).contains(HOST_META_KEY)) hadDriver = true;
         PrefsStore.prefs(app).edit().remove(HOST_META_KEY).apply();
         resetHostTurnipBreaker(app);
         WaylandServer.clearCachedGpuFlags();
+        if (hadDriver) {
+            AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", "Removed Host GPU driver");
+        }
     }
 
     static void resetHostTurnipBreaker(Context ctx) {

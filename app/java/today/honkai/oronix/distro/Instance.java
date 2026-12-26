@@ -192,7 +192,7 @@ public final class Instance {
         if (!rf.isDirectory()) return new EffectiveVkIcd("", false, Collections.emptyMap());
         String mode = effectiveGuestGpuMode(ctx);
         if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(mode)) {
-            return new EffectiveVkIcd(GuestConfigLogic.LVP_VK_ICD, false, Collections.emptyMap());
+            return resolveSoftwareFallbackVkIcd(ctx, rf);
         }
         if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(mode)) {
             String pid = guestGpuPackId != null ? guestGpuPackId.trim() : "";
@@ -206,10 +206,10 @@ public final class Instance {
                             resolvePackGuestEnv(ctx, pack));
                     }
                     /* WSI sentinel libs missing: do not activate broken /run/oronix/gpu ICD. */
-                    return resolveLegacyManagedVkIcd(ctx, rf);
+                    return resolveLegacyOrSoftwareVkIcd(ctx, rf);
                 }
             }
-            return resolveLegacyManagedVkIcd(ctx, rf);
+            return resolveLegacyOrSoftwareVkIcd(ctx, rf);
         }
         /* GUEST_GPU_MODE_DEFAULT */
         GuestGpuStore.InstalledPack curPack = GuestGpuStore.readCurrentPack(ctx);
@@ -220,10 +220,25 @@ public final class Instance {
                     false,
                     resolvePackGuestEnv(ctx, curPack));
             }
-            /* WSI sentinel libs missing: fall back cleanly to legacy Nix ICD if present, else "". */
-            return resolveLegacyManagedVkIcd(ctx, rf);
+            /* WSI sentinel libs missing: fall back cleanly to legacy Nix ICD or Lavapipe. */
+            return resolveLegacyOrSoftwareVkIcd(ctx, rf);
         }
-        return resolveLegacyManagedVkIcd(ctx, rf);
+        return resolveLegacyOrSoftwareVkIcd(ctx, rf);
+    }
+
+    private static EffectiveVkIcd resolveLegacyOrSoftwareVkIcd(Context ctx, File rf) {
+        EffectiveVkIcd legacy = resolveLegacyManagedVkIcd(ctx, rf);
+        return !legacy.path.isEmpty() ? legacy : resolveSoftwareFallbackVkIcd(ctx, rf);
+    }
+
+    private static EffectiveVkIcd resolveSoftwareFallbackVkIcd(Context ctx, File rf) {
+        if (rf == null || !rf.isDirectory()) return new EffectiveVkIcd("", false, Collections.emptyMap());
+        if (ctx != null) SharedNixStore.sharedNixDir(ctx);
+        File lvp = GuestPathResolver.resolveGuestPath(rf, GuestConfigLogic.LVP_VK_ICD);
+        if (lvp != null && lvp.isFile()) {
+            return new EffectiveVkIcd(GuestConfigLogic.LVP_VK_ICD, false, Collections.emptyMap());
+        }
+        return new EffectiveVkIcd("", false, Collections.emptyMap());
     }
 
     private static EffectiveVkIcd resolveLegacyManagedVkIcd(Context ctx, File rf) {

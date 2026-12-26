@@ -141,6 +141,7 @@ public final class WaylandWindowRegistry {
         WaylandActivity activity;
         WaylandWindowHost externalHost, surfaceOwner;
         Runnable launchWatchdog;
+        Runnable balNotifTask;
 
         WindowEntry(int winId, String title, String instanceId, String appKey, String appId, Bitmap icon) {
             this.winId = winId;

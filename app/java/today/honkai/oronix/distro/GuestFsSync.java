@@ -166,6 +166,7 @@ public final class GuestFsSync {
         + "if [ \"$_oronix_has_cfg_prof\" -eq 0 ]; then\n"
         + "  export GSETTINGS_BACKEND=\"${GSETTINGS_BACKEND:-keyfile}\"\n"
         + "  export GTK_A11Y=\"${GTK_A11Y:-none}\"\n"
+        + GuestConfigLogic.buildFallbackUserDirsProfile()
         + "  if [ -f " + GuestConfigLogic.INSTANCE_ENV_PATH + " ] && [ -r " + GuestConfigLogic.INSTANCE_ENV_PATH + " ]; then . " + GuestConfigLogic.INSTANCE_ENV_PATH + "; fi\n"
         + "  if [ -f \"${HOME:-/root}/" + GuestConfigLogic.USER_PROFILE_REL_PATH + "\" ] && [ -r \"${HOME:-/root}/" + GuestConfigLogic.USER_PROFILE_REL_PATH + "\" ]; then . \"${HOME:-/root}/" + GuestConfigLogic.USER_PROFILE_REL_PATH + "\"; fi\n"
         + "fi\n"
