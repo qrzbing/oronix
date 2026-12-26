@@ -273,6 +273,7 @@ sequenceDiagram
    - Cancels any pending `wlDisablePending`;
    - If `shouldProvisionalRebindOnFocusGain(...)` is true, synchronously restores `BOUND_WAYLAND` (`provisionalWlBind = true`).
 3. `onPostWindowFocus()` immediately sees `isTextEditor() == true` and hands `EditorInfo`/`InputConnection` to IMMS atomically; when the Linux app's `zwp_text_input_v3.enable` arrives ~25 ms later, `provisionalWlBind` is confirmed without a redundant `restartInput()`.
+4. **Revoking a wrong guess**: if the Linux app closed that editor while unfocused, it sends neither `enable` (nothing to enable) nor `disable` (already disabled), so no event would ever correct the provisional binding. It is therefore validated against the compositor's real state (`WaylandServer.hasActiveTextInput`, rule `shouldRevokeProvisionalBind`) at the moments the binding is actually used — the first IME write through the connection, and after a tap has settled — and the normal disable path runs when the client has no enabled text input. This stays event-driven; no confirmation debounce is added.
 
 ```mermaid
 sequenceDiagram

@@ -278,6 +278,7 @@ sequenceDiagram
    - 若存在未到期的 `wlDisablePending`，直接取消；
    - 若 `shouldProvisionalRebindOnFocusGain(...)` 为真，同步恢复 `BOUND_WAYLAND` 并设 `provisionalWlBind = true`。
 3. 0.1 ms 后 `onPostWindowFocus()` 同步读到 `isTextEditor() == true` 并原子移交 `EditorInfo` / `InputConnection`；几十毫秒后 Linux 客户端的 `zwp_text_input_v3.enable` 到达时直接确认并跳过多余 `restartInput()`。
+4. **撤销猜错的预恢复**：若 Linux 应用在失焦期间自己关掉了那个输入框，它既不会发 `enable`（无可启用），也不会发 `disable`（早已停用），于是没有任何事件能纠正预恢复的绑定。因此在该绑定**真正被使用**的时刻——输入法第一次通过连接写入、以及一次点击沉降之后——用合成器的真实状态（`WaylandServer.hasActiveTextInput`，规则 `shouldRevokeProvisionalBind`）校验，客户端没有已启用的 text-input 时走正常的停用路径。全程事件驱动，没有新增确认去抖。
 
 ```mermaid
 sequenceDiagram
