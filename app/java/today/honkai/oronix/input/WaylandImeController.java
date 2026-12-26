@@ -39,6 +39,9 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private static final long IME_LOCKED_MOD_RESTART_DEBOUNCE_MS = 250L;
     /** Lets the client answer a tap (enable / cursor / surrounding) before the tap is judged. */
     private static final long TAP_SETTLE_MS = 100L;
+    /** uptimeMillis of the last soft-keyboard hide caused by an editor disable (0 = none pending). */
+    private long disableHideAtMs;
+    private boolean touchSinceDisableHide;
     /** Logcat tag of the opt-in Debug-build state-machine trace (see WaylandImeHost#isImeDebugLogEnabled). */
     private static final String DEBUG_LOG_TAG = "OronixIme";
 
@@ -786,6 +789,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
      * so candidates are never carried over to the newly clicked line or offset.
      */
     public void onUserPointerPress() {
+        touchSinceDisableHide = true;
         if (!isHostAlive() || !wlEnabled
                 || currentBinding != ImePolicyLogic.BindingState.BOUND_WAYLAND) {
             return;
@@ -1085,6 +1089,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         wlDisablePending = false;
         if (!wlEnabled) return;
         boolean focused = hasWindowFocus();
+        if (focused && currentSoftUi == ImePolicyLogic.SoftUiIntent.SHOW) {
+            disableHideAtMs = SystemClock.uptimeMillis();
+            touchSinceDisableHide = false;
+        } else {
+            disableHideAtMs = 0L;
+        }
         if (!focused && !wlSuppressAuto) {
             hadWaylandEditorBeforeFocusLoss = true;
             savedImeHint = imeHint;
@@ -1154,6 +1164,18 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             bindingDirty = true;
         }
         reconcile(cfg, false, false, false);
+        host.onImeCursorRectChanged();
+        if (isFreshEnable && disableHideAtMs != 0L) {
+            boolean bounce = ImePolicyLogic.isResizeLayoutBounce(
+                effCfg.isLayoutOverlay(), isHardKeyboardActive(cfg),
+                currentSoftUi == ImePolicyLogic.SoftUiIntent.SHOW, touchSinceDisableHide,
+                SystemClock.uptimeMillis() - disableHideAtMs);
+            disableHideAtMs = 0L;
+            if (bounce) {
+                recordDebugEvent("resizeBounce");
+                host.onImeResizeLayoutBounce();
+            }
+        }
     }
 
     public void onImeSurrounding(byte[] utf8, int cursorByte, int anchorByte, int cause) {
@@ -1445,6 +1467,13 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                                        boolean tapMoved, boolean tapWasModalPopupOpen, int tapDownImeSeq,
                                        long tapUpTime) {
         View target = targetView();
+        touchSinceDisableHide = true;
+        if (popupId == 0 && !tapMoved) {
+            hasTapAnchor = true;
+            tapAnchorX = tapDownX;
+            tapAnchorY = tapDownY;
+            host.onImeCursorRectChanged();
+        }
         if (provisionalWlBind && target != null) {
             target.removeCallbacks(provisionalValidateTask);
             target.postDelayed(provisionalValidateTask, TAP_SETTLE_MS);

@@ -19,7 +19,9 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
+import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.input.ImePolicyLogic;
 
 /**
@@ -806,6 +808,46 @@ public final class WaylandWindowRegistry {
 
     private static boolean detachSurfaceDirect(int winId) {
         WaylandServer.detachSurface(winId);
+        return true;
+    }
+
+    /** {@code instanceId/appKey} of the app owning {@code winId}, or "" when it is not a known app. */
+    public static String windowAppIdentity(int winId) {
+        WindowEntry e = getWindowEntry(winId);
+        String inst = effectiveInstanceId(e), key = effectiveAppKey(e);
+        return (e == null || inst == null || inst.isEmpty() || key.isEmpty()) ? "" : inst + "/" + key;
+    }
+
+    /** User-facing name of the app owning {@code winId} (falls back to the window title). */
+    public static String windowAppLabel(int winId) {
+        WindowEntry e = getWindowEntry(winId);
+        if (e == null) return "";
+        String inst = effectiveInstanceId(e), key = effectiveAppKey(e);
+        if (inst != null && !inst.isEmpty() && !key.isEmpty()) {
+            AppCatalog.LinuxApp app = AppCatalog.findCachedApp(inst, key);
+            if (app != null && app.name != null && !app.name.isEmpty()) return app.name;
+        }
+        return e.title != null ? e.title : "";
+    }
+
+    /**
+     * Persists a per-app soft-keyboard layout override ("" / resize / overlay) for the app owning
+     * {@code winId} and re-applies it to its open windows. False when the window has no known app.
+     */
+    public static boolean setWindowAppImeMode(Context ctx, int winId, String mode) {
+        WindowEntry e = getWindowEntry(winId);
+        String instId = effectiveInstanceId(e), key = effectiveAppKey(e);
+        if (ctx == null || e == null || instId == null || instId.isEmpty() || key.isEmpty()) return false;
+        Instance inst = InstanceStore.find(ctx, instId);
+        if (inst == null) return false;
+        Instance.AppOverride ov = inst.appOverrides.get(key);
+        if (ov == null) {
+            ov = new Instance.AppOverride();
+            inst.appOverrides.put(key, ov);
+        }
+        ov.imeMode = ImePolicyLogic.normalizeImeModeOverride(mode);
+        InstanceStore.save(ctx);
+        refreshAppOverrides(inst);
         return true;
     }
 

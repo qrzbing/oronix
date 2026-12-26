@@ -89,6 +89,7 @@ public final class WaylandActivity extends Activity
     }
 
     final WaylandViewportController viewport = new WaylandViewportController(this);
+    final ImeLayoutHint layoutHint = new ImeLayoutHint(this);
     final WaylandPopupController popups = new WaylandPopupController(this);
     public final WaylandImeController ime = new WaylandImeController(this);
     final WaylandInputController input = new WaylandInputController(this);
@@ -335,6 +336,7 @@ public final class WaylandActivity extends Activity
         ExternalDisplayController.getInstance().removeListener(extDisplayListener);
         dismissExtQuickPill();
         input.onDestroy();
+        layoutHint.dismissNow();
         popups.onDestroy();
         ime.onDestroy();
         hud.onDestroy();
@@ -502,6 +504,7 @@ public final class WaylandActivity extends Activity
     @Override public boolean isImeDebugActive() { return BuildFlags.DEBUG && PrefsStore.isAnyImeDebugEnabled(this); }
     @Override public boolean isImeDebugLogEnabled() { return BuildFlags.DEBUG && PrefsStore.isDebugImeLogcatEnabled(this); }
     @Override public void onImeCursorRectChanged() { viewport.syncImeOverlayPan(); }
+    @Override public void onImeResizeLayoutBounce() { layoutHint.onResizeBounce(winId); }
     @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
         if (BuildFlags.DEBUG) hud.updateImeDebugSnapshot(snapshot);
     }

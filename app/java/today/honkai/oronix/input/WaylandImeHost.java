@@ -83,6 +83,9 @@ public interface WaylandImeHost {
     /** The guest caret rectangle (or whether one is known) changed; see {@code getImeCursorRectInTarget}. */
     default void onImeCursorRectChanged() {}
 
+    /** A resize-layout keyboard bounce was detected ({@link ImePolicyLogic#isResizeLayoutBounce}). */
+    default void onImeResizeLayoutBounce() {}
+
     /**
      * Called when guest Wayland focus was preserved across a transient window-focus loss
      * (e.g. an IME-owned dialog) and Android later deactivated our IME session while this

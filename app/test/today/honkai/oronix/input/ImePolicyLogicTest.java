@@ -369,6 +369,32 @@ public final class ImePolicyLogicTest {
                 "dismissal latch: bound, keyboard stays down");
         }
 
+        /* 8c. Resize-layout keyboard bounce & layout hint */
+        check(ImePolicyLogic.isResizeLayoutBounce(false, false, true, false, 57L),
+            "bounce: disable-hide then re-show 57 ms later without a touch");
+        check(!ImePolicyLogic.isResizeLayoutBounce(true, false, true, false, 57L),
+            "bounce: overlay layout never resizes, so never bounces");
+        check(!ImePolicyLogic.isResizeLayoutBounce(false, true, true, false, 57L),
+            "bounce: hardware keyboard has no resizing soft keyboard");
+        check(!ImePolicyLogic.isResizeLayoutBounce(false, false, false, false, 57L),
+            "bounce: editor re-enabled but keyboard not re-shown");
+        check(!ImePolicyLogic.isResizeLayoutBounce(false, false, true, true, 57L),
+            "bounce: the user tapped the editor again themselves");
+        check(!ImePolicyLogic.isResizeLayoutBounce(false, false, true, false, ImePolicyLogic.RESIZE_BOUNCE_WINDOW_MS + 1L),
+            "bounce: too late to be a reaction to the resize");
+        check(!ImePolicyLogic.shouldShowLayoutHint(false, false, false, true, 1),
+            "hint: one bounce may be a coincidence");
+        check(ImePolicyLogic.shouldShowLayoutHint(false, false, false, true, 2),
+            "hint: offered on the second bounce");
+        check(!ImePolicyLogic.shouldShowLayoutHint(true, false, false, true, 5),
+            "hint: muted for this session");
+        check(!ImePolicyLogic.shouldShowLayoutHint(false, true, false, true, 5),
+            "hint: shown at most once per app per session");
+        check(!ImePolicyLogic.shouldShowLayoutHint(false, false, true, true, 5),
+            "hint: never stacked");
+        check(!ImePolicyLogic.shouldShowLayoutHint(false, false, false, false, 5),
+            "hint: no app to apply the override to");
+
         /* 9. Virtual-modifier soft-IME single-char shortcut resolution */
         int CTRL = ModifierRailLogic.MOD_CTRL;
         int SHIFT = ModifierRailLogic.MOD_SHIFT;

@@ -1286,6 +1286,38 @@ public final class ImePolicyLogic {
         return next;
     }
 
+    /** A keyboard hide followed this quickly by a re-show, with no touch in between, is a bounce. */
+    public static final long RESIZE_BOUNCE_WINDOW_MS = 400L;
+    /** Bounces of one app before the layout hint is offered (a single one can be a coincidence). */
+    public static final int LAYOUT_HINT_MIN_BOUNCES = 2;
+
+    /**
+     * Detects the resize-layout feedback loop: the editor was disabled (e.g. the user opened an
+     * in-window menu), the soft keyboard hid, the window grew back, the client reacted to that
+     * resize by closing its transient UI and re-focusing the editor, and the keyboard showed
+     * again. The signature is a fresh enable that shows the keyboard shortly after a
+     * disable-caused hide with no user touch in between. Only the resize layout has this loop,
+     * and only the touch soft keyboard resizes the window.
+     */
+    public static boolean isResizeLayoutBounce(boolean layoutOverlay,
+                                               boolean hwKeyboardActive,
+                                               boolean reshown,
+                                               boolean userTouchedSinceHide,
+                                               long msSinceDisableHide) {
+        return !layoutOverlay && !hwKeyboardActive && reshown && !userTouchedSinceHide
+            && msSinceDisableHide >= 0L && msSinceDisableHide <= RESIZE_BOUNCE_WINDOW_MS;
+    }
+
+    /** Whether to offer the "use Overlay layout for this app" hint after a detected bounce. */
+    public static boolean shouldShowLayoutHint(boolean sessionMuted,
+                                               boolean alreadyShownForApp,
+                                               boolean hintShowing,
+                                               boolean hasAppIdentity,
+                                               int bounceCount) {
+        return !sessionMuted && !alreadyShownForApp && !hintShowing && hasAppIdentity
+            && bounceCount >= LAYOUT_HINT_MIN_BOUNCES;
+    }
+
     /**
      * Returns true when a printable physical-keyboard key entering a bound Android IME
      * should proactively request the IME window because the user enabled the host auto-show

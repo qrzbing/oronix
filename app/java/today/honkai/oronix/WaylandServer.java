@@ -645,6 +645,12 @@ public final class WaylandServer {
         return WaylandWindowRegistry.isWindowImeOverlay(ctx, winId);
     }
 
+    public static String windowAppIdentity(int winId) { return WaylandWindowRegistry.windowAppIdentity(winId); }
+    public static String windowAppLabel(int winId) { return WaylandWindowRegistry.windowAppLabel(winId); }
+    public static boolean setWindowAppImeMode(Context ctx, int winId, String mode) {
+        return WaylandWindowRegistry.setWindowAppImeMode(ctx, winId, mode);
+    }
+
     public static String windowImeLayoutMode(Context ctx, int winId) {
         return WaylandWindowRegistry.windowImeLayoutMode(ctx, winId);
     }
