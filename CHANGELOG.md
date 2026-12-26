@@ -18,6 +18,12 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - 在 `TurnipStore` 与 `GuestGpuStore` 中于锁外向 `AppLogStore`（`CAT_EVENT` / `"gpu"`）记录驱动家族、频道、来源、包 ID 与短 SHA-256 摘要（不记录本地用户文件路径），提升一键诊断报告中 GPU 状态变更的可追溯性
 
 #### Bug 修复
+- 修复 Wayland 合成器 SHM 缓冲区越界校验、嵌套子表面同步及多帧回调协议缺陷
+  - 在 `wl_dispatch.c` 中修复 `wl_shm_pool.create_buffer` 负 `stride` 强转 64 位无符号整数回绕问题并规范 `WL_SHM_ERROR_INVALID_FORMAT`/`INVALID_STRIDE`/`INVALID_FD` 错误码，同步加固 `resize` 与 `SIGBUS` 错误对象上报
+  - 在 `wl_subsurface.c`、`wl_dispatch_surface.c` 与 `wl_wire.c` 中修复嵌套 `sync` 父与 `desync` 孙子表面缓存被跳过的问题，将 `wl_surface.frame` 升级为 16 槽零堆 FIFO 数组避免同一 commit 多回调覆盖泄漏，并补齐 `set_buffer_scale(<= 0)` 协议错误校验（附 `wl_protocol_conformance_test.c` 回归单测）
+- 修复 `janux` 在 `setfsuid`/`setfsgid`、`execve` 执行权限及 `faccessat2`/`linkat`/尾斜杠路径上的系统调用边界缺陷
+  - 在 `jx_seccomp.c` 补接已实现的 `setfsuid`/`setfsgid`；在 `jx_elf.c` / `jx_mount.c` 补齐用户态 `execve`/`execveat` 对目录/非普通文件、`MS_NOEXEC` 挂载与 `X_OK` 权限校验
+  - 在 `jx_dispatch_fs.c` 与 `jx_path.c` 补齐 `faccessat2` 标志校验与 `AT_SYMLINK_NOFOLLOW`/`AT_EMPTY_PATH` 兼容回退、完整支持 `linkat(AT_EMPTY_PATH)`（含 `:ro`/OverlayFS/SELinux 拷贝降级保护），并在冷路径拦截普通文件末尾 `/` 返回 `-ENOTDIR`
 - 修复软件 Lavapipe Vulkan ICD 跨层误触发 Zink / Electron ANGLE Vulkan / `libzinkkopper.so` 注入及缺驱动时误扫 DRM-only ICD 的问题
   - 在 `Instance`、`GuestConfigLogic`、`DesktopEntryLogic`、`libptybridge.so` 与 `janux` 全链路显式识别软件 Lavapipe / `swrast` ICD（`lvp_*` / `lvp.*` / `swrast*`）：在「默认 Mesa」或尚未安装硬件客体驱动包时自动回退并导出 `lvp_icd.aarch64.json`（绕过原厂 Mesa 中 `libvulkan_powervr_mesa.so` 等 DRM-only ICD 的 `EACCES` 扫描），同时严禁对纯软件 ICD 启用 Zink、`libzinkkopper.so` 预载、Electron `--use-gl=angle --use-angle=vulkan` 或 `vGBM`
 - 修复应用启动瞬间连续弹出子窗口时误报「后台窗口延迟打开」通知的问题
@@ -38,6 +44,12 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - Appends redacted `AppLogStore.CAT_EVENT` (`"gpu"`) entries outside locks in `TurnipStore` and `GuestGpuStore` capturing driver family, channel, source, pack ID, and short SHA-256 (omitting raw user file paths) so diagnostic reports clearly trace GPU driver changes
 
 #### Fixed
+- Fix Wayland compositor SHM stride overflow, nested subsurface commits, multi-frame callbacks, and scale validation
+  - Guards `wl_shm_pool.create_buffer` against signed negative-stride 64-bit wraparound in `wl_dispatch.c`, emits spec-compliant `WL_SHM_ERROR_INVALID_FORMAT`/`INVALID_STRIDE`/`INVALID_FD` codes across `create_pool`/`create_buffer`/`resize` and `SIGBUS`, and rejects `set_buffer_scale(<= 0)` with `WL_SURFACE_ERROR_INVALID_SCALE`
+  - Fixes nested `sync` parent + `desync` grandchild cached commits and `set_desync` flushing in `wl_subsurface.c`, upgrades `wl_surface.frame` to a 16-slot zero-heap FIFO array (`WL_MAX_FRAME_CBS`) so multiple callbacks per commit never clobber, and adds `wl_protocol_conformance_test.c`
+- Fix `janux` syscall conformance gaps across `setfsuid`/`setfsgid`, `execve` permissions, `faccessat2`, `linkat(AT_EMPTY_PATH)`, and trailing slashes
+  - Traps `setfsuid`/`setfsgid` in `jx_seccomp.c` and enforces `!S_ISREG`, `DMNT_NOEXEC`, and `X_OK` checks in `jx_elf.c` / `jx_mount.c` across `execve`, `execveat`, shebangs, and `binfmt`
+  - Validates `faccessat2` flags with `AT_SYMLINK_NOFOLLOW`/`AT_EMPTY_PATH` and `<5.8` `-ENOSYS` fallback, implements `linkat(AT_EMPTY_PATH)` with `:ro`/OverlayFS/SELinux copy fallback in `jx_dispatch_fs.c`, and returns `-ENOTDIR` for trailing slashes on non-directories in `jx_path.c`'s cold path
 - Isolate software Lavapipe Vulkan ICDs from Zink, Electron ANGLE-Vulkan, vGBM, and `libzinkkopper.so` across all layers
   - Explicitly recognizes software Lavapipe / `swrast` ICDs (`lvp_*` / `lvp.*` / `swrast*`) across `Instance`, `GuestConfigLogic`, `DesktopEntryLogic`, `libptybridge.so`, and `janux`: falls back cleanly to `lvp_icd.aarch64.json` when no hardware Guest pack is active or in Stock Mesa mode (bypassing broken DRM-only Mesa ICDs such as `libvulkan_powervr_mesa.so` that fail with `EACCES`), while never enabling Zink, `libzinkkopper.so`, Electron `--use-gl=angle --use-angle=vulkan`, or `vGBM` on software-only ICDs
 - Suppress spurious "Deferred background window" BAL notifications during rapid window launch transitions

@@ -59,6 +59,7 @@ PtyBridge.java -> libptybridge.so (pre-fork argv/envp + --ro-root/-w + PTY/pipes
 - Neither `--ro-root`/`-w` nor guest `MS_REMOUNT` / `mount_setattr` can clear `RDONLY` (always returns `-EPERM`).
 - Enforces `-EROFS` on `fchmod`, `fchown`, `fsetxattr`, `fremovexattr` (including `--no-fake-root`) and patches `ST_RDONLY` on `statfs` / `fstatfs`.
 - Enforces RO containment across `/proc/(self|thread-self|<pid>)[/task/<tid>]/(fd|cwd|root|map_files|exe)` magic symlinks.
+- `janux/src/jx_seccomp.c` traps `setfsuid`/`setfsgid`, `janux/src/jx_elf.c` enforces `!S_ISREG`, `DMNT_NOEXEC`, and `X_OK` across `execve`/`execveat`/`#!`/`binfmt`, and `janux/src/jx_dispatch_fs.c` validates `faccessat2`/`linkat` flags (incl. `AT_SYMLINK_NOFOLLOW`, `AT_EMPTY_PATH` with `:ro`/OverlayFS/SELinux fallback) while `janux/src/jx_path.c` enforces cold-path trailing-slash `-ENOTDIR`.
 
 ### Seccomp Fast-Paths & Wire Headers
 

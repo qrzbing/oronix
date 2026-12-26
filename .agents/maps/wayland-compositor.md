@@ -67,6 +67,7 @@ Wayland client -> wl_dispatch*.c (under g_lock) -> queue_cb / dmabuf_present_req
 - **`sub_mailbox_discard()` is mandatory** on `wl_surface.destroy` (self + `p_stack`/`c_stack` children) and `client_destroy()` so no dangling buffer ref or stuck `g_nsub_mbs` count survives.
 - `WaylandServer.requestClose()` marshals `markCloseRequested`/`notifyWindowChanged` onto `MAIN` to prevent off-thread UI view-tree poisoning.
 - Active external `WaylandPresentation` surfaces are shielded from Aquicast preemption in C via `external_vsync` + `attach_pending`.
+- `wl_shm_pool.create_buffer`/`resize` validate signed `off/w/h/st > 0` before `uint64_t` overflow-safe bounds checks (`WL_SHM_ERROR_INVALID_FORMAT`/`INVALID_STRIDE`/`INVALID_FD`), `wl_surface.frame` uses a 16-slot zero-heap FIFO array (`WL_MAX_FRAME_CBS`), `set_buffer_scale(<= 0)` emits `WL_SURFACE_ERROR_INVALID_SCALE`, and nested `sync -> desync` subsurfaces flush `has_sync_cached` on ancestor commit or `set_desync`.
 
 ### Clipboard, Primary Selection & Binary Linkage
 
@@ -93,7 +94,7 @@ Wayland client -> wl_dispatch*.c (under g_lock) -> queue_cb / dmabuf_present_req
 ## 5. Verification
 
 ```bash
-# Run all 16 Wayland C suites + GPU/audio/pty/gamepad host C tests
+# Run all Wayland C suites + GPU/audio/pty/gamepad host C tests
 make test-jni
 
 # Run targeted Wayland C suites (reuses cached build/libwlcore_host.a)
@@ -104,10 +105,10 @@ make build/wl_stream_test && ./build/wl_stream_test
 make build/wl_wm_ipc_test && ./build/wl_wm_ipc_test
 ```
 
-### All 16 Host Wayland C Test Suites (`app/test/`)
+### Host Wayland C Test Suites (`app/test/`)
 
 - Harness & stubs: `app/test/wl_test_harness.c`, `app/test/wl_test_harness.h`, `app/test/wl_jni_exports.h`, `app/test/stubs/`.
-- Core & locks: `app/test/wl_glock_decouple_test.c`, `app/test/wl_log_test.c`, `app/test/wl_opaque_region_test.c`, `app/test/wl_xdg_dialog_test.c`.
+- Core, conformance & locks: `app/test/wl_glock_decouple_test.c`, `app/test/wl_log_test.c`, `app/test/wl_opaque_region_test.c`, `app/test/wl_xdg_dialog_test.c`, `app/test/wl_protocol_conformance_test.c`.
 - Input & clipboard: `app/test/wl_pointer_constraints_test.c`, `app/test/wl_input_gestures_test.c`, `app/test/wl_cursor_test.c`, `app/test/wl_tablet_cursor_test.c`.
 - Selection, display & desktop: `app/test/wl_clipboard_test.c`, `app/test/wl_primary_selection_test.c`, `app/test/wl_hud_test.c`, `app/test/wl_external_display_test.c`.
 - Streaming & WM IPC: `app/test/wl_stream_test.c`, `app/test/wl_desktop_proto_test.c`, `app/test/wl_desktop_sink_test.c`, `app/test/wl_wm_ipc_test.c`.
