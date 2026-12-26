@@ -168,12 +168,12 @@ Oronix 拉取 `https://raw.githubusercontent.com/Era-Nova/oronix-packages/master
 | [`wm/oronix-wm-niri/`](../../wm/oronix-wm-niri/) | 参考外部 Linux 桌面窗口管理器（`oronix-wm-niri`），经 `/run/user/0/oronix-wm.sock` 使用 `oronix-wm-v1` 协议，作为标记 `X-Oronix-Desktop-WM=true` 的普通桌面应用按需启动 |
 | [`app/i18n/`](../../app/i18n/) | 按语种与业务模块拆分的 JSON 翻译文件（`en/`、`zh-CN/` 各含 `_meta.json` + 9 个模块文件，以及贡献指南 [`app/i18n/README.md`](../../app/i18n/README.md)） |
 | [`tools/I18nCompiler.java`](../../tools/I18nCompiler.java) | 零依赖 JDK 11 翻译编译器，校验翻译表并生成 `S.java` 与压缩的 `assets/i18n/` 字符串表 |
-| [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验全部 7 项约束：子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界、零 AndroidX / 旧版控件约束，以及 Manifest 与无障碍卫生门禁 |
+| [`tools/check-arch.sh`](../../tools/check-arch.sh) | 零依赖静态架构边界门禁脚本，强制校验全部 8 项约束：子包目录一致性、根包锚点、`core/` 与 `store/` 边界隔离、纯 JVM 零 Android 依赖边界、零 AndroidX / 旧版控件约束、Manifest 与无障碍卫生门禁，以及 Agent 文档预算与存活性门禁（[`tools/check-agents.py`](../../tools/check-agents.py)） |
 | [`app/assets/`](../../app/assets/) | 内置离线种子资源：[`compat/app-recipes.json`](../../app/assets/compat/app-recipes.json)（应用兼容性配方）、[`gpu/rules-seed.json`](../../app/assets/gpu/rules-seed.json)（Catalog v2 GPU 机型规则种子）、`presets-index.json`（10 套官方预设）与 `store-featured.json`（商店精选目录） |
 | [`app/assets/term/`](../../app/assets/term/) | 离线 `xterm.js` 5.5.0 终端前端资源 |
-| [`app/test/`](../../app/test/) | 23 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wl_log`、`wl_opaque_region`、`wl_desktop_proto`、`wl_desktop_sink`、`wl_wm_ipc`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 48 套纯 JVM Java 单元测试 |
+| [`app/test/`](../../app/test/) | 24 套宿主机 C 桥接测试套件（`wl_pointer_constraints`、`wl_glock_decouple`、`wl_input_gestures`、`wl_xdg_dialog`、`wl_hud`、`wl_clipboard`、`wl_primary_selection`、`wl_cursor`、`wl_external_display`、`wl_tablet_cursor`、`wl_stream`、`wl_log`、`wl_opaque_region`、`wl_desktop_proto`、`wl_desktop_sink`、`wl_wm_ipc`、`wl_protocol_conformance`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），以及位于 [`app/test/today/honkai/oronix/`](../../app/test/today/honkai/oronix/) 下与应用子包一一对应的 48 套纯 JVM Java 单元测试 |
 | [`janux/test/`](../../janux/test/) | 面向 `janux` 的模块化 `x86_64` / `aarch64` C 回归测试与微基准套件（`janux/test/run.sh`） |
-| [`AGENTS.md`](../../AGENTS.md) | 贡献者与 AI 工程开发指南，详述 Java 包边界、`PURE_JVM_FILES`、锁顺序、Nix 不变量与原生 `.so` ELF 不变量 |
+| [`AGENTS.md`](../../AGENTS.md) 与 [`.agents/maps/`](../../.agents/maps/) | 精简贡献者与 AI 工程指南（`<= 16 KiB`，附 [`CLAUDE.md`](../../CLAUDE.md) 入口），按需路由至 12 份子系统领域地图，详述包边界、`PURE_JVM_FILES`、锁顺序、Nix 不变量与原生 `.so` ELF 不变量 |
 | [`Makefile`](../../Makefile) | 免 Gradle 构建脚本，统一管理宿主机 `janux`、测试、`arm64-v8a` 原生 `.so` 库及主包（`build/oronix.apk`）打包签名 |
 
-关于包级架构不变量（`PURE_JVM_FILES`、锁顺序规则与原生 ELF 校验项），请参阅 [`AGENTS.md`](../../AGENTS.md)。构建与测试命令请参阅 [从源码构建与测试](./building.md)。
+关于包级架构不变量（`PURE_JVM_FILES`、锁顺序规则与原生 ELF 校验项），请参阅 [`AGENTS.md`](../../AGENTS.md) 与 [`.agents/maps/`](../../.agents/maps/) 下的按需领域地图。构建与测试命令请参阅 [从源码构建与测试](./building.md)。

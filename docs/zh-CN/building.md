@@ -94,10 +94,10 @@ make -C janux && make -C janux test
 | `make test-janux` / `make -C janux test` | `gcc`、`readelf`、`make` | 编译 `janux`（校验 0 重定位、0 `PT_INTERP`）并运行全部 10 套 C 回归测试套件（`fs`、`proc`、`sig`、`sysv`、`execmod`、`android`、`vinput`、`vusb`、`mount`、`robind`） |
 | `make -C janux test SUITE=<name>` | `gcc`、`readelf`、`make` | 仅运行单个 `janux` 测试套件（等价于 `./janux/test/run.sh --suite <name>`） |
 | `make bench-janux` / `make -C janux bench` | `gcc`、`readelf`、`make` | 运行 `janux` 微基准测试（`./janux/test/run.sh --bench`，支持 `--markdown` / `--json`；详见 [性能基准测试](./benchmarks.md)） |
-| `make test-jni` | `gcc`、`readelf`、`make` | 编译并运行全部 23 套宿主机 C 桥接测试（16 套 Wayland 含 `wl_log_test`、`wl_opaque_region_test`、`wl_desktop_proto_test`、`wl_desktop_sink_test` 与 `wl_wm_ipc_test`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），并校验宿主机 `libzinkkopper_host.so` 与 `libvgbm_host.so` 具有 0 `DT_NEEDED` 与 0 Android / RELR 重定位 |
+| `make test-jni` | `gcc`、`readelf`、`make` | 编译并运行全部 24 套宿主机 C 桥接测试（17 套 Wayland 含 `wl_protocol_conformance_test`、`wl_log_test`、`wl_opaque_region_test`、`wl_desktop_proto_test`、`wl_desktop_sink_test` 与 `wl_wm_ipc_test`、`wlgpu_sc`、`wlgpu_vk_mode`、`zinkkopper`、`vgbm`、`pabridge_latency`、`ptybridge`、`gpbridge`），并校验宿主机 `libzinkkopper_host.so` 与 `libvgbm_host.so` 具有 0 `DT_NEEDED` 与 0 Android / RELR 重定位 |
 | `make test-java` | JDK 11+ | 执行 `./tools/check-arch.sh`、编译多语言资源表（`make i18n`），并以 `--release 11 -Xlint:deprecation` 运行全部 48 套纯 JVM Java 单元测试 |
-| `./tools/check-arch.sh` | `bash`、`awk`、`python3` | 静态架构边界门禁，校验全部 7 项包目录、根锚点、模块隔离、纯 JVM、零 AndroidX 及 Manifest / 无障碍卫生不变量 |
-| `python3 -m unittest tools/test_gen_release_manifest.py -v` | `python3` | 校验去中心化 `release-meta` Schema v1 清单生成、双语变更摘要提取、URL 白名单与防降级门禁 |
+| `./tools/check-arch.sh` | `bash`、`awk`、`python3` | 静态架构边界门禁，校验全部 8 项约束：包目录、根锚点、模块隔离、纯 JVM、零 AndroidX、Manifest / 无障碍卫生，以及 Agent 文档预算与存活性门禁（`tools/check-agents.py`） |
+| `python3 -m unittest tools/test_check_agents.py tools/test_gen_release_manifest.py -v` | `python3` | 校验 Gate 8 Agent 文档门禁（`AGENTS.md`、`CLAUDE.md`、`.agents/maps/`）以及去中心化 `release-meta` Schema v1 清单生成、双语变更摘要提取、URL 白名单与防降级门禁 |
 | `make sync-assets` | `python3`、同级 `../oronix-packages`（可选 `../oronix-gpu`） | 从 `ORONIX_PACKAGES_DIR` 同步离线兜底目录（`app/assets/{compat/app-recipes.json,presets-index.json,store-featured.json}`，当 `ORONIX_GPU_DIR` 存在时一并同步 `app/assets/gpu/rules-seed.json`），同时保持 `presets-index.json` 指向 `Era-Nova/oronix-packages` |
 
-提交 Pull Request 前，请阅读 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) 了解贡献流程与双授权条款、[`AGENTS.md`](../../AGENTS.md) 了解工程架构不变量，以及 [`app/i18n/README.md`](../../app/i18n/README.md) 了解多语言翻译校验规范。
+提交 Pull Request 前，请阅读 [`CONTRIBUTING.md`](../../CONTRIBUTING.md) 了解贡献流程与双授权条款、[`AGENTS.md`](../../AGENTS.md)（及其按需阅读的 `.agents/maps/` 模块地图）了解工程架构不变量，以及 [`app/i18n/README.md`](../../app/i18n/README.md) 了解多语言翻译校验规范。

@@ -8,11 +8,11 @@
 | Area | Path & Key Files |
 | :--- | :--- |
 | Build Drivers & Rules | `Makefile`, `janux/janux.mk`, `app/AndroidManifest.xml`, `app/proguard-rules.pro` |
-| Gates & Packaging Tools | `tools/check-arch.sh`, `tools/check-agents.py` (planned Stage 1C Gate 8), `tools/verify-dex-contracts.py`, `tools/sign-apk.sh`, `tools/I18nCompiler.java`, `tools/gen-release-manifest.py`, `tools/test_gen_release_manifest.py` |
+| Gates & Packaging Tools | `tools/check-arch.sh`, `tools/check-agents.py`, `tools/test_check_agents.py`, `tools/verify-dex-contracts.py`, `tools/sign-apk.sh`, `tools/I18nCompiler.java`, `tools/gen-release-manifest.py`, `tools/test_gen_release_manifest.py` |
 | Pkg-Manager Benchmarks | `tools/bench-pkg-managers/` — `README.md`, `run-android-bench.sh`, `linkat_eacces_wrap.c`, `analyze.py`, `fixtures/package.json`, `fixtures/requirements-locked.txt`, `results/opd2413-20261225.json` |
 | Host C Test Harness | `app/test/wl_test_harness.c`, `app/test/wl_test_harness.h`, `app/test/wl_jni_exports.h`, `app/test/stubs/` |
-| Host C Test Suites (23) | `app/test/` — 16 `wl_*_test.c` suites + `wlgpu_sc_test.c`, `wlgpu_vk_mode_test.c`, `zinkkopper_test.c`, `vgbm_test.c`, `pabridge_latency_test.c`, `ptybridge_test.c`, `gpbridge_test.c` |
-| `janux` & Pure-JVM Tests | `janux/test/run.sh`; 48 pure-JVM `*Test.java` classes under `app/test/today/honkai/oronix/` |
+| Host C Test Suites | `app/test/` — `wl_*_test.c` suites (incl. `wl_protocol_conformance_test.c`) + `wlgpu_sc_test.c`, `wlgpu_vk_mode_test.c`, `zinkkopper_test.c`, `vgbm_test.c`, `pabridge_latency_test.c`, `ptybridge_test.c`, `gpbridge_test.c` |
+| `janux` & Pure-JVM Tests | `janux/test/run.sh`; pure-JVM `*Test.java` classes under `app/test/today/honkai/oronix/` |
 | CI Workflows | `.github/workflows/ci.yml`, `.github/actions/setup-android/action.yml` |
 
 ## 2. Runtime Flow & Contracts
@@ -29,8 +29,8 @@
 ### Multi-Layer Test Pyramid & CI Jobs
 - `make test` runs `test-janux`, `test-jni`, and `test-java` in order.
 - `make test-janux` builds host `build/janux` and invokes `janux/test/run.sh` (`SUITE=fs|proc|sig|sysv|execmod|android|vinput|vusb|mount|robind|all`; `make bench-janux` passes `--bench`).
-- `make test-jni` builds cached `.o` files (`-MMD -MP` + `build/libwlcore_host.a` + `app/test/stubs/` + mock `.so`s) and executes all 23 host C test binaries.
-- `make test-java` runs `./tools/check-arch.sh`, regenerates i18n, compiles all 52 pure-JVM classes + 48 plain-`main()` tests (zero JUnit) with `--release 11 -Xlint:deprecation`, and runs every test.
+- `make test-jni` builds cached `.o` files (`-MMD -MP` + `build/libwlcore_host.a` + `app/test/stubs/` + mock `.so`s) and executes all host C test binaries registered in `Makefile`.
+- `make test-java` runs `./tools/check-arch.sh`, regenerates i18n, compiles all `PURE_JVM_FILES` classes + plain-`main()` tests (zero JUnit) with `--release 11 -Xlint:deprecation`, and runs every test.
 - `.github/workflows/ci.yml` runs two jobs: `build` (`ubuntu-latest`: `setup-android`, `make test`, signed release+debug or debug APK + `apksigner verify`) and `test-janux-arm64` (`ubuntu-24.04-arm`: GCC/Clang `-Werror` + `JANUX_ENABLE_{VINPUT,BINFMT,SYSV,TEST_HOOKS}=0` matrix + `make CC=gcc SKIP_JAVA_TESTS=1 test`).
 
 ## 3. Hard Invariants
@@ -42,8 +42,7 @@
   - `libzinkkopper.so` (`app/jni/gpu/zinkkopper.c`) & `libvgbm.so` (`app/jni/gpu/vgbm.c`): `-nostdlib`, 0 `DT_NEEDED`, 0 Android/RELR dynamic relocations; `libvgbm.so` also uses `-Wl,-Bsymbolic-functions` with 0 internal `JUMP_SLOT`/`GLOB_DAT`.
   - `libwlbridge.so`: 0 static `DT_NEEDED` on `libEGL`, `libGLES*`, or `libvulkan` (lazy `dlopen` only).
   - `libhardware.so` (`app/jni/gpu/hwstub.c`): 0 `VERDEF`/`VERDEFNUM`, unversioned global `FUNC` exports `hw_get_module` and C11 `call_once` (forwarding to `pthread_once` without `<threads.h>` so NDK 30 `__RENAME` never renames it).
-- **Static architecture Gates 1–7 (`tools/check-arch.sh`)**: enforce package/dir match & zero wildcard internal imports, 10 pinned root anchors, `core/` boundary, `store/` isolation, 52-class pure-JVM zero-Android boundary, zero AndroidX/`AlertDialog`/`Spinner`, and Manifest Accessibility hygiene.
-- **Planned Gate 8 (`tools/check-agents.py`)**: added in Stage 1C to validate `.agents/maps/` 5-section structure, byte/line/paragraph/line-width budgets, `owns:`/`tests:` metadata, and backticked repo-relative path liveness.
+- **Static architecture Gates 1–8 (`tools/check-arch.sh`)**: enforce package/dir match & zero wildcard internal imports, 10 pinned root anchors, `core/` boundary, `store/` isolation, pure-JVM zero-Android boundary (`PURE_JVM_FILES`), zero AndroidX/`AlertDialog`/`Spinner`, Manifest Accessibility hygiene, and Gate 8 agent docs hygiene (`tools/check-agents.py`: budgets, anti-prose-wall limits, path & 1:1 `.agents/maps/` index liveness, and top-level `owns:` coverage).
 - **Pure-JVM dual registration**: every new pure-JVM `*Logic`/`*Codec` class MUST be registered in BOTH `tools/check-arch.sh` (`PURE_JVM_FILES`) AND `Makefile` (`test-java` `javac` + `java` run lists).
 - **Post-DEX contract gate**: `tools/verify-dex-contracts.py` runs on both R8 (`release`) and D8 (`debug`); any new C `GetStaticMethodID` lookup must be registered in `app/proguard-rules.pro` and `tools/verify-dex-contracts.py`.
 
@@ -60,7 +59,7 @@
 ## 5. Verification
 
 ```bash
-# Full local test pyramid (janux + 23 host C JNI suites + check-arch.sh + i18n + 48 Java tests)
+# Full local test pyramid (janux + host C JNI suites + check-arch.sh + i18n + pure-JVM Java tests)
 make test
 
 # Targeted gates & suites
@@ -69,7 +68,7 @@ make i18n && make test-java
 make test-jni
 make test-janux
 make -C janux test SUITE=robind
-python3 -m unittest tools/test_gen_release_manifest.py -v
+python3 -m unittest tools/test_check_agents.py tools/test_gen_release_manifest.py -v
 
 # Android arm64-v8a native libs + signed APK (BUILD_TYPE=release default, or BUILD_TYPE=debug / USE_R8=0)
 make android-bins && make apk
