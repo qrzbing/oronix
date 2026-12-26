@@ -60,13 +60,14 @@ public final class GuestCommandRunner {
         }
     }
 
-    private static int[] spawnGuestPipe(Context ctx, File rootfs, String proxy, String cmd) throws IOException {
+    private static int[] spawnGuestPipe(Context ctx, File rootfs, String proxy, String cmd,
+                                        String[] extraBinds) throws IOException {
         String janux = ctx.getApplicationInfo().nativeLibraryDir + "/libjanux.so";
         String full = (proxy != null && !proxy.isEmpty())
             ? ("export http_proxy=" + GuestConfigLogic.shQuote(proxy.contains("://") ? proxy : ("http://" + proxy))
                 + " https_proxy=\"$http_proxy\" HTTP_PROXY=\"$http_proxy\" HTTPS_PROXY=\"$http_proxy\"; " + cmd)
             : cmd;
-        String[] binds = SharedNixStore.withSharedNixBind(ctx, rootfs, new String[0]);
+        String[] binds = SharedNixStore.withSharedNixBind(ctx, rootfs, extraBinds != null ? extraBinds : new String[0]);
         int[] pair = PtyBridge.spawnPipe(janux, rootfs.getAbsolutePath(), "/bin/sh", full, binds, true, null);
         if (pair == null || pair.length < 2 || pair[0] < 0) {
             String msg = "PtyBridge.spawnPipe failed (januxExists=" + new File(janux).isFile() + ")";
@@ -79,11 +80,17 @@ public final class GuestCommandRunner {
 
     public static CmdResult runGuestCmdFull(Context ctx, File rootfs, String proxy, String cmd, int maxBytes,
                                      HttpClient.CancelToken cancel, Consumer<String> onLine) throws IOException {
+        return runGuestCmdFull(ctx, rootfs, proxy, cmd, null, maxBytes, cancel, onLine);
+    }
+
+    public static CmdResult runGuestCmdFull(Context ctx, File rootfs, String proxy, String cmd,
+                                     String[] extraBinds, int maxBytes,
+                                     HttpClient.CancelToken cancel, Consumer<String> onLine) throws IOException {
         if (cancel != null) cancel.check();
         int cap = Math.max(4096, maxBytes);
         ByteArrayOutputStream out = new ByteArrayOutputStream(Math.min(cap, 16384));
         boolean[] truncated = { false };
-        long detailed = runGuestCmdStreamDetailed(ctx, rootfs, proxy, cmd, cancel, in -> {
+        long detailed = runGuestCmdStreamDetailed(ctx, rootfs, proxy, cmd, extraBinds, cancel, in -> {
             byte[] buf = new byte[8192];
             StringBuilder tail = onLine != null ? new StringBuilder() : null;
             long lastUi = 0;
@@ -120,8 +127,15 @@ public final class GuestCommandRunner {
     public static long runGuestCmdStreamDetailed(Context ctx, File rootfs, String proxy, String cmd,
                                           HttpClient.CancelToken cancel,
                                           HttpClient.StreamConsumer consumer) throws IOException {
+        return runGuestCmdStreamDetailed(ctx, rootfs, proxy, cmd, null, cancel, consumer);
+    }
+
+    public static long runGuestCmdStreamDetailed(Context ctx, File rootfs, String proxy, String cmd,
+                                          String[] extraBinds,
+                                          HttpClient.CancelToken cancel,
+                                          HttpClient.StreamConsumer consumer) throws IOException {
         if (cancel != null) cancel.check();
-        int[] pair = spawnGuestPipe(ctx, rootfs, proxy, cmd);
+        int[] pair = spawnGuestPipe(ctx, rootfs, proxy, cmd, extraBinds);
         int fd = pair[0], pid = pair[1];
         if (cancel != null) {
             cancel.pid.set(pid);
@@ -188,7 +202,13 @@ public final class GuestCommandRunner {
 
     public static CmdResult runGuestCmdChecked(Context ctx, File rootfs, String proxy, String cmd,
                                         HttpClient.CancelToken cancel, Consumer<String> onLine) throws IOException {
-        CmdResult r = runGuestCmdFull(ctx, rootfs, proxy, cmd, 64 * 1024, cancel, onLine);
+        return runGuestCmdChecked(ctx, rootfs, proxy, cmd, null, cancel, onLine);
+    }
+
+    public static CmdResult runGuestCmdChecked(Context ctx, File rootfs, String proxy, String cmd,
+                                        String[] extraBinds,
+                                        HttpClient.CancelToken cancel, Consumer<String> onLine) throws IOException {
+        CmdResult r = runGuestCmdFull(ctx, rootfs, proxy, cmd, extraBinds, 64 * 1024, cancel, onLine);
         if (r.exitCode != 0) {
             String tail = r.output.length() > 768 ? r.output.substring(r.output.length() - 768) : r.output;
             String msg = "command exit " + r.exitCode + ": " + tail.trim();

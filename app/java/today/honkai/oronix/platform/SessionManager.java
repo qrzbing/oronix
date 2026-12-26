@@ -33,6 +33,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.distro.SharedNixStore;
+import today.honkai.oronix.gpu.GuestGpuStore;
 import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.usb.UsbServer;
 import today.honkai.oronix.usb.UsbStorageLogic;
@@ -599,6 +600,8 @@ public final class SessionManager {
         if (nixBind != null) sysBinds.add(nixBind);
         String sshBind = InstanceProvisioner.sharedSshBindSpec(ctx, inst);
         if (sshBind != null) sysBinds.add(sshBind);
+        String gpuBind = GuestGpuStore.guestGpuBindSpec(ctx, inst.rootfsDir());
+        if (gpuBind != null) sysBinds.add(gpuBind);
         if (rtDir != null) {
             new File(inst.rootfsDir(), "run/user/0").mkdirs();
             sysBinds.add(rtDir.getPath() + ":/run/user/0");

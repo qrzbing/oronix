@@ -237,8 +237,8 @@ public final class GuestConfigLogicTest {
         check(hostErr != null && hostErr.hostField, "host error sets hostField=true");
         GuestConfigLogic.BindValidationError guestErr = GuestConfigLogic.validateBindPairDetailed("/a", "/");
         check(guestErr != null && !guestErr.hostField, "guest error sets hostField=false");
-        check(GuestConfigLogic.MAX_BINDS == 128 && GuestConfigLogic.RESERVED_SYSTEM_BINDS == 14
-            && GuestConfigLogic.MAX_USER_BINDS == 114, "bind limits 128/14/114");
+        check(GuestConfigLogic.MAX_BINDS == 128 && GuestConfigLogic.RESERVED_SYSTEM_BINDS == 16
+            && GuestConfigLogic.MAX_USER_BINDS == 112, "bind limits 128/16/112");
 
         List<String> sysBinds = Arrays.asList(
             "/data/nix:/nix",
@@ -288,6 +288,7 @@ public final class GuestConfigLogicTest {
         List<String> fullSysBinds = Arrays.asList(
             "/data/nix:/nix",
             "/data/files/shared_ssh:/root/.ssh",
+            "/data/files/gpu-guest:/run/oronix/gpu:ro",
             "/cache/rt:/run/user/0",
             "/cache/wl/wayland-0:/run/user/0/wayland-0",
             "/cache/wl/pulse-cookie:/run/user/0/pulse-cookie",
@@ -299,8 +300,22 @@ public final class GuestConfigLogicTest {
             "/in/sdc:/sys/dev/char",
             "/in/ud:/run/udev/data"
         );
-        check(fullSysBinds.size() == 12 && fullSysBinds.size() <= GuestConfigLogic.RESERVED_SYSTEM_BINDS,
-            "full system bind set (12 incl. libvgbm.so & shared ~/.ssh) fits within RESERVED_SYSTEM_BINDS (14)");
+        check(fullSysBinds.size() == 13 && fullSysBinds.size() <= GuestConfigLogic.RESERVED_SYSTEM_BINDS,
+            "full system bind set (13 incl. :ro /run/oronix/gpu, libvgbm.so & shared ~/.ssh) fits within RESERVED_SYSTEM_BINDS (16)");
+
+        /* :ro system bind deduplicates user binds attempting to shadow the same guest path */
+        String[] roMerged = GuestConfigLogic.mergeBinds(
+            Collections.singletonList("/data/files/gpu-guest:/run/oronix/gpu:ro"),
+            new String[]{
+                "/evil/gpu:/run/oronix/gpu",
+                "/evil/gpu2:/run/oronix/gpu/",
+                "/evil/gpu3:/run/oronix/gpu:rw",
+                "/storage/emulated/0:/mnt/sdcard"
+            });
+        check(roMerged.length == 2
+            && "/data/files/gpu-guest:/run/oronix/gpu:ro".equals(roMerged[0])
+            && "/storage/emulated/0:/mnt/sdcard".equals(roMerged[1]),
+            ":ro system bind prevents user binds from shadowing /run/oronix/gpu");
 
         check("".equals(GuestConfigLogic.normalizeProxySpec("")) && "".equals(GuestConfigLogic.normalizeProxySpec("   ")), "empty proxy");
         check("127.0.0.1:7890".equals(GuestConfigLogic.normalizeProxySpec(" 127.0.0.1:7890 ")), "bare host:port proxy");
@@ -876,6 +891,100 @@ public final class GuestConfigLogicTest {
         check(glPkgIcd.equals(
                 GuestConfigLogic.resolveVirtualPath("/run/opengl-driver/share/vulkan/icd.d/freedreno_icd.aarch64.json", glLinks)),
             "resolves ICD JSON leaf through 4-hop default-opengl-driver + buildEnv symlink chain");
+
+        /* 14. 6-arg buildGpuProfile with closed safe GPU quirk env allowlist & wl-dmabuf gating */
+        check(GuestConfigLogic.isSafeGpuEnvKey("TU_DEBUG")
+            && GuestConfigLogic.isSafeGpuEnvKey("PANVK_KBASE_DRI3")
+            && GuestConfigLogic.isSafeGpuEnvKey("MESA_VK_WSI_PRESENT_MODE")
+            && GuestConfigLogic.isSafeGpuEnvKey("VK_LOADER_DEBUG")
+            && GuestConfigLogic.isSafeGpuEnvKey("DRI_PRIME"),
+            "isSafeGpuEnvKey accepts closed GPU quirk allowlist keys");
+        check(!GuestConfigLogic.isSafeGpuEnvKey("LD_PRELOAD")
+            && !GuestConfigLogic.isSafeGpuEnvKey("PATH")
+            && !GuestConfigLogic.isSafeGpuEnvKey("ORONIX_DISABLE_VGBM")
+            && !GuestConfigLogic.isSafeGpuEnvKey("VK_DRIVER_FILES")
+            && !GuestConfigLogic.isSafeGpuEnvKey("tu_debug")
+            && !GuestConfigLogic.isSafeGpuEnvKey(null),
+            "isSafeGpuEnvKey rejects dangerous/non-allowlisted keys");
+        check(GuestConfigLogic.isSafeGpuEnvValue("1")
+            && GuestConfigLogic.isSafeGpuEnvValue("sysmem,noconform")
+            && !GuestConfigLogic.isSafeGpuEnvValue("1;id")
+            && !GuestConfigLogic.isSafeGpuEnvValue("$(whoami)")
+            && !GuestConfigLogic.isSafeGpuEnvValue("a b")
+            && !GuestConfigLogic.isSafeGpuEnvValue("a'b")
+            && !GuestConfigLogic.isSafeGpuEnvValue("a\nb")
+            && !GuestConfigLogic.isSafeGpuEnvValue(""),
+            "isSafeGpuEnvValue rejects shell metacharacters and whitespace");
+
+        Map<String, String> mixedQuirkEnv = new java.util.LinkedHashMap<>();
+        mixedQuirkEnv.put("PANVK_KBASE_DRI3", "1");
+        mixedQuirkEnv.put("TU_DEBUG", "sysmem,noconform");
+        mixedQuirkEnv.put("LD_PRELOAD", "/evil.so");
+        mixedQuirkEnv.put("PATH", "/evil/bin");
+        mixedQuirkEnv.put("ORONIX_TOKEN", "leak");
+        mixedQuirkEnv.put("TU_INJECT", "1;rm -rf /");
+        mixedQuirkEnv.put("MESA_VK_BAD", "$(id)");
+
+        String packIcd = "/run/oronix/gpu/current/icd.json";
+        String gpPackQuirks = GuestConfigLogic.buildGpuProfile(packIcd, true, true, true, false, mixedQuirkEnv);
+        int gateIdx = gpPackQuirks.indexOf("if [ -e /run/user/0/" + GuestConfigLogic.WL_DMABUF_MARKER + " ]; then\n");
+        int elseIdx = gpPackQuirks.indexOf("else\n");
+        int panvkExpIdx = gpPackQuirks.indexOf("  export PANVK_KBASE_DRI3='1'\n");
+        int tuExpIdx = gpPackQuirks.indexOf("  export TU_DEBUG='sysmem,noconform'\n");
+        check(gateIdx >= 0 && elseIdx > gateIdx
+            && panvkExpIdx > gateIdx && panvkExpIdx < elseIdx
+            && tuExpIdx > gateIdx && tuExpIdx < elseIdx
+            && gpPackQuirks.contains("  unset PANVK_KBASE_DRI3 TU_DEBUG\n")
+            && !gpPackQuirks.contains("/evil.so")
+            && !gpPackQuirks.contains("/evil/bin")
+            && !gpPackQuirks.contains("ORONIX_TOKEN")
+            && !gpPackQuirks.contains("TU_INJECT")
+            && !gpPackQuirks.contains("MESA_VK_BAD"),
+            "buildGpuProfile(6-arg) exports only safe GPU quirk vars inside wl-dmabuf gate and unsets in else");
+
+        String gpCustomQuirks = GuestConfigLogic.buildGpuProfile("/opt/custom/icd.json", false, false, false, true, mixedQuirkEnv);
+        check(gpCustomQuirks.contains("export PANVK_KBASE_DRI3='1'\n")
+            && gpCustomQuirks.contains("export TU_DEBUG='sysmem,noconform'\n")
+            && !gpCustomQuirks.contains(GuestConfigLogic.WL_DMABUF_MARKER)
+            && !gpCustomQuirks.contains("/evil.so")
+            && !gpCustomQuirks.contains("TU_INJECT"),
+            "buildGpuProfile(6-arg) customIcd exports safe quirk vars unconditionally and drops unsafe entries");
+
+        String gpLegacyPanvkDedup = GuestConfigLogic.buildGpuProfile(
+            panvkIcd, false, false, false, false, Collections.singletonMap("PANVK_KBASE_DRI3", "1"));
+        check(countSubstr(gpLegacyPanvkDedup, "PANVK_KBASE_DRI3=") == 1
+            && countSubstr(gpLegacyPanvkDedup, "unset PANVK_KBASE_DRI3") == 1,
+            "buildGpuProfile(6-arg) does not duplicate PANVK_KBASE_DRI3 for legacy PanVK ICD");
+
+        if (new File("/bin/sh").canExecute()) {
+            File tmpRt = java.nio.file.Files.createTempDirectory("oronix-pack-quirk-").toFile();
+            try {
+                String rwPack = gpPackQuirks.replace("/run/user/0", tmpRt.getAbsolutePath());
+                ProcessBuilder pbOff = new ProcessBuilder("/bin/sh", "-c",
+                    rwPack + "printf 'VK=%s|DRI3=%s|TU=%s' \"${VK_DRIVER_FILES:-unset}\" \"${PANVK_KBASE_DRI3:-unset}\" \"${TU_DEBUG:-unset}\"");
+                pbOff.environment().put("VK_DRIVER_FILES", "/stale");
+                pbOff.environment().put("PANVK_KBASE_DRI3", "stale");
+                pbOff.environment().put("TU_DEBUG", "stale");
+                Process pOff = pbOff.start();
+                String outOff = new String(pOff.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                check(pOff.waitFor() == 0 && "VK=unset|DRI3=unset|TU=unset".equals(outOff),
+                    "absent wl-dmabuf unsets managed pack ICD and quirk vars: " + outOff);
+
+                java.nio.file.Files.write(new File(tmpRt, GuestConfigLogic.WL_DMABUF_MARKER).toPath(),
+                    "1\n".getBytes(StandardCharsets.UTF_8));
+                ProcessBuilder pbOn = new ProcessBuilder("/bin/sh", "-c",
+                    rwPack + "printf 'VK=%s|DRI3=%s|TU=%s' \"${VK_DRIVER_FILES:-unset}\" \"${PANVK_KBASE_DRI3:-unset}\" \"${TU_DEBUG:-unset}\"");
+                pbOn.environment().remove("VK_DRIVER_FILES");
+                pbOn.environment().remove("PANVK_KBASE_DRI3");
+                pbOn.environment().remove("TU_DEBUG");
+                Process pOn = pbOn.start();
+                String outOn = new String(pOn.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+                check(pOn.waitFor() == 0 && ("VK=" + packIcd + "|DRI3=1|TU=sysmem,noconform").equals(outOn),
+                    "present wl-dmabuf exports managed pack ICD and safe quirk vars: " + outOn);
+            } finally {
+                deleteRec(tmpRt);
+            }
+        }
 
         System.out.println("GuestConfigLogicTest: " + passed + " checks passed");
     }

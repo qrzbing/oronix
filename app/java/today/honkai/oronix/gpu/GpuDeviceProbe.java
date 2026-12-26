@@ -8,15 +8,29 @@ import android.opengl.EGLDisplay;
 import android.opengl.EGLSurface;
 import android.opengl.GLES20;
 import android.os.Build;
+import java.io.File;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import today.honkai.oronix.I18n;
+import today.honkai.oronix.PtyBridge;
 import today.honkai.oronix.distro.InstanceProvisioner;
 
-/** Android GPU/SoC/OneUI hardware probes shared by MainActivity, CreateInstanceActivity, and TurnipActivity. */
+/** Android GPU/SoC/OneUI/kernel-node hardware probes shared by MainActivity, CreateInstanceActivity, and TurnipActivity. */
 public final class GpuDeviceProbe {
+    private static final String[] SOC_SYSPROP_FALLBACKS = {
+        "ro.soc.model",
+        "ro.board.platform",
+        "ro.hardware",
+        "ro.boot.hardware"
+    };
+
     private static volatile boolean gpuProbed;
     private static volatile String cachedGpuRenderer = "";
+    private static volatile String cachedSocModel;
+    private static volatile boolean ptyBridgeUnavailable;
     private static volatile int oneUiCached = -1; /* -1 = unknown, 0 = false, 1 = true */
 
     private GpuDeviceProbe() {}
@@ -29,20 +43,67 @@ public final class GpuDeviceProbe {
         return cachedGpuRenderer;
     }
 
-    static String deviceSocModel() {
-        return Build.VERSION.SDK_INT >= 31 && Build.SOC_MODEL != null ? Build.SOC_MODEL.trim() : "";
+    private static boolean isMeaningfulSocValue(String raw) {
+        if (raw == null) return false;
+        String s = raw.trim();
+        return !s.isEmpty()
+            && !"unknown".equalsIgnoreCase(s)
+            && !"default".equalsIgnoreCase(s);
     }
 
-    static String deviceManufacturer() {
+    private static String readSystemPropertySafe(String key) {
+        if (ptyBridgeUnavailable || key == null || key.isEmpty()) return "";
+        try {
+            String val = PtyBridge.getSystemProperty(key);
+            return val != null ? val.trim() : "";
+        } catch (UnsatisfiedLinkError | NoClassDefFoundError e) {
+            ptyBridgeUnavailable = true;
+            return "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    /**
+     * Resolves the device SoC identifier: uses {@link Build#SOC_MODEL} on Android 12+ (API 31+),
+     * falling back to NDK {@code __system_property_get} ({@code ro.soc.model}, {@code ro.board.platform},
+     * {@code ro.hardware}, {@code ro.boot.hardware}) and {@link Build#HARDWARE} on older Android releases
+     * or when {@code Build.SOC_MODEL} is blank/unknown.
+     */
+    public static String deviceSocModel() {
+        String cached = cachedSocModel;
+        if (cached != null) return cached;
+
+        String resolved = "";
+        if (Build.VERSION.SDK_INT >= 31 && isMeaningfulSocValue(Build.SOC_MODEL)) {
+            resolved = Build.SOC_MODEL.trim();
+        }
+        if (resolved.isEmpty()) {
+            for (String key : SOC_SYSPROP_FALLBACKS) {
+                String v = readSystemPropertySafe(key);
+                if (isMeaningfulSocValue(v)) {
+                    resolved = v;
+                    break;
+                }
+            }
+        }
+        if (resolved.isEmpty() && isMeaningfulSocValue(Build.HARDWARE)) {
+            resolved = Build.HARDWARE.trim();
+        }
+        cachedSocModel = resolved;
+        return resolved;
+    }
+
+    public static String deviceManufacturer() {
         return Build.MANUFACTURER != null ? Build.MANUFACTURER.trim() : "";
     }
 
-    static String deviceBrand() {
+    public static String deviceBrand() {
         return Build.BRAND != null ? Build.BRAND.trim() : "";
     }
 
     /** Detects Samsung One UI via Build.VERSION.SEM_PLATFORM_INT with ro.build.version.oneui fallback. */
-    static boolean isSamsungOneUi() {
+    public static boolean isSamsungOneUi() {
         int cached = oneUiCached;
         if (cached >= 0) return cached == 1;
         boolean detected = false;
@@ -51,6 +112,14 @@ public final class GpuDeviceProbe {
             int val = f.getInt(null);
             if (val > 0) detected = true;
         } catch (Throwable ignored) {}
+        if (!detected) {
+            String propVal = readSystemPropertySafe("ro.build.version.oneui");
+            if (!propVal.isEmpty()) {
+                try {
+                    if (Integer.parseInt(propVal) > 0) detected = true;
+                } catch (NumberFormatException ignored) {}
+            }
+        }
         if (!detected) {
             try {
                 Class<?> sp = Class.forName("android.os.SystemProperties");
@@ -64,6 +133,42 @@ public final class GpuDeviceProbe {
         }
         oneUiCached = detected ? 1 : 0;
         return detected;
+    }
+
+    /** Probes kernel GPU device nodes ({@code /dev/kgsl-3d0}, {@code /dev/mali0}) safely without crashing. */
+    public static List<String> probeKernelDevices() {
+        List<String> out = new ArrayList<>(2);
+        try {
+            File kgsl = new File("/dev/kgsl-3d0");
+            if (kgsl.exists()) out.add("/dev/kgsl-3d0");
+        } catch (Throwable ignored) {}
+        try {
+            File mali = new File("/dev/mali0");
+            if (mali.exists()) out.add("/dev/mali0");
+        } catch (Throwable ignored) {}
+        return out.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(out);
+    }
+
+    /** Builds a {@link GpuCatalogLogic.DeviceProbeInput} snapshot for the current Android device. */
+    public static GpuCatalogLogic.DeviceProbeInput probeV2Input(String gpuRenderer) {
+        boolean isArm64 = "arm64-v8a".equals(InstanceProvisioner.deviceAbi());
+        return new GpuCatalogLogic.DeviceProbeInput(
+            isArm64,
+            gpuRenderer != null ? gpuRenderer : "",
+            deviceSocModel(),
+            deviceManufacturer(),
+            deviceBrand(),
+            isSamsungOneUi(),
+            probeKernelDevices());
+    }
+
+    /**
+     * Evaluates the current device against the verified cached Catalog v2 (falling back to the
+     * bundled offline {@code assets/gpu/rules-seed.json} when no verified online catalog is cached).
+     */
+    public static GpuCatalogLogic.DeviceMatchResult probeMatch(Context ctx, String gpuRenderer) {
+        GpuCatalogLogic.CatalogV2 catalog = ctx != null ? TurnipRepo.readCachedCatalogV2(ctx) : null;
+        return GpuCatalogLogic.matchDevice(catalog, probeV2Input(gpuRenderer));
     }
 
     static String recommendForCurrentDevice(String gpuRenderer) {

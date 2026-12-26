@@ -1413,6 +1413,7 @@ public final class InstanceProvisioner {
         String targetMode = GuestConfigLogic.normalizeGuestGpuMode(mode, inst.effectiveBaseProfile());
         if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(targetMode)
                 || GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(targetMode)) {
+            inst.guestGpuPackId = "";
             if (TurnipStore.hasPerInstanceGuestDriver(ctx, inst)) {
                 if (GuestConfigLogic.BASE_PROFILE_CLI.equals(inst.effectiveBaseProfile())) {
                     removeInstanceOpenGlDriverGcRootLocked(ctx, inst);
@@ -1442,6 +1443,7 @@ public final class InstanceProvisioner {
             resetGuestOpenGlGcRootToMesaInternal(ctx, inst, cancel, listener);
         }
         inst.guestGpuMode = GuestConfigLogic.GUEST_GPU_MODE_MESA;
+        inst.guestGpuPackId = "";
         InstanceStore.upsert(ctx, inst);
         GuestFsSync.syncRuntimeConfig(ctx, inst);
         if (listener != null) listener.onStage(I18n.t(S.turnip_stage_done), 100);

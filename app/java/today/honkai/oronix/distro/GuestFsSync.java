@@ -19,6 +19,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.StandardOpenOption;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.TimeZone;
 import java.util.UUID;
@@ -28,6 +29,7 @@ import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.gpu.GuestGpuStore;
 
 /**
  * Stateless guest rootfs projection and {@code /etc} configuration synchronization.
@@ -185,8 +187,9 @@ public final class GuestFsSync {
         if (!rootfs.isDirectory() || !SharedNixStore.usesSharedNix(rootfs)) return;
         File shared = SharedNixStore.sharedNixDir(ctx);
         String safeId = SharedNixStore.safeNixId(inst.id);
-        /* Resolve effective guest GPU mode BEFORE acquiring NIX_LOCK to preserve lock discipline. */
+        /* Resolve effective guest GPU mode and zero-Nix pack presence BEFORE acquiring NIX_LOCK. */
         String gpuMode = inst.effectiveGuestGpuMode(ctx);
+        boolean hasGuestGpuPack = GuestGpuStore.readCurrentPack(ctx) != null;
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
             try {
@@ -245,9 +248,11 @@ public final class GuestFsSync {
                 String cur = PosixFs.readlinkOrNull(stateLink);
                 boolean hasGc = PosixFs.existsLstat(gcLink);
                 if ("opengl-driver".equals(pair[0])
+                        && !hasGuestGpuPack
                         && GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(gpuMode)
                         && hasGlobalDefault) {
-                    /* Keep per-instance gcLink intact (pins stock Mesa); point state link at global default. */
+                    /* Read-only legacy fallback when no /run/oronix/gpu pack is installed yet:
+                     * keep per-instance gcLink intact (pins stock Mesa); point state link at legacy global default. */
                     if (cur != null && cur.startsWith("/nix/store/")) {
                         if (!hasGc) {
                             PosixFs.replaceSymlink(gcLink, cur);
@@ -329,7 +334,7 @@ public final class GuestFsSync {
         syncGuestLocale(inst.effectiveLang(ctx), rootfs);
         syncGuestTimezone(ctx, rootfs);
         Instance.EffectiveVkIcd vk = inst.resolveEffectiveVkIcd(ctx);
-        syncGuestGpu(vk.path, vk.custom, inst.effectiveZink(ctx), inst, rootfs);
+        syncGuestGpu(vk.path, vk.custom, inst.effectiveZink(ctx), vk.guestEnv, inst, rootfs);
         syncGuestCompat(inst.effectiveCompatGlycin(ctx), inst.effectiveCompatSandbox(ctx), rootfs);
         syncInstanceEnv(inst.extraEnv, rootfs);
         for (String spec : inst.effectiveBinds(ctx)) {
@@ -925,11 +930,16 @@ public final class GuestFsSync {
         } catch (Throwable ignored) {}
     }
 
-    private static void syncGuestGpu(String rawIcd, boolean customIcd, boolean zink, Instance inst, File rootfs) {
+    private static void syncGuestGpu(String rawIcd, boolean customIcd, boolean zink,
+                                     Map<String, String> extraSafeGpuEnv, Instance inst, File rootfs) {
         String normIcd = GuestConfigLogic.normalizeVkIcdSpec(rawIcd);
         String icd = normIcd != null ? normIcd : "";
+        /* Sections 3, 4, and 5 cannot check /run/user/0/wl-dmabuf dynamically, so ONLY populate
+         * them for explicit user customIcd; for ALL managed GPU configs pass "" so stale symlinks
+         * and managed sshd/environment blocks are actively removed (eliminates Mate 30 wl-dmabuf leak). */
+        String ungatedIcd = customIcd ? icd : "";
 
-        /* 1. Login profile (/etc/profile.d/oronix-gpu.sh) — only layer exporting LD_PRELOAD / Zink. */
+        /* 1. Login profile (/etc/profile.d/oronix-gpu.sh) — only layer exporting LD_PRELOAD / Zink / quirk env. */
         try {
             File profDir = new File(rootfs, "etc/profile.d");
             profDir.mkdirs();
@@ -945,7 +955,8 @@ public final class GuestFsSync {
                     File driDir = GuestPathResolver.resolveGuestPath(rootfs, InstanceProvisioner.DRI_DRIVERS_DIR);
                     hasDriDir = driDir != null && driDir.isDirectory();
                 }
-                String body = GuestConfigLogic.buildGpuProfile(icd, zink, hasEglVendor, hasDriDir, customIcd);
+                String body = GuestConfigLogic.buildGpuProfile(
+                    icd, zink, hasEglVendor, hasDriDir, customIcd, extraSafeGpuEnv);
                 if (!body.isEmpty()) {
                     PosixFs.writeTextIfChanged(pf, body);
                     try { Os.chmod(pf.getPath(), 0644); } catch (Throwable ignored) {}
@@ -985,14 +996,14 @@ public final class GuestFsSync {
             }
         } catch (Throwable ignored) {}
 
-        /* 3. System Vulkan ICD symlinks (<rootfs>/etc/vulkan/icd.d/00-oronix-<idx>.json). */
+        /* 3. System Vulkan ICD symlinks (<rootfs>/etc/vulkan/icd.d/00-oronix-<idx>.json): customIcd only. */
         try {
             File vkDir = new File(rootfs, "etc/vulkan");
             File icdDir = new File(vkDir, "icd.d");
             if (!PosixFs.isSymlink(vkDir) && (!vkDir.exists() || vkDir.isDirectory())
                     && !PosixFs.isSymlink(icdDir) && (!icdDir.exists() || icdDir.isDirectory())) {
                 Set<String> keep = new HashSet<>();
-                if (!icd.isEmpty()) {
+                if (!ungatedIcd.isEmpty()) {
                     if (!vkDir.exists()) {
                         vkDir.mkdirs();
                         try { Os.chmod(vkDir.getPath(), 0755); } catch (Throwable ignored) {}
@@ -1001,7 +1012,7 @@ public final class GuestFsSync {
                         icdDir.mkdirs();
                         try { Os.chmod(icdDir.getPath(), 0755); } catch (Throwable ignored) {}
                     }
-                    String[] parts = icd.split(":");
+                    String[] parts = ungatedIcd.split(":");
                     int idx = 0;
                     for (String part : parts) {
                         if (part.isEmpty() || !part.startsWith("/")) continue;
@@ -1031,7 +1042,7 @@ public final class GuestFsSync {
             }
         } catch (Throwable ignored) {}
 
-        /* 4. OpenSSH drop-in (<rootfs>/etc/ssh/sshd_config.d/90-oronix.conf), zero LD_PRELOAD/Zink. */
+        /* 4. OpenSSH drop-in (<rootfs>/etc/ssh/sshd_config.d/90-oronix.conf), zero LD_PRELOAD/Zink; ICD customIcd only. */
         try {
             File sshDir = new File(rootfs, "etc/ssh");
             File sshdDropIn = new File(sshDir, "sshd_config.d");
@@ -1049,7 +1060,7 @@ public final class GuestFsSync {
                 }
                 if (canCheck) {
                     String home = inst != null ? inst.effectiveHome() : "/root";
-                    String desired = GuestConfigLogic.buildSshdGpuConf(icd, home);
+                    String desired = GuestConfigLogic.buildSshdGpuConf(ungatedIcd, home);
                     if (GuestConfigLogic.shouldWriteManagedFile(existing, desired, GuestConfigLogic.MANAGED_SH_MARKER)) {
                         if (!sshDir.exists()) {
                             sshDir.mkdirs();
@@ -1066,7 +1077,7 @@ public final class GuestFsSync {
             }
         } catch (Throwable ignored) {}
 
-        /* 5. Managed block inside <rootfs>/etc/environment, zero LD_PRELOAD/Zink. */
+        /* 5. Managed block inside <rootfs>/etc/environment, zero LD_PRELOAD/Zink; ICD customIcd only. */
         try {
             File etc = new File(rootfs, "etc");
             File envFile = new File(etc, "environment");
@@ -1075,7 +1086,7 @@ public final class GuestFsSync {
                 if (!exists || (envFile.isFile() && envFile.length() <= 65536)) {
                     String existing = exists
                         ? new String(Files.readAllBytes(envFile.toPath()), StandardCharsets.UTF_8) : "";
-                    String updated = GuestConfigLogic.updateManagedEnvBlock(existing, icd);
+                    String updated = GuestConfigLogic.updateManagedEnvBlock(existing, ungatedIcd);
                     if ((exists && !updated.equals(existing)) || (!exists && !updated.isEmpty())) {
                         etc.mkdirs();
                         PosixFs.writeTextIfChanged(envFile, updated);

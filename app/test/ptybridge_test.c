@@ -233,10 +233,18 @@ static void test_read_vk_icd(const char *tmp) {
     assert(pty_test_has_wl_dmabuf(binds_with_rt, 2) == 0);
     rmdir(dmabuf);
 
-    /* Managed ICD + regular wl-dmabuf -> exported */
+    /* Managed ICD + regular wl-dmabuf -> exported (including alongside :ro /run/oronix/gpu bind) */
     write_file_bytes(dmabuf, "1\n", 2);
+    char *binds_with_ro_gpu[3] = {
+        "/data/user/0/today.honkai.oronix/files/gpu-guest:/run/oronix/gpu:ro",
+        "/tmp/other:/mnt/other",
+        bind_str
+    };
     assert(pty_test_has_wl_dmabuf(binds_with_rt, 2) == 1);
+    assert(pty_test_has_wl_dmabuf(binds_with_ro_gpu, 3) == 1);
     pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_rt, 2);
+    assert(strcmp(out, valid) == 0);
+    pty_test_resolve_spawn_vk_icd(out, rootfs, binds_with_ro_gpu, 3);
     assert(strcmp(out, valid) == 0);
     pty_test_resolve_spawn_vk_icd(out, rootfs, binds_no_rt, 1);
     assert(out[0] == '\0');

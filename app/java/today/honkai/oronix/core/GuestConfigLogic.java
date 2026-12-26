@@ -3,10 +3,14 @@ package today.honkai.oronix.core;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Deque;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.regex.Pattern;
@@ -64,7 +68,7 @@ public final class GuestConfigLogic {
     public static final String DEFAULT_USERNAME = "user";
 
     static final int MAX_BINDS = 128;
-    static final int RESERVED_SYSTEM_BINDS = 14;
+    static final int RESERVED_SYSTEM_BINDS = 16;
     public static final int MAX_USER_BINDS = MAX_BINDS - RESERVED_SYSTEM_BINDS;
 
     public static final String MANAGED_MENU_MARKER = "<!-- Managed by Oronix -->";
@@ -127,6 +131,24 @@ public final class GuestConfigLogic {
     private static final Pattern TIMEZONE_ID = Pattern.compile("^[A-Za-z0-9_+.-]+(/[A-Za-z0-9_+.-]+)*$");
     private static final Pattern USERNAME = Pattern.compile("^[a-z_][a-z0-9_-]{0,31}$");
     private static final Pattern ENV_KEY = Pattern.compile("^[A-Za-z_][A-Za-z0-9_]*$");
+    private static final Pattern SAFE_GPU_ENV_KEY_RE = Pattern.compile("^[A-Z][A-Z0-9_]{1,63}$");
+    private static final Pattern SAFE_GPU_ENV_VAL_RE = Pattern.compile("^[A-Za-z0-9_.,:/=+-]{1,256}$");
+    private static final List<String> SAFE_GPU_ENV_PREFIXES = Collections.unmodifiableList(
+        Arrays.asList(
+            "TU_",
+            "FD_",
+            "IR3_",
+            "PAN_",
+            "PANVK_",
+            "PANFROST_",
+            "RADV_",
+            "MESA_VK_",
+            "MESA_SHADER_",
+            "ZINK_",
+            "DRI_"
+        ));
+    private static final Set<String> SAFE_GPU_ENV_EXACT = Collections.unmodifiableSet(
+        new LinkedHashSet<>(Collections.singletonList("VK_LOADER_DEBUG")));
     private static final Set<String> DANGEROUS_ENV_KEYS = new HashSet<>(Arrays.asList(
         "LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT", "LD_DEBUG",
         "PATH", "IFS", "SHELL", "ENV", "BASH_ENV", "PROMPT_COMMAND", "ZDOTDIR",
@@ -318,31 +340,75 @@ public final class GuestConfigLogic {
         return lower.contains("panfrost") || lower.contains("panvk");
     }
 
+    /** Closed safe GPU quirk environment variable key allowlist (mirrors {@code GpuCatalogLogic}). */
+    public static boolean isSafeGpuEnvKey(String key) {
+        if (key == null || !SAFE_GPU_ENV_KEY_RE.matcher(key).matches()) return false;
+        if (SAFE_GPU_ENV_EXACT.contains(key)) return true;
+        for (String prefix : SAFE_GPU_ENV_PREFIXES) {
+            if (key.startsWith(prefix)) return true;
+        }
+        return false;
+    }
+
+    /** Closed safe GPU quirk environment variable value validation (zero shell metacharacters). */
+    public static boolean isSafeGpuEnvValue(String value) {
+        return value != null && SAFE_GPU_ENV_VAL_RE.matcher(value).matches();
+    }
+
+    /** Filters an environment map through the closed safe GPU quirk env-var allowlist. */
+    public static Map<String, String> filterSafeGpuEnv(Map<String, String> raw) {
+        if (raw == null || raw.isEmpty()) return Collections.emptyMap();
+        Map<String, String> out = new LinkedHashMap<>();
+        for (Map.Entry<String, String> e : raw.entrySet()) {
+            String k = e.getKey();
+            String v = e.getValue();
+            if (isSafeGpuEnvKey(k) && isSafeGpuEnvValue(v)) {
+                out.put(k, v);
+            }
+        }
+        return out.isEmpty() ? Collections.emptyMap() : Collections.unmodifiableMap(out);
+    }
+
     public static String buildGpuProfile(String icd, boolean zink, boolean hasEglVendor, boolean hasDriDir) {
-        return buildGpuProfile(icd, zink, hasEglVendor, hasDriDir, false);
+        return buildGpuProfile(icd, zink, hasEglVendor, hasDriDir, false, null);
     }
 
     public static String buildGpuProfile(String icd, boolean zink, boolean hasEglVendor, boolean hasDriDir,
                                          boolean customIcd) {
+        return buildGpuProfile(icd, zink, hasEglVendor, hasDriDir, customIcd, null);
+    }
+
+    public static String buildGpuProfile(String icd, boolean zink, boolean hasEglVendor, boolean hasDriDir,
+                                         boolean customIcd, Map<String, String> extraSafeGpuEnv) {
         String clean = icd != null ? icd.trim() : "";
         if (clean.isEmpty()) return "";
         String quoted = shQuote(clean);
         boolean isPanvk = isPanvkIcdSpec(clean);
+        Map<String, String> safeEnv = filterSafeGpuEnv(extraSafeGpuEnv);
+        boolean emitLegacyPanvkDri3 = isPanvk && !safeEnv.containsKey("PANVK_KBASE_DRI3");
         StringBuilder sb = new StringBuilder();
         if (customIcd) {
             /* Explicit user custom VK_DRIVER_FILES stays exported even without wl-dmabuf
              * (e.g. headless Vulkan compute or custom ICD testing). */
             sb.append("export VK_DRIVER_FILES=").append(quoted).append('\n');
             sb.append("export VK_ICD_FILENAMES=").append(quoted).append('\n');
+            for (Map.Entry<String, String> e : safeEnv.entrySet()) {
+                sb.append("export ").append(e.getKey()).append('=').append(shQuote(e.getValue())).append('\n');
+            }
         }
-        if (!customIcd || isPanvk || zink) {
+        if (!customIcd || emitLegacyPanvkDri3 || zink) {
             sb.append("if [ -e /run/user/0/").append(WL_DMABUF_MARKER).append(" ]; then\n");
             if (!customIcd) {
                 sb.append("  export VK_DRIVER_FILES=").append(quoted).append('\n');
                 sb.append("  export VK_ICD_FILENAMES=").append(quoted).append('\n');
             }
-            if (isPanvk) {
+            if (emitLegacyPanvkDri3) {
                 sb.append("  export PANVK_KBASE_DRI3=\"${PANVK_KBASE_DRI3:-1}\"\n");
+            }
+            if (!customIcd) {
+                for (Map.Entry<String, String> e : safeEnv.entrySet()) {
+                    sb.append("  export ").append(e.getKey()).append('=').append(shQuote(e.getValue())).append('\n');
+                }
             }
             if (zink) {
                 if (hasEglVendor) {
@@ -360,8 +426,15 @@ public final class GuestConfigLogic {
             if (!customIcd) {
                 sb.append("  unset VK_DRIVER_FILES VK_ICD_FILENAMES\n");
             }
-            if (isPanvk) {
+            if (emitLegacyPanvkDri3) {
                 sb.append("  unset PANVK_KBASE_DRI3\n");
+            }
+            if (!customIcd && !safeEnv.isEmpty()) {
+                sb.append("  unset");
+                for (String k : safeEnv.keySet()) {
+                    sb.append(' ').append(k);
+                }
+                sb.append('\n');
             }
             if (zink) {
                 sb.append("  unset MESA_LOADER_DRIVER_OVERRIDE GALLIUM_DRIVER\n");
@@ -683,7 +756,11 @@ public final class GuestConfigLogic {
         if (spec == null) return null;
         int c = spec.indexOf(':');
         if (c <= 0 || c >= spec.length() - 1) return null;
-        String guest = stripTrailingSlash(spec.substring(c + 1).trim());
+        String rest = spec.substring(c + 1).trim();
+        if (rest.endsWith(":ro") || rest.endsWith(":rw")) {
+            rest = rest.substring(0, rest.length() - 3).trim();
+        }
+        String guest = stripTrailingSlash(rest);
         return guest.startsWith("/") && !"/".equals(guest) ? guest : null;
     }
 

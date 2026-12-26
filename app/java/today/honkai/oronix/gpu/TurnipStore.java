@@ -91,6 +91,13 @@ public final class TurnipStore {
         final String variant;
         final String label;
         final String sha;
+        final String channel;
+        final String packId;
+        final String version;
+        final String assetSha256;
+        final int minApi;
+        final boolean needsLibHardware;
+        final String source;
 
         TurnipMeta(String repo, String tag, String asset, String variant, String label, String sha) {
             this(TurnipLogic.inferFamilyFromFileName(
@@ -99,6 +106,14 @@ public final class TurnipStore {
         }
 
         TurnipMeta(String family, String repo, String tag, String asset, String variant, String label, String sha) {
+            this(family, repo, tag, asset, variant, label, sha,
+                "", "", tag != null ? tag : "", "", 0, false,
+                (repo != null && !repo.isEmpty()) ? "catalog" : "local");
+        }
+
+        TurnipMeta(String family, String repo, String tag, String asset, String variant, String label, String sha,
+                   String channel, String packId, String version, String assetSha256,
+                   int minApi, boolean needsLibHardware, String source) {
             this.family = (family != null && !family.trim().isEmpty())
                 ? family.trim().toLowerCase(Locale.US) : TurnipLogic.FAMILY_TURNIP;
             this.repo = repo != null ? repo : "";
@@ -107,15 +122,31 @@ public final class TurnipStore {
             this.variant = variant != null ? variant : "";
             this.label = label != null ? label : "";
             this.sha = sha != null ? sha : "";
+            this.channel = channel != null ? channel.trim() : "";
+            this.packId = packId != null ? packId.trim() : "";
+            this.version = (version != null && !version.trim().isEmpty()) ? version.trim() : this.tag;
+            this.assetSha256 = assetSha256 != null ? assetSha256.trim().toLowerCase(Locale.US) : "";
+            this.minApi = Math.max(0, minApi);
+            this.needsLibHardware = needsLibHardware;
+            this.source = "catalog".equalsIgnoreCase(source) ? "catalog" : "local";
         }
 
         String displayName() {
-            if (!tag.isEmpty()) return variant.isEmpty() ? tag : (tag + " \u00b7 " + variant);
+            String ver = !version.isEmpty() ? version : tag;
+            if (!ver.isEmpty()) return variant.isEmpty() ? ver : (ver + " \u00b7 " + variant);
             return label;
         }
 
         TurnipMeta withSha(String newSha) {
-            return new TurnipMeta(family, repo, tag, asset, variant, label, newSha);
+            return new TurnipMeta(family, repo, tag, asset, variant, label, newSha,
+                channel, packId, version, assetSha256, minApi, needsLibHardware, source);
+        }
+
+        TurnipMeta withElfInfo(int derivedMinApi, boolean derivedNeedsLibHardware) {
+            int effMinApi = Math.max(minApi, Math.max(0, derivedMinApi));
+            boolean effNeedsHw = needsLibHardware || derivedNeedsLibHardware;
+            return new TurnipMeta(family, repo, tag, asset, variant, label, sha,
+                channel, packId, version, assetSha256, effMinApi, effNeedsHw, source);
         }
     }
 
@@ -125,6 +156,14 @@ public final class TurnipStore {
         public final String tag;
         public final String fileName;
         public final String repo;
+        public final String channel;
+        public final String packId;
+        public final String version;
+        public final String sha256;
+        public final String assetSha256;
+        public final int minApi;
+        public final boolean needsLibHardware;
+        public final String source;
 
         public InstalledHostInfo(String family, String variant, String tag) {
             this(family, variant, tag, "", "");
@@ -135,15 +174,38 @@ public final class TurnipStore {
         }
 
         public InstalledHostInfo(String family, String variant, String tag, String fileName, String repo) {
+            this(family, variant, tag, fileName, repo, "", "", tag, "", "", 0, false,
+                (repo != null && !repo.trim().isEmpty()) ? "catalog" : "local");
+        }
+
+        public InstalledHostInfo(String family, String variant, String tag, String fileName, String repo,
+                                 String channel, String packId, String version, String sha256, String assetSha256,
+                                 int minApi, boolean needsLibHardware, String source) {
             this.family = family != null ? family.trim().toLowerCase(Locale.US) : "";
             this.variant = variant != null ? variant.trim() : "";
             this.tag = tag != null ? tag.trim() : "";
             this.fileName = fileName != null ? fileName.trim() : "";
             this.repo = repo != null ? repo.trim() : "";
+            this.channel = channel != null ? channel.trim() : "";
+            this.packId = packId != null ? packId.trim() : "";
+            this.version = (version != null && !version.trim().isEmpty()) ? version.trim() : this.tag;
+            this.sha256 = sha256 != null ? sha256.trim().toLowerCase(Locale.US) : "";
+            this.assetSha256 = assetSha256 != null ? assetSha256.trim().toLowerCase(Locale.US) : "";
+            this.minApi = Math.max(0, minApi);
+            this.needsLibHardware = needsLibHardware;
+            this.source = "catalog".equalsIgnoreCase(source) ? "catalog" : "local";
         }
 
         public boolean hasVariant() {
             return !family.isEmpty() && !variant.isEmpty();
+        }
+
+        public boolean isCustomLocal() {
+            return "local".equals(source) || channel.isEmpty();
+        }
+
+        public GpuCatalogLogic.InstalledDriverState toDriverState() {
+            return new GpuCatalogLogic.InstalledDriverState(true, channel, version, assetSha256, isCustomLocal());
         }
     }
 
@@ -171,13 +233,25 @@ public final class TurnipStore {
         }
     }
 
+    private static final class ImportedHostSo {
+        final String family;
+        final Elf64InspectLogic.Report report;
+
+        ImportedHostSo(String family, Elf64InspectLogic.Report report) {
+            this.family = (family != null && !family.isEmpty()) ? family : TurnipLogic.FAMILY_TURNIP;
+            this.report = report;
+        }
+    }
+
     private static final class ExtractedZip {
         final String metaName;
         final String family;
+        final Elf64InspectLogic.Report report;
 
-        ExtractedZip(String metaName, String family) {
+        ExtractedZip(String metaName, String family, Elf64InspectLogic.Report report) {
             this.metaName = metaName != null ? metaName : "";
             this.family = (family != null && !family.isEmpty()) ? family : TurnipLogic.FAMILY_TURNIP;
+            this.report = report;
         }
     }
 
@@ -253,13 +327,22 @@ public final class TurnipStore {
         if (ctx == null) return null;
         File f = hostTurnipFile(ctx);
         if (f == null || !f.isFile() || PosixFs.isSymlink(f)) return null;
-        TurnipMeta meta = getHostTurnipMeta(ctx, f);
+        String sha = memoizedHostSha256(f);
+        TurnipMeta meta = getHostTurnipMetaForSha(ctx, sha);
         String fam = (meta != null && !meta.family.isEmpty())
             ? meta.family : TurnipLogic.inferFamilyFromFileName(f.getName());
         String variant = meta != null ? meta.variant : "";
         String tag = meta != null ? meta.tag : "";
         String repo = meta != null ? meta.repo : "";
-        return new InstalledHostInfo(fam, variant, tag, f.getName(), repo);
+        String channel = meta != null ? meta.channel : "";
+        String packId = meta != null ? meta.packId : "";
+        String version = meta != null ? meta.version : tag;
+        String assetSha256 = meta != null ? meta.assetSha256 : "";
+        int minApi = meta != null ? meta.minApi : 0;
+        boolean needsLibHw = meta != null && meta.needsLibHardware;
+        String source = meta != null ? meta.source : "local";
+        return new InstalledHostInfo(fam, variant, tag, f.getName(), repo,
+            channel, packId, version, sha, assetSha256, minApi, needsLibHw, source);
     }
 
     /**
@@ -340,6 +423,7 @@ public final class TurnipStore {
             JSONObject o = new JSONObject(raw);
             if (!fileSha.equals(o.optString("sha", ""))) return null;
             String repo = o.optString("repo", "");
+            String tag = o.optString("tag", "");
             String asset = o.optString("asset", "");
             String variant = o.optString("variant", "");
             String label = o.optString("label", "");
@@ -347,8 +431,15 @@ public final class TurnipStore {
             if (fam.isEmpty()) {
                 fam = TurnipLogic.inferFamilyFromFileName(asset + " " + variant + " " + repo + " " + label);
             }
-            return new TurnipMeta(fam, repo, o.optString("tag", ""),
-                asset, variant, label, fileSha);
+            String channel = o.optString("channel", "");
+            String packId = o.optString("packId", "");
+            String version = o.optString("version", tag);
+            String assetSha256 = o.optString("assetSha256", "");
+            int minApi = o.optInt("minApi", 0);
+            boolean needsLibHardware = o.optBoolean("needsLibHardware", false);
+            String source = o.optString("source", (!channel.isEmpty() || !repo.isEmpty()) ? "catalog" : "local");
+            return new TurnipMeta(fam, repo, tag, asset, variant, label, fileSha,
+                channel, packId, version, assetSha256, minApi, needsLibHardware, source);
         } catch (Throwable ignored) {
             return null;
         }
@@ -370,14 +461,14 @@ public final class TurnipStore {
         return name.isEmpty() ? base : (name + " · " + base);
     }
 
-    private static String importHostTurnipFile(InputStream in, File dst, String nameHint) throws IOException {
+    private static ImportedHostSo importHostTurnipFile(InputStream in, File dst, String nameHint) throws IOException {
         if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         File parent = dst.getParentFile();
         if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
             throw new IOException(I18n.t(S.distro_err_create_dir, parent.getPath()));
         }
         File tmp = new File(parent, dst.getName() + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".tmp");
-        byte[] head = new byte[TurnipLogic.TURNIP_PROBE_BYTES];
+        byte[] head = new byte[Math.min(TurnipLogic.TURNIP_PROBE_BYTES, 256 * 1024)];
         int headLen = 0;
         long total = 0;
         boolean committed = false;
@@ -387,7 +478,7 @@ public final class TurnipStore {
                 int n;
                 while ((n = in.read(buf)) > 0) {
                     total += n;
-                    if (total > TurnipLogic.TURNIP_MAX_BYTES) throw new IOException(I18n.t(S.distro_err_turnip_too_large));
+                    if (total > GpuCatalogLogic.MAX_PACK_BYTES) throw new IOException(I18n.t(S.distro_err_turnip_too_large));
                     if (headLen < head.length) {
                         int take = Math.min(n, head.length - headLen);
                         System.arraycopy(buf, 0, head, headLen, take);
@@ -397,20 +488,51 @@ public final class TurnipStore {
                 }
             }
             if (total == 0) throw new IOException(I18n.t(S.distro_err_file_empty));
-            String err = TurnipLogic.validateHostTurnipElf(head, headLen, hostPageSize());
-            if (err != null) throw new IOException(err);
-            String family = TurnipLogic.inferFamilyFromElf(head, headLen, nameHint);
+            Elf64InspectLogic.Report report = Elf64InspectLogic.inspect(tmp);
+            validateHostElfReport(report);
+            String family = inferHostFamilyFromReport(report, head, headLen, nameHint);
             try { Os.chmod(tmp.getPath(), 0444); } catch (Throwable ignored) {}
             try { Os.rename(tmp.getPath(), dst.getPath()); }
             catch (ErrnoException e) { throw new IOException(I18n.t(S.distro_err_write_driver, e.getMessage()), e); }
             committed = true;
-            return family;
+            return new ImportedHostSo(family, report);
         } finally {
             if (!committed) tmp.delete();
         }
     }
 
+    private static void validateHostElfReport(Elf64InspectLogic.Report report) throws IOException {
+        if (report != null && report.validElf64 && report.abiKind == Elf64InspectLogic.AbiKind.GUEST_GLIBC) {
+            throw new GuestGpuStore.WrongAbiException(
+                Elf64InspectLogic.AbiKind.GUEST_GLIBC, report,
+                I18n.t(S.turnip_elf_host_got_linux));
+        }
+        Elf64InspectLogic.ValidationResult vr =
+            Elf64InspectLogic.validateStrictHost(report, Build.VERSION.SDK_INT);
+        if (!vr.ok) {
+            throw new IOException(vr.summary());
+        }
+        long pageSize = hostPageSize();
+        if (pageSize > Elf64InspectLogic.MIN_PT_LOAD_ALIGN) {
+            for (Elf64InspectLogic.PtLoadSegment seg : report.ptLoads) {
+                if (!seg.isAligned(pageSize)) {
+                    throw new IOException(I18n.t(S.turnip_elf_page_align, seg.align / 1024L, pageSize / 1024L));
+                }
+            }
+        }
+    }
+
+    private static String inferHostFamilyFromReport(Elf64InspectLogic.Report report,
+                                                    byte[] head, int headLen, String nameHint) {
+        String combined = (report != null ? report.soname : "") + " " + (nameHint != null ? nameHint : "");
+        String low = combined.toLowerCase(Locale.US);
+        if (low.contains("panfrost") || low.contains("panvk")) return TurnipLogic.FAMILY_PANVK;
+        if (low.contains("freedreno") || low.contains("turnip")) return TurnipLogic.FAMILY_TURNIP;
+        return TurnipLogic.inferFamilyFromElf(head, headLen, nameHint);
+    }
+
     private static ExtractedZip extractHostTurnipZip(File zipFile, File dst) throws IOException {
+        GuestGpuStore.validateZipContainment(zipFile, 128, GpuCatalogLogic.MAX_PACK_BYTES);
         try (ZipFile zf = new ZipFile(zipFile)) {
             List<String> names = new ArrayList<>();
             ZipEntry metaEntry = null;
@@ -440,14 +562,116 @@ public final class TurnipStore {
             String chosen = TurnipLogic.chooseTurnipZipEntry(names, metaLib);
             ZipEntry soEntry = chosen != null ? zf.getEntry(chosen) : null;
             if (soEntry == null || soEntry.isDirectory()) throw new IOException(I18n.t(S.distro_err_zip_no_so));
-            String family;
+            ImportedHostSo imported;
             try (InputStream in = zf.getInputStream(soEntry)) {
-                family = importHostTurnipFile(in, dst, metaLib + " " + chosen);
+                imported = importHostTurnipFile(in, dst, metaLib + " " + chosen);
             }
-            return new ExtractedZip(metaName, family);
+            return new ExtractedZip(metaName, imported.family, imported.report);
         } catch (ZipException e) {
             throw new IOException(I18n.t(S.distro_err_zip_invalid), e);
         }
+    }
+
+    /**
+     * Installs an Oronix Driver Spec v1 {@code host} or {@code unified} ZIP into atomic Host
+     * Vulkan storage, validating ZIP containment, {@code oronix-driver.json}, Host {@code .so}
+     * SHA-256, and strict {@link Elf64InspectLogic#validateStrictHost} against {@link Build.VERSION#SDK_INT}.
+     */
+    public static InstalledHostInfo installHostFromSpecV1Zip(Context ctx,
+                                                             File zipFile,
+                                                             GpuCatalogLogic.ReleaseEntry releaseOrNull)
+            throws IOException {
+        if (ctx == null) throw new IOException(I18n.t(S.turnip_op_failed));
+        if (zipFile == null || !zipFile.isFile() || PosixFs.isSymlink(zipFile)) {
+            throw new IOException(I18n.t(S.distro_err_open_file));
+        }
+        Context app = ctx.getApplicationContext();
+        GuestGpuStore.validateZipContainment(zipFile, GpuCatalogLogic.MAX_PACK_ENTRIES, GpuCatalogLogic.MAX_PACK_BYTES);
+
+        File stage = prepareHostStage(app);
+        boolean committed = false;
+        try {
+            final GpuCatalogLogic.PackManifest manifest;
+            final String extractedSoSha;
+            try (ZipFile zf = new ZipFile(zipFile)) {
+                long[] remaining = { GpuCatalogLogic.MAX_PACK_BYTES };
+                ZipEntry manEntry = zf.getEntry("oronix-driver.json");
+                if (manEntry == null || manEntry.isDirectory()) {
+                    throw new IOException("Spec v1 pack missing oronix-driver.json");
+                }
+                String manJson = new String(
+                    GuestGpuStore.readZipEntryBounded(zf, manEntry, 256 * 1024, remaining),
+                    StandardCharsets.UTF_8);
+                try {
+                    manifest = GpuCatalogLogic.parsePackManifest(manJson);
+                } catch (IllegalArgumentException iae) {
+                    throw new IOException("Invalid oronix-driver.json: " + iae.getMessage(), iae);
+                }
+                if (GpuCatalogLogic.TARGET_GUEST.equals(manifest.target)) {
+                    throw new GuestGpuStore.WrongAbiException(
+                        Elf64InspectLogic.AbiKind.GUEST_GLIBC,
+                        I18n.t(S.turnip_elf_host_got_linux));
+                }
+                if ((!GpuCatalogLogic.TARGET_HOST.equals(manifest.target)
+                        && !GpuCatalogLogic.TARGET_UNIFIED.equals(manifest.target))
+                        || manifest.host == null) {
+                    throw new IOException("Spec v1 pack missing host section (target=" + manifest.target + ")");
+                }
+                if (manifest.host.minApi > Build.VERSION.SDK_INT) {
+                    throw new IOException("Host driver requires Android API " + manifest.host.minApi
+                        + " (device is API " + Build.VERSION.SDK_INT + ")");
+                }
+                ZipEntry soEntry = zf.getEntry(manifest.host.libraryPath);
+                if (soEntry == null || soEntry.isDirectory()) {
+                    throw new IOException("Spec v1 pack missing host library: " + manifest.host.libraryPath);
+                }
+                extractedSoSha = GuestGpuStore.extractZipEntryToFileWithSha256(zf, soEntry, stage, remaining);
+                if (!GuestGpuStore.constantTimeEqualsAscii(manifest.host.sha256, extractedSoSha)) {
+                    throw new IOException("Host driver .so SHA-256 mismatch against oronix-driver.json");
+                }
+            } catch (ZipException ze) {
+                throw new IOException(I18n.t(S.distro_err_zip_invalid), ze);
+            }
+
+            Elf64InspectLogic.Report report = Elf64InspectLogic.inspect(stage);
+            validateHostElfReport(report);
+            try { Os.chmod(stage.getPath(), 0444); } catch (Throwable ignored) {}
+
+            File finalDst = commitHostTurnipStaged(app, stage, manifest.family);
+            committed = true;
+
+            String version = (releaseOrNull != null && !releaseOrNull.tag.isEmpty())
+                ? releaseOrNull.tag : manifest.version;
+            String variantSlug = deriveVariantFromChannel(manifest.channel);
+            String repo = manifest.upstream != null ? manifest.upstream.repo : "";
+            String assetName = zipFile.getName();
+            String assetSha = "";
+            if (releaseOrNull != null) {
+                GpuCatalogLogic.ReleaseAsset ra = releaseOrNull.assetForTarget(GpuCatalogLogic.TARGET_HOST);
+                if (ra != null) {
+                    if (!ra.name.isEmpty()) assetName = ra.name;
+                    if (GpuCatalogLogic.isValidSha256Hex(ra.sha256)) assetSha = ra.sha256;
+                }
+            }
+            int effMinApi = Math.max(manifest.host.minApi, report.derivedMinApi);
+            boolean effNeedsHw = manifest.host.needsLibHardware || report.needsLibHardware;
+            String source = releaseOrNull != null ? "catalog" : "local";
+
+            TurnipMeta meta = new TurnipMeta(
+                manifest.family, repo, version, assetName, variantSlug, manifest.id, extractedSoSha,
+                manifest.channel, manifest.id, version, assetSha, effMinApi, effNeedsHw, source);
+            finalizeHostInstall(app, finalDst, meta);
+            WaylandServer.clearCachedGpuFlags();
+            return readInstalledHostDriver(app);
+        } finally {
+            if (!committed) stage.delete();
+        }
+    }
+
+    private static String deriveVariantFromChannel(String channel) {
+        if (channel == null || channel.isEmpty()) return "";
+        int slash = channel.indexOf('/');
+        return (slash >= 0 && slash + 1 < channel.length()) ? channel.substring(slash + 1) : channel;
     }
 
     private static File prepareHostStage(Context app) throws IOException {
@@ -465,9 +689,22 @@ public final class TurnipStore {
         if (meta != null && !sha.isEmpty()) {
             try {
                 TurnipMeta m = meta.withSha(sha);
-                ed.putString(HOST_META_KEY, new JSONObject()
-                    .put("family", m.family).put("repo", m.repo).put("tag", m.tag).put("asset", m.asset)
-                    .put("variant", m.variant).put("label", m.label).put("sha", m.sha).toString());
+                JSONObject o = new JSONObject()
+                    .put("family", m.family)
+                    .put("repo", m.repo)
+                    .put("tag", m.tag)
+                    .put("asset", m.asset)
+                    .put("variant", m.variant)
+                    .put("label", m.label)
+                    .put("sha", m.sha)
+                    .put("channel", m.channel)
+                    .put("packId", m.packId)
+                    .put("version", m.version)
+                    .put("assetSha256", m.assetSha256)
+                    .put("minApi", m.minApi)
+                    .put("needsLibHardware", m.needsLibHardware)
+                    .put("source", m.source);
+                ed.putString(HOST_META_KEY, o.toString());
             } catch (Throwable ignored) {}
         } else {
             ed.remove(HOST_META_KEY);
@@ -478,8 +715,8 @@ public final class TurnipStore {
             .commit();
     }
 
-    /** Imports a local Host Vulkan .so or .zip archive (auto-detected by magic bytes). */
-    static void importHostTurnipStream(Context ctx, InputStream in, String fallbackLabel) throws IOException {
+    /** Imports a local Host Vulkan .so or .zip archive (Spec v1, AdrenoTools, or raw .so). */
+    public static void importHostTurnipStream(Context ctx, InputStream in, String fallbackLabel) throws IOException {
         if (in == null) throw new IOException(I18n.t(S.distro_err_open_file));
         Context app = ctx.getApplicationContext();
         File stage = prepareHostStage(app);
@@ -493,6 +730,7 @@ public final class TurnipStore {
             pb.unread(magic, 0, got);
             String label = fallbackLabel != null ? fallbackLabel.trim() : "";
             String family;
+            Elf64InspectLogic.Report elfReport;
             if (MirrorLogic.isZipHeader(magic, got)) {
                 File tmpZip = new File(stage.getParentFile(), stage.getName() + "." + PosixFs.TMP_SEQ.incrementAndGet() + ".zip.tmp");
                 try {
@@ -502,31 +740,46 @@ public final class TurnipStore {
                         int n;
                         while ((n = pb.read(buf)) > 0) {
                             total += n;
-                            if (total > TurnipLogic.TURNIP_MAX_BYTES) throw new IOException(I18n.t(S.distro_err_zip_too_large));
+                            if (total > GpuCatalogLogic.MAX_PACK_BYTES) throw new IOException(I18n.t(S.distro_err_zip_too_large));
                             out.write(buf, 0, n);
                         }
+                    }
+                    if (GuestGpuStore.zipHasSpecV1Manifest(tmpZip)) {
+                        installHostFromSpecV1Zip(app, tmpZip, null);
+                        return;
                     }
                     ExtractedZip ext = extractHostTurnipZip(tmpZip, stage);
                     if (!ext.metaName.isEmpty()) label = ext.metaName;
                     family = ext.family;
+                    elfReport = ext.report;
                 } finally {
                     tmpZip.delete();
                 }
             } else {
-                family = importHostTurnipFile(pb, stage, label);
+                ImportedHostSo imp = importHostTurnipFile(pb, stage, label);
+                family = imp.family;
+                elfReport = imp.report;
             }
             File finalDst = commitHostTurnipStaged(app, stage, family);
             committed = true;
-            finalizeHostInstall(app, finalDst,
-                label.isEmpty() ? new TurnipMeta(family, "", "", "", "", "", "")
-                    : new TurnipMeta(family, "", "", "", "", label, ""));
+            TurnipMeta baseMeta = label.isEmpty()
+                ? new TurnipMeta(family, "", "", "", "", "", "")
+                : new TurnipMeta(family, "", "", "", "", label, "");
+            if (elfReport != null) {
+                baseMeta = baseMeta.withElfInfo(elfReport.derivedMinApi, elfReport.needsLibHardware);
+            }
+            finalizeHostInstall(app, finalDst, baseMeta);
         } finally {
             if (!committed) stage.delete();
         }
     }
 
-    static void importHostTurnipZip(Context ctx, File zipFile, TurnipMeta meta) throws IOException {
+    public static void importHostTurnipZip(Context ctx, File zipFile, TurnipMeta meta) throws IOException {
         Context app = ctx.getApplicationContext();
+        if (zipFile != null && zipFile.isFile() && GuestGpuStore.zipHasSpecV1Manifest(zipFile)) {
+            installHostFromSpecV1Zip(app, zipFile, null);
+            return;
+        }
         File stage = prepareHostStage(app);
         boolean committed = false;
         try {
@@ -535,8 +788,13 @@ public final class TurnipStore {
             File finalDst = commitHostTurnipStaged(app, stage, fam);
             committed = true;
             TurnipMeta finalMeta = meta != null
-                ? new TurnipMeta(fam, meta.repo, meta.tag, meta.asset, meta.variant, meta.label, meta.sha)
+                ? new TurnipMeta(fam, meta.repo, meta.tag, meta.asset, meta.variant, meta.label, meta.sha,
+                    meta.channel, meta.packId, meta.version, meta.assetSha256,
+                    meta.minApi, meta.needsLibHardware, meta.source)
                 : new TurnipMeta(fam, "", "", "", "", ext.metaName, "");
+            if (ext.report != null) {
+                finalMeta = finalMeta.withElfInfo(ext.report.derivedMinApi, ext.report.needsLibHardware);
+            }
             finalizeHostInstall(app, finalDst, finalMeta);
         } finally {
             if (!committed) stage.delete();
@@ -785,6 +1043,9 @@ public final class TurnipStore {
     public static boolean isAutoSysVkEligible(Context ctx) {
         if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) return false;
         String cachedGpu = GpuDeviceProbe.cachedGpuRenderer();
+        GpuCatalogLogic.DeviceMatchResult match = GpuDeviceProbe.probeMatch(ctx, cachedGpu);
+        if (match.supported) return match.effectiveHostPolicy.autoSysVkEligible;
+        if (match.isExplicitlyUnsupported()) return false;
         TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, cachedGpu);
         return TurnipLogic.isAutoSysVkEligible(cachedGpu, rec);
     }
@@ -794,8 +1055,17 @@ public final class TurnipStore {
         if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) return false;
         String gpu = "";
         try { gpu = GpuDeviceProbe.probeGpuRenderer(); } catch (Throwable ignored) {}
-        TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, gpu);
-        return TurnipLogic.isAutoSysVkEligible(gpu, rec) && hasSystemVulkanFeature(ctx);
+        GpuCatalogLogic.DeviceMatchResult match = GpuDeviceProbe.probeMatch(ctx, gpu);
+        boolean eligible;
+        if (match.supported) {
+            eligible = match.effectiveHostPolicy.autoSysVkEligible;
+        } else if (match.isExplicitlyUnsupported()) {
+            eligible = false;
+        } else {
+            TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, gpu);
+            eligible = TurnipLogic.isAutoSysVkEligible(gpu, rec);
+        }
+        return eligible && hasSystemVulkanFeature(ctx);
     }
 
     /** UI-safe check: whether {@code auto} mode should try System Vulkan before an installed custom Host PanVK ICD. */
@@ -827,8 +1097,14 @@ public final class TurnipStore {
         boolean autoSysVkEligible = probeGpu
             ? isAutoSysVkEligibleForStart(ctx)
             : (isAutoSysVkEligible(ctx) && hasSystemVulkanFeature(ctx));
-        return TurnipLogic.shouldPreferSysVkBeforeCustomHost(hostMode, autoSysVkEligible, fam, variant, fileName)
-            || TurnipLogic.shouldPreferSysVkBeforeCustomHost(hostMode, autoSysVkEligible, "", metaLabel, metaAsset);
+        if (!autoSysVkEligible) return false;
+        String gpu = probeGpu ? GpuDeviceProbe.probeGpuRenderer() : GpuDeviceProbe.cachedGpuRenderer();
+        GpuCatalogLogic.DeviceMatchResult match = GpuDeviceProbe.probeMatch(ctx, gpu);
+        if (match.supported && !match.effectiveHostPolicy.preferSysVkBeforeCustomHost) {
+            return false;
+        }
+        return TurnipLogic.shouldPreferSysVkBeforeCustomHost(hostMode, true, fam, variant, fileName)
+            || TurnipLogic.shouldPreferSysVkBeforeCustomHost(hostMode, true, "", metaLabel, metaAsset);
     }
 
     /* ======================== 2. GROUND-TRUTH GUEST DRIVER & GPU PROBING ======================== */
@@ -879,10 +1155,25 @@ public final class TurnipStore {
     }
 
     /**
-     * Reads the shared Global Default Guest GPU driver pinned at
-     * {@link NixCommonLogic#DEFAULT_OPENGL_DRIVER_GCROOT_NAME} (never acquires {@code NIX_LOCK}).
+     * Reads the shared Global Default Guest GPU driver, preferring the zero-Nix
+     * {@code /run/oronix/gpu/current} pack first and falling back read-only to the legacy shared
+     * Nix GC root {@link NixCommonLogic#DEFAULT_OPENGL_DRIVER_GCROOT_NAME} (never acquires {@code NIX_LOCK}).
      */
     public static TurnipLogic.InstalledGuestInfo readGlobalDefaultGuestDriver(Context ctx) {
+        if (ctx == null) return null;
+        GuestGpuStore.InstalledPack curPack = GuestGpuStore.readCurrentPack(ctx);
+        if (curPack != null) {
+            return curPack.toLegacyGuestInfo(true);
+        }
+        return readLegacyGlobalDefaultGuestDriver(ctx);
+    }
+
+    /** Alias for {@link #readGlobalDefaultGuestDriver(Context)}. */
+    public static TurnipLogic.InstalledGuestInfo readGlobalDefaultGuestTurnip(Context ctx) {
+        return readGlobalDefaultGuestDriver(ctx);
+    }
+
+    private static TurnipLogic.InstalledGuestInfo readLegacyGlobalDefaultGuestDriver(Context ctx) {
         if (ctx == null) return null;
         String target = SharedNixStore.readSharedGcRoot(ctx, NixCommonLogic.DEFAULT_OPENGL_DRIVER_GCROOT_NAME);
         if (target.isEmpty() || !sharedStorePathExists(ctx, target)) return null;
@@ -919,7 +1210,7 @@ public final class TurnipStore {
         return sub != null && !sub.isEmpty() && new File(SharedNixStore.sharedNixDir(ctx), sub).exists();
     }
 
-    /** Returns true when {@code inst} has an explicit per-instance Guest GPU driver pinned. */
+    /** Returns true when {@code inst} has a legacy per-instance Nix {@code opengl-driver} GC root pinned. */
     public static boolean hasPerInstanceGuestDriver(Context ctx, Instance inst) {
         return readPerInstanceGuestDriver(ctx, inst) != null;
     }
@@ -931,8 +1222,27 @@ public final class TurnipStore {
             return null;
         }
         if (GuestConfigLogic.GUEST_GPU_MODE_DEFAULT.equals(mode)) {
-            TurnipLogic.InstalledGuestInfo g = readGlobalDefaultGuestDriver(ctx);
+            GuestGpuStore.InstalledPack curPack = GuestGpuStore.readCurrentPack(ctx);
+            if (curPack != null) {
+                if (GuestGpuStore.checkInstanceWsiLibs(ctx, inst).ready) {
+                    return curPack.toLegacyGuestInfo(true);
+                }
+                /* Old instance missing WSI sentinel libs: fall back read-only to legacy Nix if present. */
+                TurnipLogic.InstalledGuestInfo legacyG = readLegacyGlobalDefaultGuestDriver(ctx);
+                if (legacyG != null) return legacyG.withFromGlobalDefault(true);
+                TurnipLogic.ResolvedGuestIcd builtIn = resolveBuiltInGuestIcd(ctx, inst.rootfsDir());
+                return builtIn != null ? new TurnipLogic.InstalledGuestInfo(builtIn.family, "", "local", false) : null;
+            }
+            TurnipLogic.InstalledGuestInfo g = readLegacyGlobalDefaultGuestDriver(ctx);
             return g != null ? g.withFromGlobalDefault(true) : null;
+        }
+        /* GUEST_GPU_MODE_PINNED */
+        String pid = inst.guestGpuPackId != null ? inst.guestGpuPackId.trim() : "";
+        if (GpuCatalogLogic.isValidPackId(pid)) {
+            GuestGpuStore.InstalledPack pinned = GuestGpuStore.readPack(ctx, pid);
+            if (pinned != null && GuestGpuStore.checkInstanceWsiLibs(ctx, inst).ready) {
+                return pinned.toLegacyGuestInfo(false);
+            }
         }
         TurnipLogic.InstalledGuestInfo p = readPerInstanceGuestDriver(ctx, inst);
         if (p != null) return p;
@@ -984,6 +1294,8 @@ public final class TurnipStore {
         if (!custom.isEmpty()) return TurnipLogic.inferFamilyFromFileName(custom);
         String hostFam = activeHostDriverFamily(ctx);
         if (!hostFam.isEmpty()) return hostFam;
+        GpuCatalogLogic.DeviceMatchResult match = GpuDeviceProbe.probeMatch(ctx, GpuDeviceProbe.cachedGpuRenderer());
+        if (match.supported && !match.familyId.isEmpty()) return match.familyId;
         TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(ctx, GpuDeviceProbe.cachedGpuRenderer());
         if (rec.isSupported() && !rec.family.isEmpty()) return rec.family;
         return TurnipLogic.FAMILY_TURNIP;
