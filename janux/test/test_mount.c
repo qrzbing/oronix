@@ -23,7 +23,10 @@
 #include <sys/ptrace.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statfs.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 
 #if defined(__x86_64__)
@@ -2539,6 +2542,160 @@ static int run_bwrap_overlay_steam_combo(void) {
     return 0;
 }
 
+/* Verify --ro-root + -w <guest_path> write protection, ST_RDONLY statfs/fstatfs,
+ * mountpoint dirent guards, symlink escapes, child/subpath binds, and virtual char devices. */
+static int run_ro_root_check(int with_vinput) {
+    char buf[16384];
+    struct stat st;
+    struct statfs sfs;
+    struct statvfs svfs;
+
+    /* 1. Writable scratch setup */
+    create_file_str("/tmp/rw_src.txt", "hello-rw");
+    read_file_str("/tmp/rw_src.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "hello-rw") == 0);
+
+    /* 2. All mutating syscalls on RO root / system / /nix / /run / RO bind paths MUST fail EROFS */
+    TEST_ASSERT_ERRNO(open("/wps_junk.txt", O_WRONLY | O_CREAT, 0644), EROFS);
+    TEST_ASSERT_ERRNO(open("/etc/os-release", O_WRONLY), EROFS);
+    TEST_ASSERT_ERRNO(open("/etc/os-release", O_RDWR), EROFS);
+    TEST_ASSERT_ERRNO(creat("/etc/wps_creat.txt", 0644), EROFS);
+    TEST_ASSERT_ERRNO(mkdir("/wps_dir", 0755), EROFS);
+    TEST_ASSERT_ERRNO(mkdir("/etc/wps_dir", 0755), EROFS);
+    TEST_ASSERT_ERRNO(unlink("/etc/os-release"), EROFS);
+    TEST_ASSERT_ERRNO(rmdir("/etc"), EROFS);
+    TEST_ASSERT_ERRNO(rename("/etc/os-release", "/tmp/stolen"), EROFS);
+    TEST_ASSERT_ERRNO(rename("/tmp/rw_src.txt", "/etc/injected"), EROFS);
+    TEST_ASSERT_ERRNO(symlink("/tmp", "/wps_sym"), EROFS);
+    TEST_ASSERT_ERRNO(link("/tmp/rw_src.txt", "/wps_hard"), EROFS);
+    TEST_ASSERT_ERRNO(chmod("/etc/os-release", 0644), EROFS);
+    TEST_ASSERT_ERRNO(truncate("/etc/os-release", 0), EROFS);
+    TEST_ASSERT_ERRNO(access("/etc/os-release", W_OK), EROFS);
+    TEST_ASSERT_ERRNO(access("/", W_OK), EROFS);
+    TEST_ASSERT_ERRNO(open("/run/opengl-driver-junk", O_WRONLY | O_CREAT, 0644), EROFS);
+    TEST_ASSERT_ERRNO(open("/ro_nix_bind/junk", O_WRONLY | O_CREAT, 0644), EROFS);
+    TEST_ASSERT_ERRNO(open("/work/src/junk", O_WRONLY | O_CREAT, 0644), EROFS);
+
+    /* AF_UNIX bind() on RO mount MUST fail EROFS; bind() on writable /run/user/0 MUST succeed */
+    int ufd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    TEST_ASSERT(ufd >= 0);
+    struct sockaddr_un un;
+    memset(&un, 0, sizeof(un));
+    un.sun_family = AF_UNIX;
+    strcpy(un.sun_path, "/wps_ro.sock");
+    TEST_ASSERT_ERRNO(bind(ufd, (struct sockaddr *)&un, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(un.sun_path) + 1)), EROFS);
+    strcpy(un.sun_path, "/run/user/0/rw_ok.sock");
+    (void)unlink(un.sun_path);
+    TEST_ASSERT(bind(ufd, (struct sockaddr *)&un, (socklen_t)(offsetof(struct sockaddr_un, sun_path) + strlen(un.sun_path) + 1)) == 0);
+    close(ufd);
+    TEST_ASSERT(unlink("/run/user/0/rw_ok.sock") == 0);
+
+    /* 3. Existing RO ancestor mkdir() MUST return EEXIST (required by QDir::mkpath / mkdir -p) */
+    TEST_ASSERT_ERRNO(mkdir("/home", 0755), EEXIST);
+    TEST_ASSERT_ERRNO(mkdir("/etc", 0755), EEXIST);
+    TEST_ASSERT_ERRNO(mkdir("/var", 0755), EEXIST);
+
+    /* 4. Writable mountpoints cannot be rmdir'd/renamed off RO parent (EROFS) or RW parent (EBUSY) */
+    TEST_ASSERT_ERRNO(rmdir("/tmp"), EROFS);
+    TEST_ASSERT_ERRNO(rmdir("/home/alice"), EROFS);
+    TEST_ASSERT_ERRNO(rename("/home/alice", "/tmp/moved_alice"), EROFS);
+    TEST_ASSERT_ERRNO(rename("/tmp/rw_src.txt", "/home/alice"), EROFS);
+    TEST_ASSERT_ERRNO(rmdir("/home/alice/.ssh"), EBUSY);
+    TEST_ASSERT_ERRNO(rename("/home/alice/.ssh", "/home/alice/ssh_moved"), EBUSY);
+    TEST_ASSERT(chmod("/tmp", 01777) == 0);
+
+    /* 5. statfs / fstatfs / statvfs / fstatvfs expose ST_RDONLY on RO mounts and clear it on RW mounts */
+    TEST_ASSERT(statfs("/", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+    TEST_ASSERT(statfs("/etc", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+    TEST_ASSERT(statfs("/ro_nix_bind", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+    TEST_ASSERT(statfs("/work/src", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+    TEST_ASSERT(statvfs("/", &svfs) == 0 && (svfs.f_flag & ST_RDONLY) != 0);
+    TEST_ASSERT(statvfs("/etc", &svfs) == 0 && (svfs.f_flag & ST_RDONLY) != 0);
+
+    int rofd = open("/etc/os-release", O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(rofd >= 0);
+    TEST_ASSERT(fstatfs(rofd, &sfs) == 0 && (sfs.f_flags & ST_RDONLY) != 0);
+    TEST_ASSERT(fstatvfs(rofd, &svfs) == 0 && (svfs.f_flag & ST_RDONLY) != 0);
+    close(rofd);
+
+    TEST_ASSERT(statfs("/tmp", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+    TEST_ASSERT(statfs("/home/alice", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+    TEST_ASSERT(statfs("/home/alice/.ssh", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+    TEST_ASSERT(statfs("/mnt/shared", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+    TEST_ASSERT(statfs("/run/user/0", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+    TEST_ASSERT(statfs("/work/out", &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+    TEST_ASSERT(statvfs("/tmp", &svfs) == 0 && (svfs.f_flag & ST_RDONLY) == 0);
+
+    int rwfd = open("/tmp/rw_src.txt", O_RDONLY | O_CLOEXEC);
+    TEST_ASSERT(rwfd >= 0);
+    TEST_ASSERT(fstatfs(rwfd, &sfs) == 0 && (sfs.f_flags & ST_RDONLY) == 0);
+    TEST_ASSERT(fstatvfs(rwfd, &svfs) == 0 && (svfs.f_flag & ST_RDONLY) == 0);
+    close(rwfd);
+
+    /* 6. /proc/self/mountinfo shows RO root, RW -w mounts, and RO non-whitelisted bind */
+    memset(buf, 0, sizeof(buf));
+    read_file_str("/proc/self/mountinfo", buf, sizeof(buf));
+    TEST_ASSERT(strstr(buf, " / / ro ") != NULL);
+    TEST_ASSERT(strstr(buf, " /tmp rw ") != NULL);
+    TEST_ASSERT(strstr(buf, " /home/alice rw ") != NULL);
+    TEST_ASSERT(strstr(buf, " /ro_nix_bind ro ") != NULL);
+
+    /* 7. Writable paths, child binds inside -w, subpath -w inside RO bind, symlink -w, /dev/shm & /dev/null */
+    create_file_str("/var/tmp/vt_ok.txt", "vt-ok");
+    create_file_str("/dev/shm/shm_ok.txt", "shm-ok");
+    create_file_str("/run/user/0/rt_ok.txt", "rt-ok");
+    create_file_str("/home/alice/note.txt", "home-ok");
+    create_file_str("/home/alice/.ssh/id_test", "ssh-ok");
+    create_file_str("/mnt/shared/doc.txt", "mnt-ok");
+    create_file_str("/work/out/sub_ok.txt", "sub-ok");
+    create_file_str("/var/wlink/sym_w.txt", "sym-w-ok");
+    read_file_str("/tmp/wlink_target/sym_w.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "sym-w-ok") == 0);
+
+    int dn = open("/dev/null", O_WRONLY | O_CLOEXEC);
+    TEST_ASSERT(dn >= 0 && write(dn, "x", 1) == 1);
+    close(dn);
+
+    /* 8. Symlink escape from RW -> RO blocked; symlink from RO -> RW writable */
+    TEST_ASSERT_ERRNO(open("/tmp/esc_etc", O_WRONLY), EROFS);
+    TEST_ASSERT_ERRNO(access("/tmp/esc_etc", W_OK), EROFS);
+    int lfd = open("/etc/link_to_tmp", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    TEST_ASSERT(lfd >= 0 && write(lfd, "via-etc", 7) == 7);
+    close(lfd);
+    read_file_str("/tmp/via_etc_ok.txt", buf, sizeof(buf));
+    TEST_ASSERT(strcmp(buf, "via-etc") == 0);
+
+    /* 9. Repeated reads/stats stay healthy on Layer 1-3 fast paths */
+    for (int i = 0; i < 4; i++) {
+        TEST_ASSERT(stat("/etc/os-release", &st) == 0 && S_ISREG(st.st_mode));
+        TEST_ASSERT(stat("/usr/share/d1/d2/d3/d4/deep.txt", &st) == 0 && S_ISREG(st.st_mode));
+        read_file_str("/etc/os-release", buf, sizeof(buf));
+        TEST_ASSERT(strstr(buf, "Synthetic Oronix Test RootFS") != NULL);
+    }
+
+    /* 10. Virtual char-device placeholder under RO /dev/input allows O_RDWR + access(W_OK) while blocking junk */
+    if (with_vinput) {
+        TEST_ASSERT(access("/dev/input/event0", W_OK) == 0);
+        int efd = open("/dev/input/event0", O_RDWR | O_CLOEXEC);
+        TEST_ASSERT(efd >= 0);
+        close(efd);
+        TEST_ASSERT_ERRNO(open("/dev/input/junk", O_WRONLY | O_CREAT, 0644), EROFS);
+        TEST_ASSERT_ERRNO(unlink("/dev/input/event0"), EROFS);
+    }
+
+    /* Cleanup temp files */
+    (void)unlink("/tmp/rw_src.txt");
+    (void)unlink("/var/tmp/vt_ok.txt");
+    (void)unlink("/dev/shm/shm_ok.txt");
+    (void)unlink("/run/user/0/rt_ok.txt");
+    (void)unlink("/home/alice/note.txt");
+    (void)unlink("/tmp/via_etc_ok.txt");
+    (void)unlink("/tmp/wlink_target/sym_w.txt");
+
+    printf("RO_ROOT_OK\n");
+    return 0;
+}
+
 int main(int argc, char **argv) {
     if (argc >= 2 && strcmp(argv[1], "--post-exec") == 0) {
         return run_post_exec_check();
@@ -2598,6 +2755,10 @@ int main(int argc, char **argv) {
     }
     if (argc >= 2 && strcmp(argv[1], "--bwrap-overlay-steam-combo") == 0) {
         return run_bwrap_overlay_steam_combo();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--ro-root-check") == 0) {
+        int with_vinput = (argc >= 3 && strcmp(argv[2], "--with-vinput") == 0);
+        return run_ro_root_check(with_vinput);
     }
 
     test_userns_and_caps();

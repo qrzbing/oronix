@@ -14,9 +14,12 @@ static int dmnt_map_vpath(const char *vpath, size_t vlen, char *out, size_t out_
                           int *is_pass_out, uint32_t *flags_out);
 static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz);
 static int dmnt_is_ro(const char *vpath, size_t vlen);
-static int dmnt_check_path_ro(const char *host, const char *vpath, size_t vlen, int check_create);
+static int dmnt_check_path_ro(const char *host, const char *vpath, size_t vlen, int rp_flags);
 static int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_out, size_t vpath_sz);
 static int dmnt_cwd_lookup(const char *host_actual, char *vpath_out, size_t vpath_sz);
+static void dmnt_init_ro_root(const char *const *writables, int nwritables);
+static void dmnt_patch_statfs_ro(const char *vpath, void *buf);
+static void dmnt_patch_fd_statfs_ro(int fd, void *buf, char *p1, char *p2);
 
 static int ovl_resolve_path(int16_t ovl_id, uint32_t ovl_gen, const char *rel, size_t rel_len,
                             char *out, size_t out_sz);
@@ -44,14 +47,23 @@ static inline int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) 
 static inline int dmnt_is_ro(const char *vpath, size_t vlen) {
     (void)vpath; (void)vlen; return 0;
 }
-static inline int dmnt_check_path_ro(const char *host, const char *vpath, size_t vlen, int check_create) {
-    (void)host; (void)vpath; (void)vlen; (void)check_create; return 0;
+static inline int dmnt_check_path_ro(const char *host, const char *vpath, size_t vlen, int rp_flags) {
+    (void)host; (void)vpath; (void)vlen; (void)rp_flags; return 0;
 }
 static inline int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_out, size_t vpath_sz) {
     (void)fd; (void)host_actual; (void)vpath_out; (void)vpath_sz; return 0;
 }
 static inline int dmnt_cwd_lookup(const char *host_actual, char *vpath_out, size_t vpath_sz) {
     (void)host_actual; (void)vpath_out; (void)vpath_sz; return 0;
+}
+static inline void dmnt_init_ro_root(const char *const *writables, int nwritables) {
+    (void)writables; (void)nwritables;
+}
+static inline void dmnt_patch_statfs_ro(const char *vpath, void *buf) {
+    (void)vpath; (void)buf;
+}
+static inline void dmnt_patch_fd_statfs_ro(int fd, void *buf, char *p1, char *p2) {
+    (void)fd; (void)buf; (void)p1; (void)p2;
 }
 static inline int ovl_holds_lock(uint64_t self_id) { (void)self_id; return 0; }
 static inline int ovl_is_dir_buf_range(uintptr_t lo, uintptr_t hi) { (void)lo; (void)hi; return 0; }

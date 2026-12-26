@@ -1326,6 +1326,7 @@ static long __attribute__((noinline)) handle_mount_overlay(
         }
     }
     ovl_gc_locked();
+    if (ret == 0) __atomic_store_n(&g_dyn_mnt_topo_dirty, 1, __ATOMIC_RELEASE);
     dmnt_seq_end();
     if (ret == 0) dmnt_invalidate_caches();
     dmnt_write_unlock();

@@ -164,7 +164,9 @@ static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const s
             memcpy(gpath, un->sun_path, n);
             gpath[n] = '\0';
 
-            int rc = resolve_guest_path_slot(AT_FDCWD, gpath, 0, hpath, PATH_MAX_LEN, NULL, 0, sc);
+            int rc = resolve_guest_path_slot(AT_FDCWD, gpath,
+                                             (nr == __NR_bind) ? RP_CHECK_RO : 0,
+                                             hpath, PATH_MAX_LEN, NULL, 0, sc);
             if (rc < 0) return rc;
             size_t hlen = c_strlen(hpath);
             struct sockaddr_un nun;
@@ -236,7 +238,9 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
     if (follow && !(flags & O_PATH) && !__builtin_expect(ovl_on && want_write, 0)) {
         int op_dfd = AT_FDCWD;
         const char *op_path = NULL;
-        int fast = try_fast_prepare_leaf_op(path, p1, sc, &op_dfd, &op_path);
+        int fast = (!dyn_on || !want_write)
+            ? try_fast_prepare_leaf_op(path, p1, sc, &op_dfd, &op_path)
+            : FAST_NONE;
         if (fast != FAST_NONE) {
             ret = sc4(__NR_openat, op_dfd, (long)op_path, flags | O_NOFOLLOW, mode);
             if (fast == FAST_OPATH_ANCHOR) (void)sc1(__NR_close, op_dfd);
@@ -742,9 +746,9 @@ static long __attribute__((noinline)) handle_ovl_rename_syscall(
     int sidx = ovl_scratch_acquire();
     if (sidx < 0) return -ENOMEM;
     struct scratch_slot *os = &g_scratch_pool[sidx];
-    int r1 = resolve_guest_path_slot(olddfd, oldpath, RP_CHECK_RO,
+    int r1 = resolve_guest_path_slot(olddfd, oldpath, RP_CHECK_RO | RP_CHECK_RO_DIRENT,
                                      p1, PATH_MAX_LEN, os->p1, PATH_MAX_LEN, sc);
-    int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(newdfd, newpath, RP_CHECK_RO,
+    int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(newdfd, newpath, RP_CHECK_RO | RP_CHECK_RO_DIRENT,
                                                    p2, PATH_MAX_LEN, os->p2, PATH_MAX_LEN, sc);
     if (r2 < 0) { scratch_release(sidx); return r2; }
 
@@ -938,8 +942,8 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
             break;
         }
 #endif
-        int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
-        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
         } else {
@@ -961,8 +965,8 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
             break;
         }
 #endif
-        int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN, NULL, 0, sc);
-        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO, p2, PATH_MAX_LEN, NULL, 0, sc);
+        int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
         } else {
@@ -976,7 +980,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #ifdef __NR_unlink
     case __NR_unlink: {
         int ovl_on = dyn_mnt_has_overlay();
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN,
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN,
                                          ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
@@ -991,7 +995,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #endif
     case __NR_unlinkat: {
         int ovl_on = dyn_mnt_has_overlay();
-        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO, p1, PATH_MAX_LEN,
+        int rc = resolve_guest_path_slot((int)a1, (const char *)a2, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN,
                                          ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
@@ -1014,7 +1018,7 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #ifdef __NR_rmdir
     case __NR_rmdir: {
         int ovl_on = dyn_mnt_has_overlay();
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO, p1, PATH_MAX_LEN,
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_CHECK_RO | RP_CHECK_RO_DIRENT, p1, PATH_MAX_LEN,
                                          ovl_on ? p2 : NULL, ovl_on ? PATH_MAX_LEN : 0, sc);
         if (rc < 0) {
             ret = rc;
@@ -1244,17 +1248,27 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         break;
     }
     case __NR_statfs: {
-        int need_vp = vdev_has_sys_dev_char_filter();
+        int vdev_sf = vdev_has_sys_dev_char_filter();
+        int dyn_sf = dyn_mnt_active();
+        int need_vp = vdev_sf || dyn_sf;
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 1, p1, PATH_MAX_LEN,
                                          need_vp ? p2 : NULL, need_vp ? PATH_MAX_LEN : 0, sc);
         ret = rc < 0 ? rc : sc2(__NR_statfs, (long)p1, a2);
-        if (ret == 0 && need_vp) vdev_patch_sysfs_statfs(p2, (void *)a2);
+        if (ret == 0) {
+            if (vdev_sf) vdev_patch_sysfs_statfs(p2, (void *)a2);
+            if (dyn_sf) dmnt_patch_statfs_ro(p2, (void *)a2);
+        }
         break;
     }
     case __NR_fstatfs:
         ret = sc2(__NR_fstatfs, a1, a2);
-        if (ret == 0 && vdev_has_sys_dev_char_filter()) {
-            vdev_patch_fd_statfs((int)a1, (void *)a2, p1, p2);
+        if (ret == 0) {
+            if (vdev_has_sys_dev_char_filter()) {
+                vdev_patch_fd_statfs((int)a1, (void *)a2, p1, p2);
+            }
+            if (dyn_mnt_active()) {
+                dmnt_patch_fd_statfs_ro((int)a1, (void *)a2, p1, p2);
+            }
         }
         break;
     case __NR_getxattr:

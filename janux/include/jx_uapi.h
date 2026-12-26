@@ -16,6 +16,7 @@
 #include <sys/prctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <asm/statfs.h>
 #include <sys/un.h>
 #include <sys/ucontext.h>
 
@@ -407,6 +408,7 @@ _Static_assert(offsetof(struct stat, st_uid) == 24 && offsetof(struct stat, st_g
 #define K_MSG_DONTWAIT           0x40U
 #define K_MSG_CMSG_CLOEXEC       0x40000000L
 #define K_SYSFS_MAGIC            0x62656572L
+#define K_ST_RDONLY              0x0001L
 #define K_SIOCGIFNAME            0x8910U
 #define K_SIOCGIFFLAGS           0x8913U
 #define K_SIOCGIFINDEX           0x8933U
@@ -606,6 +608,9 @@ _Static_assert(sizeof(struct k_mount_attr) == 32 &&
                sizeof(struct k_cap_user_header) == 8 &&
                sizeof(struct k_cap_user_data) == 12,
                "mount_setattr/cap ABI layout mismatch");
+_Static_assert(offsetof(struct statfs, f_flags) == 80 &&
+               sizeof(((struct statfs *)0)->f_flags) == sizeof(long),
+               "struct statfs.f_flags ABI layout mismatch");
 #if defined(__aarch64__)
 _Static_assert(sizeof(struct semid64_ds) == 88 && offsetof(struct semid64_ds, sem_nsems) == 64,
                "aarch64 semid64_ds layout mismatch");

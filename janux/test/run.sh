@@ -769,6 +769,105 @@ suite_mount() {
     assert_eq "VNETNS_ANDROID_UNIT_OK" "$vout" "vnetns unit tests under Android Zygote+SELinux simulation"
     assert_eq "" "$(cat "$verr")" "Android vnetns unit stderr must be empty"
 
+    # 2c. --ro-root + -w <guest_path> write protection (fake-root, non-root --user alice, vinput placeholder, CLI validation, DYN_MOUNT=0)
+    local ro_host="$BUILD_DIR/ro_root_binds"
+    rm -rf "$ro_host" "$ROOT/home/alice" "$ROOT/work" "$ROOT/ro_nix_bind" "$ROOT/mnt/shared" \
+           "$ROOT/tmp/wlink_target" "$ROOT/var/wlink" "$ROOT/var/root_link" \
+           "$ROOT/etc/link_to_tmp" "$ROOT/tmp/esc_etc"
+    mkdir -p "$ro_host/ssh" "$ro_host/mnt" "$ro_host/work/src" "$ro_host/work/out" "$ro_host/ro_nix" "$ro_host/rt" \
+             "$ROOT/var/tmp" "$ROOT/dev/shm" "$ROOT/run/user/0" \
+             "$ROOT/home/alice/.ssh" "$ROOT/mnt/shared" "$ROOT/work" "$ROOT/ro_nix_bind" \
+             "$ROOT/tmp/wlink_target"
+    ln -s /tmp/wlink_target "$ROOT/var/wlink"
+    ln -s / "$ROOT/var/root_link"
+    ln -s /tmp/via_etc_ok.txt "$ROOT/etc/link_to_tmp"
+    ln -s /etc/os-release "$ROOT/tmp/esc_etc"
+
+    local ro_common_args=(
+        --ro-root
+        -w /tmp -w /var/tmp -w /run/user/0 -w /home/alice -w /mnt -w /work/out -w /var/wlink -w /var/root_link
+        -b "$ro_host/rt:/run/user/0"
+        -b "$ro_host/ssh:/home/alice/.ssh"
+        -b "$ro_host/mnt:/mnt/shared"
+        -b "$ro_host/work:/work"
+        -b "$ro_host/ro_nix:/ro_nix_bind"
+    )
+    assert_eq "RO_ROOT_OK" \
+        "$("$JANUX_BIN" "${ro_common_args[@]}" "$ROOT" /bin/test_mount --ro-root-check)" \
+        "--ro-root write protection (fake-root)"
+    assert_eq "ssh-ok" "$(cat "$ro_host/ssh/id_test")" "--ro-root child bind /home/alice/.ssh writes to host bind"
+    assert_eq "mnt-ok" "$(cat "$ro_host/mnt/doc.txt")" "--ro-root child bind /mnt/shared writes to host bind"
+    assert_eq "sub-ok" "$(cat "$ro_host/work/out/sub_ok.txt")" "--ro-root subpath -w /work/out writes to host bind"
+    rm -f "$ro_host/ssh/id_test" "$ro_host/mnt/doc.txt" "$ro_host/work/out/sub_ok.txt"
+
+    assert_eq "RO_ROOT_OK" \
+        "$("$JANUX_BIN" --no-fake-root --user alice "${ro_common_args[@]}" "$ROOT" /bin/test_mount --ro-root-check)" \
+        "--ro-root write protection (--no-fake-root --user alice)"
+    assert_eq "ssh-ok" "$(cat "$ro_host/ssh/id_test")" "--ro-root non-root child bind /home/alice/.ssh"
+    assert_eq "sub-ok" "$(cat "$ro_host/work/out/sub_ok.txt")" "--ro-root non-root subpath -w /work/out"
+
+    # --ro-root with live vinput mock server verifies O_RDWR + access(W_OK) on RO /dev/input/event0
+    if [ "${JANUX_ENABLE_VINPUT:-1}" != "0" ] && LC_ALL=C grep -aq 'oxvd:' "$JANUX_BIN" && [ -n "$GP_PROTO_INC" ]; then
+        build_host vinput_mock_srv "$SCRIPT_DIR/test_vinput/vinput_mock_srv.c" -I"$GP_PROTO_INC"
+        rm -rf "$VINPUT_DIR"
+        mkdir -p "$VINPUT_DIR/dev" "$VINPUT_DIR/sys-dev-char"
+        ln -s "../../devices/virtual/input/input0/event0" "$VINPUT_DIR/sys-dev-char/13:64"
+        "$BUILD_DIR/vinput_mock_srv" "$VINPUT_DIR" &
+        VINPUT_SRV_PID=$!
+        for _ in $(seq 1 100); do
+            [ -f "$VINPUT_DIR/ready" ] && break
+            sleep 0.01
+        done
+        [ -f "$VINPUT_DIR/ready" ] || { echo "FAIL: vinput mock server not ready (ro-root)" >&2; exit 1; }
+        local rvi_out
+        rvi_out="$("$JANUX_BIN" --no-fake-root --user alice "${ro_common_args[@]}" \
+            -b "$VINPUT_DIR/dev:/dev/input" -b "$VINPUT_DIR/sys-dev-char:/sys/dev/char" \
+            "$ROOT" /bin/test_mount --ro-root-check --with-vinput)"
+        kill "$VINPUT_SRV_PID" 2>/dev/null || true
+        wait "$VINPUT_SRV_PID" 2>/dev/null || true
+        VINPUT_SRV_PID=""
+        assert_eq "RO_ROOT_OK" "$rvi_out" "--ro-root + vinput char placeholder O_RDWR"
+    fi
+
+    # Invalid -w paths must exit 2
+    local bad_w rc
+    for bad_w in "/" "///" "" "rel/path" "/tmp/../etc" "/tmp/." "/a/./b"; do
+        rc=0
+        "$JANUX_BIN" --ro-root -w "$bad_w" "$ROOT" /bin/test_mount >/dev/null 2>&1 || rc=$?
+        assert_eq "2" "$rc" "invalid -w '$bad_w' exits 2"
+    done
+    rc=0
+    "$JANUX_BIN" --ro-root -w >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "missing -w argument exits 2"
+
+    # Compile-time JANUX_ENABLE_DYN_MOUNT=0 rejects --ro-root and -w cleanly with exit 2 (0 relocs, 0 PT_INTERP)
+    local nodmnt_bin="$BUILD_DIR/janux_nodmnt"
+    local src_dir; src_dir="$(dirname "$JANUX_SRC")"
+    local arch_flags=()
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+        arch_flags=(-mno-outline-atomics -mbranch-protection=none)
+    fi
+    if needs_build "$nodmnt_bin" "$JANUX_SRC" "$src_dir"/include/*.h "$src_dir"/src/*.c; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DJANUX_ENABLE_DYN_MOUNT=0 -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE \
+            -I"$src_dir/include" "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker -o "$nodmnt_bin" "$JANUX_SRC"
+    fi
+    if readelf -r "$nodmnt_bin" | grep -qE 'R_(X86_64|AARCH64)_'; then
+        echo "FAIL: relocations in JANUX_ENABLE_DYN_MOUNT=0 build" >&2; exit 1
+    fi
+    if readelf -l "$nodmnt_bin" | grep -q 'INTERP'; then
+        echo "FAIL: PT_INTERP in JANUX_ENABLE_DYN_MOUNT=0 build" >&2; exit 1
+    fi
+    rc=0
+    "$nodmnt_bin" --ro-root "$ROOT" /bin/test_mount >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "JANUX_ENABLE_DYN_MOUNT=0 rejects --ro-root with exit 2"
+    rc=0
+    "$nodmnt_bin" -w /tmp "$ROOT" /bin/test_mount >/dev/null 2>&1 || rc=$?
+    assert_eq "2" "$rc" "JANUX_ENABLE_DYN_MOUNT=0 rejects -w with exit 2"
+
+    rm -f "$ROOT/var/wlink" "$ROOT/var/root_link" "$ROOT/etc/link_to_tmp" "$ROOT/tmp/esc_etc"
+
     # 3. Real bubblewrap (bwrap) & buildFHSEnv-fidelity end-to-end tests
     local bwrap_host
     bwrap_host="$(find_host_bwrap)"
@@ -815,7 +914,7 @@ suite_mount() {
         done
     fi
 
-    # Test 3a: Real bwrap basic (--ro-bind, --dev, --proc, --tmpfs, --symlink, --bind) in fake-root & no-fake-root
+    # Test 3a: Real bwrap basic (--ro-bind, --dev, --proc, --tmpfs, --symlink, --bind) in fake-root, no-fake-root, and --ro-root
     local bw_basic_args=(
         --ro-bind /etc /etc --dev /dev --proc /proc --tmpfs /tmp
         --ro-bind /usr /usr --symlink /usr/bin /bin --symlink /usr/lib /lib --symlink /usr/lib /lib64
@@ -827,6 +926,9 @@ suite_mount() {
     assert_eq "BWRAP_BASIC_OK" \
         "$("$JANUX_BIN" --no-fake-root "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_basic_args[@]}")" \
         "real bwrap basic (no-fake-root)"
+    assert_eq "BWRAP_BASIC_OK" \
+        "$("$JANUX_BIN" --no-fake-root --user alice --ro-root -w /tmp -w /home/alice "${bwrap_binds[@]}" "$ROOT" "$bwrap_guest" "${bw_basic_args[@]}")" \
+        "real bwrap nested inside --ro-root"
 
     # Test 3b: Real nixpkgs buildFHSEnv-equivalent invocation (tmpfs inside /nix/store/ro-pkg/etc + symlink + file ro-bind + remount-ro)
     assert_eq "BWRAP_FHS_OK" \

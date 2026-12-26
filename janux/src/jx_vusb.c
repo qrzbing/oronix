@@ -394,6 +394,23 @@ static inline int vdev_is_sys_dev_char_entry(const char *s) {
            (vusb_is_enabled() && vusb_is_sys_dev_char_entry(s));
 }
 
+/* Treat 0-byte regular-file virtual char-device placeholders (/dev/input/event*, /dev/hidraw*,
+ * /dev/bus/usb/BBB/DDD) like S_ISCHR for RO mount open/access checks so O_RDWR device I/O works
+ * while creating or unlinking files in those directories stays blocked with -EROFS. */
+static inline int vdev_is_char_placeholder(const char *vpath, const struct stat *st) {
+    if (!vpath || !st || !S_ISREG(st->st_mode) || st->st_size != 0) return 0;
+#if JANUX_ENABLE_VINPUT
+    if (vinput_is_enabled()) {
+        uint8_t kind = 0, idx = 0;
+        if (vinput_match_vpath(vpath, &kind, &idx)) return 1;
+    }
+#endif
+#if JANUX_ENABLE_VUSB
+    if (vusb_is_enabled() && vusb_match_vpath(vpath, NULL, NULL)) return 1;
+#endif
+    return 0;
+}
+
 #if JANUX_ENABLE_VINPUT || JANUX_ENABLE_VUSB
 
 #define VDEV_UEVENT_PREFIX     "oxue:"

@@ -656,8 +656,8 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
         if (map_rc < 0) return map_rc;
     }
     if (sc) sc->leaf_is_pass = (uint8_t)host_is_pass;
-    if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE)) && dyn_mnt_active(), 0)) {
-        return dmnt_check_path_ro(host_out, vpath, vlen, (flags & RP_CHECK_RO_CREATE) != 0);
+    if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE | RP_CHECK_RO_DIRENT)) && dyn_mnt_active(), 0)) {
+        return dmnt_check_path_ro(host_out, vpath, vlen, flags);
     }
     return 0;
 }
@@ -831,7 +831,7 @@ static int __attribute__((noinline)) fast_prepare_leaf_op(
 
 static inline int try_fast_prepare_leaf_op(const char *guest_path, char *p1, struct scratch_slot *sc,
                                            int *op_dirfd_out, const char **op_path_out) {
-    if (__builtin_expect(dyn_mnt_active(), 0)) return FAST_NONE;
+    if (__builtin_expect(dyn_mnt_topo_dirty(), 0)) return FAST_NONE;
     if (!sc || !guest_path || guest_path[0] != '/' ||
         is_virtual_fs_path(guest_path) || is_nix_store_path(guest_path)) {
         return FAST_NONE;
