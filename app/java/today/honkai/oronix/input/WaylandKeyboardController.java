@@ -447,7 +447,7 @@ public final class WaylandKeyboardController {
         boolean trackedPreImeDown = isPreImeKeyTracked(kc);
 
         if (!ImePolicyLogic.shouldInterceptKeyPreIme(
-                isVirtualKeyboard, sysKey, isGamepadSource, imeComposing,
+                host.isImeTextEditor(), isVirtualKeyboard, sysKey, isGamepadSource, imeComposing,
                 hasCtrlAltMeta, isShiftSpace, forcePreImeKey, trackedPreImeDown)) {
             if (action == KeyEvent.ACTION_DOWN && !isVirtualKeyboard && !sysKey && !isGamepadSource
                     && !hasCtrlAltMeta && host.isImeTextEditor() && ev.isPrintingKey()) {

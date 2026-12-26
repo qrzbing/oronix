@@ -1576,11 +1576,18 @@ public final class ImePolicyLogic {
 
     /**
      * Decides whether a key event should be intercepted in View.onKeyPreIme() before Android IME
-     * receives it. Protects Ctrl/Alt/Meta shortcuts, Shift+Space, and forced pre-IME keys (plus
-     * paired repeat/UP of already-intercepted DOWN keys) from IME theft while preserving virtual
-     * keyboards, system keys, gamepads, bare Shift EN/CN toggles, and active CJK composition.
+     * receives it.
+     * <p>The Android IME is part of the key path only while L1 is bound. When it is UNBOUND
+     * (level DIRECT) every hardware key bypasses it: an IME session stays attached to the view
+     * with a null editor, and IMEs such as Fcitx5 still consume physical keys there (re-showing
+     * their own window and composing into a connection that does not exist).
+     * <p>While bound, only Ctrl/Alt/Meta shortcuts, Shift+Space, and forced pre-IME keys (plus
+     * paired repeat/UP of already-intercepted DOWN keys) are protected from the IME, preserving
+     * bare Shift EN/CN toggles and active CJK composition. Virtual keyboards, system keys, and
+     * gamepads are never intercepted.
      */
-    public static boolean shouldInterceptKeyPreIme(boolean isVirtualKeyboard,
+    public static boolean shouldInterceptKeyPreIme(boolean imeBound,
+                                                   boolean isVirtualKeyboard,
                                                    boolean isSystemKey,
                                                    boolean isGamepadSource,
                                                    boolean imeComposing,
@@ -1589,6 +1596,7 @@ public final class ImePolicyLogic {
                                                    boolean forcePreImeKey,
                                                    boolean trackedPreImeDown) {
         if (isVirtualKeyboard || isSystemKey || isGamepadSource) return false;
+        if (!imeBound) return true;
         if (trackedPreImeDown) return true;
         if (imeComposing) return false;
         return hasCtrlAltMeta || isShiftSpace || forcePreImeKey;
