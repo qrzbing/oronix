@@ -324,6 +324,27 @@ sequenceDiagram
 - **`UNBOUND` bypasses the Android IME for hardware keys**: The IME is part of the key path only while L1 is bound. Unbinding leaves an IME session attached to the view with a null editor, and IMEs such as Fcitx5 still consume physical keys there (re-showing their own window and composing into a connection that does not exist). `ImePolicyLogic.shouldInterceptKeyPreIme(imeBound, …)` therefore intercepts every hardware key in `onKeyPreIme()` while L1 is `UNBOUND`, so `DIRECT` does not depend on how an IME treats keys it should never see. Soft-keyboard, system, and gamepad keys are untouched.
 - **Why `ImeActionMenu` avoids `PopupMenu`/`PopupWindow`**: `PopupWindow` steals `hasWindowFocus()` from the host Activity, blurring the Linux app and breaking `showInputMethodPicker()`. [ImeActionMenu.java](../app/java/today/honkai/oronix/input/ImeActionMenu.java) mounts directly inside the root `FrameLayout` with **zero focus loss** and automatic IME-height avoidance.
 
+### 5.5 The Resize Feedback Loop & Overlay Caret-Follow
+
+`resize` layout couples two things that are independent in reality: **whether the soft keyboard is visible** and **the size of the guest window**. For most toolkits that coupling is harmless. For clients that react to a resize by changing text-input focus it closes a loop:
+
+```text
+editor disable ──► soft UI HIDE ──► adjustResize grows the window
+      ▲                                        │
+      │                                        ▼
+ menu takes focus              Chromium/Electron closes its in-window
+      ▲                        (DOM) menu on resize and refocuses the editor
+      │                                        │
+ soft UI SHOW ◄── editor enable ◄──────────────┘
+```
+
+Every FSM step is individually correct (the guest really did disable and re-enable), so no rule inside the lattice can break the loop without lying about guest state or adding a debounce. The model-level fix is to remove the coupling: in the non-resizing layouts (`overlay`, `pan`) the guest window keeps its size, and in `pan` visibility of the caret is solved in the *view* instead — the same split Chrome made with `resizes-visual`.
+
+- **Caret-follow pan (`ViewportLayoutLogic.computeImeOverlayPan`)**: pure function of the caret rectangle (`set_cursor_rectangle`, mapped to view pixels), the visible band above the keyboard and the current pan. It returns the *smallest change* to the current pan that keeps the caret (plus a comfort margin from `computeImePanMargin`: a quarter of the band, clamped to 24–96 dp) inside the band, clamped to `[0, imeInset]`; no caret → keep the current pan; no keyboard → `0`. `WaylandViewportController.syncImeOverlayPan()` applies it as a `translationY` on the surface view, so the guest sees no configure, no resize and no focus change. `pan` is a third `layoutMode` value next to `resize` and `overlay` (`ImePolicyLogic.IME_MODE_PAN`; `isImeOverlay()` is true for both non-resizing layouts, `isImePan()` selects the pan), so it resolves per app through the same global → app-override chain and travels in config backups; `overlay` keeps its old no-pan behaviour.
+- **Anchor when the client reports no caret**: Electron apps such as VS Code send no usable `set_cursor_rectangle` at all (one empty `0x0` rectangle before `enable`, nothing afterwards). `WaylandImeController.getImeCursorRectInTarget()` therefore falls back to the last tap on guest content (a 24 dp tall band around the tap point): it is where the user is looking and, for a text field, where the caret went. A real caret rectangle always wins. Known limit: in such clients the view follows taps only — a caret moved by typing (e.g. repeated Enter) cannot be followed because its position is unknown.
+- **Bounce detection (`ImePolicyLogic.isResizeLayoutBounce`)**: a fresh guest enable that arrives within `RESIZE_BOUNCE_WINDOW_MS` (400 ms) of a guest-disable that hid a visible soft keyboard, in `resize` layout, on touch, **with no user touch in between**, is attributed to the loop above. This is an *observation*, not a state-machine input: it never changes `ImeLevel`, `UserOverride` or the soft-UI intent.
+- **Hint (`ImeLayoutHint`, `ImePolicyLogic.shouldShowLayoutHint`)**: after `LAYOUT_HINT_MIN_BOUNCES` (2) bounces for the same app (`instanceId/appKey`), a translucent card mounted in the root `FrameLayout` (zero focus loss, like `ImeActionMenu`) shows the app icon and name with two actions: **Use for this app** writes the per-app `imeMode = pan` override, **Not this session** sets a process-lifetime flag. It auto-dismisses after 10 s and is shown at most once per app per process. The default layout stays `resize`.
+
 ---
 
 ## 6. Modular Debug Telemetry & R8 Zero-Overhead Stripping

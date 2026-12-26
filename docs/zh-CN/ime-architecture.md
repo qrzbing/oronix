@@ -334,6 +334,27 @@ sequenceDiagram
 - **`UNBOUND` 时实体按键绕过 Android 输入法**：只有 L1 处于绑定状态时，输入法才是按键路径的一部分。解除绑定后，视图上仍挂着一个编辑框为空的输入法会话，Fcitx5 等输入法在这种会话里依然会吃掉实体按键（自行重新弹出窗口，并向一个不存在的连接组字）。因此 `ImePolicyLogic.shouldInterceptKeyPreIme(imeBound, …)` 在 L1 为 `UNBOUND` 时于 `onKeyPreIme()` 截走全部实体按键，`DIRECT` 不再依赖输入法如何处理它本不该看到的按键。软键盘自身的按键、系统键与手柄按键不受影响。
 - **为什么 `ImeActionMenu` 不用 `PopupMenu` / `PopupWindow`**：`PopupWindow` 会抢走宿主 Activity 的 `hasWindowFocus()`，导致 `WaylandServer.setFocus(winId, false)` 触发 Linux 失焦以及 `showInputMethodPicker()` 客户端校验失败。[ImeActionMenu.java](../../app/java/today/honkai/oronix/input/ImeActionMenu.java) 直接作为子视图挂载在根 `FrameLayout` 内，实现**零焦点丢失**，并自动避让软键盘高度。
 
+### 5.5 Resize 反馈环与悬浮覆盖的光标跟随
+
+`resize` 布局把现实中两件互相独立的事耦合在了一起：**软键盘是否可见** 与 **Guest 窗口的尺寸**。对大多数工具包而言这种耦合无害；但对「窗口一变尺寸就改动文本输入焦点」的客户端，它会闭合成一个环：
+
+```text
+编辑器 disable ──► 软键盘 HIDE ──► adjustResize 把窗口撑大
+      ▲                                    │
+      │                                    ▼
+ 菜单取得焦点              Chromium/Electron 在 resize 时关闭窗内
+      ▲                    （DOM）菜单，并把焦点还给编辑器
+      │                                    │
+ 软键盘 SHOW ◄── 编辑器 enable ◄───────────┘
+```
+
+状态机的每一步单独看都是正确的（Guest 确实先 disable 再 enable），因此格内任何规则都无法在不谎报 Guest 状态、不引入防抖的前提下打断这个环。模型层面的解法是去掉这层耦合：在不缩放窗口的布局（`overlay`、`pan`）下 Guest 窗口尺寸不变，`pan` 进一步把光标是否可见改在 *视图层* 解决——与 Chrome `resizes-visual` 的拆分思路一致。
+
+- **光标跟随平移（`ViewportLayoutLogic.computeImeOverlayPan`）**：纯函数，输入为光标矩形（`set_cursor_rectangle` 映射到视图像素）、键盘上方的可见区间与当前平移量；返回让光标（外加 `computeImePanMargin` 给出的舒适余量：可见区间的四分之一，钳制在 24–96 dp）落入可见区间所需的 *最小改动*，并钳制在 `[0, imeInset]`；没有光标信息则保持当前平移，键盘不可见则为 `0`。`WaylandViewportController.syncImeOverlayPan()` 以 Surface 视图的 `translationY` 应用它，Guest 不会收到 configure、不会 resize、也不会发生焦点变化。`pan` 是与 `resize`、`overlay` 并列的第三个 `layoutMode` 取值（`ImePolicyLogic.IME_MODE_PAN`；`isImeOverlay()` 对两种不缩放布局都为真，`isImePan()` 才启用平移），因此沿用同一条「全局 → 单应用覆盖」解析链并随配置备份迁移；`overlay` 保持原有的不平移行为。
+- **客户端不上报光标时的锚点**：VS Code 等 Electron 应用完全不发送可用的 `set_cursor_rectangle`（仅在 `enable` 之前发过一个 `0x0` 空矩形，此后不再发送）。因此 `WaylandImeController.getImeCursorRectInTarget()` 会退回到用户最后一次点按 Guest 内容的位置（以点按点为中心、24 dp 高的区间）：那是用户正在看的地方，对文本框而言也是光标落下的位置。真实光标矩形始终优先。已知限制：这类客户端里画面只跟随点按——由打字移动的光标（如连续回车）位置未知，无法跟随。
+- **弹跳检测（`ImePolicyLogic.isResizeLayoutBounce`）**：在 `resize` 布局、触摸场景下，若 Guest disable 收起了一个可见的软键盘，而新的 Guest enable 在其后 `RESIZE_BOUNCE_WINDOW_MS`（400 ms）内到达，且 **期间用户没有任何触摸**，就归因于上述反馈环。这只是一次 *观测*，不是状态机输入：它不会改变 `ImeLevel`、`UserOverride` 或软键盘意图。
+- **提示（`ImeLayoutHint`、`ImePolicyLogic.shouldShowLayoutHint`）**：同一应用（`instanceId/appKey`）累计 `LAYOUT_HINT_MIN_BOUNCES`（2）次弹跳后，在根 `FrameLayout` 内挂载一张半透明卡片（与 `ImeActionMenu` 一样零失焦），显示应用图标与名称及两个操作：**为此应用启用** 写入该应用的 `imeMode = pan` 覆盖项，**本次不再提醒** 置位一个进程生命周期内的标志。卡片 10 秒后自动消失，每个应用每个进程最多提示一次。默认布局仍为 `resize`。
+
 ---
 
 ## 6. 模块化 Debug 可视化与 R8 零体积裁剪

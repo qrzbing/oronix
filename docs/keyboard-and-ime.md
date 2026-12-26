@@ -26,7 +26,10 @@ Oronix supports touch soft keyboards (Gboard, Sogou, Baidu, Samsung, etc.), phys
 
 - **Wayland CJK / Unicode IME (`zwp_text_input_v3`)**: Configure **Settings → On-Screen Keyboard** (controls soft-keyboard layout only; local physical keyboard mode is under **Settings → Hardware Keyboard & Shortcuts**) to:
   - **Resize Window (Default)**: Shrinks the Wayland viewport above the keyboard so editor and terminal inputs stay visible.
-  - **Floating Overlay**: Floats the soft keyboard over the window without triggering a resize (ideal for games and fullscreen apps).
+  - **Floating Overlay**: Floats the soft keyboard over the window without triggering a resize (ideal for games and fullscreen apps, and for Chromium/Electron apps such as VS Code whose in-window menus close whenever the window is resized).
+  - **Pan to Cursor**: Like Floating Overlay the Linux window is never resized, but while the keyboard is up the picture is shifted up so the text cursor rests comfortably above the keyboard (about a quarter of the visible area, 24–96 dp). The view only moves when the cursor would leave that comfortable band. Apps that do not report their cursor position (Electron apps such as VS Code) are followed by where you last tapped instead.
+  - All three layouts can also be chosen per app (long-press an app card → **Edit Display & Launch Settings**).
+    - If Oronix notices the keyboard hiding and immediately popping back up in **Resize Window** (the typical symptom: a menu opens and vanishes), a small translucent card names the app and offers **Use for this app** (switches only that app to Pan to Cursor) or **Not this session**. It disappears by itself after about ten seconds and is shown at most once per app per session.
   - **Show Soft Keyboard (Touch)** sets how much evidence is needed before the soft keyboard opens: **When a Text Field Gets Focus** (default), **When I Tap a Text Field**, or **Only on Request** (floating IME button, shortcut, action menu). It can also be overridden per app by long-pressing an app card inside an instance.
 - **Rootless X11 IME (`X11ImeBridge`)**: Works when committing Unicode/CJK text from a manually opened soft keyboard or an attached physical keyboard using Android IME.
 
