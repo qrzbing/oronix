@@ -131,7 +131,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **开发者文档**：[janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**配套仓库**：[`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages)（底座/驱动/预设） · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)（KeyBridge 伴生插件） · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge)（UsbBridge 伴生插件与 `oronix-usb` CLI） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast)（网页端）
+**配套仓库**：[`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages)（底座/驱动/预设/`usb-tools`） · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)（KeyBridge 伴生插件） · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge)（UsbBridge 伴生插件与 `oronix-usb` / `serial` / `flash` 工具套件） · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages)（NUR/Attic） · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast)（网页端）
 
 ---
 

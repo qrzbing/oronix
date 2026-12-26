@@ -131,7 +131,7 @@ adb shell "settings put global settings_enable_monitor_phantom_procs false"
 
 **Developer docs**: [janux/README.md](janux/README.md) · [AGENTS.md](AGENTS.md) · [app/i18n/README.md](app/i18n/README.md) · [CONTRIBUTING.md](CONTRIBUTING.md)
 
-**Companion repos**: [`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages) (bases / GPU / presets) · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) (KeyBridge companion APK) · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge) (UsbBridge companion APK & `oronix-usb` CLI) · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) (NUR/Attic) · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast) (Web client)
+**Companion repos**: [`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages) (bases / GPU / presets / `usb-tools`) · [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) (KeyBridge companion APK) · [`Era-Nova/oronix-usbbridge`](https://github.com/Era-Nova/oronix-usbbridge) (UsbBridge companion APK & `oronix-usb` / `serial` / `flash` CLIs) · [`qrzbing/nur-packages`](https://github.com/qrzbing/nur-packages) (NUR/Attic) · [`Era-Nova/aquicast`](https://github.com/Era-Nova/aquicast) (Web client)
 
 ---
 
