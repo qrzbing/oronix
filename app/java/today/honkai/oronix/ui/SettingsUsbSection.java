@@ -1,6 +1,8 @@
 package today.honkai.oronix.ui;
 
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
@@ -10,33 +12,44 @@ import android.widget.LinearLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Set;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.ComponentHubLogic;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.core.UpdateManifestLogic;
 import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.usb.UsbBridgeClient;
 import today.honkai.oronix.usb.UsbBridgeLogic;
+import today.honkai.oronix.usb.UsbStorageLogic;
+import today.honkai.oronix.usb.UsbStorageManager;
 
 /**
  * Controller for {@link SettingsSectionActivity#SECTION_USB}:
- * companion status card, zero-wake USB Bridge toggle, live connected USB device list with
- * off-UI-thread authorization, and usage tips.
+ * companion status card with directly actionable primary CTA, USB Bridge & removable storage
+ * switches, live connected USB device list ({@code /dev/bus/usb}) with off-UI-thread
+ * authorization, live mounted removable USB storage list ({@code /mnt/usb}), and companion hub link.
  */
 final class SettingsUsbSection implements SettingsSectionActivity.SectionController {
     private static final long UI_PERM_WAIT_MS = 60_000L;
+    private static final int REQ_STORAGE_PERM = 502;
 
     private final SettingsSectionActivity.Host host;
     private final Set<UsbBridgeLogic.BusDev> pendingAuthDevices = new HashSet<>();
     private final UsbBridgeClient.Listener usbListener;
+    private final UsbStorageManager.Listener storageListener;
     private final Runnable hubListener;
 
     SettingsUsbSection(SettingsSectionActivity.Host host) {
         this.host = host;
         this.usbListener = reasonCode ->
+            host.uiHandler().post(() -> {
+                if (host.isAlive()) host.render();
+            });
+        this.storageListener = () ->
             host.uiHandler().post(() -> {
                 if (host.isAlive()) host.render();
             });
@@ -53,6 +66,7 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
         if (PrefsStore.isUsbBridgeEnabled(act)) {
             UsbBridgeClient.getInstance().refreshDevices(act);
         }
+        UsbStorageManager.addListener(act, storageListener);
         UpdateHubStore.addListener(hubListener);
         UpdateHubStore.refreshSnapshotAsync(act);
         host.render();
@@ -61,13 +75,23 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
     @Override
     public void onPause(String section) {
         UsbBridgeClient.getInstance().removeListener(usbListener);
+        UsbStorageManager.removeListener(storageListener);
         UpdateHubStore.removeListener(hubListener);
     }
 
     @Override
     public void onDestroy(String section) {
         UsbBridgeClient.getInstance().removeListener(usbListener);
+        UsbStorageManager.removeListener(storageListener);
         UpdateHubStore.removeListener(hubListener);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(String section, int req, String[] perms, int[] grants) {
+        if (req == REQ_STORAGE_PERM) {
+            UsbStorageManager.refreshAsync(host.activity());
+            if (host.isAlive()) host.render();
+        }
     }
 
     @Override
@@ -78,6 +102,10 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
         host.page().setSubtitle(I18n.t(S.setsec_usb_sub));
 
         UsbBridgeClient.StatusSnapshot snap = UsbBridgeClient.getInstance().getStatusSnapshot(act);
+        boolean enabled = PrefsStore.isUsbBridgeEnabled(act);
+        boolean storageMountEnabled = PrefsStore.isUsbStorageMountEnabled(act);
+        boolean companionVerified = snap.installed && snap.signatureValid && !snap.packageDisabled;
+
         int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
         int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
 
@@ -129,7 +157,7 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
                 break;
         }
 
-        /* 1. Companion Status Card */
+        /* 1. Companion Status Card + Directly Actionable Primary CTA */
         form.header(I18n.t(S.setsec_usb_sec_companion), 4);
         form.surfaceCard(0, card -> {
             LinearLayout head = new LinearLayout(act);
@@ -146,22 +174,39 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
             card.addView(subTv);
 
             LinearLayout btns = UiKit.buttonRow(act);
-            if (snap.installed && snap.signatureValid && !snap.packageDisabled) {
-                LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_open_companion), 0,
-                    snap.state == UsbBridgeClient.CompanionState.COMPANION_POLICY_OFF
-                        ? p.accentSoft : p.surfaceMuted,
-                    snap.state == UsbBridgeClient.CompanionState.COMPANION_POLICY_OFF
-                        ? p.accentText : p.textPrimary,
-                    snap.state == UsbBridgeClient.CompanionState.COMPANION_POLICY_OFF
-                        ? p.accentPressed : p.surfacePressed);
-                openBtn.setOnClickListener(v -> openUsbBridgeCompanion(act));
-                btns.addView(openBtn);
+            if (companionVerified) {
+                if (snap.state == UsbBridgeClient.CompanionState.DISABLED_IN_ORONIX) {
+                    LinearLayout enableBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_enable), 0,
+                        p.accentSoft, p.accentText, p.accentPressed);
+                    enableBtn.setOnClickListener(v -> applyUsbBridgeEnabled(act, true));
+                    btns.addView(enableBtn);
 
-                if (snap.enabledInOronix) {
+                    LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_open_companion), 0,
+                        p.surfaceMuted, p.textPrimary, p.surfacePressed);
+                    openBtn.setOnClickListener(v -> openUsbBridgeCompanion(act));
+                    btns.addView(openBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+                } else if (snap.state == UsbBridgeClient.CompanionState.COMPANION_POLICY_OFF) {
+                    LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_open_companion), 0,
+                        p.accentSoft, p.accentText, p.accentPressed);
+                    openBtn.setOnClickListener(v -> openUsbBridgeCompanion(act));
+                    btns.addView(openBtn);
+
+                    if (snap.enabledInOronix) {
+                        LinearLayout refreshBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_refresh), 0,
+                            p.surfaceMuted, p.textSecondary, p.surfacePressed);
+                        refreshBtn.setOnClickListener(v -> refreshAll(act));
+                        btns.addView(refreshBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+                    }
+                } else {
                     LinearLayout refreshBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_refresh), 0,
+                        p.surfaceMuted, p.textPrimary, p.surfacePressed);
+                    refreshBtn.setOnClickListener(v -> refreshAll(act));
+                    btns.addView(refreshBtn);
+
+                    LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_open_companion), 0,
                         p.surfaceMuted, p.textSecondary, p.surfacePressed);
-                    refreshBtn.setOnClickListener(v -> UsbBridgeClient.getInstance().refreshDevices(act));
-                    btns.addView(refreshBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+                    openBtn.setOnClickListener(v -> openUsbBridgeCompanion(act));
+                    btns.addView(openBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
                 }
             } else {
                 LinearLayout getBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_get_companion), 0,
@@ -172,47 +217,27 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
             card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
         });
 
-        /* Quick link to Components Hub for install/update/details */
-        UpdateHubStore.HubSnapshot hubSnap = UpdateHubStore.getCachedSnapshot();
-        ComponentHubLogic.ComponentStatus usbHubSt = hubSnap != null
-            ? hubSnap.byId(UpdateManifestLogic.ID_USBBRIDGE) : null;
-        boolean usbUpdAvail = usbHubSt != null
-            && usbHubSt.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE;
-        String manageSub;
-        String manageVal;
-        if (usbUpdAvail) {
-            String ver = ComponentsActivity.formatVerTag(usbHubSt.availableVersion, UpdateManifestLogic.ID_USBBRIDGE);
-            manageSub = I18n.t(S.setsec_usb_manage_sub_upd, !ver.isEmpty() ? ver : I18n.t(S.common_update));
-            manageVal = !ver.isEmpty() ? I18n.t(S.setsec_kb_manage_upd, ver) : I18n.t(S.common_update);
-        } else if (!snap.installed) {
-            manageSub = I18n.t(S.setsec_usb_manage_sub_install);
-            manageVal = I18n.t(S.setsec_kb_manage_install);
-        } else {
-            manageSub = I18n.t(S.setsec_usb_manage_sub_manage);
-            manageVal = I18n.t(S.setsec_kb_manage_manage);
-        }
-        form.card(10, card -> card
-            .nav(I18n.t(S.setsec_usb_manage_title), manageSub, manageVal,
-                () -> act.startActivity(ComponentsActivity.intent(act))));
+        /* 2. Switches (USB Bridge + Removable Storage Auto-Mapping) */
+        form.section(I18n.t(S.setsec_usb_sec_options), card -> {
+            card.toggle(I18n.t(S.setsec_usb_enable_title), I18n.t(S.setsec_usb_enable_sub),
+                enabled, on -> applyUsbBridgeEnabled(act, on));
+            if (companionVerified || enabled) {
+                card.toggle(I18n.t(S.setsec_usb_storage_title), I18n.t(S.setsec_usb_storage_sub),
+                    storageMountEnabled, on -> {
+                        PrefsStore.setUsbStorageMountEnabled(act, on);
+                        if (on) {
+                            UsbStorageManager.refreshAsync(act);
+                        }
+                        if (PrefsStore.isUsbBridgeEnabled(act) && LinuxService.runningCount() > 0) {
+                            Toast.makeText(act, I18n.t(S.setsec_usb_restart_hint_toast), Toast.LENGTH_LONG).show();
+                        }
+                        host.render();
+                    });
+            }
+        });
 
-        /* 2. Enable Toggle */
-        boolean enabled = PrefsStore.isUsbBridgeEnabled(act);
-        form.section(I18n.t(S.setsec_usb_sec_options), card -> card
-            .toggle(I18n.t(S.setsec_usb_enable_title), I18n.t(S.setsec_usb_enable_sub),
-                enabled, on -> {
-                    PrefsStore.setUsbBridgeEnabled(act, on);
-                    UsbBridgeClient.getInstance().onConfigChanged(act);
-                    if (on) {
-                        UsbBridgeClient.getInstance().refreshDevices(act);
-                    }
-                    if (LinuxService.runningCount() > 0) {
-                        Toast.makeText(act, I18n.t(S.setsec_usb_restart_hint_toast), Toast.LENGTH_LONG).show();
-                    }
-                    host.render();
-                }));
-
-        /* 3. Connected USB Devices (only when enabled & companion verified) */
-        if (enabled && snap.installed && snap.signatureValid && !snap.packageDisabled) {
+        /* 3. Connected USB Devices (/dev/bus/usb) */
+        if (enabled && companionVerified) {
             form.section(I18n.t(S.setsec_usb_sec_devices), card -> {
                 if (snap.state == UsbBridgeClient.CompanionState.COMPANION_POLICY_OFF) {
                     card.info(I18n.t(S.setsec_usb_state_policy_off), I18n.t(S.setsec_usb_state_policy_off_sub));
@@ -254,8 +279,87 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
             });
         }
 
-        /* 4. Usage Tip */
+        /* 4. Mounted Removable USB Storage (/mnt/usb) */
+        if (enabled && storageMountEnabled) {
+            form.section(I18n.t(S.setsec_usb_storage_sec), card -> {
+                if (!UsbStorageManager.hasStoragePermission(act)) {
+                    LinearLayout grantBtn = UiKit.compactTonalButton(act,
+                        I18n.t(S.setsec_usb_storage_btn_grant), 0,
+                        p.accentSoft, p.accentText, p.accentPressed);
+                    Runnable openPerm = () -> SystemSettingsIntents.openAllFilesAccessSettings(act, REQ_STORAGE_PERM);
+                    grantBtn.setOnClickListener(v -> openPerm.run());
+                    card.row(I18n.t(S.setsec_usb_storage_need_perm_title),
+                        I18n.t(S.setsec_usb_storage_need_perm_sub), grantBtn, openPerm);
+                    return;
+                }
+                List<UsbStorageLogic.PlannedLink> volumes = UsbStorageManager.getCachedVolumes();
+                if (volumes.isEmpty()) {
+                    card.info(I18n.t(S.setsec_usb_storage_empty_title), I18n.t(S.setsec_usb_storage_empty_sub));
+                    return;
+                }
+                for (UsbStorageLogic.PlannedLink vol : volumes) {
+                    card.row(vol.displayLabel, vol.guestPath,
+                        UiKit.pill(act, I18n.t(S.setsec_usb_storage_mapped_pill),
+                            p.greenPill, p.greenPillText, 0, 24, 11.5f, 999f),
+                        () -> copyGuestPath(act, vol.guestPath));
+                }
+            });
+        }
+
+        /* 5. Manage Companion (low-frequency Components Hub link) */
+        UpdateHubStore.HubSnapshot hubSnap = UpdateHubStore.getCachedSnapshot();
+        ComponentHubLogic.ComponentStatus usbHubSt = hubSnap != null
+            ? hubSnap.byId(UpdateManifestLogic.ID_USBBRIDGE) : null;
+        boolean usbUpdAvail = usbHubSt != null
+            && usbHubSt.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE;
+        String manageSub;
+        String manageVal;
+        if (usbUpdAvail) {
+            String ver = ComponentsActivity.formatVerTag(usbHubSt.availableVersion, UpdateManifestLogic.ID_USBBRIDGE);
+            manageSub = I18n.t(S.setsec_usb_manage_sub_upd, !ver.isEmpty() ? ver : I18n.t(S.common_update));
+            manageVal = !ver.isEmpty() ? I18n.t(S.setsec_kb_manage_upd, ver) : I18n.t(S.common_update);
+        } else if (!snap.installed) {
+            manageSub = I18n.t(S.setsec_usb_manage_sub_install);
+            manageVal = I18n.t(S.setsec_kb_manage_install);
+        } else {
+            manageSub = I18n.t(S.setsec_usb_manage_sub_manage);
+            manageVal = I18n.t(S.setsec_kb_manage_manage);
+        }
+        form.card(14, card -> card
+            .nav(I18n.t(S.setsec_usb_manage_title), manageSub, manageVal,
+                () -> act.startActivity(ComponentsActivity.intent(act))));
+
+        /* 6. Usage Tip */
         form.footer(I18n.t(S.setsec_usb_footer));
+    }
+
+    private void applyUsbBridgeEnabled(Activity act, boolean on) {
+        PrefsStore.setUsbBridgeEnabled(act, on);
+        UsbBridgeClient.getInstance().onConfigChanged(act);
+        if (on) {
+            UsbBridgeClient.getInstance().refreshDevices(act);
+            UsbStorageManager.refreshAsync(act);
+        }
+        if (LinuxService.runningCount() > 0) {
+            Toast.makeText(act, I18n.t(S.setsec_usb_restart_hint_toast), Toast.LENGTH_LONG).show();
+        }
+        host.render();
+    }
+
+    private static void refreshAll(Activity act) {
+        UsbBridgeClient.getInstance().refreshDevices(act);
+        UsbStorageManager.refreshAsync(act);
+    }
+
+    private static void copyGuestPath(Activity act, String guestPath) {
+        if (act == null || guestPath == null || guestPath.isEmpty()) return;
+        try {
+            ClipboardManager cm = (ClipboardManager) act.getSystemService(Context.CLIPBOARD_SERVICE);
+            if (cm != null) {
+                cm.setPrimaryClip(ClipData.newPlainText("USB Storage Path", guestPath));
+                Toast.makeText(act, I18n.t(S.setsec_usb_storage_copied_toast, guestPath), Toast.LENGTH_SHORT).show();
+            }
+        } catch (Throwable ignored) {}
     }
 
     private void requestDevicePermissionAsync(Activity act, UsbBridgeLogic.UsbDeviceInfo dev) {

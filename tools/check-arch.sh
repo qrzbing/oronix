@@ -276,6 +276,7 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/desktop/DesktopWmLogic.java"
     "$JAVA_ROOT/usb/UsbBridgeLogic.java"
     "$JAVA_ROOT/usb/UsbServerLogic.java"
+    "$JAVA_ROOT/usb/UsbStorageLogic.java"
     "$JAVA_ROOT/ui/SettingsSearchLogic.java"
 )
 c5_err=0

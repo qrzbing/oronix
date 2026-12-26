@@ -61,6 +61,8 @@ import today.honkai.oronix.ui.UiKit;
 import today.honkai.oronix.usb.UsbBridgeClient;
 import today.honkai.oronix.usb.UsbBridgeLogic;
 import today.honkai.oronix.usb.UsbServer;
+import today.honkai.oronix.usb.UsbStorageLogic;
+import today.honkai.oronix.usb.UsbStorageManager;
 
 /**
  * Off-UI-thread Android diagnostics snapshot collector, clipboard copier, and SAF {@code .txt} exporter.
@@ -427,6 +429,7 @@ public final class DiagnosticsCollector {
             .gamepadRunning(GamepadServer.isRunning())
             .connectedGamepadCount(GamepadServer.connectedDeviceCount())
             .usbBridgeSummary(formatUsbBridgeSummary(app))
+            .usbStorageSummary(formatUsbStorageSummary(app))
             .activePortalCount(PortalBridge.activeInstanceCount())
             .runningInstanceCount(LinuxService.runningCount())
             .openWindowCount(WaylandServer.windowCount())
@@ -465,6 +468,20 @@ public final class DiagnosticsCollector {
                 sb.append(" · server=running");
             }
             return sb.toString();
+        } catch (Throwable ignored) {
+            return "unknown";
+        }
+    }
+
+    private static String formatUsbStorageSummary(Context app) {
+        try {
+            boolean usbOn = PrefsStore.isUsbBridgeEnabled(app);
+            boolean storOn = PrefsStore.isUsbStorageMountEnabled(app);
+            boolean hasPerm = UsbStorageManager.hasStoragePermission(app);
+            int count = UsbStorageLogic.shouldBindUsbStorage(usbOn, storOn, hasPerm)
+                ? UsbStorageManager.queryMountedVolumes(app).size()
+                : 0;
+            return UsbStorageLogic.formatDiagnosticsStatus(usbOn, storOn, hasPerm, count);
         } catch (Throwable ignored) {
             return "unknown";
         }

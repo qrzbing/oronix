@@ -273,7 +273,7 @@ public final class SettingsSearchLogic {
         entries.add(new Entry(
             TARGET_USB, secComponents, I18n.t(S.main_set_usb),
             I18n.t(S.setsec_usb_sub),
-            "usb usbbridge libusb fastboot adb dfu dfu-util openocd stlink jtag esp32 esptool flasher serial otg termux-usb oronix-usb /dev/bus/usb 烧录 刷机 串口 外设 透传 调试器"));
+            "usb usbbridge libusb fastboot adb dfu dfu-util openocd stlink jtag esp32 esptool flasher serial otg termux-usb oronix-usb /dev/bus/usb /mnt/usb flash drive external ssd dolphin 烧录 刷机 串口 外设 透传 调试器 u盘 移动硬盘 usb存储 可移动存储 文件管理器"));
         entries.add(new Entry(
             TARGET_HUD, secComponents, I18n.t(S.main_set_hud),
             I18n.t(S.main_set_hud_sub),
@@ -425,6 +425,10 @@ public final class SettingsSearchLogic {
             "guest gpu driver linux glibc mesa turnip panvk flake 客体驱动 客体 驱动"));
 
         String grpComp = I18n.t(S.main_set_components);
+        entries.add(new Entry(
+            TARGET_USB, I18n.t(S.main_set_usb), I18n.t(S.setsec_usb_storage_title),
+            I18n.t(S.setsec_usb_storage_sec),
+            "/mnt/usb removable storage usb storage flash drive external ssd dolphin u盘 移动硬盘 usb存储 可移动存储 文件管理器"));
         entries.add(new Entry(
             TARGET_COMPONENTS, grpComp, I18n.t(S.setsec_comp_base_title),
             I18n.t(S.inst_manage_update_base_sub),

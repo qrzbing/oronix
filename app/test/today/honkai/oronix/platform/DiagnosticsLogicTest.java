@@ -227,6 +227,7 @@ public final class DiagnosticsLogicTest {
             .gamepadRunning(true)
             .connectedGamepadCount(2)
             .usbBridgeSummary("on · state=connected · sig=ok · proto=v1 · policy=ask · devices=1 · server=running")
+            .usbStorageSummary("enabled, 2 volume(s)")
             .activePortalCount(1)
             .runningInstanceCount(1)
             .openWindowCount(2)
@@ -269,6 +270,8 @@ public final class DiagnosticsLogicTest {
             "microphone default off summary present");
         check(report.contains("UsbBridge: on · state=connected · sig=ok · proto=v1 · policy=ask · devices=1 · server=running\n"),
             "UsbBridge summary line present in report");
+        check(report.contains("USB Storage (/mnt/usb): enabled, 2 volume(s)\n"),
+            "USB Storage summary line present in report");
         check(report.contains("user=non-root") && report.contains("apps=12") && report.contains("size=512.0 MiB"), "instance summary present");
         check(report.contains("/nix/store/abc-mesa/lib"), "nix store path preserved");
         check(report.contains("OronixPA") && report.contains("OronixGP"), "PA/GP logcat lines present");

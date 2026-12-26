@@ -131,10 +131,11 @@ Aquicast (experimental multi-window & VR browser streaming; see [Desktop, Extern
 
 ### Audio, USB & Portals
 
-- **USB passthrough (`UsbBridge`, opt-in)**:
-  - Off by default (zero threads, zero Binder wake, no `/dev/bus/usb` bind mounts). Requires the same-signer standalone `Oronix UsbBridge` companion APK and restarting already-running instances after toggling on.
+- **USB passthrough (`UsbBridge`, opt-in) & removable USB storage (`/mnt/usb`)**:
+  - Off by default (zero threads, zero Binder wake, no `/dev/bus/usb` or `/mnt/usb` bind mounts). Raw USB passthrough requires the same-signer standalone `Oronix UsbBridge` companion APK and restarting already-running instances after toggling on.
   - Only devices explicitly authorized via Android's `UsbManager` permission dialog can be opened; once USB Bridge is enabled, authorized USB devices are reachable by processes inside instances started with USB Bridge enabled (avoid leaving sensitive hardware tokens authorized while browsing untrusted sites in `--no-sandbox` browsers).
-  - Bridges userspace `usbdevfs` (`/dev/bus/usb`, `libusb`, `fastboot`, `dfu-util`, `openocd`, `esptool` via `libusb` or userspace serial drivers) — kernel TTY drivers (`/dev/ttyUSB*` / `/dev/ttyACM*`) and kernel mass-storage block devices are not created by Android's unprivileged `UsbManager`.
+  - Bridges userspace `usbdevfs` (`/dev/bus/usb`, `libusb`, `fastboot`, `dfu-util`, `openocd`, `esptool` via `libusb` or userspace serial drivers) — kernel TTY drivers (`/dev/ttyUSB*` / `/dev/ttyACM*`) and raw kernel block devices (`/dev/sd*`) are not created by Android's unprivileged `UsbManager`.
+  - For USB flash drives and external SSDs, enabling **Auto-Map Removable USB Storage (`/mnt/usb`)** (on by default when USB Bridge is enabled) with Android **All Files Access** projects mounted non-primary removable volumes live into `/mnt/usb` via strict `/storage/<UUID>` validation (rejecting `emulated`/`self`/`enc_emulated`/`persist` and path traversal) and atomic symlink-only synchronization backed by `/mnt/.android-storage` — no instance restart is needed when plugging or ejecting drives, and user bind overrides for `/mnt/usb` are preserved. Because All Files Access grants broad storage access, keep it disabled if running untrusted websites inside `--no-sandbox` Linux browsers.
 
 - **PulseAudio bridge**:
   - Supports PCM playback and **opt-in microphone capture** (`oronix-source`, disabled by default; no AC3/DTS passthrough).
