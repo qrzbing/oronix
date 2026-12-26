@@ -14,7 +14,7 @@ Oronix supports touch soft keyboards (Gboard, Sogou, Baidu, Samsung, etc.), phys
 | **Physical Keyboard (`Android IME` + `onKeyPreIme`)** | None | Everyday physical keyboard with Android CJK IME | Normal typing & Android CJK composition, while `onKeyPreIme()` recovers chords and remapped keys from IMEs |
 | **Physical Keyboard (`Direct Passthrough`)** | None | Games, terminals, Linux `fcitx5`, Desktop/XR | Suppresses Android `InputConnection` binding so hardware keys go directly to Linux without popping phone IME bars |
 | **Host Shortcuts & Physical Key Remapping** | None | All devices (especially OEM tablets without installing plugins) | Customizing `Unlock Pointer`, `Cycle External Windows`, `Toggle Start Menu`, `Toggle Android IME`, and remapping 5 physical keys (`CapsLock`, `Right Alt`, `Right Ctrl`, `Esc`, `` ` ``) |
-| **Oronix KeyBridge Companion APK** *(Optional)* | **None** *(separate `~50 KB` release, 0-permission APK)* | HyperOS / ColorOS / MagicOS / OneUI tablets with physical keyboards | Reclaims OS-hijacked `Super/Win`, `Super+*`, `Alt+Tab`, `Alt+F4`, `Alt+Space`, `Alt+Esc` (and opt-in `Esc`, `Ctrl+Space`, `F1–F12`, or fullscreen all-keys) |
+| **Oronix KeyBridge Companion APK** *(Optional)* | **None** *(separate `~42 KB` release, 0-permission APK)* | HyperOS / ColorOS / MagicOS / OneUI tablets with physical keyboards | Reclaims OS-hijacked `Super/Win`, `Super+*`, `Alt+Tab`, `Alt+F4`, `Alt+Space`, `Alt+Esc` (and opt-in `Esc`, `Ctrl+Space`, `F1–F12`, or fullscreen all-keys) |
 
 ---
 
@@ -94,7 +94,7 @@ On non-rooted Android, only an `AccessibilityService` (`FLAG_REQUEST_FILTER_KEY_
 
 ### Security & Isolation Guarantees
 
-- **Zero permissions (zero `INTERNET`)**: `oronix-keybridge.apk` (`~50 KB` release, pure Java, zero `.so` libraries) declares **zero `<uses-permission>` entries** — it physically cannot access the network, storage, microphone, or other apps' data.
+- **Zero permissions (zero `INTERNET`)**: `oronix-keybridge.apk` (`~42 KB` release, pure Java, zero `.so` libraries, maintained in [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)) declares **zero `<uses-permission>` entries** — it physically cannot access the network, storage, microphone, or other apps' data.
 - **Cannot read screen content**: Declares `android:canRetrieveWindowContent="false"` (enforced statically and at APK build time by [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)'s `check-arch.sh` and `verify-apk.py` gates).
 - **Mutual cryptographic peer verification**: Every Binder transaction authenticates `Binder.getCallingUid()`, requires a single-package UID matching `today.honkai.oronix` / `today.honkai.oronix.keybridge`, and verifies `PackageManager.checkSignatures()` + symmetric SHA-256 signing-certificate equality before reading any Parcel bytes.
 - **Companion-owned scope ceiling**: The companion app persists its own **Maximum Allowed Scope** (default: **System Shortcuts**). Even if `today.honkai.oronix` were compromised, it cannot silently escalate interception to `Extended` or `All Hardware Keys` without explicit user opt-in inside the companion app.

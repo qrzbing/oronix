@@ -6,7 +6,7 @@
 
 Run unmodified Linux CLI and GUI apps (Wayland & rootless X11) on non-rooted Android without Termux, `proot`/`ptrace`, or a VM.
 
-English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/oronix/releases) | [Docs](#documentation) | [Demo Video (Bilibili)](https://www.bilibili.com/video/BV1chSxzQER3)
+English | [简体中文](README_zh.md) | [Releases](https://github.com/Era-Nova/oronix/releases) | [Docs](#documentation) | [Demo Video (Bilibili)](https://www.bilibili.com/video/BV1chSxzQER3)
 
 `Android 10+ (arm64-v8a)` · `~1.4 MB Gradle-free APK` · `No bundled GPU drivers` · `GPL-3.0 / Commercial`
 
@@ -83,9 +83,9 @@ English | [简体中文](README_zh.md) | [Releases](https://github.com/qrzbing/o
 
 Requires **Android 10+** (`arm64-v8a`).
 
-1. Install the APK from [GitHub Releases](https://github.com/qrzbing/oronix/releases).
+1. Install the APK from [GitHub Releases](https://github.com/Era-Nova/oronix/releases).
 2. Create an instance from the first-run **Quick Start** cards or a one-click preset (`--max-jobs 0` binary caches by default).
-3. *(Optional, Adreno & experimental Mali v6–v14)* Open **Settings → GPU Drivers** (under **Components, Drivers & Extensions**, or tap a GPU status badge on a Home card) for one-tap Host & Guest Vulkan setup — see [GPU Acceleration](docs/gpu-acceleration.md). Manage optional companion extensions (KeyBridge, Desktop, Aquicast Web Client) and updates in **Settings → Components & Extensions**.
+3. *(Optional, Adreno & experimental Mali v6–v14)* Open **Settings → GPU Drivers** (under **Components, Drivers & Extensions**, or tap a GPU status badge on a Home card) for one-tap Host & Guest Vulkan setup — see [GPU Acceleration](docs/gpu-acceleration.md). Manage optional companion extensions (KeyBridge, Aquicast Web Client) and updates in **Settings → Components & Extensions**.
 4. *(Recommended, Android 12+)* Lift child-process limits under **Settings → Permissions & Background → Android 12+ Phantom Process Limit** or via ADB:
 
 ```bash
@@ -172,7 +172,7 @@ Copy `app/i18n/en/` to `app/i18n/<bcp47-tag>/` and run `make i18n` — see [app/
 Oronix is dual-licensed under **GNU GPLv3 (`GPL-3.0-only`)** and a **Commercial License**:
 
 - **Open-Source License (`GPL-3.0-only`)**: You are free to use, modify, and redistribute Oronix under the terms of the [GNU General Public License v3.0](LICENSE) (`GPL-3.0-only`). Any distribution or derivative work incorporating Oronix must also be licensed under `GPL-3.0-only` with full corresponding source code.
-- **Commercial License**: If you want to embed, bundle, preinstall, or distribute Oronix inside closed-source / proprietary products, commercial apps, or OEM device firmware without complying with `GPL-3.0-only` source-disclosure obligations, you must obtain a commercial license. For commercial licensing inquiries, please contact the author via [GitHub (@qrzbing)](https://github.com/qrzbing) or [qrzbing/oronix](https://github.com/qrzbing/oronix).
+- **Commercial License**: If you want to embed, bundle, preinstall, or distribute Oronix inside closed-source / proprietary products, commercial apps, or OEM device firmware without complying with `GPL-3.0-only` source-disclosure obligations, you must obtain a commercial license. For commercial licensing inquiries, please contact the author via [GitHub (@qrzbing)](https://github.com/qrzbing) or [Era-Nova/oronix](https://github.com/Era-Nova/oronix).
 - **Trademarks**: The **Oronix** name, logo, and branding are not granted under GPL-3.0. Modified builds or unofficial redistributions must not use the Oronix name or icon in a way that suggests official endorsement.
 - **Third-Party Assets & Prior Releases**: Bundled third-party assets (such as `xterm.js` / `xterm.css`) remain under their respective licenses (MIT). Commits and releases published prior to the license transition remain available under the MIT License at their original revisions.
 

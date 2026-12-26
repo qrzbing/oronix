@@ -1,8 +1,36 @@
 # Changelog
 
 All notable changes to Oronix are documented in this file.
-Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag.
+Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag (publishing only top-level `- ...` summary bullets to GitHub Releases and Telegram while keeping indented `  - ...` details here).
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
+
+## Unreleased
+
+### 中文
+
+#### 优化改进
+- 支持 `Era-Nova` 组织迁移并兼容旧 `qrzbing` 官方源
+  - 将默认官方源、更新清单、Aquicast Web 客户端与预设目录切换至 `Era-Nova/*`（保留个人仓库 `qrzbing/nur-packages`），并在 `UpdateManifestLogic`、`CastWebLogic` 与 `TemplateLogic` 中同时保留旧 `qrzbing/*` 白名单以确保平滑过渡（[`9761c70`](https://github.com/Era-Nova/oronix/commit/9761c70)）
+  - 将「扩展与组件」中 KeyBridge 的兜底发布页链接更新为 `Era-Nova/oronix-keyboard/releases`
+- 支持静态检测已安装 KeyBridge 伴生插件的协议版本
+  - `UpdateHubStore` 通过 `PackageManager.GET_META_DATA` 读取 `today.honkai.oronix.keybridge.PROTOCOL_VERSION`，在组件中心离线检测伴生插件协议兼容性，缺失该字段的旧版本平滑回落为 `0`（[`c3362b8`](https://github.com/Era-Nova/oronix/commit/c3362b8)）
+- 将 KeyBridge 伴生插件迁出至独立仓库 `Era-Nova/oronix-keyboard`
+  - 移除主仓内嵌的 `keybridge/` 目录、`Makefile` 的 `keybridge-apk` 目标及 CI/Release 中的伴生构建上传步骤，主包继续保留键盘输入栈、`KeyBridgeClient`/`KeyBridgeHost`、4 份冻结共享契约与零无障碍权限门禁（[`2967f0a`](https://github.com/Era-Nova/oronix/commit/2967f0a)）
+- 改用 `vX.Y.Z-rcN` 预发布流程并精简发版摘要
+  - 下线滚动 `prerelease` 标签，统一采用带版本号的 SemVer RC 标签（`vX.Y.Z-rcN`）向开发群组推送预发布；`.github/workflows/release.yml` 仅提取 `CHANGELOG.md` 一级概括项以避免 Telegram 截断（[`7729dbc`](https://github.com/Era-Nova/oronix/commit/7729dbc)、[`391982f`](https://github.com/Era-Nova/oronix/commit/391982f)）
+
+### English
+
+#### Improved
+- Support `Era-Nova` organization migration with legacy `qrzbing` compatibility
+  - Switches default official sources, update manifests, Aquicast Web client, and preset catalogs to `Era-Nova/*` (keeping personal `qrzbing/nur-packages`) while dual-allowlisting legacy `qrzbing/*` URLs in `UpdateManifestLogic`, `CastWebLogic`, and `TemplateLogic` for seamless upgrades ([`9761c70`](https://github.com/Era-Nova/oronix/commit/9761c70))
+  - Points KeyBridge's fallback releases link in **Components & Extensions** to `Era-Nova/oronix-keyboard/releases`
+- Read installed KeyBridge companion `PROTOCOL_VERSION` metadata statically
+  - `UpdateHubStore` queries `PackageManager.GET_META_DATA` for `today.honkai.oronix.keybridge.PROTOCOL_VERSION` to verify protocol compatibility offline in the Components Hub, falling back to `0` on older companion APKs without the field ([`c3362b8`](https://github.com/Era-Nova/oronix/commit/c3362b8))
+- Retire in-repo `keybridge/` build in favor of standalone `Era-Nova/oronix-keyboard`
+  - Removes `keybridge/`, the `Makefile` `keybridge-apk` target, and companion build/upload steps from CI and Release workflows while keeping the host keyboard stack, `KeyBridgeClient`/`KeyBridgeHost`, the 4 frozen shared contract files, and the main APK's zero-accessibility gates intact ([`2967f0a`](https://github.com/Era-Nova/oronix/commit/2967f0a))
+- Switch to tagged `vX.Y.Z-rcN` pre-releases and concise summary-only release notes
+  - Retires the rolling `prerelease` tag in favor of SemVer RC tags (`vX.Y.Z-rcN`) delivered to the dev group, and updates `.github/workflows/release.yml` to publish only top-level `CHANGELOG.md` summary bullets so Telegram posts do not truncate ([`7729dbc`](https://github.com/Era-Nova/oronix/commit/7729dbc), [`391982f`](https://github.com/Era-Nova/oronix/commit/391982f))
 
 ## v0.5.9 (2026-12-26)
 

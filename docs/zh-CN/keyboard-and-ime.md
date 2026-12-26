@@ -14,7 +14,7 @@ Oronix 同时覆盖触屏软键盘（Gboard、搜狗、百度、三星等）、U
 | **实体键盘（`Android 输入法` + `onKeyPreIme`）** | 无 | 日常使用实体键盘并依赖 Android 中文输入法 | 保留原生中文拼音组字，同时通过 `onKeyPreIme()` 免权限抢回被输入法误吞的组合键与改键 |
 | **实体键盘（`桌面 / XR 直通`）** | 无 | 游戏、终端、Linux `fcitx5`、外接屏/XR 办公 | 抑制 Android `InputConnection` 绑定，实体键直达 Linux 且不弹出手机输入法条 |
 | **宿主快捷键自定义与实体改键** | 无 | 全平台（尤其不装插件的国产平板） | 自定义「解锁指针」「切换外屏窗口」「开关开始菜单」「开关安卓输入法」，并支持 5 槽位实体键重映射（`CapsLock`、`Right Alt`、`Right Ctrl`、`Esc`、`` ` ``） |
-| **Oronix KeyBridge 独立伴生插件** *（可选）* | **无** *（独立约 `50 KB` Release、零权限 APK）* | HyperOS / ColorOS / MagicOS / OneUI 平板外接物理键盘 | 抢回被系统 `PhoneWindowManager` 截胡的 `Super/Win`、`Super+*`、`Alt+Tab`、`Alt+F4`、`Alt+Space`、`Alt+Esc`（及按需开启的裸 `Esc`、`Ctrl+Space`、`F1–F12` 或全屏全量键） |
+| **Oronix KeyBridge 独立伴生插件** *（可选）* | **无** *（独立约 `42 KB` Release、零权限 APK）* | HyperOS / ColorOS / MagicOS / OneUI 平板外接物理键盘 | 抢回被系统 `PhoneWindowManager` 截胡的 `Super/Win`、`Super+*`、`Alt+Tab`、`Alt+F4`、`Alt+Space`、`Alt+Esc`（及按需开启的裸 `Esc`、`Ctrl+Space`、`F1–F12` 或全屏全量键） |
 
 ---
 
@@ -94,7 +94,7 @@ Oronix 同时覆盖触屏软键盘（Gboard、搜狗、百度、三星等）、U
 
 ### 安全与隔离机制
 
-- **零权限（无 `INTERNET`）**：`oronix-keybridge.apk`（Release 约 `50 KB`，纯 Java、0 个 `.so`）不申请任何 `<uses-permission>`，物理上无法联网、无法访问存储或麦克风。
+- **零权限（无 `INTERNET`）**：`oronix-keybridge.apk`（Release 约 `42 KB`，纯 Java、0 个 `.so`，独立维护于 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard)）不申请任何 `<uses-permission>`，物理上无法联网、无法访问存储或麦克风。
 - **禁止读取屏幕内容**：静态声明 `android:canRetrieveWindowContent="false"`（由独立仓库 [`Era-Nova/oronix-keyboard`](https://github.com/Era-Nova/oronix-keyboard) 的 `check-arch.sh` 与 `verify-apk.py` 构建门禁双重强制校验）。
 - **双向密码学鉴权**：每次 Binder 事务在读取任何 Parcel 字节前均校验 `Binder.getCallingUid()`、单包 UID 归属（`today.honkai.oronix` / `today.honkai.oronix.keybridge`）、`PackageManager.checkSignatures()` 与对称 SHA-256 证书指纹。
 - **插件侧独立安全上限**：伴生插件自身持久化 **最大允许范围（默认：系统快捷键）**，主包无法通过 IPC 越权提升到「扩展桌面按键」或「全部实体按键」，必须由用户在插件应用内显式授权。

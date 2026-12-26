@@ -11,7 +11,7 @@ make -C wm/oronix-wm-niri test
 
 ## Install via Oronix Store / Presets or Nix Flake
 
-For end users on Android, install **Niri Desktop (`wm-niri`)** directly from **Package Store → Recommended / Oronix Curated** (prebuilt via `qrzbing/oronix-packages` + `honkai.cachix.org`), or pick the **Starter Desktop** (`preset-starter`) or standalone **Niri Desktop Workbench** (`preset-niri`) preset.
+For end users on Android, install **Niri Desktop (`wm-niri`)** directly from **Package Store → Recommended / Oronix Curated** (prebuilt via `Era-Nova/oronix-packages` + `honkai.cachix.org`), or pick the **Starter Desktop** (`preset-starter`) or standalone **Niri Desktop Workbench** (`preset-niri`) preset.
 
 To build/install directly from source with Nix:
 

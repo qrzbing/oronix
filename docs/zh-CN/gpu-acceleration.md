@@ -30,11 +30,11 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 
 2. **宿主侧驱动区块（Android Bionic / 系统 Vulkan）**
    - **宿主 GPU 模式**：支持 `自动`（默认：Adreno 保持优先加载已安装 Host Turnip；受支持的 Mali 设备优先尝试 Android **系统 Vulkan Mode 2A** 以获得原厂异步同步与 AFBC AHB，失败或熔断时再自动回退至已安装的 Host PanVK）、`系统 Vulkan`、`自定义 ICD` 与 `关闭 (wl_shm)`。
-   - 展开**浏览宿主驱动版本**即可从强制 SHA-256 校验的 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) `drivers/drivers.json` 目录自选版本或历史构建（同时支持 `Turnip` 与 `PanVK` 家族，按 GPU、SoC 与 OneUI 自动推荐并拦截不兼容机型），或点击**导入本地自定义驱动**安装 Android Bionic `.so` / AdrenoTools `.zip`（自动校验 ARM64 Bionic ELF 与宿主机页对齐）。
+   - 展开**浏览宿主驱动版本**即可从强制 SHA-256 校验的 [`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages) `drivers/drivers.json` 目录自选版本或历史构建（同时支持 `Turnip` 与 `PanVK` 家族，按 GPU、SoC 与 OneUI 自动推荐并拦截不兼容机型），或点击**导入本地自定义驱动**安装 Android Bionic `.so` / AdrenoTools `.zip`（自动校验 ARM64 Bionic ELF 与宿主机页对齐）。
 
 3. **客体侧驱动区块（Linux glibc · 全局默认、三态实例模式与离线 Nix 重打包）**
    - **共享全局默认与三态实例模式**：在 **设置 → GPU 驱动** 中安装或升级一份**全局默认客体驱动**（原子固定于 `/nix/var/nix/gcroots/oronix/default-opengl-driver`），全部桌面实例在默认的**「跟随全局默认」**模式下即可即时共享（`CLI` 实例默认处于**「默认 Mesa」**模式，也可随时手动加入）。点击任意实例行（或通过 **实例设置（`⚙`）→ GPU 驱动**）可按实例切换为**「跟随全局默认」**、**「独立固定」**（为单个实例固定专属变体、历史版本或本地导入至 `/nix/var/nix/gcroots/oronix/<id>/opengl-driver`）或**「默认 Mesa」**（使用上游 `nixpkgs` Mesa，并在 `CLI` 实例切回时自动清理悬空的 `/run/opengl-driver`）。
-   - **Cachix 快速通道 + 自动离线 Nix 重打包回退**：安装最新版优先拉取 `github:qrzbing/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 的 Cachix 二进制缓存（`--max-jobs 0`）。若遇到 Cachix 缓存未命中——或 GitHub 镜像存在 CDN / `tarball-ttl` 同步延迟——Oronix 会自动在宿主侧通过已配置 GitHub 镜像下载经 SHA-256 强制校验的官方 Linux `.zip`，通过 `nix-store --add-fixed sha256` 入库，再以 `mkGuestGpuDriver`（`autoPatchelfHook`）在严格闭合白名单下完成纯离线重打包（`--max-jobs 1 --offline`，手机端零 C/C++ 编译；`bases.desktop` 已内置 `unzip`/`patchelf`/`auto-patchelf` 并 GC 固定 `autoPatchelfHook`/`stdenvNoCC`，`bases.cli` 亦内置 `unzip`/`patchelf`）。
+   - **Cachix 快速通道 + 自动离线 Nix 重打包回退**：安装最新版优先拉取 `github:Era-Nova/oronix-packages#opengl-driver-turnip-<slug>` 或 `#opengl-driver-panvk-<slug>` 的 Cachix 二进制缓存（`--max-jobs 0`）。若遇到 Cachix 缓存未命中——或 GitHub 镜像存在 CDN / `tarball-ttl` 同步延迟——Oronix 会自动在宿主侧通过已配置 GitHub 镜像下载经 SHA-256 强制校验的官方 Linux `.zip`，通过 `nix-store --add-fixed sha256` 入库，再以 `mkGuestGpuDriver`（`autoPatchelfHook`）在严格闭合白名单下完成纯离线重打包（`--max-jobs 1 --offline`，手机端零 C/C++ 编译；`bases.desktop` 已内置 `unzip`/`patchelf`/`auto-patchelf` 并 GC 固定 `autoPatchelfHook`/`stdenvNoCC`，`bases.cli` 亦内置 `unzip`/`patchelf`）。
    - **对称版本浏览器、历史版本与本地 `.so`/`.zip` 导入**：与宿主目录一致，展开**浏览客体驱动版本**可从 `drivers/drivers.json` 自选任意变体或**历史构建**（经 `mkGuestGpuDriver` 自动离线重打包），也可点击**导入本地客体驱动**将本地 Linux glibc `.so` 或 `.zip` 离线重打包进共享 `/nix/store` 并固定到全局默认或单个实例。
    - **推荐置顶与变体错配防护**：客体目录自动将本机推荐变体置顶（例如 Adreno 720 置顶 `710-720-Test`）并标出与宿主驱动一致的项；若安装与推荐或宿主不一致的变体会在确认框中预警，已安装变体错配时亦会在实例详情页、GPU 驱动页与诊断报告中给出醒目警告与一键跳转修复。
 
@@ -82,7 +82,7 @@ nix shell nixpkgs#vulkan-tools nixpkgs#mesa-demos nixpkgs#glmark2 -c \
 
 ## 实验性 ARM64 Windows 应用（Box64 + Wine + DXVK）
 
-在已配置 Turnip 与 Zink 的 `arm64-v8a` 高通 Adreno 设备上，你可以通过 [`qrzbing/oronix-packages`](https://github.com/qrzbing/oronix-packages) 提供的 **Windows 应用 (Box64 + Wine · 实验性)** 一键预设来体验 Windows 程序。
+在已配置 Turnip 与 Zink 的 `arm64-v8a` 高通 Adreno 设备上，你可以通过 [`Era-Nova/oronix-packages`](https://github.com/Era-Nova/oronix-packages) 提供的 **Windows 应用 (Box64 + Wine · 实验性)** 一键预设来体验 Windows 程序。
 
 - **工作原理**：结合 `janux` 的异构架构 ELF `binfmt` 路由、Box64、x86_64 Wine WoW64（原生 Wayland 驱动）与 DXVK（Direct3D 转 Vulkan）。首次启动会初始化 Wine 前缀与 DXVK，通常需要 1–2 分钟。
 - **运行要求**：高通 Adreno GPU，且已启用宿主与客体 Turnip 以及 Zink。

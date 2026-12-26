@@ -58,7 +58,7 @@ LinuxService（foregroundServiceType="specialUse|microphone"）
 
 ### Stage-0 Alpine 与按实例隔离的 Nix glibc 运行时
 
-1. **Stage-0 引导与托管 `oronix-packages` 双档位底座（`desktop` / `cli`）**：每个实例均从精简的 Alpine 3.21.3 rootfs（含 Nix 2.23.3）启动引导，随后直接拉取 `github:qrzbing/oronix-packages#legacyPackages.<system>.bases.<profile>` 托管底座，无需在实例内生成 `flake.nix` / `local.nix`。两阶段零编译构建器（`--dry-run` 闭合白名单校验 → `nix-store -r --option max-jobs 0` → `nix build --max-jobs 1 --offline`）按档位固定输出：**`desktop`**（完整图形 `runtime`，含 `dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、Office 兼容字体、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用共享库，并内置 `unzip`/`patchelf`/`auto-patchelf` 及 GC 固定的 `autoPatchelfHook`/`stdenvNoCC` 以支持离线客体 GPU 驱动重打包；原厂 `opengl-driver` 且自动保留外置 Turnip/PanVK；`fonts-conf`；以及 `config-desktop`）或轻量 **`cli`**（含 `unzip`/`patchelf` 的 `runtime-cli` + `config-cli`）。托管 `config-*` 默认导出 `GSETTINGS_BACKEND=keyfile`、`GTK_A11Y=none`、首次幂等 `~/.config/user-dirs.dirs`、`xdg/menus/applications.menu`，并自动加载 `/etc/oronix/instance-env.sh`（UI 实例环境变量）与零重建 `${XDG_CONFIG_HOME:-$HOME/.config}/oronix/profile.sh`。应用兼容性配方（`compat/app-recipes.json`）外置至 `oronix-packages`，APK 内置离线副本并通过 `AppCompatStore` / `AppCompatLogic` 后台 `ETag` 热更新。
+1. **Stage-0 引导与托管 `oronix-packages` 双档位底座（`desktop` / `cli`）**：每个实例均从精简的 Alpine 3.21.3 rootfs（含 Nix 2.23.3）启动引导，随后直接拉取 `github:Era-Nova/oronix-packages#legacyPackages.<system>.bases.<profile>` 托管底座，无需在实例内生成 `flake.nix` / `local.nix`。两阶段零编译构建器（`--dry-run` 闭合白名单校验 → `nix-store -r --option max-jobs 0` → `nix build --max-jobs 1 --offline`）按档位固定输出：**`desktop`**（完整图形 `runtime`，含 `dbus`、`xwayland`、`xwayland-satellite`、`fontconfig`、Office 兼容字体、`glibcLocales`、`glibc.bin`、`tzdata`、`alsa-pulse-plugin`、`nix-ld` 及常用共享库，并内置 `unzip`/`patchelf`/`auto-patchelf` 及 GC 固定的 `autoPatchelfHook`/`stdenvNoCC` 以支持离线客体 GPU 驱动重打包；原厂 `opengl-driver` 且自动保留外置 Turnip/PanVK；`fonts-conf`；以及 `config-desktop`）或轻量 **`cli`**（含 `unzip`/`patchelf` 的 `runtime-cli` + `config-cli`）。托管 `config-*` 默认导出 `GSETTINGS_BACKEND=keyfile`、`GTK_A11Y=none`、首次幂等 `~/.config/user-dirs.dirs`、`xdg/menus/applications.menu`，并自动加载 `/etc/oronix/instance-env.sh`（UI 实例环境变量）与零重建 `${XDG_CONFIG_HOME:-$HOME/.config}/oronix/profile.sh`。应用兼容性配方（`compat/app-recipes.json`）外置至 `oronix-packages`，APK 内置离线副本并通过 `AppCompatStore` / `AppCompatLogic` 后台 `ETag` 热更新。
 2. **语言环境与时区同步**：客体默认使用 `en_US.UTF-8`（引导阶段自动回退 `C.UTF-8`），并自动继承 Android 宿主机时区。
 3. **原子化 glibc 身份对齐**：将 `/etc/os-release`（写为 `Oronix Linux` 并清理 `/etc/alpine-release` 与 `/usr/lib/os-release`）、`/usr/bin/ldd` 与 `/bin/sh` 原子对齐到 Nix glibc 运行时，同时保留 Stage-0 Alpine（`apk`）与 BusyBox 作为回退保障。这可确保 VS Code、Zed、`detect-libc`、`rustup`、`uv` 等编辑器与工具链准确识别为 glibc 环境而非 Alpine / musl。
 4. **共享 `/nix`、实例级隔离与全局默认客体 GPU**：所有实例共享同一套宿主机 `/nix` 存储（`<filesDir>/nix` 绑定挂载为 `:/nix`）以及可选的共享**全局默认客体 GPU** GC root（`/nix/var/nix/gcroots/oronix/default-opengl-driver`），而每个实例拥有独立的 rootfs（`<filesDir>/instances/<id>`）、独立 `profile`（`/nix/var/nix/profiles/oronix/<id>/profile`）、独立 GC root（`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver,fonts-conf,config}`）及三态 `guestGpuMode`（`default` / `pinned` / `mesa`）。客体 GPU 安装优先命中 Cachix 二进制缓存，若缓存未命中（或 GitHub 镜像存在 CDN 同步延迟）则自动在宿主侧经镜像下载 SHA-256 校验 `.zip` 并以 `nix-store --add-fixed sha256` + `mkGuestGpuDriver`（`autoPatchelfHook`）在闭合白名单下完成零编译离线重打包（历史版本与本地 `.so`/`.zip` 导入同样复用该管线）。对于 `github:` Flake 软件源、客体 GPU 驱动与托管 `oronix-packages` 底座安装/更新，`GithubFlakeFetcher` 会在 `SharedNixStore.NIX_LOCK` 外通过已配置 GitHub 镜像预取 archive 并导入共享 `/nix/store`（原子写入独立的 `nixpkgs-*` / `gpu-oronix-packages` / `base-oronix-packages` GC root），使 `nix` 本地评估并在必要时平滑回退直连。在 **设置 → 代理与 GitHub 加速** 中配置自定义 GitHub 访问令牌后，`GuestFsSync` 会将 `extra-access-tokens = github.com=<token>` 原子写入 `0600` 权限的 `/etc/nix/oronix-access-tokens.conf`（在 `nix.local.conf` 之后经 `!include` 加载），宿主机 HTTP 仅在直连官方 GitHub HTTPS 跳转时携带 `Authorization: Bearer`（绝不发往镜像或预签名 CDN）。
@@ -94,19 +94,19 @@ Oronix 将软件源与模板源（`SourcesActivity`）、主镜像与额外二�
 - **第一级（`SILENT_DATA` 静默数据）**：`compat/app-recipes.json`、`drivers/drivers.json` 与 `presets-index.json` 在被动节流检查期间通过条件 HTTP `ETag` 静默更新（12 小时冷却、默认仅 Wi-Fi/不计费网络、零界面打扰）。
 - **第二级（`NOTIFY_BINARY` 仅检查与提醒）**：主程序（`oronix`）、同签名伴生 APK（`keybridge`）、按需下载的 `aquicast` Web 客户端、宿主/客体 GPU 驱动（`gpu_driver`）与 Nix 托管底座（`managed_base`，依据 `<rootfs>/etc/oronix/base-rev`）仅在后台拉取元数据，绝不自动下载二进制；**仅对已安装且未跳过版本的组件**在首页展示可关闭的弱提示横幅与设置标签小圆点。
 - **第三级（`MANUAL_STORE` 纯手动商店）**：Nix 软件包商店保持完全由用户手动触发更新。
-- **应用内强校验 APK 安装器（`CompanionApkInstaller` + `CompanionPackageVerifier`）**：伴生插件与应用自更新严格白名单校验 `https://github.com/qrzbing/`（及 `https://raw.githubusercontent.com/qrzbing/`）地址，逐跳校验 HTTPS-only 与非回环重定向，流式常量时间比对 SHA-256 写入 `0700` 目录的 `O_NOFOLLOW` 临时文件（上限 64 MiB），在提交 `PackageInstaller.Session` 之前先通过 `getPackageArchiveInfo(GET_SIGNING_CERTIFICATES)` 拒绝多签名并校验精确 `packageName`、单调递增 `versionCode` 及与当前运行 Oronix 主程序完全一致的单一签名证书，随后以显式包名可变 `PendingIntent` 与 `RECEIVER_NOT_EXPORTED`（API 33+）唤起系统安装确认页。
+- **应用内强校验 APK 安装器（`CompanionApkInstaller` + `CompanionPackageVerifier`）**：伴生插件与应用自更新严格白名单校验 `https://github.com/Era-Nova/` 与 `https://raw.githubusercontent.com/Era-Nova/`（迁移期兼容旧 `qrzbing/`）地址，逐跳校验 HTTPS-only 与非回环重定向，流式常量时间比对 SHA-256 写入 `0700` 目录的 `O_NOFOLLOW` 临时文件（上限 64 MiB），在提交 `PackageInstaller.Session` 之前先通过 `getPackageArchiveInfo(GET_SIGNING_CERTIFICATES)` 拒绝多签名并校验精确 `packageName`、单调递增 `versionCode` 及与当前运行 Oronix 主程序完全一致的单一签名证书，随后以显式包名可变 `PendingIntent` 与 `RECEIVER_NOT_EXPORTED`（API 33+）唤起系统安装确认页。
 
-#### 配套更新清单契约（`qrzbing/oronix-packages` `catalog/updates-v1.json`）
+#### 配套更新清单契约（`Era-Nova/oronix-packages` `catalog/updates-v1.json`）
 
-Oronix 拉取 `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/catalog/updates-v1.json`（首次发布前遇到 HTTP 404 会静默容错）。可直接复制到仓库使用的 `schemaVersion: 1` 模板如下：
+Oronix 拉取 `https://raw.githubusercontent.com/Era-Nova/oronix-packages/master/catalog/updates-v1.json`（首次发布前遇到 HTTP 404 会静默容错）。可直接复制到仓库使用的 `schemaVersion: 1` 模板如下：
 
 ```json
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-25T00:00:00Z",
+  "generatedAt": "2026-12-26T00:00:00Z",
   "base": {
     "rev": "0123456789abcdef0123456789abcdef01234567",
-    "date": "2026-12-25",
+    "date": "2026-12-26",
     "summary": {
       "en": "Updated managed Desktop & CLI base profiles and glibc runtime defaults",
       "zh-CN": "更新托管 Desktop / CLI 基础底座与 glibc 运行时默认配置"
@@ -115,29 +115,29 @@ Oronix 拉取 `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/
   "packages": {
     "oronix": {
       "packageName": "today.honkai.oronix",
-      "versionCode": 58,
-      "versionName": "0.5.8",
+      "versionCode": 27,
+      "versionName": "0.5.10",
       "sha256": "<64-char-lowercase-hex-sha256>",
-      "sizeBytes": 1681339,
-      "apkUrl": "https://github.com/qrzbing/oronix/releases/download/v0.5.8/oronix-v0.5.8.apk",
-      "releaseUrl": "https://github.com/qrzbing/oronix/releases/tag/v0.5.8",
-      "date": "2026-12-25",
+      "sizeBytes": 1439671,
+      "apkUrl": "https://github.com/Era-Nova/oronix/releases/download/v0.5.10/oronix-v0.5.10.apk",
+      "releaseUrl": "https://github.com/Era-Nova/oronix/releases/tag/v0.5.10",
+      "date": "2026-12-26",
       "summary": {
-        "en": "Unified GPU Drivers, Sources & Components Hub",
-        "zh-CN": "统一 GPU 驱动、源管理与扩展组件中心"
+        "en": "Era-Nova migration & standalone KeyBridge support",
+        "zh-CN": "支持 Era-Nova 组织迁移与独立 KeyBridge 仓库"
       }
     },
     "keybridge": {
       "packageName": "today.honkai.oronix.keybridge",
-      "versionCode": 58,
-      "versionName": "0.5.8",
+      "versionCode": 27,
+      "versionName": "1.0.0",
       "sha256": "<64-char-lowercase-hex-sha256>",
-      "sizeBytes": 45857,
-      "apkUrl": "https://github.com/qrzbing/oronix/releases/download/v0.5.8/oronix-keybridge-v0.5.8.apk",
-      "releaseUrl": "https://github.com/qrzbing/oronix/releases/tag/v0.5.8",
-      "minHostVersionCode": 58,
+      "sizeBytes": 41757,
+      "apkUrl": "https://github.com/Era-Nova/oronix-keyboard/releases/download/v1.0.0/oronix-keybridge-v1.0.0.apk",
+      "releaseUrl": "https://github.com/Era-Nova/oronix-keyboard/releases/tag/v1.0.0",
+      "minHostVersionCode": 27,
       "protocolVersion": 1,
-      "date": "2026-12-25",
+      "date": "2026-12-26",
       "summary": {
         "en": "Zero-permission accessibility shortcut companion",
         "zh-CN": "零权限无障碍快捷键伴生插件"
@@ -148,7 +148,7 @@ Oronix 拉取 `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/
 ```
 
 > [!IMPORTANT]
-> **Cachix 推送后原子发布不变量**：`qrzbing/oronix-packages` 的 CI 必须先完成 `bases.{desktop,cli}` 全部产物构建并推送至 Cachix/Attic 二进制缓存，**随后再原子提交** `catalog/updates-v1.json` 中的 `base.rev`（并在 Release APK 资产全部上传完成后再更新 `packages.*` 条目），确保手机端 `--max-jobs 0` 客户端永不拉到未入缓存的 `base.rev` 或失效的 `apkUrl`。
+> **Cachix 推送后原子发布不变量**：`Era-Nova/oronix-packages` 的 CI 必须先完成 `bases.{desktop,cli}` 全部产物构建并推送至 Cachix/Attic 二进制缓存，**随后再原子提交** `catalog/updates-v1.json` 中的 `base.rev`（并在 Release APK 资产全部上传完成后再更新 `packages.*` 条目），确保手机端 `--max-jobs 0` 客户端永不拉到未入缓存的 `base.rev` 或失效的 `apkUrl`。
 
 ### 轻量级多语言（i18n）管线
 

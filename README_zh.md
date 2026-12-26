@@ -6,7 +6,7 @@
 
 在未 Root 的 Android 上运行未修改的 Linux 命令行与图形应用（Wayland 与无根 X11），无需 Termux、`proot`/`ptrace` 或虚拟机。
 
-[English](README.md) | 简体中文 | [Releases](https://github.com/qrzbing/oronix/releases) | [文档](#文档导航) | [演示视频 (B站)](https://www.bilibili.com/video/BV1chSxzQER3)
+[English](README.md) | 简体中文 | [Releases](https://github.com/Era-Nova/oronix/releases) | [文档](#文档导航) | [演示视频 (B站)](https://www.bilibili.com/video/BV1chSxzQER3)
 
 `Android 10+ (arm64-v8a)` · `约 1.4 MB 免 Gradle APK` · `无内置 GPU 驱动` · `GPL-3.0 / 商业授权`
 
@@ -83,9 +83,9 @@
 
 系统要求：**Android 10+**（`arm64-v8a`）。
 
-1. 从 [GitHub Releases](https://github.com/qrzbing/oronix/releases) 安装最新版 APK。
+1. 从 [GitHub Releases](https://github.com/Era-Nova/oronix/releases) 安装最新版 APK。
 2. 通过首次启动「快速开始」或一键预设创建实例（默认 `--max-jobs 0` 仅拉取二进制缓存）。
-3. *（可选，Adreno 与实验性天玑/玄戒 O1）*打开 **设置 → GPU 驱动**（位于**组件、驱动与扩展**分组下，或直接点击主页实例卡片的 GPU 状态徽标）一键配置宿主与客体 Vulkan 驱动，见 [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md)；可选伴生扩展（KeyBridge、Desktop、Aquicast Web 客户端）与组件更新统一在 **设置 → 扩展与组件** 中管理。
+3. *（可选，Adreno 与实验性天玑/玄戒 O1）*打开 **设置 → GPU 驱动**（位于**组件、驱动与扩展**分组下，或直接点击主页实例卡片的 GPU 状态徽标）一键配置宿主与客体 Vulkan 驱动，见 [GPU 硬件加速](docs/zh-CN/gpu-acceleration.md)；可选伴生扩展（KeyBridge、Aquicast Web 客户端）与组件更新统一在 **设置 → 扩展与组件** 中管理。
 4. *（推荐，Android 12+）*在 **设置 → 权限与后台保活 → Android 12+ 子进程限制** 解除限制，或执行 ADB：
 
 ```bash
@@ -172,7 +172,7 @@ make apk           # 打包并签名 build/oronix.apk
 Oronix 采用 **GNU GPLv3（`GPL-3.0-only`）与商业双授权（Dual Licensing）**：
 
 - **开源协议（`GPL-3.0-only`）**：你可以遵循 [GNU General Public License v3.0](LICENSE)（`GPL-3.0-only`）自由使用、修改和分发本项目；任何包含或基于 Oronix 的衍生作品在分发时均须同样以 `GPL-3.0-only` 协议公开完整对应源码。
-- **商业授权**：如果你希望在闭源/专有软件、商业应用、或 OEM 设备固件/预装方案中集成或分发 Oronix，且不希望承担 `GPL-3.0-only` 的开源义务，必须先获取商业授权。商务合作与商业授权请联系作者：[GitHub (@qrzbing)](https://github.com/qrzbing) 或通过 [qrzbing/oronix](https://github.com/qrzbing/oronix) 联系。
+- **商业授权**：如果你希望在闭源/专有软件、商业应用、或 OEM 设备固件/预装方案中集成或分发 Oronix，且不希望承担 `GPL-3.0-only` 的开源义务，必须先获取商业授权。商务合作与商业授权请联系作者：[GitHub (@qrzbing)](https://github.com/qrzbing) 或通过 [Era-Nova/oronix](https://github.com/Era-Nova/oronix) 联系。
 - **商标保留**：**Oronix** 名称、图标及品牌标识不包含在 GPL-3.0 代码授权范围内；未经授权的修改版或第三方重打包发行版不得使用 Oronix 名称或图标冒充官方版本。
 - **第三方资源与历史版本**：仓库内附带的第三方前端资源（如 `xterm.js` / `xterm.css`）继续遵循其原有开源协议（MIT）；协议变更前已发布的旧版 commit 与 Release 在对应历史版本中仍适用原 MIT 协议。
 

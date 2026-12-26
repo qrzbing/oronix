@@ -58,7 +58,7 @@ For module-level C internals, memory layouts, and compile-time feature flags (`J
 
 ### Stage-0 Alpine & Per-Instance Nix glibc Runtime
 
-1. **Stage-0 bootstrap & managed `oronix-packages` base profiles (`desktop` / `cli`)**: Each instance bootstraps from a minimal Alpine 3.21.3 rootfs (with Nix 2.23.3), then builds its managed base directly from `github:qrzbing/oronix-packages#legacyPackages.<system>.bases.<profile>` without generating per-instance `flake.nix` / `local.nix` files. A two-phase zero-compile builder (`--dry-run` allowlist check → `nix-store -r --option max-jobs 0` → `nix build --max-jobs 1 --offline`) pins the outputs for either **`desktop`** (`runtime` with `dbus`, `xwayland`, `xwayland-satellite`, `fontconfig`, Office-compatible fonts, `glibcLocales`, `glibc.bin`, `tzdata`, `alsa-pulse-plugin`, `nix-ld` + common shared libraries, plus `unzip`/`patchelf`/`auto-patchelf` and GC-pinned `autoPatchelfHook`/`stdenvNoCC` for offline Guest GPU driver repacking; stock `opengl-driver` unless an external Turnip/PanVK driver is pinned; `fonts-conf`; and `config-desktop`) or lightweight **`cli`** (`runtime-cli` incl. `unzip`/`patchelf` + `config-cli`). The managed `config-*` output exports `GSETTINGS_BACKEND=keyfile`, `GTK_A11Y=none`, idempotent first-run `~/.config/user-dirs.dirs`, `xdg/menus/applications.menu`, and automatically sources `/etc/oronix/instance-env.sh` (UI instance `extraEnv`) plus zero-rebuild `${XDG_CONFIG_HOME:-$HOME/.config}/oronix/profile.sh`. Per-app compatibility recipes (`compat/app-recipes.json`) are externalized in `oronix-packages` with a bundled APK seed and background `ETag` refresh (`AppCompatStore` / `AppCompatLogic`).
+1. **Stage-0 bootstrap & managed `oronix-packages` base profiles (`desktop` / `cli`)**: Each instance bootstraps from a minimal Alpine 3.21.3 rootfs (with Nix 2.23.3), then builds its managed base directly from `github:Era-Nova/oronix-packages#legacyPackages.<system>.bases.<profile>` without generating per-instance `flake.nix` / `local.nix` files. A two-phase zero-compile builder (`--dry-run` allowlist check → `nix-store -r --option max-jobs 0` → `nix build --max-jobs 1 --offline`) pins the outputs for either **`desktop`** (`runtime` with `dbus`, `xwayland`, `xwayland-satellite`, `fontconfig`, Office-compatible fonts, `glibcLocales`, `glibc.bin`, `tzdata`, `alsa-pulse-plugin`, `nix-ld` + common shared libraries, plus `unzip`/`patchelf`/`auto-patchelf` and GC-pinned `autoPatchelfHook`/`stdenvNoCC` for offline Guest GPU driver repacking; stock `opengl-driver` unless an external Turnip/PanVK driver is pinned; `fonts-conf`; and `config-desktop`) or lightweight **`cli`** (`runtime-cli` incl. `unzip`/`patchelf` + `config-cli`). The managed `config-*` output exports `GSETTINGS_BACKEND=keyfile`, `GTK_A11Y=none`, idempotent first-run `~/.config/user-dirs.dirs`, `xdg/menus/applications.menu`, and automatically sources `/etc/oronix/instance-env.sh` (UI instance `extraEnv`) plus zero-rebuild `${XDG_CONFIG_HOME:-$HOME/.config}/oronix/profile.sh`. Per-app compatibility recipes (`compat/app-recipes.json`) are externalized in `oronix-packages` with a bundled APK seed and background `ETag` refresh (`AppCompatStore` / `AppCompatLogic`).
 2. **Locale & timezone sync**: Guests default to `en_US.UTF-8` (falling back to `C.UTF-8` during bootstrap) and automatically inherit the Android host timezone.
 3. **Atomic glibc identity alignment**: `/etc/os-release` (`Oronix Linux`, removing `/etc/alpine-release` and `/usr/lib/os-release`), `/usr/bin/ldd`, and `/bin/sh` are atomically aligned to the Nix glibc runtime while preserving Stage-0 Alpine (`apk`) and BusyBox fallbacks. This ensures editors and toolchains such as VS Code, Zed, `detect-libc`, `rustup`, and `uv` detect a glibc environment instead of Alpine/musl.
 4. **Shared `/nix` with per-instance isolation & Global Default Guest GPU**: All instances share a single host `/nix` store (`<filesDir>/nix` bind-mounted as `:/nix`) plus the optional shared **Global Default Guest GPU** GC root (`/nix/var/nix/gcroots/oronix/default-opengl-driver`), while each instance maintains an isolated rootfs (`<filesDir>/instances/<id>`), profile (`/nix/var/nix/profiles/oronix/<id>/profile`), per-instance GC roots (`/nix/var/nix/gcroots/oronix/<id>/{runtime,opengl-driver,fonts-conf,config}`), and 3-state `guestGpuMode` (`default` / `pinned` / `mesa`). Guest GPU installs try Cachix binary caches first and automatically fall back on cache misses (or GitHub mirror CDN skew) to host-mirror SHA-256-verified ZIP downloads + offline `nix-store --add-fixed sha256` / `mkGuestGpuDriver` (`autoPatchelfHook`) repacking under a strict closed allowlist (also powering historical Guest releases and local `.so`/`.zip` imports). For `github:` Flake sources, Guest GPU drivers, and managed `oronix-packages` base installs/updates, `GithubFlakeFetcher` prefetches archive tarballs outside `SharedNixStore.NIX_LOCK` via configured GitHub mirrors into shared `/nix/store` (pinning dedicated `nixpkgs-*` / `gpu-oronix-packages` / `base-oronix-packages` GC roots atomically) so `nix` evaluates locally with clean direct-fetch fallback. When a custom GitHub Personal Access Token is configured under **Settings → Proxy & GitHub Acceleration**, `GuestFsSync` atomically syncs `extra-access-tokens = github.com=<token>` to `0600` `/etc/nix/oronix-access-tokens.conf` (included via `!include` after `nix.local.conf`), while host HTTP requests attach `Authorization: Bearer` strictly on direct first-party GitHub HTTPS hops (never on mirrors or presigned CDNs).
@@ -94,19 +94,19 @@ Oronix consolidates package/template sources (`SourcesActivity`), primary mirror
 - **Tier 1 (`SILENT_DATA`)**: `compat/app-recipes.json`, `drivers/drivers.json`, and `presets-index.json` refresh silently via conditional HTTP `ETag` during throttled background checks (12h cooldown, Wi-Fi/unmetered by default, zero UI nags).
 - **Tier 2 (`NOTIFY_BINARY`)**: Host app (`oronix`), same-signature companion APK (`keybridge`), on-demand `aquicast` Web bundle, Host/Guest GPU drivers (`gpu_driver`), and Nix `managed_base` (`<rootfs>/etc/oronix/base-rev`) check metadata passively without ever auto-downloading binaries. Weak, dismissible update notices appear **only** for already-installed, unskipped components.
 - **Tier 3 (`MANUAL_STORE`)**: Nix Package Store updates remain strictly user-initiated.
-- **Verified in-app APK installation (`CompanionApkInstaller` + `CompanionPackageVerifier`)**: Companion and self-update installs validate URLs against `https://github.com/qrzbing/` (or `https://raw.githubusercontent.com/qrzbing/`), enforce HTTPS-only non-loopback redirect hops, stream-verify constant-time SHA-256 into an `O_NOFOLLOW` `0700` staging file (64 MiB cap), pre-verify `packageName`, monotonic `versionCode`, and sole-signer SHA-256 certificate equality against the running Oronix APK via `getPackageArchiveInfo(GET_SIGNING_CERTIFICATES)`, and commit through Android `PackageInstaller.Session` with explicit-package mutable `PendingIntent` and `RECEIVER_NOT_EXPORTED` on API 33+.
+- **Verified in-app APK installation (`CompanionApkInstaller` + `CompanionPackageVerifier`)**: Companion and self-update installs validate URLs against `https://github.com/Era-Nova/` / `https://raw.githubusercontent.com/Era-Nova/` (with legacy `qrzbing/` compatibility during migration), enforce HTTPS-only non-loopback redirect hops, stream-verify constant-time SHA-256 into an `O_NOFOLLOW` `0700` staging file (64 MiB cap), pre-verify `packageName`, monotonic `versionCode`, and sole-signer SHA-256 certificate equality against the running Oronix APK via `getPackageArchiveInfo(GET_SIGNING_CERTIFICATES)`, and commit through Android `PackageInstaller.Session` with explicit-package mutable `PendingIntent` and `RECEIVER_NOT_EXPORTED` on API 33+.
 
-#### Companion Update Manifest Contract (`qrzbing/oronix-packages` `catalog/updates-v1.json`)
+#### Companion Update Manifest Contract (`Era-Nova/oronix-packages` `catalog/updates-v1.json`)
 
-Oronix fetches `https://raw.githubusercontent.com/qrzbing/oronix-packages/master/catalog/updates-v1.json` (tolerating HTTP 404 gracefully until first published). Copy-ready `schemaVersion: 1` template:
+Oronix fetches `https://raw.githubusercontent.com/Era-Nova/oronix-packages/master/catalog/updates-v1.json` (tolerating HTTP 404 gracefully until first published). Copy-ready `schemaVersion: 1` template:
 
 ```json
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-25T00:00:00Z",
+  "generatedAt": "2026-12-26T00:00:00Z",
   "base": {
     "rev": "0123456789abcdef0123456789abcdef01234567",
-    "date": "2026-12-25",
+    "date": "2026-12-26",
     "summary": {
       "en": "Updated managed Desktop & CLI base profiles and glibc runtime defaults",
       "zh-CN": "更新托管 Desktop / CLI 基础底座与 glibc 运行时默认配置"
@@ -115,29 +115,29 @@ Oronix fetches `https://raw.githubusercontent.com/qrzbing/oronix-packages/master
   "packages": {
     "oronix": {
       "packageName": "today.honkai.oronix",
-      "versionCode": 58,
-      "versionName": "0.5.8",
+      "versionCode": 27,
+      "versionName": "0.5.10",
       "sha256": "<64-char-lowercase-hex-sha256>",
-      "sizeBytes": 1681339,
-      "apkUrl": "https://github.com/qrzbing/oronix/releases/download/v0.5.8/oronix-v0.5.8.apk",
-      "releaseUrl": "https://github.com/qrzbing/oronix/releases/tag/v0.5.8",
-      "date": "2026-12-25",
+      "sizeBytes": 1439671,
+      "apkUrl": "https://github.com/Era-Nova/oronix/releases/download/v0.5.10/oronix-v0.5.10.apk",
+      "releaseUrl": "https://github.com/Era-Nova/oronix/releases/tag/v0.5.10",
+      "date": "2026-12-26",
       "summary": {
-        "en": "Unified GPU Drivers, Sources & Components Hub",
-        "zh-CN": "统一 GPU 驱动、源管理与扩展组件中心"
+        "en": "Era-Nova migration & standalone KeyBridge support",
+        "zh-CN": "支持 Era-Nova 组织迁移与独立 KeyBridge 仓库"
       }
     },
     "keybridge": {
       "packageName": "today.honkai.oronix.keybridge",
-      "versionCode": 58,
-      "versionName": "0.5.8",
+      "versionCode": 27,
+      "versionName": "1.0.0",
       "sha256": "<64-char-lowercase-hex-sha256>",
-      "sizeBytes": 45857,
-      "apkUrl": "https://github.com/qrzbing/oronix/releases/download/v0.5.8/oronix-keybridge-v0.5.8.apk",
-      "releaseUrl": "https://github.com/qrzbing/oronix/releases/tag/v0.5.8",
-      "minHostVersionCode": 58,
+      "sizeBytes": 41757,
+      "apkUrl": "https://github.com/Era-Nova/oronix-keyboard/releases/download/v1.0.0/oronix-keybridge-v1.0.0.apk",
+      "releaseUrl": "https://github.com/Era-Nova/oronix-keyboard/releases/tag/v1.0.0",
+      "minHostVersionCode": 27,
       "protocolVersion": 1,
-      "date": "2026-12-25",
+      "date": "2026-12-26",
       "summary": {
         "en": "Zero-permission accessibility shortcut companion",
         "zh-CN": "零权限无障碍快捷键伴生插件"
@@ -148,7 +148,7 @@ Oronix fetches `https://raw.githubusercontent.com/qrzbing/oronix-packages/master
 ```
 
 > [!IMPORTANT]
-> **Post-Cachix atomic CI publishing invariant**: CI in `qrzbing/oronix-packages` must build and push all `bases.{desktop,cli}` outputs to Cachix/Attic **before** updating `base.rev` in `catalog/updates-v1.json` (and publish release APKs before bumping `packages.*` entries), ensuring mobile clients running `--max-jobs 0` never observe an uncached `base.rev` or broken `apkUrl`.
+> **Post-Cachix atomic CI publishing invariant**: CI in `Era-Nova/oronix-packages` must build and push all `bases.{desktop,cli}` outputs to Cachix/Attic **before** updating `base.rev` in `catalog/updates-v1.json` (and publish release APKs before bumping `packages.*` entries), ensuring mobile clients running `--max-jobs 0` never observe an uncached `base.rev` or broken `apkUrl`.
 
 ### Lightweight i18n Pipeline
 
