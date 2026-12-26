@@ -43,6 +43,7 @@ import today.honkai.oronix.gpu.GpuCatalogLogic;
 import today.honkai.oronix.gpu.GpuDeviceProbe;
 import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipLogic;
+import today.honkai.oronix.gpu.TurnipRepo;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.platform.CastServer;
 import today.honkai.oronix.platform.ReliabilityMonitor;
@@ -294,8 +295,9 @@ public final class MainActivity extends OronixActivity {
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
         if (!isArm64()) { deviceMatch = null; return; }
-        deviceMatch = GpuDeviceProbe.probeMatch(this, GpuDeviceProbe.cachedGpuRenderer());
-        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()) {
+        deviceMatch = GpuDeviceProbe.probeMatchFast(this, GpuDeviceProbe.cachedGpuRenderer());
+        if (!allowAsyncProbe || gpuProbeStarted
+                || (GpuDeviceProbe.isGpuProbed() && TurnipRepo.isVerifiedCatalogMemoWarm())) {
             return;
         }
         gpuProbeStarted = true;

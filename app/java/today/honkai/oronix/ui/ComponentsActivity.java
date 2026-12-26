@@ -121,7 +121,7 @@ public final class ComponentsActivity extends OronixActivity {
         }
         String base = I18n.t(S.main_set_gpu_drivers_sub, hostPart, guestPart);
         if (g.missingWsiInstanceCount > 0) {
-            return base + " \u00b7 " + I18n.t(S.turnip_wsi_missing_short);
+            return base + " \u00b7 " + I18n.t(S.turnip_wsi_missing_title);
         }
         return base;
     }

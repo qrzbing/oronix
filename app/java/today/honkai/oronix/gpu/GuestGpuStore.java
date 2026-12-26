@@ -665,8 +665,9 @@ public final class GuestGpuStore {
         }
     }
 
-    private static String deriveCollisionFreePackId(File packs, String baseId, String soSha) {
-        String suffix = "-" + soSha.substring(0, 8);
+    private static String deriveCollisionFreePackId(File packs, String baseId, String soSha) throws IOException {
+        String shortSha = soSha.substring(0, 8);
+        String suffix = "-" + shortSha;
         int maxBase = 96 - suffix.length();
         String trimmedBase = baseId.length() > maxBase ? baseId.substring(0, maxBase) : baseId;
         while (trimmedBase.endsWith(".") || trimmedBase.endsWith("-")) {
@@ -676,8 +677,17 @@ public final class GuestGpuStore {
         if (GpuCatalogLogic.isValidPackId(candidate) && !PosixFs.existsLstat(new File(packs, candidate))) {
             return candidate;
         }
-        String fallback = "pack-" + soSha.substring(0, 12);
-        return fallback;
+        String baseFallback = "pack-" + soSha.substring(0, 12);
+        if (!PosixFs.existsLstat(new File(packs, baseFallback))) {
+            return baseFallback;
+        }
+        for (int i = 2; i <= 64; i++) {
+            String numbered = baseFallback + "-" + i;
+            if (GpuCatalogLogic.isValidPackId(numbered) && !PosixFs.existsLstat(new File(packs, numbered))) {
+                return numbered;
+            }
+        }
+        throw new IOException("Unable to allocate unique immutable packId for " + baseId);
     }
 
     /* ======================== QUERY, SWITCH & GC APIS ======================== */
@@ -943,15 +953,18 @@ public final class GuestGpuStore {
         String canonRoot = rootfs.getCanonicalPath();
         String rootPrefix = "/".equals(canonRoot) ? "/" : (canonRoot + File.separator);
         File guestTmp = new File(rootfs, "tmp");
-        File guestMount = new File(guestTmp, ".oronix-patchelf");
+        String mountName = ".oronix-patchelf-" + Os.getpid() + "-" + PosixFs.TMP_SEQ.incrementAndGet();
+        File guestMount = new File(guestTmp, mountName);
+        String guestMountPath = "/tmp/" + mountName;
         if (!PosixFs.ensureSafeSubdir(guestTmp, rootPrefix, 01777)
                 || !PosixFs.ensureSafeSubdir(guestMount, rootPrefix, 0700)) {
-            throw new IOException("Unable to prepare safe /tmp/.oronix-patchelf mountpoint");
+            throw new IOException("Unable to prepare safe " + guestMountPath + " mountpoint");
         }
 
         File workDir = new File(app.getCacheDir(),
             "gpu-patchelf-" + System.nanoTime() + "-" + PosixFs.TMP_SEQ.incrementAndGet());
         if (!PosixFs.ensurePrivateDirNoFollow(workDir, 0700)) {
+            guestMount.delete();
             throw new IOException("Unable to create patchelf staging directory");
         }
         try {
@@ -978,9 +991,9 @@ public final class GuestGpuStore {
                     .append(Elf64InspectLogic.RAW_SPIRV_TOOLS_NEEDED).append(' ')
                     .append(Elf64InspectLogic.SHARED_SPIRV_TOOLS_NEEDED);
             }
-            cmd.append(" /tmp/.oronix-patchelf/driver.so\n");
+            cmd.append(' ').append(GuestConfigLogic.shQuote(guestMountPath + "/driver.so")).append('\n');
 
-            String[] extraBinds = { workDir.getAbsolutePath() + ":/tmp/.oronix-patchelf" };
+            String[] extraBinds = { workDir.getAbsolutePath() + ":" + guestMountPath };
             GuestCommandRunner.runGuestCmdChecked(app, rootfs, "", cmd.toString(), extraBinds, null, null);
 
             if (!stagedSo.isFile() || PosixFs.isSymlink(stagedSo)
@@ -1068,9 +1081,15 @@ public final class GuestGpuStore {
             }
 
             long eocdFilePos = tailStart + eocdOff;
+            int diskNum = u16(tail, eocdOff + 4);
+            int cdDisk = u16(tail, eocdOff + 6);
+            int diskEntries = u16(tail, eocdOff + 8);
             int totalEntries = u16(tail, eocdOff + 10);
             long cdSize = u32(tail, eocdOff + 12);
             long cdOffset = u32(tail, eocdOff + 16);
+            if (diskNum != 0 || cdDisk != 0 || diskEntries != totalEntries) {
+                throw new IOException(I18n.t(S.distro_err_zip_invalid));
+            }
             if (totalEntries == 0xffff || cdSize == 0xffffffffL || cdOffset == 0xffffffffL) {
                 throw new IOException("ZIP64 archives are not permitted for GPU driver packs");
             }
@@ -1098,11 +1117,16 @@ public final class GuestGpuStore {
                         || cd[pos + 2] != 0x01 || cd[pos + 3] != 0x02) {
                     throw new IOException(I18n.t(S.distro_err_zip_invalid));
                 }
+                long compSize = u32(cd, pos + 20);
                 long uncompSize = u32(cd, pos + 24);
                 int nameLen = u16(cd, pos + 28);
                 int extraLen = u16(cd, pos + 30);
                 int commentLen = u16(cd, pos + 32);
                 long extAttr = u32(cd, pos + 38);
+                long localOff = u32(cd, pos + 42);
+                if (compSize == 0xffffffffL || uncompSize == 0xffffffffL || localOff == 0xffffffffL) {
+                    throw new IOException("ZIP64 archives are not permitted for GPU driver packs");
+                }
 
                 if (pos + 46 + nameLen + extraLen + commentLen > cd.length) {
                     throw new IOException(I18n.t(S.distro_err_zip_invalid));
@@ -1155,6 +1179,10 @@ public final class GuestGpuStore {
     }
 
     static boolean zipHasSpecV1Manifest(File zipFile) {
+        if (zipFile == null || !zipFile.isFile() || PosixFs.isSymlink(zipFile)
+                || zipFile.length() > GpuCatalogLogic.MAX_PACK_BYTES) {
+            return false;
+        }
         try (ZipFile zf = new ZipFile(zipFile)) {
             ZipEntry e = zf.getEntry(SPEC_MANIFEST_NAME);
             return e != null && !e.isDirectory();

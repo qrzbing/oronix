@@ -779,6 +779,7 @@ public final class TurnipStore {
                 baseMeta = baseMeta.withElfInfo(elfReport.derivedMinApi, elfReport.needsLibHardware);
             }
             finalizeHostInstall(app, finalDst, baseMeta);
+            WaylandServer.clearCachedGpuFlags();
         } finally {
             if (!committed) stage.delete();
         }
@@ -801,6 +802,7 @@ public final class TurnipStore {
         }
         PrefsStore.prefs(app).edit().remove(HOST_META_KEY).apply();
         resetHostTurnipBreaker(app);
+        WaylandServer.clearCachedGpuFlags();
     }
 
     static void resetHostTurnipBreaker(Context ctx) {

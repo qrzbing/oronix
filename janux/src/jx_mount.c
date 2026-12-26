@@ -27,6 +27,7 @@
 #define DMNT_FS_DEVPTS       (1U << 9)
 #define DMNT_FS_SYSFS        (1U << 10)
 #define DMNT_OVERLAY         (1U << 11)
+#define DMNT_LOCK_RDONLY     (1U << 12)
 
 #define DMNT_VNS_SUPPORTED         ((uint32_t)(CLONE_NEWNS | CLONE_NEWUSER | CLONE_NEWPID | \
                                                CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP | \
@@ -450,7 +451,7 @@ static void __attribute__((noinline)) dmnt_activate(void) {
 
         for (int i = 0; i < g_nbinds; i++) {
             uint32_t fl = 0;
-            if (g_binds[i].rdonly) fl |= DMNT_RDONLY;
+            if (g_binds[i].rdonly) fl |= DMNT_RDONLY | DMNT_LOCK_RDONLY;
             if (vdev_has_sys_dev_char_filter() && g_binds[i].guest_len == 13 &&
                 c_strcmp(g_binds[i].guest, "/sys/dev/char") == 0) {
                 fl |= DMNT_VDEV_SYS_CHAR;
@@ -597,6 +598,39 @@ static int dmnt_is_ro(const char *vpath, size_t vlen) {
         __atomic_thread_fence(__ATOMIC_ACQUIRE);
         if (s1 == __atomic_load_n(&g_dmnt.seq, __ATOMIC_RELAXED)) {
             return (fl & DMNT_RDONLY) != 0;
+        }
+    }
+}
+
+static int dmnt_host_is_ro(const char *host, size_t hlen) {
+    if (!host || hlen == 0) return 0;
+    for (;;) {
+        uint32_t s1 = dmnt_read_begin();
+        int best_ro = 0;
+        size_t best_len = 0;
+        for (int i = 0; i < g_dmnt.count; i++) {
+            const struct dmnt_entry *m = &g_dmnt.mounts[i];
+            if (m->flags & (DMNT_OVERLAY | DMNT_PASSTHROUGH)) continue;
+            const char *mh = g_dmnt.arena + m->host_off;
+            size_t ml = (size_t)m->host_len;
+            if (ml == 0 || (ml == 1 && mh[0] == '/')) continue;
+            if (ml >= best_len && path_prefix_match(host, mh, ml)) {
+                if (ml > best_len) {
+                    best_len = ml;
+                    best_ro = (m->flags & DMNT_RDONLY) != 0;
+                } else if (m->flags & DMNT_RDONLY) {
+                    best_ro = 1;
+                }
+            }
+        }
+        if (best_len == 0 && (g_dmnt.root_flags & DMNT_RDONLY) &&
+            !(g_dmnt.root_flags & DMNT_OVERLAY) &&
+            g_dmnt.root_len > 0 && path_prefix_match(host, g_dmnt.root, g_dmnt.root_len)) {
+            best_ro = 1;
+        }
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);
+        if (s1 == __atomic_load_n(&g_dmnt.seq, __ATOMIC_RELAXED)) {
+            return best_ro;
         }
     }
 }
@@ -1064,7 +1098,9 @@ static long __attribute__((noinline)) handle_mount_syscall(
 
         dmnt_seq_begin();
         if (tvlen == 1 && g_dmnt_wbuf2[0] == '/') {
-            if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 &&
+            if ((g_dmnt.root_flags & DMNT_LOCK_RDONLY) && !(new_bits & DMNT_RDONLY)) {
+                remount_rc = -EPERM;
+            } else if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 &&
                 !ovl_has_upper(g_dmnt.root_ovl_id) && !(new_bits & DMNT_RDONLY)) {
                 remount_rc = -EROFS;
             } else {
@@ -1081,14 +1117,18 @@ static long __attribute__((noinline)) handle_mount_syscall(
             }
             if (idx < 0) idx = dmnt_find_best_internal(g_dmnt_wbuf2, tvlen);
             if (idx >= 0) {
-                if ((g_dmnt.mounts[idx].flags & DMNT_OVERLAY) && g_dmnt.mounts[idx].ovl_id >= 0 &&
+                if ((g_dmnt.mounts[idx].flags & DMNT_LOCK_RDONLY) && !(new_bits & DMNT_RDONLY)) {
+                    remount_rc = -EPERM;
+                } else if ((g_dmnt.mounts[idx].flags & DMNT_OVERLAY) && g_dmnt.mounts[idx].ovl_id >= 0 &&
                     !ovl_has_upper(g_dmnt.mounts[idx].ovl_id) && !(new_bits & DMNT_RDONLY)) {
                     remount_rc = -EROFS;
                 } else {
                     g_dmnt.mounts[idx].flags = (g_dmnt.mounts[idx].flags & ~mut_mask) | new_bits;
                 }
             } else {
-                if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 &&
+                if ((g_dmnt.root_flags & DMNT_LOCK_RDONLY) && !(new_bits & DMNT_RDONLY)) {
+                    remount_rc = -EPERM;
+                } else if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 &&
                     !ovl_has_upper(g_dmnt.root_ovl_id) && !(new_bits & DMNT_RDONLY)) {
                     remount_rc = -EROFS;
                 } else {
@@ -1134,7 +1174,7 @@ static long __attribute__((noinline)) handle_mount_syscall(
         dmnt_seq_begin();
         int sbi = dmnt_find_best_internal(g_dmnt_wbuf2, svlen);
         uint32_t inherit = (sbi >= 0) ? g_dmnt.mounts[sbi].flags : g_dmnt.root_flags;
-        uint32_t base_fl = inherit & (DMNT_RDONLY | DMNT_PASSTHROUGH | DMNT_VDEV_SYS_CHAR |
+        uint32_t base_fl = inherit & (DMNT_RDONLY | DMNT_LOCK_RDONLY | DMNT_PASSTHROUGH | DMNT_VDEV_SYS_CHAR |
                                       DMNT_NOSUID | DMNT_NODEV | DMNT_NOEXEC |
                                       DMNT_FS_PROC | DMNT_FS_DEVPTS | DMNT_FS_SYSFS);
         int16_t bind_ovl = -1;
@@ -1585,7 +1625,21 @@ static long __attribute__((noinline)) handle_mount_setattr_syscall(
     size_t tvlen = c_strlen(g_dmnt_wbuf2);
 
     dmnt_seq_begin();
+    int clearing_ro = (clr_bits & DMNT_RDONLY) && !(set_bits & DMNT_RDONLY);
     if (tvlen == 1 && g_dmnt_wbuf2[0] == '/') {
+        if (clearing_ro) {
+            int locked = (g_dmnt.root_flags & DMNT_LOCK_RDONLY) != 0;
+            if (!locked && recursive) {
+                for (int i = 0; i < g_dmnt.count; i++) {
+                    if (g_dmnt.mounts[i].flags & DMNT_LOCK_RDONLY) { locked = 1; break; }
+                }
+            }
+            if (locked) {
+                dmnt_seq_end();
+                dmnt_write_unlock();
+                return -EPERM;
+            }
+        }
         g_dmnt.root_flags = (g_dmnt.root_flags & ~clr_bits) | set_bits;
         if ((g_dmnt.root_flags & DMNT_OVERLAY) && g_dmnt.root_ovl_id >= 0 && !ovl_has_upper(g_dmnt.root_ovl_id)) {
             g_dmnt.root_flags |= DMNT_RDONLY;
@@ -1609,6 +1663,25 @@ static long __attribute__((noinline)) handle_mount_setattr_syscall(
             }
         }
         int target_idx = (exact_idx >= 0) ? exact_idx : dmnt_find_best_internal(g_dmnt_wbuf2, tvlen);
+        if (clearing_ro) {
+            uint32_t tfl = (target_idx >= 0) ? g_dmnt.mounts[target_idx].flags : g_dmnt.root_flags;
+            int locked = (tfl & DMNT_LOCK_RDONLY) != 0;
+            if (!locked && recursive) {
+                for (int i = 0; i < g_dmnt.count; i++) {
+                    if ((size_t)g_dmnt.mounts[i].guest_len > tvlen &&
+                        path_prefix_match(g_dmnt.arena + g_dmnt.mounts[i].guest_off, g_dmnt_wbuf2, tvlen) &&
+                        (g_dmnt.mounts[i].flags & DMNT_LOCK_RDONLY)) {
+                        locked = 1;
+                        break;
+                    }
+                }
+            }
+            if (locked) {
+                dmnt_seq_end();
+                dmnt_write_unlock();
+                return -EPERM;
+            }
+        }
         if (target_idx >= 0) {
             g_dmnt.mounts[target_idx].flags = (g_dmnt.mounts[target_idx].flags & ~clr_bits) | set_bits;
             if ((g_dmnt.mounts[target_idx].flags & DMNT_OVERLAY) && g_dmnt.mounts[target_idx].ovl_id >= 0 &&

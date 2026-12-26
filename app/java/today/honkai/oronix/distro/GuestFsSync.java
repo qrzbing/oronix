@@ -187,9 +187,11 @@ public final class GuestFsSync {
         if (!rootfs.isDirectory() || !SharedNixStore.usesSharedNix(rootfs)) return;
         File shared = SharedNixStore.sharedNixDir(ctx);
         String safeId = SharedNixStore.safeNixId(inst.id);
-        /* Resolve effective guest GPU mode and zero-Nix pack presence BEFORE acquiring NIX_LOCK. */
+        /* Resolve effective guest GPU mode and usable zero-Nix pack presence BEFORE acquiring NIX_LOCK.
+         * Keep legacy Nix fallback intact if the instance base is missing Option A WSI sentinel libs. */
         String gpuMode = inst.effectiveGuestGpuMode(ctx);
-        boolean hasGuestGpuPack = GuestGpuStore.readCurrentPack(ctx) != null;
+        boolean hasGuestGpuPack = GuestGpuStore.readCurrentPack(ctx) != null
+            && GuestGpuStore.checkInstanceWsiLibs(ctx, inst).ready;
         synchronized (SharedNixStore.NIX_LOCK) {
             SharedNixStore.enterNixLock();
             try {

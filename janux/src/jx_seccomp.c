@@ -544,17 +544,33 @@ static void install_seccomp_and_sigsys(void) {
         if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
         list[lcnt++] = __NR_statx;
     }
+    int ro_guard = g_has_ro_binds;
+#if JANUX_ENABLE_DYN_MOUNT
+    ro_guard = 1;
+#endif
     if (g_fake_root) {
         for (size_t i = 0; i < sizeof(fake_root_trapped) / sizeof(fake_root_trapped[0]); i++) {
             if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
             list[lcnt++] = fake_root_trapped[i];
+        }
+    } else if (ro_guard) {
+        if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
+        list[lcnt++] = __NR_fchown;
+    }
+    if (ro_guard) {
+        static const uint32_t ro_fd_trapped[] = {
+            __NR_fchmod, __NR_fsetxattr, __NR_fremovexattr,
+        };
+        for (size_t i = 0; i < sizeof(ro_fd_trapped) / sizeof(ro_fd_trapped[0]); i++) {
+            if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
+            list[lcnt++] = ro_fd_trapped[i];
         }
     }
     if (g_fake_root || vinput_is_enabled() || vusb_is_enabled()) {
         if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
         list[lcnt++] = __NR_fstat;
     }
-    if (vdev_has_sys_dev_char_filter()) {
+    if (vdev_has_sys_dev_char_filter() || ro_guard) {
         if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
         list[lcnt++] = __NR_fstatfs;
     }

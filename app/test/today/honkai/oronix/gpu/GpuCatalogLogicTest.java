@@ -156,10 +156,89 @@ public final class GpuCatalogLogicTest {
         check(!GpuCatalogLogic.verifyCatalogSignature(payload, "not!valid@base64", pinned), "garbage sig rejected");
         check(!GpuCatalogLogic.verifyCatalogSignature(payload, sig1.substring(0, 10) + " " + sig1.substring(10), pinned),
             "internal whitespace in sig rejected");
-        check(!GpuCatalogLogic.verifyCatalogSignature(payload, sig1, Collections.emptyList()),
-            "empty key list rejected");
+        check(!GpuCatalogLogic.verifyCatalogSignature(payload, sig1 + "\0", pinned),
+            "trailing NUL in sig rejected");
+        check(!GpuCatalogLogic.verifyCatalogSignature(payload, Collections.emptyList().isEmpty() ? sig1 : sig1,
+            Collections.emptyList()), "empty key list rejected");
         check(!GpuCatalogLogic.verifyCatalogSignature(payload, sig1),
             "ephemeral test sig rejected by real pinned Era-Nova keys");
+
+        /* Strict canonical Base64 & ASN.1 DER malleability defenses */
+        byte[] validDer = Base64.getDecoder().decode(sig1);
+        check(GpuCatalogLogic.isCanonicalP256DerSignature(validDer), "valid DER passes structural check");
+
+        /* Unpadded Base64 must be rejected (find or synthesize a padded sig) */
+        String paddedSig = sig1;
+        for (int attempt = 0; attempt < 32 && !paddedSig.endsWith("="); attempt++) {
+            Signature sx = Signature.getInstance("SHA256withECDSA");
+            sx.initSign(kp1.getPrivate());
+            sx.update(payload);
+            paddedSig = Base64.getEncoder().encodeToString(sx.sign());
+        }
+        if (paddedSig.endsWith("=")) {
+            String unpadded = paddedSig.replace("=", "");
+            check(!GpuCatalogLogic.verifyCatalogSignature(payload, unpadded, pinned),
+                "unpadded Base64 signature rejected");
+            /* Non-canonical trailing unused bits before '=' must be rejected */
+            int padIdx = paddedSig.indexOf('=');
+            char beforePad = paddedSig.charAt(padIdx - 1);
+            String b64Alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            int idx = b64Alphabet.indexOf(beforePad);
+            char mutated = b64Alphabet.charAt(idx ^ 1);
+            String nonCanonB64 = paddedSig.substring(0, padIdx - 1) + mutated + paddedSig.substring(padIdx);
+            check(!GpuCatalogLogic.verifyCatalogSignature(payload, nonCanonB64, pinned),
+                "non-canonical Base64 trailing bits rejected");
+        }
+
+        /* Trailing garbage byte after DER SEQUENCE must be rejected */
+        byte[] trailingDer = Arrays.copyOf(validDer, validDer.length + 1);
+        trailingDer[trailingDer.length - 1] = 0x00;
+        check(!GpuCatalogLogic.isCanonicalP256DerSignature(trailingDer), "DER trailing garbage rejected structurally");
+        check(!GpuCatalogLogic.verifyCatalogSignature(
+            payload, Base64.getEncoder().encodeToString(trailingDer), pinned),
+            "DER trailing garbage rejected by verifier");
+
+        /* Non-minimal long-form DER length (0x30 0x81 <len>) must be rejected */
+        byte[] longLenDer = new byte[validDer.length + 1];
+        longLenDer[0] = 0x30;
+        longLenDer[1] = (byte) 0x81;
+        longLenDer[2] = validDer[1];
+        System.arraycopy(validDer, 2, longLenDer, 3, validDer.length - 2);
+        check(!GpuCatalogLogic.isCanonicalP256DerSignature(longLenDer), "non-minimal DER length rejected");
+        check(!GpuCatalogLogic.verifyCatalogSignature(
+            payload, Base64.getEncoder().encodeToString(longLenDer), pinned),
+            "non-minimal DER length rejected by verifier");
+
+        /* Non-minimal leading zero in INTEGER r must be rejected */
+        byte[] nonMinZeroR = new byte[]{ 0x30, 0x07, 0x02, 0x02, 0x00, 0x01, 0x02, 0x01, 0x01 };
+        check(!GpuCatalogLogic.isCanonicalP256DerSignature(nonMinZeroR), "non-minimal leading zero in r rejected");
+        /* Negative INTEGER in r (MSB=1 without 0x00 prefix) must be rejected */
+        byte[] negR = new byte[]{ 0x30, 0x06, 0x02, 0x01, (byte) 0x80, 0x02, 0x01, 0x01 };
+        check(!GpuCatalogLogic.isCanonicalP256DerSignature(negR), "negative DER integer r rejected");
+        /* Zero scalar r=0 must be rejected */
+        byte[] zeroR = new byte[]{ 0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x01 };
+        check(!GpuCatalogLogic.isCanonicalP256DerSignature(zeroR), "zero scalar r rejected");
+        /* Scalar r == P256_ORDER must be rejected */
+        byte[] orderBytes = new byte[]{
+            0x00,
+            (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x00, 0x00, 0x00, 0x00,
+            (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF,
+            (byte) 0xBC, (byte) 0xE6, (byte) 0xFA, (byte) 0xAD, (byte) 0xA7, 0x17, (byte) 0x9E, (byte) 0x84,
+            (byte) 0xF3, (byte) 0xB9, (byte) 0xCA, (byte) 0xC2, (byte) 0xFC, 0x63, 0x25, 0x51
+        };
+        byte[] orderDer = new byte[2 + 2 + orderBytes.length + 3];
+        orderDer[0] = 0x30;
+        orderDer[1] = (byte) (orderDer.length - 2);
+        orderDer[2] = 0x02;
+        orderDer[3] = (byte) orderBytes.length;
+        System.arraycopy(orderBytes, 0, orderDer, 4, orderBytes.length);
+        orderDer[4 + orderBytes.length] = 0x02;
+        orderDer[5 + orderBytes.length] = 0x01;
+        orderDer[6 + orderBytes.length] = 0x01;
+        check(!GpuCatalogLogic.isCanonicalP256DerSignature(orderDer), "scalar r == P256_ORDER rejected");
+        /* Scalar r == P256_ORDER - 1 is structurally valid */
+        orderDer[4 + orderBytes.length - 1] = 0x50;
+        check(GpuCatalogLogic.isCanonicalP256DerSignature(orderDer), "scalar r == P256_ORDER - 1 accepted structurally");
     }
 
     private static void testLiveProductionCatalogIfPresent() throws IOException {
@@ -225,6 +304,7 @@ public final class GpuCatalogLogicTest {
         };
         for (String k : goodKeys) {
             check(GpuCatalogLogic.isSafeGpuEnvKey(k), "allowed GPU env key: " + k);
+            check(GuestConfigLogic.isSafeGpuEnvKey(k), "GuestConfigLogic parity allowed key: " + k);
         }
 
         String[] badKeys = {
@@ -234,11 +314,15 @@ public final class GpuCatalogLogicTest {
         };
         for (String k : badKeys) {
             check(!GpuCatalogLogic.isSafeGpuEnvKey(k), "blocked env key: " + k);
+            check(!GuestConfigLogic.isSafeGpuEnvKey(k), "GuestConfigLogic parity blocked key: " + k);
         }
 
-        check(GpuCatalogLogic.isSafeGpuEnvValue("1"), "simple value allowed");
-        check(GpuCatalogLogic.isSafeGpuEnvValue("sysmem,noconform"), "comma value allowed");
-        check(GpuCatalogLogic.isSafeGpuEnvValue("a=1:b/2+c-d.e"), "safe chars allowed");
+        check(GpuCatalogLogic.isSafeGpuEnvValue("1") && GuestConfigLogic.isSafeGpuEnvValue("1"),
+            "simple value allowed (parity)");
+        check(GpuCatalogLogic.isSafeGpuEnvValue("sysmem,noconform") && GuestConfigLogic.isSafeGpuEnvValue("sysmem,noconform"),
+            "comma value allowed (parity)");
+        check(GpuCatalogLogic.isSafeGpuEnvValue("a=1:b/2+c-d.e") && GuestConfigLogic.isSafeGpuEnvValue("a=1:b/2+c-d.e"),
+            "safe chars allowed (parity)");
 
         StringBuilder tooLong = new StringBuilder();
         for (int i = 0; i < 257; i++) tooLong.append('a');
@@ -250,6 +334,7 @@ public final class GpuCatalogLogicTest {
         };
         for (String v : badVals) {
             check(!GpuCatalogLogic.isSafeGpuEnvValue(v), "blocked env val: " + v);
+            check(!GuestConfigLogic.isSafeGpuEnvValue(v), "GuestConfigLogic parity blocked val: " + v);
         }
 
         Map<String, String> raw = new LinkedHashMap<>();

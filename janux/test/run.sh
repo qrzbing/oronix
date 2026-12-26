@@ -994,7 +994,7 @@ suite_robind() {
 
     # 3. Static mode (fake-root & no-fake-root) + nested writable bind + depth-1 RO bind (+ trailing slash)
     assert_eq "RO_BIND_STATIC_OK" \
-        "$("$JANUX_BIN" \
+        "$(TEST_RO_HOST_PATH="$RO_BIND_HOST" "$JANUX_BIN" \
             -b "$RO_BIND_HOST:/run/test-ro/:ro" \
             -b "$RO_BIND_RW_SUB:/run/test-ro/rw" \
             -b "$RO_BIND_HOST:/ro1:ro" \
@@ -1003,7 +1003,7 @@ suite_robind() {
     assert_eq "nested-rw-static" "$(cat "$RO_BIND_RW_SUB/from_nested_rw.txt")" "nested rw write visible on host (static)"
 
     assert_eq "RO_BIND_STATIC_OK" \
-        "$("$JANUX_BIN" --no-fake-root \
+        "$(TEST_RO_HOST_PATH="$RO_BIND_HOST" "$JANUX_BIN" --no-fake-root \
             -b "$RO_BIND_RW_SUB:/run/test-ro/rw:rw" \
             -b "$RO_BIND_HOST:/run/test-ro:ro" \
             -b "$RO_BIND_HOST:/ro1:ro" \
@@ -1013,7 +1013,7 @@ suite_robind() {
     # 4. Dynamic mount namespace transition (unshare(CLONE_NEWNS)) preserves :ro and nested :rw
     if [ "${JANUX_ENABLE_DYN_MOUNT:-1}" != "0" ] && LC_ALL=C grep -aq 'jx-idmap' "$JANUX_BIN"; then
         assert_eq "RO_BIND_DYN_OK" \
-            "$("$JANUX_BIN" \
+            "$(TEST_RO_HOST_PATH="$RO_BIND_HOST" "$JANUX_BIN" \
                 -b "$RO_BIND_HOST:/run/test-ro:ro" \
                 -b "$RO_BIND_RW_SUB:/run/test-ro/rw" \
                 -b "$RO_BIND_HOST:/ro1:ro" \
@@ -1022,7 +1022,7 @@ suite_robind() {
         assert_eq "nested-rw-dyn" "$(cat "$RO_BIND_RW_SUB/from_nested_rw.txt")" "nested rw write visible on host (dyn)"
 
         assert_eq "RO_BIND_DYN_OK" \
-            "$("$JANUX_BIN" --no-fake-root \
+            "$(TEST_RO_HOST_PATH="$RO_BIND_HOST" "$JANUX_BIN" --no-fake-root \
                 -b "$RO_BIND_HOST:/run/test-ro:ro" \
                 -b "$RO_BIND_RW_SUB:/run/test-ro/rw:rw" \
                 -b "$RO_BIND_HOST:/ro1:ro" \
@@ -1050,7 +1050,7 @@ suite_robind() {
         echo "FAIL: PT_INTERP in JANUX_ENABLE_DYN_MOUNT=0 build" >&2; exit 1
     fi
     assert_eq "RO_BIND_STATIC_OK" \
-        "$("$nodynmnt_bin" \
+        "$(TEST_RO_HOST_PATH="$RO_BIND_HOST" "$nodynmnt_bin" \
             -b "$RO_BIND_HOST:/run/test-ro:ro" \
             -b "$RO_BIND_RW_SUB:/run/test-ro/rw" \
             -b "$RO_BIND_HOST:/ro1:ro" \

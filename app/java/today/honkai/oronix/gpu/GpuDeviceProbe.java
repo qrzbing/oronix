@@ -170,6 +170,15 @@ public final class GpuDeviceProbe {
         return GpuCatalogLogic.matchDevice(catalog, probeV2Input(gpuRenderer));
     }
 
+    /**
+     * Non-blocking UI-thread variant of {@link #probeMatch(Context, String)} using the in-memory
+     * verified catalog (or memoized bundled rules seed) without disk ECDSA verification.
+     */
+    public static GpuCatalogLogic.DeviceMatchResult probeMatchFast(Context ctx, String gpuRenderer) {
+        GpuCatalogLogic.CatalogV2 catalog = ctx != null ? TurnipRepo.peekCachedCatalogV2(ctx) : null;
+        return GpuCatalogLogic.matchDevice(catalog, probeV2Input(gpuRenderer));
+    }
+
     public static String probeGpuRenderer() {
         if (gpuProbed) return cachedGpuRenderer;
         String r = "";

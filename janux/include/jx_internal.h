@@ -15,6 +15,7 @@ static int dmnt_map_vpath(const char *vpath, size_t vlen, char *out, size_t out_
                           int *is_pass_out, uint32_t *flags_out);
 static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz);
 static int dmnt_is_ro(const char *vpath, size_t vlen);
+static int dmnt_host_is_ro(const char *host, size_t hlen);
 static int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_out, size_t vpath_sz);
 static int dmnt_cwd_lookup(const char *host_actual, char *vpath_out, size_t vpath_sz);
 
@@ -43,6 +44,9 @@ static inline int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) 
 }
 static inline int dmnt_is_ro(const char *vpath, size_t vlen) {
     (void)vpath; (void)vlen; return 0;
+}
+static inline int dmnt_host_is_ro(const char *host, size_t hlen) {
+    (void)host; (void)hlen; return 0;
 }
 static inline int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_out, size_t vpath_sz) {
     (void)fd; (void)host_actual; (void)vpath_out; (void)vpath_sz; return 0;

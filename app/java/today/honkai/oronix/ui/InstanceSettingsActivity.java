@@ -61,7 +61,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
 
     private static final class GuestGpuState {
         static final GuestGpuState UNLOADED = new GuestGpuState(
-            false, "", GuestConfigLogic.GUEST_GPU_MODE_DEFAULT, null, null,
+            false, "", GuestConfigLogic.GUEST_GPU_MODE_DEFAULT, null, null, "",
             Collections.emptyList(), null, false, Collections.emptyList());
 
         final boolean loaded;
@@ -69,6 +69,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
         final String effectiveMode;
         final GuestGpuStore.InstalledPack currentGlobalPack;
         final GuestGpuStore.InstalledPack pinnedPack;
+        final String legacyGuestLabel;
         final List<GuestGpuStore.InstalledPack> installedPacks;
         final GpuCatalogLogic.CatalogV2 catalogV2;
         final boolean missingWsiLibs;
@@ -79,6 +80,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
                       String effectiveMode,
                       GuestGpuStore.InstalledPack currentGlobalPack,
                       GuestGpuStore.InstalledPack pinnedPack,
+                      String legacyGuestLabel,
                       List<GuestGpuStore.InstalledPack> installedPacks,
                       GpuCatalogLogic.CatalogV2 catalogV2,
                       boolean missingWsiLibs,
@@ -88,6 +90,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
             this.effectiveMode = effectiveMode != null ? effectiveMode : GuestConfigLogic.GUEST_GPU_MODE_DEFAULT;
             this.currentGlobalPack = currentGlobalPack;
             this.pinnedPack = pinnedPack;
+            this.legacyGuestLabel = legacyGuestLabel != null ? legacyGuestLabel : "";
             this.installedPacks = installedPacks != null
                 ? Collections.unmodifiableList(new ArrayList<>(installedPacks))
                 : Collections.emptyList();
@@ -203,6 +206,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
         }
 
         String summary;
+        String legacyGuestLabel = "";
         if (!customIcd.isEmpty()) {
             summary = I18n.t(S.inst_set_turnip_custom_icd, customIcd);
         } else if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(guestMode)) {
@@ -225,15 +229,16 @@ public final class InstanceSettingsActivity extends OronixActivity {
                 String drv = (legacyGuest.isFlakeTurnip || legacyGuest.isCustomLocal)
                     ? legacyGuest.displayName(null)
                     : I18n.t(S.turnip_guest_legacy_local);
+                legacyGuestLabel = drv;
                 summary = I18n.t(S.inst_set_turnip_mode_pinned, drv);
             } else {
                 summary = I18n.t(S.inst_set_turnip_mode_mesa);
             }
         }
         if (missingWsi) {
-            summary = summary + " \u00b7 " + I18n.t(S.turnip_wsi_missing_short);
+            summary = summary + " \u00b7 " + I18n.t(S.turnip_wsi_missing_short, missingLibs.size());
         }
-        return new GuestGpuState(true, summary, guestMode, currentGlobalPack, pinnedPack,
+        return new GuestGpuState(true, summary, guestMode, currentGlobalPack, pinnedPack, legacyGuestLabel,
             installedPacks, catalogV2, missingWsi, missingLibs);
     }
 
@@ -752,7 +757,9 @@ public final class InstanceSettingsActivity extends OronixActivity {
             pinnedSub = I18n.t(S.turnip_inst_mode_picker_sub_pinned_pack,
                 guestGpuState.pinnedPack.displayName(guestGpuState.catalogV2));
         } else if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(curMode)) {
-            pinnedSub = I18n.t(S.turnip_inst_mode_picker_sub_pinned_legacy);
+            String legacyLbl = !guestGpuState.legacyGuestLabel.isEmpty()
+                ? guestGpuState.legacyGuestLabel : I18n.t(S.turnip_guest_legacy_local);
+            pinnedSub = I18n.t(S.turnip_inst_mode_picker_sub_pinned_legacy, legacyLbl);
         } else {
             pinnedSub = I18n.t(S.turnip_inst_mode_picker_sub_pinned_pick);
         }
@@ -848,7 +855,7 @@ public final class InstanceSettingsActivity extends OronixActivity {
         }, null);
         Toast.makeText(this,
             GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(mode)
-                ? I18n.t(S.turnip_guest_pack_pinned_toast, toastLabel)
+                ? I18n.t(S.turnip_guest_pack_pinned_toast, toastLabel, cur.name)
                 : I18n.t(S.turnip_inst_mode_instant_toast, toastLabel),
             Toast.LENGTH_SHORT).show();
     }

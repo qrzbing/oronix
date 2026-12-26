@@ -1161,6 +1161,14 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         if (ret == 0) nix_cache_invalidate_path(p1);
         break;
     }
+    case __NR_fchmod:
+        if (__builtin_expect((dyn_mnt_active() || g_has_ro_binds) && (int)a1 >= 0, 0) &&
+            fd_is_ro((int)a1, p1, p2)) {
+            ret = -EROFS;
+        } else {
+            ret = sc2(__NR_fchmod, a1, a2);
+        }
+        break;
 #if defined(__NR_chown) || defined(__NR_lchown)
     case __NR_chown:
     case __NR_lchown: {
@@ -1365,6 +1373,22 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         ret = rc < 0 ? rc : sc2(nr, (long)p1, a2);
         break;
     }
+    case __NR_fsetxattr:
+        if (__builtin_expect((dyn_mnt_active() || g_has_ro_binds) && (int)a1 >= 0, 0) &&
+            fd_is_ro((int)a1, p1, p2)) {
+            ret = -EROFS;
+        } else {
+            ret = sc5(__NR_fsetxattr, a1, a2, a3, a4, a5);
+        }
+        break;
+    case __NR_fremovexattr:
+        if (__builtin_expect((dyn_mnt_active() || g_has_ro_binds) && (int)a1 >= 0, 0) &&
+            fd_is_ro((int)a1, p1, p2)) {
+            ret = -EROFS;
+        } else {
+            ret = sc2(__NR_fremovexattr, a1, a2);
+        }
+        break;
     case __NR_inotify_add_watch: {
         int follow = !(((uint32_t)a3) & 0x02000000U); /* IN_DONT_FOLLOW */
         int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a2, follow, p1, PATH_MAX_LEN, NULL, 0, sc);

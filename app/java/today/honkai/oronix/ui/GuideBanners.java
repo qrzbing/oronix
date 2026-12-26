@@ -159,7 +159,11 @@ public final class GuideBanners {
     static LinearLayout turnipGuideCardV2(Activity act, UiKit.Palette p,
                                           String channelLabel, String quirkNotice,
                                           boolean hasHost, Runnable onDismiss) {
-        String msg = I18n.t(hasHost ? S.turnip_guide_guest_v2_msg : S.turnip_guide_host_v2_msg);
+        String safeChannel = (channelLabel != null && !channelLabel.trim().isEmpty())
+            ? channelLabel.trim() : "GPU";
+        String msg = hasHost
+            ? I18n.t(S.turnip_guide_guest_v2_msg)
+            : I18n.t(S.turnip_guide_host_v2_msg, safeChannel);
         if (quirkNotice != null && !quirkNotice.trim().isEmpty()) {
             msg = msg + "\n\n" + I18n.t(S.turnip_guide_quirk_notice_prefix, quirkNotice.trim());
         }
@@ -210,7 +214,7 @@ public final class GuideBanners {
                 return false;
             }
         }
-        GpuCatalogLogic.CatalogV2 cat = TurnipRepo.readCachedCatalogV2(act);
+        GpuCatalogLogic.CatalogV2 cat = TurnipRepo.peekCachedCatalogV2(act);
         String chLabel = GpuCatalogLogic.channelDisplayName(cat, match.channelId);
         List<String> notices = match.notices(I18n.isChinese());
         String firstNotice = !notices.isEmpty() ? notices.get(0) : "";

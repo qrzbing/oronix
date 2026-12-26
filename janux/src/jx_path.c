@@ -316,60 +316,223 @@ static inline int vpath_is_ro(const char *vpath, size_t vlen) {
     return static_bind_is_ro(vpath);
 }
 
-/* Cold path: catch writes via /proc/(self|thread-self|<pid>)/fd/<N>[/<rel>] targeting a RO mount. */
-static int __attribute__((noinline)) proc_fd_vpath_is_ro(const char *vpath) {
-    const char *t = proc_strip_self_prefix(vpath, 1);
-    if (!t || c_strncmp(t, "fd/", 3) != 0) return 0;
-    t += 3;
+static int static_host_bind_is_ro(const char *host) {
+    if (__builtin_expect(!g_has_ro_binds, 1)) return 0;
+    if (!host || host[0] != '/') return 0;
+    int best_ro = 0;
+    size_t best_len = 0;
+    for (int i = 0; i < g_nbinds; i++) {
+        size_t hl = g_binds[i].host_len;
+        if (hl == 0 || (hl == 1 && g_binds[i].host[0] == '/')) continue;
+        if (hl >= best_len && path_prefix_match(host, g_binds[i].host, hl)) {
+            if (hl > best_len) {
+                best_len = hl;
+                best_ro = g_binds[i].rdonly != 0;
+            } else if (g_binds[i].rdonly) {
+                best_ro = 1;
+            }
+        }
+    }
+    return best_ro;
+}
+
+static inline int host_path_is_ro(const char *host, size_t hlen) {
+    if (__builtin_expect(dyn_mnt_active(), 0)) return dmnt_host_is_ro(host, hlen);
+    return static_host_bind_is_ro(host);
+}
+
+static int proc_parse_u31(const char **pp, long *out) {
+    const char *t = *pp;
     if (*t < '0' || *t > '9') return 0;
-    if (*t == '0' && t[1] != '\0' && t[1] != '/') return 0;
-    long fd = 0;
+    if (*t == '0' && t[1] >= '0' && t[1] <= '9') return 0;
+    long v = 0;
     while (*t >= '0' && *t <= '9') {
         long d = *t++ - '0';
-        if (fd > (2147483647L - d) / 10L) return 0;
-        fd = fd * 10L + d;
+        if (v > (2147483647L - d) / 10L) return 0;
+        v = v * 10L + d;
     }
-    if (*t != '\0' && *t != '/') return 0;
+    *pp = t;
+    *out = v;
+    return 1;
+}
+
+static int proc_append_rel_norm(char *buf, size_t buf_sz, size_t *len_io, const char *rel, int *had_dotdot) {
+    size_t len = *len_io;
+    const char *p = rel;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *cs = p;
+        while (*p && *p != '/') p++;
+        size_t cl = (size_t)(p - cs);
+        if (cl == 1 && cs[0] == '.') continue;
+        if (cl == 2 && cs[0] == '.' && cs[1] == '.') {
+            if (had_dotdot) *had_dotdot = 1;
+            if (len > 1) {
+                while (len > 1 && buf[len - 1] != '/') len--;
+                if (len > 1) len--;
+                buf[len] = '\0';
+            }
+            continue;
+        }
+        if (len > 1) {
+            if (len + 1 >= buf_sz) return -1;
+            buf[len++] = '/';
+        }
+        if (len + cl >= buf_sz) return -1;
+        memcpy(buf + len, cs, cl);
+        len += cl;
+        buf[len] = '\0';
+    }
+    *len_io = len;
+    return 0;
+}
+
+/* Cold path: catch writes via /proc/(self|thread-self|<pid>)[/task/<tid>]/(fd/<N>|cwd|root|map_files/<e>|exe)[/<rel>]
+ * targeting a read-only bind or mount, including host-relative '..' escapes and host symlinks. */
+static int __attribute__((noinline)) proc_fd_vpath_is_ro(const char *vpath) {
+    if (!vpath || c_strncmp(vpath, "/proc/", 6) != 0) return 0;
+    const char *t = vpath + 6;
+    int is_self = 0;
+    long cur_pid = 0, cur_tid = 0;
+
+    if (c_strncmp(t, "self/", 5) == 0) {
+        is_self = 1;
+        t += 5;
+    } else if (c_strncmp(t, "thread-self/", 12) == 0) {
+        is_self = 1;
+        t += 12;
+    } else {
+        long pid = 0;
+        if (!proc_parse_u31(&t, &pid) || pid <= 0 || *t != '/') return 0;
+        t++;
+        cur_pid = sc0(__NR_getpid);
+        cur_tid = sc0(__NR_gettid);
+        if (pid == cur_pid || pid == cur_tid) is_self = 1;
+    }
+
+    if (c_strncmp(t, "task/", 5) == 0) {
+        t += 5;
+        long tid = 0;
+        if (!proc_parse_u31(&t, &tid) || tid <= 0 || *t != '/') return 0;
+        t++;
+        if (is_self) {
+            if (cur_tid == 0) cur_tid = sc0(__NR_gettid);
+            if (tid != cur_tid) is_self = 0;
+        }
+    }
+
+    enum { PM_NONE = 0, PM_FD, PM_CWD, PM_ROOT, PM_READLINK_ONLY } kind = PM_NONE;
+    long fd = -1;
+    const char *entry_end = NULL;
+
+    if (c_strncmp(t, "fd/", 3) == 0) {
+        t += 3;
+        if (!proc_parse_u31(&t, &fd) || (*t != '\0' && *t != '/')) return 0;
+        entry_end = t;
+        kind = PM_FD;
+    } else if (c_strncmp(t, "cwd", 3) == 0 && (t[3] == '\0' || t[3] == '/')) {
+        t += 3;
+        entry_end = t;
+        kind = PM_CWD;
+    } else if (c_strncmp(t, "root", 4) == 0 && (t[4] == '\0' || t[4] == '/')) {
+        t += 4;
+        entry_end = t;
+        kind = PM_ROOT;
+    } else if (c_strncmp(t, "map_files/", 10) == 0) {
+        t += 10;
+        if (*t == '\0' || *t == '/') return 0;
+        while (*t && *t != '/') t++;
+        entry_end = t;
+        kind = PM_READLINK_ONLY;
+    } else if (c_strcmp(t, "exe") == 0) {
+        t += 3;
+        entry_end = t;
+        kind = PM_READLINK_ONLY;
+    } else {
+        return 0;
+    }
 
     char host_base[PATH_MAX_LEN];
     char fd_vp[PATH_MAX_LEN];
-    if (get_base_vpath((int)fd, fd_vp, sizeof(fd_vp), host_base, sizeof(host_base)) < 0) return 0;
+    host_base[0] = '\0';
+    fd_vp[0] = '\0';
+    int check_host_directly = 0;
+
+    if (kind == PM_ROOT) {
+        host_base[0] = '/';
+        host_base[1] = '\0';
+        fd_vp[0] = '/';
+        fd_vp[1] = '\0';
+        check_host_directly = 1;
+    } else if (is_self && (kind == PM_FD || kind == PM_CWD)) {
+        int dirfd = (kind == PM_CWD) ? AT_FDCWD : (int)fd;
+        if (get_base_vpath(dirfd, fd_vp, sizeof(fd_vp), host_base, sizeof(host_base)) < 0) return 0;
+    } else {
+        size_t plen = (size_t)(entry_end - vpath);
+        if (plen == 0 || plen >= 256) return 0;
+        char proc_link[256];
+        memcpy(proc_link, vpath, plen);
+        proc_link[plen] = '\0';
+        long r = sc4(__NR_readlinkat, AT_FDCWD, (long)proc_link, (long)host_base, (long)(sizeof(host_base) - 1));
+        if (r <= 0) return 0;
+        host_base[r] = '\0';
+        if (host_base[0] != '/') return 0;
+        int stripped = strip_rootfs_prefix(host_base, fd_vp, sizeof(fd_vp));
+        if (stripped < 0) return 0;
+        if (stripped == 0) {
+            memcpy(fd_vp, host_base, (size_t)r + 1);
+        }
+        check_host_directly = 1;
+    }
+
     size_t flen = c_strlen(fd_vp);
     if (flen == 0 || fd_vp[0] != '/') return 0;
+    int base_is_ro = vpath_is_ro(fd_vp, flen);
+    if (base_is_ro) check_host_directly = 1;
 
+    int had_dotdot = 0;
     if (*t == '/') {
-        const char *p = t;
-        while (*p) {
-            while (*p == '/') p++;
-            if (!*p) break;
-            const char *cs = p;
-            while (*p && *p != '/') p++;
-            size_t cl = (size_t)(p - cs);
-            if (cl == 1 && cs[0] == '.') continue;
-            if (cl == 2 && cs[0] == '.' && cs[1] == '.') {
-                if (flen > 1) {
-                    while (flen > 1 && fd_vp[flen - 1] != '/') flen--;
-                    if (flen > 1) flen--;
-                    fd_vp[flen] = '\0';
-                }
-                continue;
+        if (proc_append_rel_norm(fd_vp, sizeof(fd_vp), &flen, t, &had_dotdot) < 0) return 0;
+    }
+    if (vpath_is_ro(fd_vp, flen)) return 1;
+
+    /* Also resolve host_base + rel directly to block '..' escapes above bind roots,
+     * host-passthrough writes beneath virtual child mounts, /proc/<pid>/root/<host>, and host symlinks. */
+    if (host_base[0] == '/') {
+        size_t hlen = c_strlen(host_base);
+        if (*t == '/') {
+            if (proc_append_rel_norm(host_base, sizeof(host_base), &hlen, t, &had_dotdot) < 0) return 0;
+        }
+        if ((check_host_directly || had_dotdot) && host_path_is_ro(host_base, hlen)) {
+            return 1;
+        }
+        /* Bounded host symlink chase (reusing fd_vp as link target scratch) to block RW->host-RO symlinks. */
+        for (int hops = 0; hops < 8; hops++) {
+            long lr = sc4(__NR_readlinkat, AT_FDCWD, (long)host_base, (long)fd_vp, (long)(sizeof(fd_vp) - 1));
+            if (lr <= 0) break;
+            fd_vp[lr] = '\0';
+            if (fd_vp[0] == '/') {
+                size_t nl = 1;
+                host_base[0] = '/';
+                host_base[1] = '\0';
+                if (proc_append_rel_norm(host_base, sizeof(host_base), &nl, fd_vp, NULL) < 0) break;
+                hlen = nl;
+            } else {
+                while (hlen > 1 && host_base[hlen - 1] != '/') hlen--;
+                if (hlen > 1) hlen--;
+                host_base[hlen] = '\0';
+                if (proc_append_rel_norm(host_base, sizeof(host_base), &hlen, fd_vp, NULL) < 0) break;
             }
-            if (flen > 1) {
-                if (flen + 1 >= sizeof(fd_vp)) return 0;
-                fd_vp[flen++] = '/';
-            }
-            if (flen + cl >= sizeof(fd_vp)) return 0;
-            memcpy(fd_vp + flen, cs, cl);
-            flen += cl;
-            fd_vp[flen] = '\0';
+            if (host_path_is_ro(host_base, hlen)) return 1;
         }
     }
-    return vpath_is_ro(fd_vp, flen);
+    return 0;
 }
 
 static inline int vpath_or_procfd_is_ro(const char *vpath, size_t vlen) {
     if (vpath_is_ro(vpath, vlen)) return 1;
-    if (__builtin_expect(vlen >= 12 && vpath[0] == '/' && vpath[1] == 'p' &&
+    if (__builtin_expect(vlen >= 10 && vpath[0] == '/' && vpath[1] == 'p' &&
                          c_strncmp(vpath, "/proc/", 6) == 0, 0)) {
         return proc_fd_vpath_is_ro(vpath);
     }

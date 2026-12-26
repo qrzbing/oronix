@@ -1707,7 +1707,8 @@ public final class TurnipActivity extends OronixActivity {
                                            InstanceGpuRowState row, LocalGpuState ls) {
         String customIcd = row != null ? row.customIcd
             : (inst.vkIcd != null ? inst.vkIcd : PrefsStore.getVkIcd(this)).trim();
-        String mode = row != null ? row.guestMode : inst.effectiveGuestGpuMode(this);
+        String mode = row != null ? row.guestMode
+            : GuestConfigLogic.normalizeGuestGpuMode(inst.guestGpuMode, inst.effectiveBaseProfile());
         GuestGpuStore.InstalledPack activePack = row != null ? row.resolvedPack : null;
         boolean wsiMissing = row != null && row.hasNix && row.wsiCheck != null && !row.wsiCheck.ready;
 
@@ -1884,7 +1885,8 @@ public final class TurnipActivity extends OronixActivity {
         opRunning = true;
         Context app = getApplicationContext();
         AsyncActionRunner.runAsync(this, () -> {
-            boolean removed = GuestGpuStore.removePackIfUnused(app, pack.packId, allInstances);
+            List<Instance> freshInstances = InstanceStore.list(app);
+            boolean removed = GuestGpuStore.removePackIfUnused(app, pack.packId, freshInstances);
             UpdateHubStore.refreshSnapshotAsync(app);
             return removed;
         }, removed -> {
@@ -1906,7 +1908,8 @@ public final class TurnipActivity extends OronixActivity {
         opRunning = true;
         Context app = getApplicationContext();
         AsyncActionRunner.runAsync(this, () -> {
-            int removed = GuestGpuStore.gcUnusedPacks(app, allInstances);
+            List<Instance> freshInstances = InstanceStore.list(app);
+            int removed = GuestGpuStore.gcUnusedPacks(app, freshInstances);
             UpdateHubStore.refreshSnapshotAsync(app);
             return removed;
         }, removed -> {
@@ -1987,7 +1990,8 @@ public final class TurnipActivity extends OronixActivity {
     }
 
     private void showInstantInstanceModeDialog(Instance inst, InstanceGpuRowState row, LocalGpuState ls) {
-        String curMode = row != null ? row.guestMode : inst.effectiveGuestGpuMode(this);
+        String curMode = row != null ? row.guestMode
+            : GuestConfigLogic.normalizeGuestGpuMode(inst.guestGpuMode, inst.effectiveBaseProfile());
         String defaultSub = ls.currentGuestPack != null
             ? I18n.t(S.turnip_mode_default_opt_sub_set, ls.currentGuestPack.displayName(catalog))
             : I18n.t(S.turnip_mode_default_opt_sub_unset);
@@ -2219,10 +2223,15 @@ public final class TurnipActivity extends OronixActivity {
                     nameRef.set(displayName);
                     tmp = stageUriToTempFile(app, uri, cancel);
                     stagedRef.set(tmp);
+                    File staleTmp = null;
                     synchronized (importTempLock) {
                         if (activityDestroyed) throw new HttpClient.CancelledException();
+                        if (pendingImportTmp != null && pendingImportTmp != tmp) {
+                            staleTmp = pendingImportTmp;
+                        }
                         pendingImportTmp = tmp;
                     }
+                    if (staleTmp != null) staleTmp.delete();
                     progress.onStage(I18n.t(S.turnip_stage_extract), 45);
                     installStagedLocalFile(app, tmp, displayName, asHost, guestPinInstIdOrNull,
                         patchelfHelper, progress, hostState, liveGpu);

@@ -96,6 +96,10 @@ public final class TurnipRepo {
     }
 
     private static GpuCatalogLogic.CatalogV2 readVerifiedDiskCatalogV2(Context ctx) {
+        return readVerifiedDiskCatalogV2(ctx, false);
+    }
+
+    private static GpuCatalogLogic.CatalogV2 readVerifiedDiskCatalogV2(Context ctx, boolean forceReverify) {
         if (ctx == null) return null;
         Context app = ctx.getApplicationContext();
         File filesDir = app.getFilesDir();
@@ -104,37 +108,39 @@ public final class TurnipRepo {
         synchronized (CATALOG_V2_LOCK) {
             if (!jsonFile.isFile() || PosixFs.isSymlink(jsonFile)
                     || !sigFile.isFile() || PosixFs.isSymlink(sigFile)) {
+                clearCatalogV2MemoLocked();
                 return null;
             }
             long jsonLen = jsonFile.length();
             long sigLen = sigFile.length();
             if (jsonLen <= 0L || jsonLen > GpuCatalogLogic.MAX_CATALOG_BYTES
                     || sigLen <= 0L || sigLen > MAX_SIG_BYTES) {
+                clearCatalogV2MemoLocked();
                 return null;
             }
             long jsonMtime = jsonFile.lastModified();
             long sigMtime = sigFile.lastModified();
             GpuCatalogLogic.CatalogV2 memo = cachedVerifiedV2;
-            if (memo != null && jsonMtime == cachedV2JsonMtime && jsonLen == cachedV2JsonLen
+            if (!forceReverify && memo != null && jsonMtime == cachedV2JsonMtime && jsonLen == cachedV2JsonLen
                     && sigMtime == cachedV2SigMtime && sigLen == cachedV2SigLen) {
                 return memo;
             }
             try {
                 byte[] jsonBytes = Files.readAllBytes(jsonFile.toPath());
-                String sigText = new String(Files.readAllBytes(sigFile.toPath()), StandardCharsets.UTF_8).trim();
+                String sigText = new String(Files.readAllBytes(sigFile.toPath()), StandardCharsets.UTF_8);
                 if (!GpuCatalogLogic.verifyCatalogSignature(jsonBytes, sigText)) {
                     String warn = "SECURITY: Cached GPU Catalog v2 signature verification failed; falling back to bundled rules seed";
                     Log.w(TAG, warn);
                     AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", warn);
-                    cachedVerifiedV2 = null;
-                    cachedV2JsonMtime = -1L;
-                    cachedV2JsonLen = -1L;
-                    cachedV2SigMtime = -1L;
-                    cachedV2SigLen = -1L;
+                    clearCatalogV2MemoLocked();
                     return null;
                 }
                 GpuCatalogLogic.CatalogV2 parsed =
                     GpuCatalogLogic.parseCatalog(new String(jsonBytes, StandardCharsets.UTF_8));
+                if (parsed.isRulesSeedOnly() || parsed.catalogSeq <= 0L) {
+                    clearCatalogV2MemoLocked();
+                    return null;
+                }
                 cachedVerifiedV2 = parsed;
                 cachedV2JsonMtime = jsonMtime;
                 cachedV2JsonLen = jsonLen;
@@ -143,10 +149,35 @@ public final class TurnipRepo {
                 return parsed;
             } catch (Throwable t) {
                 Log.w(TAG, "Failed to read verified cached GPU Catalog v2", t);
-                cachedVerifiedV2 = null;
+                clearCatalogV2MemoLocked();
                 return null;
             }
         }
+    }
+
+    private static void clearCatalogV2MemoLocked() {
+        cachedVerifiedV2 = null;
+        cachedV2JsonMtime = -1L;
+        cachedV2JsonLen = -1L;
+        cachedV2SigMtime = -1L;
+        cachedV2SigLen = -1L;
+    }
+
+    /** Returns true if a verified online Catalog v2 is already warm in memory. */
+    public static boolean isVerifiedCatalogMemoWarm() {
+        return cachedVerifiedV2 != null;
+    }
+
+    /**
+     * Returns the already-verified in-memory Catalog v2 (or memoized offline rules seed) without
+     * blocking on disk ECDSA verification. Suitable for main UI thread rendering.
+     */
+    public static GpuCatalogLogic.CatalogV2 peekCachedCatalogV2(Context ctx) {
+        GpuCatalogLogic.CatalogV2 memo = cachedVerifiedV2;
+        if (memo != null) return memo;
+        GpuCatalogLogic.CatalogV2 seed = cachedSeedV2;
+        if (seed != null) return seed;
+        return ctx != null ? readSeedCatalogV2(ctx) : null;
     }
 
     /**
@@ -251,8 +282,8 @@ public final class TurnipRepo {
                     savedEtag.isEmpty() ? null : savedEtag,
                     GpuCatalogLogic.MAX_CATALOG_BYTES, timeout, cancelTok, progress);
                 if (idxRes.notModified && cached != null) {
-                    /* Re-verify on-disk files before honoring 304 so a corrupt cache is never kept. */
-                    GpuCatalogLogic.CatalogV2 rechecked = readVerifiedDiskCatalogV2(a);
+                    /* Force full disk ECDSA re-verification before honoring 304 so a corrupt cache is never kept. */
+                    GpuCatalogLogic.CatalogV2 rechecked = readVerifiedDiskCatalogV2(a, true);
                     if (rechecked != null) {
                         recordMirrorOk(cand);
                         synchronized (CATALOG_V2_LOCK) {
@@ -266,7 +297,10 @@ public final class TurnipRepo {
                         }
                         return rechecked;
                     }
-                    /* Disk cache became invalid concurrently: re-fetch unconditionally from this candidate. */
+                    /* Disk cache became invalid concurrently: drop stale ETag and re-fetch unconditionally. */
+                    synchronized (CATALOG_V2_LOCK) {
+                        etagFile.delete();
+                    }
                     idxRes = fetchSmallBytesConditional(
                         a, cand.url, proxy, "application/json, */*;q=0.8",
                         null, GpuCatalogLogic.MAX_CATALOG_BYTES, timeout, cancelTok, progress);
@@ -275,10 +309,10 @@ public final class TurnipRepo {
                 FetchBytesResult sigRes = fetchSmallBytesConditional(
                     a, sigUrl, proxy, "text/plain, */*;q=0.8",
                     null, MAX_SIG_BYTES, timeout, cancelTok, null);
-                String sigText = new String(sigRes.bytes, StandardCharsets.UTF_8).trim();
+                String sigRaw = new String(sigRes.bytes, StandardCharsets.UTF_8);
 
                 /* CRITICAL SECURITY GATE: verify ECDSA P-256 signature BEFORE parsing or writing disk. */
-                if (!GpuCatalogLogic.verifyCatalogSignature(idxRes.bytes, sigText)) {
+                if (!GpuCatalogLogic.verifyCatalogSignature(idxRes.bytes, sigRaw)) {
                     String warn = "SECURITY: GPU Catalog v2 ECDSA signature verification failed from " + cand.url;
                     Log.w(TAG, warn);
                     AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", warn);
@@ -286,6 +320,7 @@ public final class TurnipRepo {
                     lastErr = new IOException(I18n.t(S.turnip_catalog_v2_sig_failed));
                     continue;
                 }
+                String sigText = sigRaw.trim();
 
                 GpuCatalogLogic.CatalogV2 parsed;
                 try {
@@ -296,11 +331,24 @@ public final class TurnipRepo {
                     continue;
                 }
 
-                /* Anti-rollback guard against stale mirrors serving an older signed catalogSeq. */
-                if (cached != null && cached.catalogSeq > 0L && parsed.catalogSeq > 0L
-                        && parsed.catalogSeq < cached.catalogSeq) {
-                    String warn = "GPU Catalog v2 mirror served stale catalogSeq=" + parsed.catalogSeq
-                        + " (< cached " + cached.catalogSeq + ") from " + cand.url;
+                if (parsed.isRulesSeedOnly()) {
+                    recordMirrorFail(cand);
+                    lastErr = new IOException("Invalid GPU Catalog v2 JSON: rules-seed-only document rejected");
+                    continue;
+                }
+
+                /* Anti-rollback guard: reject non-positive catalogSeq or any downgrade below verified cache / seed floor. */
+                long minAllowedSeq = 0L;
+                if (cached != null && cached.catalogSeq > minAllowedSeq) {
+                    minAllowedSeq = cached.catalogSeq;
+                }
+                GpuCatalogLogic.CatalogV2 seedFloor = readSeedCatalogV2(a);
+                if (seedFloor != null && seedFloor.catalogSeq > minAllowedSeq) {
+                    minAllowedSeq = seedFloor.catalogSeq;
+                }
+                if (parsed.catalogSeq <= 0L || (minAllowedSeq > 0L && parsed.catalogSeq < minAllowedSeq)) {
+                    String warn = "GPU Catalog v2 mirror served stale/invalid catalogSeq=" + parsed.catalogSeq
+                        + " (min allowed " + Math.max(1L, minAllowedSeq) + ") from " + cand.url;
                     Log.w(TAG, warn);
                     AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", warn);
                     recordMirrorFail(cand);
@@ -309,8 +357,14 @@ public final class TurnipRepo {
                 }
 
                 synchronized (CATALOG_V2_LOCK) {
-                    writeBytesAtomicChecked(sigFile, (sigText + "\n").getBytes(StandardCharsets.UTF_8));
-                    writeBytesAtomicChecked(jsonFile, idxRes.bytes);
+                    try {
+                        writeBytesAtomicChecked(sigFile, (sigText + "\n").getBytes(StandardCharsets.UTF_8));
+                        writeBytesAtomicChecked(jsonFile, idxRes.bytes);
+                    } catch (IOException writeErr) {
+                        clearCatalogV2MemoLocked();
+                        etagFile.delete();
+                        throw writeErr;
+                    }
                     if (!idxRes.etag.isEmpty()) {
                         writeBytesAtomic(etagFile, (idxRes.etag + "\n").getBytes(StandardCharsets.UTF_8));
                     } else {

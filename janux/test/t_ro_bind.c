@@ -10,7 +10,9 @@
 #include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/un.h>
+#include <sys/wait.h>
 #include <sys/xattr.h>
+#include <linux/mount.h>
 
 static void assert_file_content(const char *path, const char *want) {
     int fd = open(path, O_RDONLY);
@@ -198,16 +200,22 @@ static void check_ro_and_nested_rw(int is_dyn) {
     TEST_ASSERT(chdir("/") == 0);
     close(sfd);
 
-    /* --- 5. fd-based & /proc/self/fd/<N> reopen bypass prevention --- */
+    /* --- 5. fd-based & /proc magic symlink bypass prevention --- */
     int ro_fd = open("/run/test-ro/hello.txt", O_RDONLY);
     TEST_ASSERT(ro_fd >= 0);
+    struct statfs fsfs;
+    memset(&fsfs, 0, sizeof(fsfs));
+    TEST_ASSERT(fstatfs(ro_fd, &fsfs) == 0);
+    TEST_ASSERT((fsfs.f_flags & ST_RDONLY) != 0);
+    TEST_ASSERT_ERRNO(fchmod(ro_fd, 0600), EROFS);
+    TEST_ASSERT_ERRNO(fchmod(ro_dfd, 0700), EROFS);
+    TEST_ASSERT_ERRNO(fchown(ro_fd, 0, 0), EROFS);
+    TEST_ASSERT_ERRNO(fsetxattr(ro_fd, "user.jx", "v", 1, 0), EROFS);
+    TEST_ASSERT_ERRNO(fremovexattr(ro_fd, "user.jx"), EROFS);
     TEST_ASSERT_ERRNO(utimensat(ro_fd, NULL, ts, 0), EROFS);
     TEST_ASSERT_ERRNO(fchownat(ro_fd, "", 0, 0, AT_EMPTY_PATH), EROFS);
-    if (geteuid() == 0) {
-        TEST_ASSERT_ERRNO(fchown(ro_fd, 0, 0), EROFS);
-    }
 
-    char pfd_path[64], pdir_path[96];
+    char pfd_path[128], pdir_path[256];
     snprintf(pfd_path, sizeof(pfd_path), "/proc/self/fd/%d", ro_fd);
     int re_rd = open(pfd_path, O_RDONLY);
     TEST_ASSERT(re_rd >= 0);
@@ -218,6 +226,82 @@ static void check_ro_and_nested_rw(int is_dyn) {
     TEST_ASSERT_ERRNO(open(pdir_path, O_WRONLY | O_CREAT, 0644), EROFS);
     snprintf(pdir_path, sizeof(pdir_path), "/proc/self/fd/%d/hello.txt", ro_dfd);
     TEST_ASSERT_ERRNO(unlink(pdir_path), EROFS);
+    /* Host-passthrough write into RO mount's rw/ mountpoint dir via /proc/self/fd/<ro_dfd>/rw/ must fail EROFS */
+    snprintf(pdir_path, sizeof(pdir_path), "/proc/self/fd/%d/rw/pwn_under_mount.txt", ro_dfd);
+    TEST_ASSERT_ERRNO(open(pdir_path, O_WRONLY | O_CREAT, 0644), EROFS);
+
+    /* /proc/self/task/<tid>/fd/<N> & /proc/self/cwd & /proc/self/task/<tid>/cwd bypass prevention */
+    long tid = syscall(SYS_gettid);
+    snprintf(pfd_path, sizeof(pfd_path), "/proc/self/task/%ld/fd/%d", tid, ro_fd);
+    TEST_ASSERT_ERRNO(open(pfd_path, O_WRONLY), EROFS);
+    snprintf(pfd_path, sizeof(pfd_path), "/proc/%d/task/%ld/fd/%d", (int)getpid(), tid, ro_fd);
+    TEST_ASSERT_ERRNO(open(pfd_path, O_WRONLY), EROFS);
+
+    TEST_ASSERT(chdir("/run/test-ro") == 0);
+    TEST_ASSERT_ERRNO(open("/proc/self/cwd/hello.txt", O_WRONLY), EROFS);
+    TEST_ASSERT_ERRNO(open("/proc/self/cwd/via_cwd.txt", O_WRONLY | O_CREAT, 0644), EROFS);
+    TEST_ASSERT_ERRNO(unlink("/proc/self/cwd/hello.txt"), EROFS);
+    TEST_ASSERT_ERRNO(mkdir("/proc/self/cwd/pwn_cwd_dir", 0755), EROFS);
+    TEST_ASSERT_ERRNO(open("/proc/self/cwd/rw/pwn_cwd_mount.txt", O_WRONLY | O_CREAT, 0644), EROFS);
+    snprintf(pdir_path, sizeof(pdir_path), "/proc/self/task/%ld/cwd/hello.txt", tid);
+    TEST_ASSERT_ERRNO(open(pdir_path, O_WRONLY), EROFS);
+    /* Nested writable bind via /proc/self/cwd MUST still succeed */
+    TEST_ASSERT(chdir("/run/test-ro/rw") == 0);
+    int rw_cwd_fd = open("/proc/self/cwd/via_nested_cwd.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    TEST_ASSERT(rw_cwd_fd >= 0 && write(rw_cwd_fd, "ok", 2) == 2);
+    close(rw_cwd_fd);
+    TEST_ASSERT(unlink("/run/test-ro/rw/via_nested_cwd.txt") == 0);
+    TEST_ASSERT(chdir("/") == 0);
+
+    /* Lexical '..' on /proc/self/fd/<ro_dfd>/.. resolves to /proc/self/fd/ (cannot traverse host parent),
+     * while /proc/self/root/<host_ro> is explicitly intercepted as EROFS. */
+    const char *host_ro = getenv("TEST_RO_HOST_PATH");
+    if (host_ro && host_ro[0] == '/') {
+        const char *base = strrchr(host_ro, '/');
+        if (base && base[1] != '\0') {
+            snprintf(pdir_path, sizeof(pdir_path), "/proc/self/fd/%d/../%s/hello.txt", ro_dfd, base + 1);
+            TEST_ASSERT_ERRNO(open(pdir_path, O_WRONLY), ENOENT);
+        }
+        snprintf(pdir_path, sizeof(pdir_path), "/proc/self/root%s/hello.txt", host_ro);
+        TEST_ASSERT_ERRNO(open(pdir_path, O_WRONLY), EROFS);
+        TEST_ASSERT_ERRNO(unlink(pdir_path), EROFS);
+        snprintf(pdir_path, sizeof(pdir_path), "/proc/self/root%s/pwn_root.txt", host_ro);
+        TEST_ASSERT_ERRNO(open(pdir_path, O_WRONLY | O_CREAT, 0644), EROFS);
+    }
+
+    /* Sibling/child PID /proc/<child>/fd/<N> & /proc/<child>/cwd bypass prevention */
+    int p_ready[2], p_done[2];
+    TEST_ASSERT(pipe(p_ready) == 0 && pipe(p_done) == 0);
+    pid_t ch = fork();
+    TEST_ASSERT(ch >= 0);
+    if (ch == 0) {
+        close(p_ready[0]);
+        close(p_done[1]);
+        if (chdir("/run/test-ro") != 0) _exit(91);
+        int cfd = open("/run/test-ro/hello.txt", O_RDONLY);
+        if (cfd < 0) _exit(92);
+        if (write(p_ready[1], &cfd, sizeof(cfd)) != (ssize_t)sizeof(cfd)) _exit(93);
+        char c = 0;
+        (void)read(p_done[0], &c, 1);
+        close(cfd);
+        _exit(0);
+    }
+    close(p_ready[1]);
+    close(p_done[0]);
+    int child_fd = -1;
+    TEST_ASSERT(read(p_ready[0], &child_fd, sizeof(child_fd)) == (ssize_t)sizeof(child_fd) && child_fd >= 0);
+    close(p_ready[0]);
+    snprintf(pdir_path, sizeof(pdir_path), "/proc/%d/fd/%d", (int)ch, child_fd);
+    TEST_ASSERT_ERRNO(open(pdir_path, O_WRONLY), EROFS);
+    snprintf(pdir_path, sizeof(pdir_path), "/proc/%d/cwd/hello.txt", (int)ch);
+    TEST_ASSERT_ERRNO(open(pdir_path, O_WRONLY), EROFS);
+    TEST_ASSERT_ERRNO(unlink(pdir_path), EROFS);
+    char go = 1;
+    TEST_ASSERT(write(p_done[1], &go, 1) == 1);
+    close(p_done[1]);
+    int wst = 0;
+    TEST_ASSERT(waitpid(ch, &wst, 0) == ch && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+
     close(ro_fd);
 
     /* --- 6. Symlink crossings between RW and RO mounts --- */
@@ -320,13 +404,29 @@ int main(int argc, char **argv) {
         /* Verify RO & nested RW enforcement remains intact in dynamic mode */
         check_ro_and_nested_rw(1);
 
-        /* Verify dynamic bind of a :ro mount inherits DMNT_RDONLY */
+        /* Verify dynamic bind of a :ro mount inherits DMNT_RDONLY and DMNT_LOCK_RDONLY */
         TEST_ASSERT(mkdir("/tmp/dyn_rebind_ro", 0755) == 0 || errno == EEXIST);
         TEST_ASSERT(mount("/run/test-ro", "/tmp/dyn_rebind_ro", NULL, MS_BIND, NULL) == 0);
         assert_file_content("/tmp/dyn_rebind_ro/hello.txt", "ro-payload-12345\n");
         TEST_ASSERT_ERRNO(open("/tmp/dyn_rebind_ro/hello.txt", O_WRONLY), EROFS);
         TEST_ASSERT_ERRNO(open("/tmp/dyn_rebind_ro/new.txt", O_WRONLY | O_CREAT, 0644), EROFS);
         TEST_ASSERT_ERRNO(unlink("/tmp/dyn_rebind_ro/hello.txt"), EROFS);
+
+        /* Verify MS_REMOUNT and mount_setattr CANNOT clear RDONLY on locked CLI :ro mounts or their rebinds */
+        TEST_ASSERT_ERRNO(mount(NULL, "/run/test-ro", NULL, MS_REMOUNT | MS_BIND, NULL), EPERM);
+        TEST_ASSERT_ERRNO(mount(NULL, "/tmp/dyn_rebind_ro", NULL, MS_REMOUNT | MS_BIND, NULL), EPERM);
+        /* Remounting while keeping MS_RDONLY (e.g. adding MS_NOEXEC) MUST succeed */
+        TEST_ASSERT(mount(NULL, "/tmp/dyn_rebind_ro", NULL, MS_REMOUNT | MS_BIND | MS_RDONLY | MS_NOEXEC, NULL) == 0);
+#ifdef SYS_mount_setattr
+        struct mount_attr ma;
+        memset(&ma, 0, sizeof(ma));
+        ma.attr_clr = MOUNT_ATTR_RDONLY;
+        TEST_ASSERT_ERRNO(syscall(SYS_mount_setattr, AT_FDCWD, "/run/test-ro", 0, &ma, sizeof(ma)), EPERM);
+        TEST_ASSERT_ERRNO(syscall(SYS_mount_setattr, AT_FDCWD, "/tmp/dyn_rebind_ro", 0, &ma, sizeof(ma)), EPERM);
+        TEST_ASSERT_ERRNO(syscall(SYS_mount_setattr, AT_FDCWD, "/", AT_RECURSIVE, &ma, sizeof(ma)), EPERM);
+#endif
+        TEST_ASSERT_ERRNO(open("/run/test-ro/hello.txt", O_WRONLY), EROFS);
+        TEST_ASSERT_ERRNO(open("/tmp/dyn_rebind_ro/hello.txt", O_WRONLY), EROFS);
 
         printf("RO_BIND_DYN_OK\n");
         return 0;

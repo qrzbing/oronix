@@ -397,13 +397,14 @@ public final class CreateInstanceActivity extends OronixActivity {
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
         if (!isArm64()) { deviceMatch = null; return; }
-        deviceMatch = GpuDeviceProbe.probeMatch(this, GpuDeviceProbe.cachedGpuRenderer());
+        deviceMatch = GpuDeviceProbe.probeMatchFast(this, GpuDeviceProbe.cachedGpuRenderer());
         TurnipLogic.HostGpuState hostState = TurnipStore.probeHostGpuState(this);
         boolean hostReady = hostState == TurnipLogic.HostGpuState.READY_IDLE
             || hostState == TurnipLogic.HostGpuState.ACTIVE_DMABUF;
         boolean guestReady = GuestGpuStore.readCurrentPack(this) != null
             || !PrefsStore.getVkIcd(this).isEmpty();
-        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
+        if (!allowAsyncProbe || gpuProbeStarted
+                || (GpuDeviceProbe.isGpuProbed() && TurnipRepo.isVerifiedCatalogMemoWarm())
                 || (hostReady && guestReady)) {
             return;
         }
@@ -437,7 +438,7 @@ public final class CreateInstanceActivity extends OronixActivity {
         if (hostReady && (guestReady || GuestConfigLogic.BASE_PROFILE_CLI.equals(baseProfile))) {
             return;
         }
-        GpuCatalogLogic.CatalogV2 cat = TurnipRepo.readCachedCatalogV2(this);
+        GpuCatalogLogic.CatalogV2 cat = TurnipRepo.peekCachedCatalogV2(this);
         String chLabel = GpuCatalogLogic.channelDisplayName(cat, deviceMatch.channelId);
         List<String> notices = deviceMatch.notices(I18n.isChinese());
         String firstNotice = !notices.isEmpty() ? notices.get(0) : "";
