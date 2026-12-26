@@ -167,7 +167,7 @@ stateDiagram-v2
     PIN_BRIDGE --> PIN_DIRECT : TOGGLE_BRIDGE\n(when autoLevel > 0)
     PIN_BRIDGE --> PIN_SHOW : TOGGLE_SOFT_UI\n(when autoLevel < 2 & hidden)
 
-    PIN_SHOW --> AUTO : Soft UI hidden (insets, autoLevel < 2)\nor TOGGLE_SOFT_UI (autoLevel < 2)\nor window change / onPause / hwKbd attached
+    PIN_SHOW --> AUTO : Soft UI hidden (insets; not a latched touch dismissal)\nor TOGGLE_SOFT_UI (autoLevel < 2)\nor window change / onPause / hwKbd attached
     PIN_SHOW --> PIN_BRIDGE : TOGGLE_SOFT_UI\n(when autoLevel == 2 & shown)
     PIN_SHOW --> PIN_DIRECT : TOGGLE_BRIDGE\n(when autoLevel > 0)
 

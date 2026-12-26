@@ -169,7 +169,7 @@ stateDiagram-v2
     PIN_BRIDGE --> PIN_DIRECT : TOGGLE_BRIDGE\n(当 autoLevel > 0)
     PIN_BRIDGE --> PIN_SHOW : TOGGLE_SOFT_UI\n(当 autoLevel < 2 且未显)
 
-    PIN_SHOW --> AUTO : 软键盘收起 (insets hidden, autoLevel < 2)\n或 TOGGLE_SOFT_UI (autoLevel < 2)\n或 切窗 / onPause / 接入实体键盘
+    PIN_SHOW --> AUTO : 软键盘收起 (insets hidden；触屏用户收起被锁存时除外)\n或 TOGGLE_SOFT_UI (autoLevel < 2)\n或 切窗 / onPause / 接入实体键盘
     PIN_SHOW --> PIN_BRIDGE : TOGGLE_SOFT_UI\n(当 autoLevel == 2 且已显)
     PIN_SHOW --> PIN_DIRECT : TOGGLE_BRIDGE\n(当 autoLevel > 0)
 
