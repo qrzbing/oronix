@@ -1,0 +1,515 @@
+{
+  "schemaVersion": 2,
+  "minHostVersionCode": 27,
+  "officialReleasePrefix": "https://github.com/Era-Nova/oronix-gpu/releases/download/",
+  "families": {
+    "turnip": {
+      "displayName": {
+        "en": "Turnip (Adreno)",
+        "zh-CN": "Turnip（Adreno）"
+      },
+      "hostBackend": "turnip",
+      "hostPolicy": {
+        "autoSysVkEligible": false,
+        "preferSysVkBeforeCustomHost": false
+      },
+      "hostLibPrefix": "libvulkan_freedreno",
+      "guestLibName": "libvulkan_freedreno.so",
+      "icdFileName": "freedreno_icd.aarch64.json",
+      "kernelDevices": [
+        "/dev/kgsl-3d0"
+      ],
+      "requiredHostCaps": [
+        "dmabuf",
+        "kgsl"
+      ],
+      "defaultGuestEnv": {}
+    },
+    "panvk": {
+      "displayName": {
+        "en": "PanVK (Mali)",
+        "zh-CN": "PanVK（Mali）"
+      },
+      "hostBackend": "panvk",
+      "hostPolicy": {
+        "autoSysVkEligible": true,
+        "preferSysVkBeforeCustomHost": true
+      },
+      "hostLibPrefix": "libvulkan_panfrost",
+      "guestLibName": "libvulkan_panfrost.so",
+      "icdFileName": "panfrost_icd.aarch64.json",
+      "kernelDevices": [
+        "/dev/mali0"
+      ],
+      "requiredHostCaps": [
+        "dmabuf",
+        "mali_kbase"
+      ],
+      "defaultGuestEnv": {
+        "PANVK_KBASE_DRI3": "1"
+      }
+    }
+  },
+  "channels": {
+    "turnip/standard": {
+      "family": "turnip",
+      "slug": "standard",
+      "displayName": "Standard",
+      "description": {
+        "en": "Adreno 6xx / 7xx (Snapdragon 8 Gen 3 & earlier)",
+        "zh-CN": "Adreno 6xx / 7xx（骁龙 8 Gen 3 及更早）"
+      },
+      "status": "recommended",
+      "experimental": false,
+      "targets": [
+        "host",
+        "guest"
+      ],
+      "fallbackChannels": [
+        "turnip/standard",
+        "turnip/banners-aio"
+      ],
+      "guestEnv": {},
+      "quirks": []
+    },
+    "turnip/a8xx": {
+      "family": "turnip",
+      "slug": "a8xx",
+      "displayName": "A8xx",
+      "description": {
+        "en": "Adreno 8xx (Snapdragon 8 Elite, experimental)",
+        "zh-CN": "Adreno 8xx（骁龙 8 Elite 等，实验性）"
+      },
+      "status": "available",
+      "experimental": true,
+      "targets": [
+        "host",
+        "guest"
+      ],
+      "fallbackChannels": [
+        "turnip/a8xx",
+        "turnip/banners-aio"
+      ],
+      "guestEnv": {},
+      "quirks": []
+    },
+    "turnip/banners-aio": {
+      "family": "turnip",
+      "slug": "banners-aio",
+      "displayName": "Banners-AIO",
+      "description": {
+        "en": "All-in-One Adreno bundle",
+        "zh-CN": "全系 Adreno 合并版"
+      },
+      "status": "available",
+      "experimental": false,
+      "targets": [
+        "host",
+        "guest"
+      ],
+      "fallbackChannels": [
+        "turnip/banners-aio",
+        "turnip/standard"
+      ],
+      "guestEnv": {},
+      "quirks": []
+    },
+    "turnip/8g2-oneui": {
+      "family": "turnip",
+      "slug": "8g2-oneui",
+      "displayName": "8G2-OneUI",
+      "description": {
+        "en": "Snapdragon 8 Gen 2 One UI flicker fix",
+        "zh-CN": "骁龙 8 Gen 2 One UI 闪烁修复"
+      },
+      "status": "recommended",
+      "experimental": false,
+      "targets": [
+        "host",
+        "guest"
+      ],
+      "fallbackChannels": [
+        "turnip/8g2-oneui",
+        "turnip/standard",
+        "turnip/banners-aio"
+      ],
+      "guestEnv": {},
+      "quirks": []
+    },
+    "turnip/710-720-test": {
+      "family": "turnip",
+      "slug": "710-720-test",
+      "displayName": "710-720-Test",
+      "description": {
+        "en": "Adreno 710 / 720 / 722 (experimental)",
+        "zh-CN": "Adreno 710 / 720 / 722（实验性）"
+      },
+      "status": "available",
+      "experimental": true,
+      "targets": [
+        "host",
+        "guest"
+      ],
+      "fallbackChannels": [
+        "turnip/710-720-test",
+        "turnip/standard"
+      ],
+      "guestEnv": {},
+      "quirks": []
+    },
+    "turnip/mrpurple": {
+      "family": "turnip",
+      "slug": "mrpurple",
+      "displayName": "MrPurple (Host-only)",
+      "description": {
+        "en": "Community Adreno Host-only Turnip builds (experimental, Android Host only)",
+        "zh-CN": "社区 MrPurple Turnip 驱动（实验性，仅 Android 宿主端）"
+      },
+      "status": "available",
+      "experimental": true,
+      "targets": [
+        "host"
+      ],
+      "fallbackChannels": [
+        "turnip/mrpurple",
+        "turnip/standard"
+      ],
+      "guestEnv": {},
+      "quirks": [
+        "host-only-turnip"
+      ]
+    },
+    "panvk/universal": {
+      "family": "panvk",
+      "slug": "universal",
+      "displayName": "PanVK-Universal",
+      "description": {
+        "en": "ARM Mali / Immortalis v6–v14 (Dimensity / XRing O1 / Tensor G1–G4 / Exynos)",
+        "zh-CN": "ARM Mali / Immortalis v6–v14（天玑 / 玄戒 O1 / Tensor G1–G4 / Exynos）"
+      },
+      "status": "recommended",
+      "experimental": false,
+      "targets": [
+        "host",
+        "guest"
+      ],
+      "fallbackChannels": [
+        "panvk/universal"
+      ],
+      "guestEnv": {
+        "PANVK_KBASE_DRI3": "1"
+      },
+      "quirks": []
+    },
+    "panvk/kirin990": {
+      "family": "panvk",
+      "slug": "kirin990",
+      "displayName": "PanVK-Kirin990",
+      "description": {
+        "en": "Huawei Kirin 990 / Mali-G76 Bifrost v7 (HarmonyOS 4.2 / EMUI kbase 11.38, experimental)",
+        "zh-CN": "华为麒麟 990 / Mali-G76 Bifrost v7（HarmonyOS 4.2 / EMUI kbase 11.38，实验性）"
+      },
+      "status": "available",
+      "experimental": true,
+      "targets": [
+        "host",
+        "guest"
+      ],
+      "fallbackChannels": [
+        "panvk/kirin990",
+        "panvk/universal"
+      ],
+      "guestEnv": {
+        "PANVK_KBASE_DRI3": "1"
+      },
+      "quirks": [
+        "kirin990-kbase"
+      ]
+    }
+  },
+  "quirks": {
+    "kirin990-kbase": {
+      "hostPolicyOverride": {
+        "autoSysVkEligible": true,
+        "preferSysVkBeforeCustomHost": true
+      },
+      "guestEnv": {
+        "PANVK_KBASE_DRI3": "1"
+      },
+      "compat": {
+        "minHostVersionCode": 27
+      },
+      "notice": {
+        "en": "Kirin 990 Mali-G76 (kbase uAPI 11.38) uses 32-byte MEM_IMPORT and 72-byte JM atoms. System Vulkan Mode 2A works on HarmonyOS 4.2 hosts; Guest uses the Kirin 990 Bifrost build.",
+        "zh-CN": "麒麟 990 Mali-G76（kbase uAPI 11.38）需要 32 字节 MEM_IMPORT 与 72 字节 JM atom 适配。HarmonyOS 4.2 宿主端支持系统 Vulkan Mode 2A，客体端请使用麒麟 990 Bifrost 专用构建。"
+      }
+    },
+    "host-only-turnip": {
+      "hostPolicyOverride": {},
+      "guestEnv": {},
+      "compat": {},
+      "notice": {
+        "en": "This channel provides Android Host binaries only; pair it with a Linux Guest channel such as turnip/standard.",
+        "zh-CN": "该频道仅提供 Android 宿主端驱动；客体端请搭配 turnip/standard 等支持 Linux glibc 的频道。"
+      }
+    }
+  },
+  "adrenoRegex": "adreno[^0-9]*([6-9][0-9]{2})",
+  "deviceRules": [
+    {
+      "id": "mali-v15-unsupported",
+      "action": "unsupported",
+      "when": {
+        "rendererRegex": "(?:mali|immortalis)[^a-z0-9]*g2(?:[^0-9]|$)",
+        "socPrefixes": [
+          "XRING O3",
+          "XRINGO3"
+        ]
+      },
+      "reason": {
+        "en": "Mali-G2 (Arch v15) is not yet supported by PanVK (v6–v14 only); avoid installing PanVK to prevent black screens or crashes.",
+        "zh-CN": "Mali-G2（Arch v15，如玄戒 O3）暂未被 PanVK 支持（当前仅支持 v6–v14），请勿安装 PanVK 以免黑屏或闪退。"
+      }
+    },
+    {
+      "id": "mali-legacy-unsupported",
+      "action": "unsupported",
+      "when": {
+        "rendererRegex": "mali[^a-z0-9]*(?:t[678][0-9]{2}|[234][057]0)(?:[^0-9]|$)"
+      },
+      "reason": {
+        "en": "Legacy Mali Utgard/Midgard GPUs (pre-Bifrost) have no PanVK Vulkan driver.",
+        "zh-CN": "早期 Mali Utgard / Midgard GPU（Bifrost 之前架构）不支持 PanVK 驱动。"
+      }
+    },
+    {
+      "id": "powervr-unsupported",
+      "action": "unsupported",
+      "when": {
+        "rendererRegex": "(?:powervr|img\\s*(?:dxt|bxm|bxs|cxt|ge|gm|rogue))",
+        "socPrefixes": [
+          "TENSOR G5",
+          "MT6855"
+        ]
+      },
+      "reason": {
+        "en": "PowerVR GPUs (e.g. Pixel 10 Tensor G5) have no open-source Linux direct-passthrough Vulkan driver yet; use wl_shm software rendering.",
+        "zh-CN": "PowerVR GPU（如 Pixel 10 Tensor G5）目前尚无开源 Linux 直通 Vulkan 驱动，当前将使用 wl_shm 软件呈现。"
+      }
+    },
+    {
+      "id": "xclipse-unsupported",
+      "action": "unsupported",
+      "when": {
+        "rendererRegex": "xclipse",
+        "socPrefixes": [
+          "S5E9925",
+          "S5E9945",
+          "S5E9955",
+          "S5E8845",
+          "S5E8855"
+        ]
+      },
+      "reason": {
+        "en": "Samsung Xclipse (RDNA) is not yet supported for direct passthrough (tracked for future Mesa RADV support); use wl_shm for now.",
+        "zh-CN": "三星 Xclipse（RDNA）暂不支持直通加速（后续评估 Mesa RADV 路线），当前请使用 wl_shm。"
+      }
+    },
+    {
+      "id": "maleoon-unsupported",
+      "action": "unsupported",
+      "when": {
+        "rendererRegex": "maleoon",
+        "socPrefixes": [
+          "KIRIN9000S",
+          "KIRIN9010",
+          "KIRIN9020"
+        ]
+      },
+      "reason": {
+        "en": "Huawei Maleoon GPUs have no open-source Vulkan passthrough driver; use wl_shm software rendering.",
+        "zh-CN": "华为 Maleoon GPU 尚无开源 Vulkan 直通驱动，当前将使用 wl_shm 软件呈现。"
+      }
+    },
+    {
+      "id": "adreno-legacy-unsupported",
+      "action": "unsupported",
+      "when": {
+        "rendererRegex": "adreno[^0-9]*([1-5][0-9]{2})"
+      },
+      "reason": {
+        "en": "Adreno 5xx and earlier GPUs are not supported by Turnip (Adreno 6xx+ required).",
+        "zh-CN": "Adreno 5xx 及更早 GPU 不受 Turnip 支持（需 Adreno 6xx 及以上）。"
+      }
+    },
+    {
+      "id": "software-unsupported",
+      "action": "unsupported",
+      "when": {
+        "rendererRegex": "(?:swiftshader|llvmpipe|softpipe|vivante)"
+      },
+      "reason": {
+        "en": "Software or unsupported GPU detected; hardware Vulkan passthrough is unavailable.",
+        "zh-CN": "检测到软件渲染器或不支持的 GPU，无法启用硬件 Vulkan 直通。"
+      }
+    },
+    {
+      "id": "kirin990-mali-g76",
+      "action": "recommend",
+      "when": {
+        "allOf": true,
+        "rendererRegex": "mali[^a-z0-9]*g76(?:[^0-9]|$)",
+        "manufacturers": [
+          "huawei",
+          "honor"
+        ]
+      },
+      "channel": "panvk/kirin990",
+      "quirks": [
+        "kirin990-kbase"
+      ]
+    },
+    {
+      "id": "kirin990-soc",
+      "action": "recommend",
+      "when": {
+        "socPrefixes": [
+          "KIRIN990",
+          "KIRIN 990",
+          "HI3690",
+          "KIRIN980",
+          "HI3680"
+        ]
+      },
+      "channel": "panvk/kirin990",
+      "quirks": [
+        "kirin990-kbase"
+      ]
+    },
+    {
+      "id": "panvk-mali-universal",
+      "action": "recommend",
+      "when": {
+        "rendererRegex": "(?:mali|immortalis)[^a-z0-9]*(?:g1[\\s-]*(?:ultra|premium|pro)|g[35679][0-9]{1,2})(?:[^0-9]|$)",
+        "socPrefixes": [
+          "MT6993",
+          "MT6991",
+          "MT6989",
+          "MT6985",
+          "MT6983",
+          "MT6899",
+          "MT6897",
+          "MT6895",
+          "MT6893",
+          "MT6886",
+          "MT6878",
+          "MT6877",
+          "XRING O1",
+          "XRINGO1",
+          "GS101",
+          "GS201",
+          "TENSOR G1",
+          "TENSOR G2",
+          "TENSOR G3",
+          "TENSOR G4",
+          "S5E9840",
+          "S5E9830",
+          "S5E8835",
+          "S5E8825"
+        ]
+      },
+      "channel": "panvk/universal",
+      "quirks": []
+    },
+    {
+      "id": "adreno-8g2-oneui",
+      "action": "recommend",
+      "when": {
+        "adrenoExact": [
+          740
+        ],
+        "socPrefixes": [
+          "SM8550",
+          "QCS8550",
+          "QCM8550"
+        ],
+        "manufacturers": [
+          "samsung"
+        ],
+        "requireOneUi": true
+      },
+      "channel": "turnip/8g2-oneui",
+      "quirks": []
+    },
+    {
+      "id": "adreno-8xx",
+      "action": "recommend",
+      "when": {
+        "adrenoRange": [
+          800,
+          999
+        ],
+        "socPrefixes": [
+          "SM8750",
+          "SM8735",
+          "SM8850",
+          "SM8845",
+          "QCS8750"
+        ]
+      },
+      "channel": "turnip/a8xx",
+      "quirks": []
+    },
+    {
+      "id": "adreno-710-720",
+      "action": "recommend",
+      "when": {
+        "adrenoExact": [
+          710,
+          720,
+          722
+        ],
+        "socPrefixes": [
+          "SM6450",
+          "SM7435",
+          "SM7550",
+          "SM7635",
+          "SM7750"
+        ]
+      },
+      "channel": "turnip/710-720-test",
+      "quirks": []
+    },
+    {
+      "id": "adreno-6xx-7xx-standard",
+      "action": "recommend",
+      "when": {
+        "adrenoRange": [
+          600,
+          799
+        ],
+        "socPrefixes": [
+          "SM8650",
+          "SM8635",
+          "SM8550",
+          "SM8475",
+          "SM8450",
+          "SM8350",
+          "SM8250",
+          "SM8150",
+          "SM7675",
+          "SM7475",
+          "SM7450",
+          "SM7325",
+          "SM7250",
+          "SM7150",
+          "SM7125",
+          "QCS8550",
+          "QCM8550"
+        ]
+      },
+      "channel": "turnip/standard",
+      "quirks": []
+    }
+  ]
+}

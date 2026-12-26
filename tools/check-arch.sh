@@ -246,6 +246,8 @@ PURE_JVM_FILES=(
     "$JAVA_ROOT/template/ConfigBundleLogic.java"
     "$JAVA_ROOT/template/TemplateLogic.java"
     "$JAVA_ROOT/template/TemplateSourceLogic.java"
+    "$JAVA_ROOT/gpu/Elf64InspectLogic.java"
+    "$JAVA_ROOT/gpu/GpuCatalogLogic.java"
     "$JAVA_ROOT/gpu/TurnipLogic.java"
     "$JAVA_ROOT/platform/AudioFocusLogic.java"
     "$JAVA_ROOT/platform/CastAtlasLogic.java"
