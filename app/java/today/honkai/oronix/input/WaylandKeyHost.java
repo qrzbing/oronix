@@ -10,6 +10,7 @@ public interface WaylandKeyHost {
     boolean isImeTextEditor();
     default boolean isWaylandImeEnabled() { return false; }
     default boolean isImeComposing() { return false; }
+    default boolean isImeWindowHiddenExact() { return false; }
     default void onPhysicalTypingKeyToIme() {}
     void commitImeKeyChars(String text);
     boolean isPointerLockedOrCaptured();

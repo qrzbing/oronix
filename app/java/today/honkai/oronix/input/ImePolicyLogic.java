@@ -1463,6 +1463,22 @@ public final class ImePolicyLogic {
         return hasCtrlAltMeta || isShiftSpace || forcePreImeKey;
     }
 
+    /**
+     * Returns true when a bare horizontal navigation key (Left/Right/Home/End) should bypass
+     * a hidden Android IME in {@code onKeyPreIme()} and go straight to Linux.
+     * Fires only when exact IME visibility is available (API >= 30), no IME window/candidate bar
+     * is visible, and no preedit composition is active — preventing invisible IME states
+     * (such as Xime's hidden clipboard-suggestion mode) from swallowing cursor movement while
+     * keeping candidate navigation intact whenever any IME bar is visible.
+     */
+    public static boolean shouldBypassHiddenImeForNavKey(boolean optInEnabled,
+                                                         boolean isNavKey,
+                                                         boolean hasExactImeVisibility,
+                                                         boolean imeInsetsVisible,
+                                                         boolean imeComposing) {
+        return optInEnabled && isNavKey && hasExactImeVisibility && !imeInsetsVisible && !imeComposing;
+    }
+
     private static int resolveVirtualModChar(char ch, int mods) {
         int code = asciiToEvdev(ch);
         if (code == 0) return 0;

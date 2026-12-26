@@ -920,6 +920,7 @@ public final class TouchpadControllerActivity extends Activity
     @Override public boolean isImeTextEditor() { return ime.isTextEditor(); }
     @Override public boolean isWaylandImeEnabled() { return ime != null && ime.isWaylandImeEnabled(); }
     @Override public boolean isImeComposing() { return ime != null && ime.isImeComposing(); }
+    @Override public boolean isImeWindowHiddenExact() { return ime != null && ime.isImeWindowHiddenExact(); }
     @Override public void onPhysicalTypingKeyToIme() { if (ime != null) ime.onPhysicalTypingKeyToIme(); }
     @Override public void commitImeKeyChars(String text) { ime.commitKeyChars(text); }
     @Override public boolean isPointerLockedOrCaptured() { return mouseController != null && mouseController.isPointerLockedOrCaptured(); }

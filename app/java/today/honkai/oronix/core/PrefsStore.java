@@ -108,6 +108,7 @@ public final class PrefsStore {
     static final String KEY_IME_FLOATING_BTN_TAP = "wayland_ime_floating_btn_tap";
     static final String KEY_IME_FLOATING_BTN_LONG_PRESS = "wayland_ime_floating_btn_long_press";
     static final String KEY_IME_SWITCH_TOAST = "wayland_ime_switch_toast";
+    static final String KEY_IME_NAV_BYPASS_HIDDEN = "wayland_ime_nav_bypass_hidden";
     public static final String FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
     public static final String FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
     static final String KEY_FILE_DIALOG_MODE = "file_dialog_mode";
@@ -763,6 +764,12 @@ public final class PrefsStore {
     public static void setImeSwitchToastEnabled(Context ctx, boolean enabled) {
         if (ctx != null) prefs(ctx).edit().putBoolean(KEY_IME_SWITCH_TOAST, enabled).apply();
     }
+    public static boolean isImeNavBypassHiddenEnabled(Context ctx) {
+        return ctx != null && prefs(ctx).getBoolean(KEY_IME_NAV_BYPASS_HIDDEN, false);
+    }
+    public static void setImeNavBypassHiddenEnabled(Context ctx, boolean enabled) {
+        if (ctx != null) prefs(ctx).edit().putBoolean(KEY_IME_NAV_BYPASS_HIDDEN, enabled).apply();
+    }
     public static boolean isImeSettingsDefault(Context ctx) {
         return ImePolicyLogic.IME_MODE_RESIZE.equals(getImeMode(ctx))
             && isImeAutoPopupEnabled(ctx)
@@ -772,7 +779,8 @@ public final class PrefsStore {
             && ImePolicyLogic.DEFAULT_FLOATING_BTN_TAP_ACTION.equals(getImeFloatingBtnTapAction(ctx))
             && ImePolicyLogic.DEFAULT_FLOATING_BTN_LONG_PRESS_ACTION.equals(getImeFloatingBtnLongPressAction(ctx))
             && ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY.equals(getImeDismissPolicy(ctx))
-            && !isImeSwitchToastEnabled(ctx);
+            && !isImeSwitchToastEnabled(ctx)
+            && !isImeNavBypassHiddenEnabled(ctx);
     }
     public static void resetImeSettings(Context ctx) {
         prefs(ctx).edit()
@@ -786,6 +794,7 @@ public final class PrefsStore {
             .remove(KEY_IME_FLOATING_BTN_LONG_PRESS)
             .remove(KEY_IME_DISMISS_POLICY)
             .remove(KEY_IME_SWITCH_TOAST)
+            .remove(KEY_IME_NAV_BYPASS_HIDDEN)
             .apply();
     }
     public static String getFileDialogMode(Context ctx) {

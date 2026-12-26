@@ -437,6 +437,13 @@ public final class WaylandKeyboardController {
         KeybindingLogic.Config cfg = host.getKeybindingConfig();
         boolean forcePreImeKey = runtimeState.shouldForcePreIme(
             cfg, rawEvdev, rawSideMods, railLogic.getActiveVirtualModMask(), contextFlags);
+        boolean isNavKey = kc == KeyEvent.KEYCODE_DPAD_LEFT
+            || kc == KeyEvent.KEYCODE_DPAD_RIGHT
+            || kc == KeyEvent.KEYCODE_MOVE_HOME
+            || kc == KeyEvent.KEYCODE_MOVE_END;
+        if (!forcePreImeKey && isNavKey && !imeComposing && host.isImeWindowHiddenExact()) {
+            forcePreImeKey = true;
+        }
         boolean trackedPreImeDown = isPreImeKeyTracked(kc);
 
         if (!ImePolicyLogic.shouldInterceptKeyPreIme(

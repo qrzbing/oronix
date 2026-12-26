@@ -1033,6 +1033,20 @@ public final class ImePolicyLogicTest {
                 true, true, true, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
             "already-enabled wlEnabled skips provisional rebind");
 
+        /* Hidden-IME horizontal navigation key opt-in bypass (prevents invisible IME ghost-swallowing Left/Right) */
+        check(ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, true, true, false, false),
+            "opt-in + API 30+ hidden IME + not composing bypasses nav key to Linux");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(false, true, true, false, false),
+            "opt-in disabled never bypasses nav keys");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, true, true, true, false),
+            "visible IME candidate bar keeps nav keys for candidate selection");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, true, true, false, true),
+            "active preedit composing keeps nav keys for IME");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, true, false, false, false),
+            "API 29 without exact IME visibility does not force nav bypass");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, false, true, false, false),
+            "non-nav keys never trigger hidden-IME nav bypass");
+
         /* 16. Debug overlay RectBox & ImeDebugSnapshot formatting */
         ImePolicyLogic.RectBox curBox = ImePolicyLogic.computeMappedCursorBox(100, 200, 2, 30, 10f, 20f, 1.5f, 1.5f, 2f);
         check(curBox != null && curBox.left == 160f && curBox.top == 320f && curBox.right == 163f && curBox.bottom == 365f,

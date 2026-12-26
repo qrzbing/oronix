@@ -208,25 +208,14 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             host.render();
         });
 
-        /* 3. Automatic popup (touch + optional physical keyboard IME window) */
-        form.section(I18n.t(S.setsec_ime_sec_auto_popup), card -> {
-            card.toggle(
-                I18n.t(S.setsec_ime_auto_popup_title), I18n.t(S.setsec_ime_auto_popup_sub),
-                PrefsStore.isImeAutoPopupEnabled(act), on -> {
-                    PrefsStore.setImeAutoPopupEnabled(act, on);
-                    WaylandServer.refreshDisplaySettings();
-                    host.render();
-                });
-            if (PrefsStore.EXT_HW_KBD_ANDROID_IME.equals(localHwKbdMode)) {
-                card.toggle(
-                    I18n.t(S.setsec_ime_hw_auto_show_title), I18n.t(S.setsec_ime_hw_auto_show_sub),
-                    PrefsStore.isHwKbdAutoShowImeEnabled(act), on -> {
-                        PrefsStore.setHwKbdAutoShowImeEnabled(act, on);
-                        WaylandServer.refreshDisplaySettings();
-                        host.render();
-                    });
-            }
-        });
+        /* 3. Automatic popup (touch) */
+        form.section(I18n.t(S.setsec_ime_sec_auto_popup), card -> card.toggle(
+            I18n.t(S.setsec_ime_auto_popup_title), I18n.t(S.setsec_ime_auto_popup_sub),
+            PrefsStore.isImeAutoPopupEnabled(act), on -> {
+                PrefsStore.setImeAutoPopupEnabled(act, on);
+                WaylandServer.refreshDisplaySettings();
+                host.render();
+            }));
 
         /* 4. Floating IME button (orthogonal to direct / android_ime; customizable tap & long-press) */
         String curBtnMode = PrefsStore.getImeFloatingBtnMode(act);
@@ -341,7 +330,26 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                 host.render();
             }));
 
-        /* 8. Reset IME settings */
+        /* 8. Compatibility workarounds for buggy third-party IMEs (all opt-in, default off) */
+        form.section(I18n.t(S.setsec_ime_sec_compat), card -> {
+            if (PrefsStore.EXT_HW_KBD_ANDROID_IME.equals(localHwKbdMode)) {
+                card.toggle(
+                    I18n.t(S.setsec_ime_hw_auto_show_title), I18n.t(S.setsec_ime_hw_auto_show_sub),
+                    PrefsStore.isHwKbdAutoShowImeEnabled(act), on -> {
+                        PrefsStore.setHwKbdAutoShowImeEnabled(act, on);
+                        WaylandServer.refreshDisplaySettings();
+                        host.render();
+                    });
+            }
+            card.toggle(
+                I18n.t(S.setsec_ime_nav_bypass_title), I18n.t(S.setsec_ime_nav_bypass_sub),
+                PrefsStore.isImeNavBypassHiddenEnabled(act), on -> {
+                    PrefsStore.setImeNavBypassHiddenEnabled(act, on);
+                    host.render();
+                });
+        });
+
+        /* 9. Reset IME settings */
         form.section(I18n.t(S.setsec_kbd_sec_reset), card -> card
             .action(I18n.t(S.setsec_ime_reset_title), I18n.t(S.setsec_ime_reset_sub), true, () -> {
                 if (PrefsStore.isImeSettingsDefault(act)) {

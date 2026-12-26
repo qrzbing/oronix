@@ -481,6 +481,23 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         return activeIc != null && activeIc.hasComposing();
     }
 
+    /**
+     * Opt-in guard: true only when the user enabled hidden-IME nav-key bypass AND API >= 30 can
+     * accurately confirm that no Android IME window/candidate bar is currently visible.
+     */
+    public boolean isImeWindowHiddenExact() {
+        Activity act = host.getHostActivity();
+        boolean optIn = PrefsStore.isImeNavBypassHiddenEnabled(act);
+        boolean hasExact = Build.VERSION.SDK_INT >= 30
+            && ImePlatformAdapter.effectiveApiLevel(act) >= 30;
+        boolean curVis = hasExact
+            ? ImePlatformAdapter.isImeInsetsVisible(rootView(), imeInsetsVisible)
+            : true;
+        if (hasExact) imeInsetsVisible = curVis;
+        return ImePolicyLogic.shouldBypassHiddenImeForNavKey(
+            optIn, true, hasExact, curVis, isImeComposing());
+    }
+
     public boolean isTextEditor() {
         return currentBinding.isBound();
     }

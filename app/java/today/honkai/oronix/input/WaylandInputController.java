@@ -147,6 +147,10 @@ public final class WaylandInputController {
             WaylandImeController ime = host.getImeController();
             return ime != null && ime.isImeComposing();
         }
+        @Override public boolean isImeWindowHiddenExact() {
+            WaylandImeController ime = host.getImeController();
+            return ime != null && ime.isImeWindowHiddenExact();
+        }
         @Override public void onPhysicalTypingKeyToIme() {
             WaylandImeController ime = host.getImeController();
             if (ime != null) ime.onPhysicalTypingKeyToIme();
