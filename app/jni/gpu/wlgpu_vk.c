@@ -33,7 +33,19 @@ const char *g_wlgpu_test_hwstub_path = NULL;
 int g_wlgpu_test_hwstub_dlopen_count = 0;
 int g_wlgpu_test_hwstub_dlopen_last_flags = 0;
 int g_wlgpu_test_hwstub_dlclose_count = 0;
+int g_wlgpu_test_dmabuf_import_warn_count = 0;
 #endif
+
+static uint32_t g_dmabuf_import_warn_cnt;
+
+static int should_log_dmabuf_import_err(void) {
+    uint32_t n = __atomic_add_fetch(&g_dmabuf_import_warn_cnt, 1U, __ATOMIC_RELAXED);
+    int emit = (n <= 4U) || ((n & (n - 1U)) == 0U);
+#ifdef WLGPU_VK_HOST_TEST
+    if (emit) __atomic_add_fetch(&g_wlgpu_test_dmabuf_import_warn_count, 1, __ATOMIC_RELAXED);
+#endif
+    return emit;
+}
 
 static char g_vk_err[256];
 /* Leaf mutex protecting g_vk_err (never nested with g_lock or g_vk_lock). */
@@ -143,6 +155,7 @@ static int format_mod_has_features(PFN_vkGetPhysicalDeviceFormatProperties2 gfp2
 static void vk_shutdown_only(void) {
     __atomic_store_n(&g_vk_caps, 0U, __ATOMIC_RELEASE);
     __atomic_store_n(&g_vk.ready, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_dmabuf_import_warn_cnt, 0U, __ATOMIC_RELEASE);
     if (g_vk.dev) {
         if (g_vk.queue && g_vk.queueWaitIdle) g_vk.queueWaitIdle(g_vk.queue);
         if (g_vk.pool && g_vk.destroyCommandPool) g_vk.destroyCommandPool(g_vk.dev, g_vk.pool, NULL);
@@ -1008,6 +1021,7 @@ int wlgpu_init_target(const char *driver_path, int target_mode) {
         wlgpu_shutdown();
     }
     wlgpu_present_reset_sync_cache();
+    __atomic_store_n(&g_dmabuf_import_warn_cnt, 0U, __ATOMIC_RELEASE);
     if (target_mode == WLGPU_TARGET_CUSTOM_ICD) {
         if (!driver_path || !driver_path[0]) {
             LOGI("No custom host Vulkan ICD configured; dmabuf disabled");
@@ -1091,7 +1105,12 @@ static struct wlgpu_buf *vk_import_dmabuf_internal(int fd, uint32_t w, uint32_t 
     int mod_ok = (modifier == WLGPU_MOD_LINEAR) ||
                  ((caps & WLGPU_CAP_UBWC) && modifier == WLGPU_MOD_QCOM_COMPRESSED);
     if ((require_ready && !(caps & WLGPU_CAP_READY)) ||
-        fd < 0 || w == 0 || h == 0 || stride < w * 4 || !mod_ok) {
+        fd < 0 || w == 0 || h == 0 || (uint64_t)stride < (uint64_t)w * 4ULL || !mod_ok) {
+        if (require_ready && should_log_dmabuf_import_err()) {
+            LOGW("dmabuf import rejected (ready=%d fd=%d %ux%u stride=%u fmt=0x%x mod=0x%llx mod_ok=%d)",
+                 (caps & WLGPU_CAP_READY) ? 1 : 0, fd, w, h, stride, drm_format,
+                 (unsigned long long)modifier, mod_ok);
+        }
         if (fd >= 0) close(fd);
         return NULL;
     }
@@ -1102,12 +1121,25 @@ static struct wlgpu_buf *vk_import_dmabuf_internal(int fd, uint32_t w, uint32_t 
         case DRM_FORMAT_ARGB8888: vk_fmt = VK_FORMAT_B8G8R8A8_UNORM; opaque = 0; break;
         case DRM_FORMAT_XBGR8888: vk_fmt = VK_FORMAT_R8G8B8A8_UNORM; opaque = 1; break;
         case DRM_FORMAT_ABGR8888: vk_fmt = VK_FORMAT_R8G8B8A8_UNORM; opaque = 0; break;
-        default: close(fd); return NULL;
+        default:
+            if (require_ready && should_log_dmabuf_import_err()) {
+                LOGW("dmabuf import unsupported fmt=0x%x (%ux%u mod=0x%llx)",
+                     drm_format, w, h, (unsigned long long)modifier);
+            }
+            close(fd);
+            return NULL;
     }
 
     off_t fd_sz = lseek(fd, 0, SEEK_END);
     uint64_t need = (uint64_t)offset + (uint64_t)stride * (uint64_t)h;
-    if (fd_sz > 0 && (uint64_t)fd_sz < need) { close(fd); return NULL; }
+    if (fd_sz > 0 && (uint64_t)fd_sz < need) {
+        if (require_ready && should_log_dmabuf_import_err()) {
+            LOGW("dmabuf fd too small (%lld < %llu, %ux%u off=%u stride=%u)",
+                 (long long)fd_sz, (unsigned long long)need, w, h, offset, stride);
+        }
+        close(fd);
+        return NULL;
+    }
 
     int dup_fd = fcntl(fd, F_DUPFD_CLOEXEC, 0);
 
@@ -1137,6 +1169,9 @@ static struct wlgpu_buf *vk_import_dmabuf_internal(int fd, uint32_t w, uint32_t 
     wlgpu_vk_lock();
     if (!g_vk.dev || (require_ready && !g_vk.ready)) {
         wlgpu_vk_unlock();
+        if (require_ready && should_log_dmabuf_import_err()) {
+            LOGW("dmabuf import aborted: Vulkan device not ready");
+        }
         if (dup_fd >= 0) close(dup_fd);
         close(fd);
         return NULL;
@@ -1192,10 +1227,15 @@ static struct wlgpu_buf *vk_import_dmabuf_internal(int fd, uint32_t w, uint32_t 
         close(fd); /* Vulkan only takes ownership on VK_SUCCESS */
         return NULL;
     }
-    if (g_vk.bindImageMemory(g_vk.dev, img, mem, 0) != VK_SUCCESS) {
+    VkResult br = g_vk.bindImageMemory(g_vk.dev, img, mem, 0);
+    if (br != VK_SUCCESS) {
         g_vk.destroyImage(g_vk.dev, img, NULL);
         g_vk.freeMemory(g_vk.dev, mem, NULL);
         wlgpu_vk_unlock();
+        if (require_ready && should_log_dmabuf_import_err()) {
+            LOGW("dmabuf bindImageMemory=%d (%ux%u fmt=0x%x mod=0x%llx)",
+                 (int)br, w, h, drm_format, (unsigned long long)modifier);
+        }
         if (dup_fd >= 0) close(dup_fd);
         return NULL;
     }

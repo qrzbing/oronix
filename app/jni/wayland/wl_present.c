@@ -147,13 +147,41 @@ void gw_list_detach_and_free(struct gw_list *l) {
     l->cap = (int)(sizeof(l->inline_buf) / sizeof(l->inline_buf[0]));
 }
 
+/* Sound full-surface opaque check in surface-local (logical) coordinates.
+ * Returns 1 ONLY when c_opaque_reg is a provably exact single rectangle covering [0, lw) x [0, lh). */
+int surf_is_fully_opaque(const struct wl_surf *s) {
+    if (!s || s->c_opaque_reg.empty || !s->c_opaque_reg.exact_rect) return 0;
+    int64_t lw = 0, lh = 0;
+    if (s->c_dw > 0 && s->c_dh > 0) {
+        lw = s->c_dw;
+        lh = s->c_dh;
+    } else {
+        int64_t sc = s->scale > 0 ? (int64_t)s->scale : 1;
+        if (s->c_sw > 0 && s->c_sh > 0) {
+            lw = ((int64_t)s->c_sw + sc - 1) / sc;
+            lh = ((int64_t)s->c_sh + sc - 1) / sc;
+        } else if (s->c_bw > 0 && s->c_bh > 0) {
+            lw = ((int64_t)s->c_bw + sc - 1) / sc;
+            lh = ((int64_t)s->c_bh + sc - 1) / sc;
+        } else {
+            return 0;
+        }
+    }
+    if (lw <= 0 || lh <= 0) return 0;
+    return s->c_opaque_reg.x <= 0 &&
+           s->c_opaque_reg.y <= 0 &&
+           s->c_opaque_reg.x + s->c_opaque_reg.w >= lw &&
+           s->c_opaque_reg.y + s->c_opaque_reg.h >= lh;
+}
+
 /* Route wl_shm through ASurfaceControl so the host SurfaceView BLAST layer never
  * gets a buffer-to-display scale transform that would distort child subsurface coordinates.
  * Caller holds g_lock on entry; unlocks g_lock across the SHM copy/present and relocks before returning. */
-int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
-                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                         int32_t z_order, float hz, struct shm_buf *b,
-                         int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
+int present_shm_opaque_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
+                                int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                                int32_t z_order, float hz, struct shm_buf *b,
+                                int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                                int surf_opaque) {
     if (!c || !c->in_use || c->dead || !layer || !nw || !b || !b->pool || !b->pool->map || !b->pool->map->data) {
         return 0;
     }
@@ -167,7 +195,7 @@ int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeW
     ANativeWindow_acquire(nw);
     shm_map_ref(map);
     uint32_t offset = b->offset, stride = b->stride, bw = b->w, bh = b->h;
-    int opaque = (b->format == 1);
+    int opaque = (b->format == 1) || (surf_opaque != 0);
     size_t map_size = map->size;
 
     pthread_mutex_unlock(&g_lock);
@@ -184,6 +212,14 @@ int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeW
         if (c->in_use && !c->dead) send_error(c, 1, 3, "truncated shm pool");
     }
     return rc;
+}
+
+int present_shm_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
+                         int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                         int32_t z_order, float hz, struct shm_buf *b,
+                         int32_t sx, int32_t sy, int32_t sw, int32_t sh) {
+    return present_shm_opaque_unlocked(c, layer, nw, dx, dy, dw, dh, z_order, hz, b,
+                                       sx, sy, sw, sh, 0);
 }
 
 void present_shm_layer(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
@@ -239,14 +275,15 @@ int present_dmabuf_unlocked(struct dmabuf_present_req *req) {
     int max_busy = req->max_busy;
     int32_t dx = req->dx, dy = req->dy, dw = req->dw, dh = req->dh, z = req->z_order;
     float hz = req->hz;
+    int opaque_override = req->opaque_override ? 1 : 0;
     int32_t sx = req->sx, sy = req->sy, sw = req->sw, sh = req->sh;
 
     pthread_mutex_unlock(&g_lock);
     int done_fd = -1;
     int rc = nonblock
-        ? wlgpu_present_rect_try(gw, snap_gen, nw, dx, dy, dw, dh, z, hz,
+        ? wlgpu_present_rect_try(gw, snap_gen, nw, dx, dy, dw, dh, z, hz, opaque_override,
                                  sx, sy, sw, sh, gbuf, max_busy, &done_fd)
-        : wlgpu_present_rect(gw, snap_gen, nw, dx, dy, dw, dh, z, hz,
+        : wlgpu_present_rect(gw, snap_gen, nw, dx, dy, dw, dh, z, hz, opaque_override,
                              sx, sy, sw, sh, gbuf, &done_fd);
     ANativeWindow_release(nw);
     wlgpu_win_unref(gw);
@@ -323,11 +360,15 @@ static void drain_win_mailboxes(void) {
         w->mb_sx = w->mb_sy = w->mb_sw = w->mb_sh = 0;
         w->mb_ts_ms = 0;
 
+        int surf_opaque = surf_is_fully_opaque(s);
+        int eff_opaque = (buf_format_is_opaque(mb) || surf_opaque) ? 1 : 0;
+
         struct dmabuf_present_req req = {
             .c = c, .cidx = cidx, .layer = &w->gpu, .nw = w->nw,
             .buf = mb, .buf_id = mb_id,
             .dx = dx, .dy = dy, .dw = dw, .dh = dh,
             .z_order = DMABUF_BASE_Z, .hz = hz,
+            .opaque_override = surf_opaque,
             .sx = sx, .sy = sy, .sw = sw, .sh = sh,
             .nonblock = (age < 500U), .max_busy = 3,
             .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
@@ -367,6 +408,7 @@ static void drain_win_mailboxes(void) {
         }
 
         if (rc == 1 && win_live && same_attach) {
+            win_log_first_frame_locked(w, mb, eff_opaque);
             wl_hud_record_frame(w, 0, WL_HUD_MODE_DMABUF);
             if (w->stream_active && w->stream_is_desktop && !w->stream_culled) {
                 queue_cb_desktop_vsync_locked();

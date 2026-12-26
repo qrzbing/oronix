@@ -411,6 +411,9 @@ void pres_present_list(struct wl_client *c, uint32_t *ids, int *n, const struct 
 }
 
 void send_error(struct wl_client *c, uint32_t obj, uint32_t code, const char *msg) {
+    if (!c) return;
+    int cidx = (c >= g_clients && c < g_clients + MAX_CLIENTS) ? (int)(c - g_clients) : -1;
+    LOGW("wl_display.error client=%d obj=%u code=%u: %s", cidx, obj, code, msg ? msg : "");
     struct msg_buf m = {.n = 0};
     mb_u32(&m, obj); mb_u32(&m, code); mb_str(&m, msg);
     wl_send_raw(c, 1, 0, m.b, m.n, -1); /* wl_display.error */

@@ -380,7 +380,7 @@ static void sub_free_cached(struct wl_client *c, struct wl_sub *sub) {
     if (sub->cached_pres_n > 0) {
         pres_discard_list(c, sub->cached_pres_fb, &sub->cached_pres_n);
     }
-    sub->has_cached = sub->has_cached_src = sub->has_cached_dst = sub->has_cached_scale = sub->has_cached_input = 0;
+    sub->has_cached = sub->has_cached_src = sub->has_cached_dst = sub->has_cached_scale = sub->has_cached_input = sub->has_cached_opaque = 0;
 }
 
 void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub) {
@@ -470,6 +470,7 @@ enum sub_pres_rc present_sub_buffer(struct wl_client *c, int cidx, struct wl_sur
         int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
 
         int sub_culled = (h.win && h.win->stream_active && h.win->stream_culled) ? 1 : 0;
+        int surf_opaque = surf_is_fully_opaque(s);
         buf->refs++;
         int rc = 0;
         enum sub_pres_rc res = SUB_PRES_FAILED;
@@ -486,6 +487,7 @@ enum sub_pres_rc present_sub_buffer(struct wl_client *c, int cidx, struct wl_sur
                 .buf = buf, .buf_id = buf_id,
                 .dx = px, .dy = py, .dw = pw, .dh = ph,
                 .z_order = z, .hz = win_target_refresh_hz(h.win),
+                .opaque_override = surf_opaque,
                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
                 .nonblock = 1, .max_busy = 3, .flush_on_release = 0,
                 .skip_release_on_busy = 1,
@@ -525,8 +527,8 @@ enum sub_pres_rc present_sub_buffer(struct wl_client *c, int cidx, struct wl_sur
             } else if (s->sub_layer) {
                 wlgpu_win_set_stream_culled(s->sub_layer, 0);
             }
-            rc = present_shm_unlocked(c, &s->sub_layer, h.nw, px, py, pw, ph, z, 0.0f,
-                                      buf, sx, sy, sw, sh);
+            rc = present_shm_opaque_unlocked(c, &s->sub_layer, h.nw, px, py, pw, ph, z, 0.0f,
+                                             buf, sx, sy, sw, sh, surf_opaque);
             int same_attach = (nw_win_idx >= 0 && g_wins[nw_win_idx].in_use &&
                                g_wins[nw_win_idx].win_id == nw_win_id &&
                                g_wins[nw_win_idx].attach_seq == snap_attach_seq);
@@ -716,6 +718,7 @@ void drain_sub_mailboxes(void) {
                 .buf = mb, .buf_id = mb_id,
                 .dx = px, .dy = py, .dw = pw, .dh = ph,
                 .z_order = z, .hz = win_target_refresh_hz(h.win),
+                .opaque_override = surf_is_fully_opaque(s),
                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
                 .nonblock = (age < 500U), .max_busy = 3,
                 .flush_on_release = 1, .skip_release_on_busy = 1,
@@ -1182,6 +1185,10 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
     if (sub->has_cached_input) {
         s->c_input_empty = sub->ch_input_empty;
         sub->has_cached_input = 0;
+    }
+    if (sub->has_cached_opaque) {
+        s->c_opaque_reg = sub->ch_opaque_reg;
+        sub->has_cached_opaque = 0;
     }
     ptr_constraints_on_surface_commit(c, s->id);
     int has_buf = sub->has_cached_buf;

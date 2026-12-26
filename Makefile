@@ -90,6 +90,7 @@ WL_TESTS := \
 	wl_tablet_cursor_test \
 	wl_stream_test \
 	wl_log_test \
+	wl_opaque_region_test \
 	wl_desktop_proto_test \
 	wl_desktop_sink_test \
 	wl_wm_ipc_test

@@ -264,11 +264,126 @@ static void test_concurrent_stress_and_glock_safety(void) {
     }
 }
 
+static void test_send_error_and_first_frame_logging(void) {
+    wl_test_reset_server_state();
+    wl_test_gpu_enable_mock(1);
+    wl_log_reset();
+
+    int peer = -1;
+    int cidx = wl_test_setup_client(0, &peer);
+
+    /* 1. Protocol error via dispatch_msg -> send_error() logs into wl_log ring */
+    wl_test_send_req(cidx, 9999, 0, NULL); /* invalid object id */
+    assert(g_clients[cidx].dead == 1);
+    char lines[WL_LOG_RING_CAP][WL_LOG_LINE_MAX];
+    int n = wl_log_snapshot(lines, WL_LOG_RING_CAP);
+    int found_err = 0;
+    for (int i = 0; i < n; i++) {
+        if (strstr(lines[i], "W/OronixWL: wl_display.error client=0 obj=1 code=0: invalid object") != NULL) {
+            found_err++;
+        }
+    }
+    assert(found_err == 1);
+    wl_test_teardown_client(cidx, peer);
+
+    /* 2. First-frame summary: strictly once per mapped window lifecycle, reset on destroy/reuse */
+    wl_log_reset();
+    cidx = wl_test_setup_client(0, &peer);
+    wl_test_send_u32_1(cidx, 1, 1, 2); /* get_registry */
+    wl_test_send_bind(cidx, 2, G_COMPOSITOR, "wl_compositor", 6, 3);
+    wl_test_send_bind(cidx, 2, G_SHM, "wl_shm", 1, 4);
+    wl_test_send_bind(cidx, 2, G_XDG_BASE, "xdg_wm_base", 3, 5);
+    wl_test_send_bind(cidx, 2, G_DMABUF, "zwp_linux_dmabuf_v1", 3, 6);
+
+    /* Window 1: wl_shm ARGB8888 with full opaque region */
+    wl_test_send_u32_1(cidx, 3, 0, 20);      /* create_surface */
+    wl_test_send_u32_2(cidx, 5, 2, 21, 20);  /* get_xdg_surface */
+    wl_test_send_u32_1(cidx, 21, 1, 22);     /* get_toplevel */
+    wl_test_send_req(cidx, 20, 6, NULL);     /* initial commit */
+    struct wl_surf *s1 = surf_get(&g_clients[cidx], 20);
+    assert(s1 && s1->win_idx >= 0);
+    int wid1 = g_wins[s1->win_idx].win_id;
+    ANativeWindow nw1 = { .dummy = 10 };
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid1, (jobject)&nw1, 320, 240, 320, 240, 120, 0) == JNI_TRUE);
+
+    wl_test_create_shm_buf(cidx, 4, 100, 101, 320, 240, 0, 0x00112233U, 1, 1);
+    wl_test_send_u32_1(cidx, 3, 1, 40); /* create_region(40) */
+    {
+        struct msg_buf rm = {.n = 0};
+        mb_i32(&rm, 0); mb_i32(&rm, 0); mb_i32(&rm, 320); mb_i32(&rm, 240);
+        wl_test_send_req(cidx, 40, 1, &rm); /* wl_region.add */
+    }
+    wl_test_send_u32_1(cidx, 20, 4, 40); /* set_opaque_region(40) */
+    wl_test_send_req(cidx, 40, 0, NULL); /* destroy region */
+
+    /* Commit 3 frames -> must log exactly ONE first-frame summary for win 1 */
+    wl_test_attach_commit(cidx, 20, 101, 0, 0, 1);
+    wl_test_attach_commit(cidx, 20, 101, 0, 0, 1);
+    wl_test_attach_commit(cidx, 20, 101, 0, 0, 1);
+
+    n = wl_log_snapshot(lines, WL_LOG_RING_CAP);
+    char expect1[128];
+    snprintf(expect1, sizeof(expect1), "I/OronixWL: win %d first frame: wl_shm 320x240 fmt=0 opaque=1", wid1);
+    int ff1 = 0;
+    for (int i = 0; i < n; i++) {
+        if (strstr(lines[i], "first frame:") != NULL) {
+            assert(strstr(lines[i], expect1) != NULL);
+            ff1++;
+        }
+    }
+    assert(ff1 == 1);
+
+    /* Destroy window 1 and create window 2 (reuses g_wins[0] slot) -> dmabuf ARGB8888 via mailbox */
+    wl_test_send_req(cidx, 22, 0, NULL); /* xdg_toplevel.destroy */
+    wl_test_send_req(cidx, 21, 0, NULL); /* xdg_surface.destroy */
+    wl_test_send_req(cidx, 20, 0, NULL); /* wl_surface.destroy */
+
+    wl_test_send_u32_1(cidx, 3, 0, 30);      /* create_surface */
+    wl_test_send_u32_2(cidx, 5, 2, 31, 30);  /* get_xdg_surface */
+    wl_test_send_u32_1(cidx, 31, 1, 32);     /* get_toplevel */
+    wl_test_send_req(cidx, 30, 6, NULL);     /* initial commit */
+    struct wl_surf *s2 = surf_get(&g_clients[cidx], 30);
+    assert(s2 && s2->win_idx == 0); /* reused slot 0 */
+    int wid2 = g_wins[s2->win_idx].win_id;
+    assert(wid2 != wid1);
+    ANativeWindow nw2 = { .dummy = 11 };
+    assert(Java_today_honkai_oronix_WaylandServer_nativeAttachSurface(
+        &g_wl_jni_env, g_cls, wid2, (jobject)&nw2, 640, 480, 640, 480, 120, 0) == JNI_TRUE);
+
+    wl_test_create_dmabuf(cidx, 6, 110, 111, 640, 480, 0x34325241U /* ARGB8888 */, 1, 1);
+    /* Force first frame through mailbox drain to verify deferred path also logs once */
+    g_wl_gpu.present_try_rc = WLGPU_PRESENT_BUSY;
+    wl_test_attach_commit(cidx, 30, 111, 0, 0, 1);
+    g_wl_gpu.present_try_rc = 1;
+    wl_test_run_pending();
+    /* Second frame must NOT log again */
+    wl_test_attach_commit(cidx, 30, 111, 0, 0, 1);
+
+    n = wl_log_snapshot(lines, WL_LOG_RING_CAP);
+    char expect2[128];
+    snprintf(expect2, sizeof(expect2), "I/OronixWL: win %d first frame: dmabuf 640x480 fmt=%u opaque=0",
+             wid2, 0x34325241U);
+    int ff2 = 0, total_ff = 0;
+    for (int i = 0; i < n; i++) {
+        if (strstr(lines[i], "first frame:") != NULL) {
+            total_ff++;
+            if (strstr(lines[i], expect2) != NULL) ff2++;
+        }
+    }
+    assert(ff2 == 1);
+    assert(total_ff == 2);
+
+    wl_test_teardown_client(cidx, peer);
+    assert(g_wl_gpu.live_gws == 0 && g_wl_gpu.live_gbufs == 0);
+}
+
 int main(void) {
     test_empty_and_basic_order();
     test_wraparound_and_clamping();
     test_truncation_and_sanitization();
     test_concurrent_stress_and_glock_safety();
+    test_send_error_and_first_frame_logging();
     printf("wl_log_test: all tests passed\n");
     return 0;
 }

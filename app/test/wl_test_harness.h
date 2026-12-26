@@ -22,6 +22,7 @@ struct wlgpu_buf {
     int magic;
     int fd;
     uint32_t w, h;
+    int opaque;
 };
 
 struct wlgpu_win {
@@ -45,6 +46,7 @@ struct wl_test_gpu_call {
     ANativeWindow *nw;
     int32_t dx, dy, dw, dh, z;
     int visible;
+    int opaque;
     float hz;
     uint32_t w_px, h_px;
     uint32_t first_px;

@@ -71,13 +71,15 @@ uint32_t wlgpu_win_tx_done_seq(const struct wlgpu_win *w, uint64_t *out_us);
 
 /* Blit imported dmabuf (optional src crop when sw>0 && sh>0) into a pooled AHardwareBuffer
  * and present via child ASurfaceControl at (dx,dy,dw,dh) with relative z_order.
+ * opaque_override marks the presented layer opaque (e.g. full-surface wl_surface.set_opaque_region)
+ * without mutating the shared struct wlgpu_buf.
  * Must be called without holding g_lock. Returns 1 on present, WLGPU_PRESENT_ABORTED (-2)
  * if detach_gen != expected_gen or destroyed, or 0 on error.
  * When async sync_fd is active and the blit is still in flight, *out_done_fd receives a
  * sync_file fd (caller closes) signaling read completion; otherwise *out_done_fd is -1. */
 int wlgpu_present_rect(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
                        int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                       int32_t z_order, float target_hz,
+                       int32_t z_order, float target_hz, int opaque_override,
                        int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                        struct wlgpu_buf *b, int *out_done_fd);
 
@@ -86,7 +88,7 @@ int wlgpu_present_rect(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow
  * slot is ready, WLGPU_PRESENT_ABORTED (-2) if cancelled/destroyed, or 0 on error. */
 int wlgpu_present_rect_try(struct wlgpu_win *w, uint32_t expected_gen, ANativeWindow *nw,
                            int32_t dx, int32_t dy, int32_t dw, int32_t dh,
-                           int32_t z_order, float target_hz,
+                           int32_t z_order, float target_hz, int opaque_override,
                            int32_t sx, int32_t sy, int32_t sw, int32_t sh,
                            struct wlgpu_buf *b, int max_busy, int *out_done_fd);
 

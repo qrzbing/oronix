@@ -274,7 +274,7 @@ struct shm_buf {
     struct shm_pool *pool;
     uint32_t offset;
     uint32_t w, h, stride;
-    uint32_t format; /* 0 = ARGB8888, 1 = XRGB8888 */
+    uint32_t format; /* wl_shm: 0=ARGB8888, 1=XRGB8888; dmabuf: DRM fourcc */
 };
 
 struct cursor_pix {
@@ -292,7 +292,8 @@ struct dmabuf_params {
 
 struct wl_region {
     int empty;
-    int32_t x, y, w, h;
+    int exact_rect; /* 1 iff region is provably exact single rect [x, x+w) x [y, y+h) */
+    int64_t x, y, w, h;
 };
 
 #define PTR_CONSTR_LOCK         1
@@ -358,6 +359,8 @@ struct wl_sub {
     int32_t ch_scale;
     int has_cached_input;
     int ch_input_empty;
+    int has_cached_opaque;
+    struct wl_region ch_opaque_reg;
     int32_t z_order;
     struct shm_buf *mb_buf;
     uint32_t mb_buf_id;
@@ -400,6 +403,9 @@ struct wl_surf {
     int32_t c_gx, c_gy, c_gw, c_gh;
     int has_pending_input;
     int p_input_empty, c_input_empty;
+    int has_pending_opaque;
+    struct wl_region p_opaque_reg;
+    struct wl_region c_opaque_reg;
     int32_t scale;
     int has_pending_scale;
     int32_t p_scale;
@@ -503,6 +509,7 @@ struct wl_win {
     int32_t  max_w, max_h;      /* xdg_toplevel.set_max_size (logical px, 0=unbounded) */
     int32_t  desk_x, desk_y;    /* Desktop canvas physical origin (synced by SubmitScene) */
     int32_t  desk_w, desk_h;    /* Desktop canvas physical size */
+    uint8_t  first_frame_logged; /* 1 after one-shot first presented frame diagnostic logged */
 };
 
 struct wl_popup {

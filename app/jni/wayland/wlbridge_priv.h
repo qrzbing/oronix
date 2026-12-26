@@ -146,6 +146,7 @@ struct dmabuf_present_req {
     uint32_t buf_id;
     int32_t dx, dy, dw, dh, z_order;
     float hz;
+    int opaque_override;
     int32_t sx, sy, sw, sh;
     int nonblock;
     int max_busy;
@@ -162,8 +163,30 @@ struct dmabuf_present_req {
     int out_released;
 };
 
+int surf_is_fully_opaque(const struct wl_surf *s);
 int present_dmabuf_unlocked(struct dmabuf_present_req *req);
+int present_shm_opaque_unlocked(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw,
+                                int32_t dx, int32_t dy, int32_t dw, int32_t dh,
+                                int32_t z_order, float hz, struct shm_buf *b,
+                                int32_t sx, int32_t sy, int32_t sw, int32_t sh,
+                                int surf_opaque);
 void present_shm_layer(struct wl_client *c, struct wlgpu_win **layer, ANativeWindow *nw, int32_t dx, int32_t dy, int32_t dw, int32_t dh, int32_t z_order, float hz, struct shm_buf *b, int32_t sx, int32_t sy, int32_t sw, int32_t sh);
+
+static inline int buf_format_is_opaque(const struct shm_buf *b) {
+    if (!b) return 0;
+    if (b->is_dmabuf) {
+        return (b->format == 0x34325258U || b->format == 0x34324258U) ? 1 : 0; /* XRGB8888 / XBGR8888 */
+    }
+    return (b->format == 1U) ? 1 : 0; /* WL_SHM_FORMAT_XRGB8888 */
+}
+
+static inline void win_log_first_frame_locked(struct wl_win *w, const struct shm_buf *b, int eff_opaque) {
+    if (!w || !b || w->first_frame_logged) return;
+    w->first_frame_logged = 1;
+    LOGI("win %d first frame: %s %ux%u fmt=%u opaque=%d",
+         w->win_id, b->is_dmabuf ? "dmabuf" : "wl_shm",
+         b->w, b->h, b->format, eff_opaque ? 1 : 0);
+}
 int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf);
 int has_immediate_work_locked(void);
 void present_reset_on_stop(void);

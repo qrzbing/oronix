@@ -92,6 +92,22 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
     } else if (op == 3) { /* frame(cb) */
         uint32_t cb = rd_u32(r);
         if (r->ok) s->pending_frame_cb = cb;
+    } else if (op == 4) { /* set_opaque_region(region?) */
+        uint32_t rid = rd_u32(r);
+        if (!r->ok) return;
+        s->has_pending_opaque = 1;
+        if (rid == 0) {
+            memset(&s->p_opaque_reg, 0, sizeof(s->p_opaque_reg));
+            s->p_opaque_reg.empty = 1;
+        } else {
+            struct wl_obj *ro = obj_get(c, rid);
+            if (ro && ro->type == OBJ_REGION && ro->ptr) {
+                s->p_opaque_reg = *(struct wl_region *)ro->ptr;
+            } else {
+                memset(&s->p_opaque_reg, 0, sizeof(s->p_opaque_reg));
+                s->p_opaque_reg.empty = 1;
+            }
+        }
     } else if (op == 5) { /* set_input_region(region?) */
         uint32_t rid = rd_u32(r);
         if (!r->ok) return;
@@ -119,6 +135,9 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             }
             if (s->has_pending_input) {
                 sub->ch_input_empty = s->p_input_empty; sub->has_cached_input = 1; s->has_pending_input = 0;
+            }
+            if (s->has_pending_opaque) {
+                sub->ch_opaque_reg = s->p_opaque_reg; sub->has_cached_opaque = 1; s->has_pending_opaque = 0;
             }
             int had_buf = s->has_pending_buf;
             struct shm_buf *pbuf = s->pending_buf;
@@ -166,6 +185,9 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         }
         if (s->has_pending_input) {
             s->c_input_empty = s->p_input_empty; s->has_pending_input = 0;
+        }
+        if (s->has_pending_opaque) {
+            s->c_opaque_reg = s->p_opaque_reg; s->has_pending_opaque = 0;
         }
         int32_t off_x = s->p_off_x, off_y = s->p_off_y;
         s->p_off_x = 0; s->p_off_y = 0;
@@ -245,6 +267,8 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                             int32_t dx, dy, dw, dh;
                             win_root_disp_rect(c, w, s, &dx, &dy, &dw, &dh);
                             int32_t sx = s->c_sx, sy = s->c_sy, sw = s->c_sw, sh = s->c_sh;
+                            int surf_opaque = surf_is_fully_opaque(s);
+                            int eff_opaque = (buf_format_is_opaque(pbuf) || surf_opaque) ? 1 : 0;
                             /* Allow 3 busy slots (1 on-screen cur_slot + 2 pipelined tx) out of GPU_SLOTS=4
                              * for both paced and uncapped commits, matching wl_subsurface.c and avoiding
                              * post-composition on_tx_complete bubbles at 120/144 Hz. */
@@ -253,6 +277,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                 .buf = pbuf, .buf_id = pbuf_id,
                                 .dx = dx, .dy = dy, .dw = dw, .dh = dh,
                                 .z_order = DMABUF_BASE_Z, .hz = win_target_refresh_hz(w),
+                                .opaque_override = surf_opaque,
                                 .sx = sx, .sy = sy, .sw = sw, .sh = sh,
                                 .nonblock = 1, .max_busy = 3,
                                 .ext_vsync = w->external_vsync, .ext_vsync_armed = w->ext_vsync_armed,
@@ -269,6 +294,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                             if (rc == 1) {
                                 s = win_live ? surf_get(c, snap_sid) : NULL;
                                 if (win_live && s && w->nw && same_attach) {
+                                    win_log_first_frame_locked(w, pbuf, eff_opaque);
                                     wl_hud_record_frame(w, 0, WL_HUD_MODE_DMABUF);
                                     presented = 1;
                                     if (win_can_present_vsync(w)) {
@@ -336,13 +362,16 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                                 wlgpu_win_set_stream_culled(gw, w->stream_active && w->stream_culled);
                             }
                         }
-                        int rc = present_shm_unlocked(c, &w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
-                                                      pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh);
+                        int surf_opaque = surf_is_fully_opaque(s);
+                        int eff_opaque = (buf_format_is_opaque(pbuf) || surf_opaque) ? 1 : 0;
+                        int rc = present_shm_opaque_unlocked(c, &w->gpu, w->nw, dx, dy, dw, dh, DMABUF_BASE_Z, hz,
+                                                             pbuf, s->c_sx, s->c_sy, s->c_sw, s->c_sh, surf_opaque);
                         w = &g_wins[snap_wi];
                         int win_live = (c->in_use && !c->dead && w->in_use && w->win_id == snap_wid);
                         int same_attach = (win_live && w->attach_seq == snap_attach_seq);
                         s = win_live ? surf_get(c, snap_sid) : NULL;
                         if (rc == 1 && win_live && s && w->nw && same_attach) {
+                            win_log_first_frame_locked(w, pbuf, eff_opaque);
                             wl_hud_record_frame(w, 0, WL_HUD_MODE_SC_SHM);
                             presented = 1;
                             if (win_can_present_vsync(w)) {

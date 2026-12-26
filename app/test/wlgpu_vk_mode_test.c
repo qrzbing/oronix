@@ -47,6 +47,9 @@ struct mock_vk_cfg {
     int reject_gpu_only_ahb;    /* fail getAhbProps when last_ahb_usage lacks CPU_READ_OFTEN */
     int import_sem_rc;          /* VkResult returned by vkImportSemaphoreFdKHR */
     int get_fence_fd_rc;        /* VkResult returned by vkGetFenceFdKHR */
+    int begin_cb_rc;            /* VkResult returned by vkBeginCommandBuffer */
+    int queue_submit_rc;        /* VkResult returned by vkQueueSubmit */
+    int bind_img_mem_rc;        /* VkResult returned by vkBindImageMemory */
     int fail_create_inst;
 
     /* Telemetry counters */
@@ -282,7 +285,7 @@ static void m_free_mem(VkDevice dev, VkDeviceMemory mem, const VkAllocationCallb
 
 static VkResult m_bind_img_mem(VkDevice dev, VkImage img, VkDeviceMemory mem, VkDeviceSize off) {
     (void)dev; (void)img; (void)mem; (void)off;
-    return VK_SUCCESS;
+    return (VkResult)g_mock_vk_cfg.bind_img_mem_rc;
 }
 
 static VkResult m_get_mem_fd_props(VkDevice dev, VkExternalMemoryHandleTypeFlags ht, int fd, VkMemoryFdPropertiesKHR *p) {
@@ -330,7 +333,7 @@ static void m_free_cbs(VkDevice dev, VkCommandPool pool, uint32_t cnt, const VkC
 
 static VkResult m_begin_cb(VkCommandBuffer cb, const VkCommandBufferBeginInfo *bi) {
     (void)cb; (void)bi;
-    return VK_SUCCESS;
+    return (VkResult)g_mock_vk_cfg.begin_cb_rc;
 }
 
 static VkResult m_end_cb(VkCommandBuffer cb) {
@@ -360,7 +363,7 @@ static VkResult m_queue_submit(VkQueue q, uint32_t sc, const VkSubmitInfo *si, V
     if (sc > 0 && si) {
         g_mock_vk_cfg.last_wait_sem_count = si[0].waitSemaphoreCount;
     }
-    return VK_SUCCESS;
+    return (VkResult)g_mock_vk_cfg.queue_submit_rc;
 }
 
 static VkResult m_queue_wait_idle(VkQueue q) { (void)q; return VK_SUCCESS; }
@@ -495,6 +498,9 @@ PFN_vkVoidFunction vk_icdGetInstanceProcAddr(VkInstance inst, const char *name) 
 extern const char *g_wlgpu_test_sysvk_path;
 extern int g_vk_test_needs_guest_sync;
 extern int g_vk_test_dmaheap_import;
+extern int g_wlgpu_test_dmabuf_import_warn_count;
+extern int g_wlgpu_test_begin_cmd_warn_count;
+extern int g_wlgpu_test_submit_warn_count;
 
 struct mock_vk_cfg g_mock_vk_cfg;
 static int g_live_ahbs = 0;
@@ -529,33 +535,48 @@ int AHardwareBuffer_unlock(AHardwareBuffer *buffer, int32_t *fence) {
 void AHardwareBuffer_describe(const AHardwareBuffer *buffer, AHardwareBuffer_Desc *outDesc) {
     if (buffer && outDesc) *outDesc = buffer->desc;
 }
+static int g_test_present_enabled = 0;
+static int g_test_present_stream = 0;
+static int g_test_commit_count = 0;
+static int g_test_last_commit_opaque = -1;
+static int g_test_stage_count = 0;
+static int g_test_last_stage_opaque = -1;
+
 void wlgpu_sc_ext_init(void) {}
 void wlgpu_win_lock_op(struct wlgpu_win *gw) { (void)gw; }
 void wlgpu_win_unlock_op(struct wlgpu_win *gw) { (void)gw; }
-int wlgpu_stream_is_sink_nw(const ANativeWindow *nw) { (void)nw; return 0; }
+int wlgpu_stream_is_sink_nw(const ANativeWindow *nw) { (void)nw; return g_test_present_stream; }
 void detach_sc_op(struct wlgpu_win *gw) { (void)gw; }
 int ensure_sc_op(struct wlgpu_win *gw, uint32_t expected_gen, ANativeWindow *nw, const char *name) {
     (void)gw; (void)expected_gen; (void)nw; (void)name;
-    return 0;
+    return g_test_present_enabled ? 1 : 0;
 }
 int try_pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int max_busy, int *out_sf_rel_fd) {
-    (void)gw; (void)expected_gen; (void)max_busy; (void)out_sf_rel_fd;
-    return SLOT_BUSY;
+    (void)gw; (void)expected_gen; (void)max_busy;
+    if (out_sf_rel_fd) *out_sf_rel_fd = -1;
+    return g_test_present_enabled ? 0 : SLOT_BUSY;
 }
 int pick_slot(struct wlgpu_win *gw, uint32_t expected_gen, int prefer_reuse, int wait_ms, int *out_sf_rel_fd) {
-    (void)gw; (void)expected_gen; (void)prefer_reuse; (void)wait_ms; (void)out_sf_rel_fd;
-    return SLOT_ABORTED;
+    (void)gw; (void)expected_gen; (void)prefer_reuse; (void)wait_ms;
+    if (out_sf_rel_fd) *out_sf_rel_fd = -1;
+    return g_test_present_enabled ? 0 : SLOT_ABORTED;
 }
 void release_picked_slot(struct wlgpu_win *gw, struct gpu_slot *s) { (void)gw; (void)s; }
 int wlgpu_stream_stage_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque, const ARect *sr) {
-    (void)gw; (void)slot_idx; (void)acq_fd; (void)opaque; (void)sr;
-    return 0;
+    (void)gw; (void)slot_idx; (void)sr;
+    if (acq_fd >= 0) close(acq_fd);
+    g_test_stage_count++;
+    g_test_last_stage_opaque = opaque;
+    return g_test_present_enabled ? 1 : 0;
 }
 void commit_sc_slot(struct wlgpu_win *gw, int slot_idx, int acq_fd, int opaque,
                     const ARect *sr, int32_t dx, int32_t dy, int32_t dw, int32_t dh,
                     int32_t z_order, float target_hz) {
-    (void)gw; (void)slot_idx; (void)acq_fd; (void)opaque; (void)sr;
+    (void)gw; (void)slot_idx; (void)sr;
     (void)dx; (void)dy; (void)dw; (void)dh; (void)z_order; (void)target_hz;
+    if (acq_fd >= 0) close(acq_fd);
+    g_test_commit_count++;
+    g_test_last_commit_opaque = opaque;
 }
 int wl_shm_copy_bgra(uint32_t *dst_base, uint32_t dst_stride_px,
                      const uint8_t *src_base, uint32_t src_stride,
@@ -1258,6 +1279,114 @@ int main(void) {
         assert(g_mock_vk_cfg.last_wait_sem_count == 2);
         assert(g_mock_vk_cfg.last_bar0.dstAccessMask == VK_ACCESS_TRANSFER_READ_BIT);
         assert(need_wait == 0 && g_wlgpu_test_sem_import_warn_count == 0 && g_wlgpu_test_fence_fd_warn_count == 0);
+        slot_free_ahb(&slot);
+        wlgpu_slot_destroy_vk(&slot);
+        wlgpu_shutdown();
+        assert_zero_leaks();
+
+        /* 14e. Rate-limited dmabuf import & one-shot beginCommandBuffer/queueSubmit LOGW diagnostics */
+        reset_cfg("Turnip Adreno (TM) 750", 0x5143U);
+        g_wlgpu_test_dmabuf_import_warn_count = 0;
+        g_wlgpu_test_begin_cmd_warn_count = 0;
+        g_wlgpu_test_submit_warn_count = 0;
+        assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+
+        /* 1..4 logged, 5..7 suppressed, 8 logged */
+        for (int i = 0; i < 8; i++) {
+            int dfd = make_signaled_pipe_rfd(NULL);
+            assert(wlgpu_import_dmabuf(dfd, 64, 64, 0, 256, 0x12345678U /* bad fmt */, WLGPU_MOD_LINEAR) == NULL);
+        }
+        assert(g_wlgpu_test_dmabuf_import_warn_count == 5);
+
+        /* bindImageMemory failure also triggers rate-limited warning & closes/frees cleanly */
+        g_wlgpu_test_dmabuf_import_warn_count = 0;
+        wlgpu_shutdown();
+        assert(wlgpu_init_target(turnip_so, WLGPU_TARGET_CUSTOM_ICD) == 1);
+        g_mock_vk_cfg.bind_img_mem_rc = VK_ERROR_INITIALIZATION_FAILED;
+        {
+            int dfd = make_signaled_pipe_rfd(NULL);
+            assert(wlgpu_import_dmabuf(dfd, 64, 64, 0, 256, DRM_FORMAT_ARGB8888, WLGPU_MOD_LINEAR) == NULL);
+            assert(g_wlgpu_test_dmabuf_import_warn_count == 1);
+        }
+        g_mock_vk_cfg.bind_img_mem_rc = VK_SUCCESS;
+
+        /* beginCommandBuffer and queueSubmit failures emit one-shot warnings & re-arm on reset */
+        memset(&slot, 0, sizeof(slot));
+        assert(slot_ensure(&slot, 64, 64) == 1);
+        g_mock_vk_cfg.begin_cb_rc = VK_ERROR_INITIALIZATION_FAILED;
+        sf_fd = -1; src_fd = -1; acq_fd = -1; need_wait = 1;
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 0);
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 0);
+        assert(g_wlgpu_test_begin_cmd_warn_count == 1);
+
+        g_mock_vk_cfg.begin_cb_rc = VK_SUCCESS;
+        g_mock_vk_cfg.queue_submit_rc = VK_ERROR_DEVICE_LOST;
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 0);
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 0);
+        assert(g_wlgpu_test_submit_warn_count == 1);
+
+        wlgpu_present_reset_sync_cache();
+        assert(wlgpu_test_record_and_submit_blit(&slot, &buf, 0, 0, 64, 64, 64, 64,
+                                                 &sf_fd, &src_fd, &acq_fd, &need_wait) == 0);
+        assert(g_wlgpu_test_submit_warn_count == 2);
+        g_mock_vk_cfg.queue_submit_rc = VK_SUCCESS;
+
+        /* 14f. Real wlgpu_present_rect[_try] opaque_override reaches commit_sc_slot & stream stage without mutating buf->opaque */
+        {
+            struct wlgpu_win gw;
+            memset(&gw, 0, sizeof(gw));
+            pthread_mutex_init(&gw.lock, NULL);
+            gw.cur_slot = -1;
+            gw.last_slot = -1;
+            for (int i = 0; i < GPU_SLOTS; i++) {
+                gw.slots[i].blit_done_fd = -1;
+                gw.slots[i].stream_acq_fd = -1;
+                gw.slots[i].sf_rel_fd = -1;
+            }
+            ANativeWindow dummy_nw = { 1 };
+            buf.opaque = 0;
+            g_test_present_enabled = 1;
+            g_test_present_stream = 0;
+            g_test_commit_count = 0;
+            g_test_stage_count = 0;
+            g_test_last_commit_opaque = -1;
+            g_test_last_stage_opaque = -1;
+
+            int done_fd = -1;
+            assert(wlgpu_present_rect(&gw, 0, &dummy_nw, 0, 0, 64, 64, 1000, 60.0f, 0,
+                                      0, 0, 0, 0, &buf, &done_fd) == 1);
+            assert(g_test_commit_count == 1 && g_test_last_commit_opaque == 0 && buf.opaque == 0);
+
+            assert(wlgpu_present_rect_try(&gw, 0, &dummy_nw, 0, 0, 64, 64, 1000, 60.0f, 1,
+                                          0, 0, 0, 0, &buf, 3, &done_fd) == 1);
+            assert(g_test_commit_count == 2 && g_test_last_commit_opaque == 1 && buf.opaque == 0);
+
+            /* Stream sink path also receives eff_opaque without mutating buf.opaque */
+            g_test_present_stream = 1;
+            assert(wlgpu_present_rect_try(&gw, 0, &dummy_nw, 0, 0, 64, 64, 1000, 60.0f, 1,
+                                          0, 0, 0, 0, &buf, 3, &done_fd) == 1);
+            assert(g_test_stage_count == 1 && g_test_last_stage_opaque == 1 && buf.opaque == 0);
+
+            /* Inherently opaque buffer stays opaque even when opaque_override=0 */
+            buf.opaque = 1;
+            assert(wlgpu_present_rect(&gw, 0, &dummy_nw, 0, 0, 64, 64, 1000, 60.0f, 0,
+                                      0, 0, 0, 0, &buf, &done_fd) == 1);
+            assert(g_test_stage_count == 2 && g_test_last_stage_opaque == 1);
+
+            buf.opaque = 0;
+            g_test_present_stream = 0;
+            g_test_present_enabled = 0;
+            for (int i = 0; i < GPU_SLOTS; i++) {
+                slot_free_ahb(&gw.slots[i]);
+                wlgpu_slot_destroy_vk(&gw.slots[i]);
+            }
+            pthread_mutex_destroy(&gw.lock);
+        }
+
         slot_free_ahb(&slot);
         wlgpu_slot_destroy_vk(&slot);
         wlgpu_shutdown();
