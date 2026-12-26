@@ -4,6 +4,22 @@ All notable changes to Oronix are documented in this file.
 Each release entry is automatically extracted by `.github/workflows/release.yml` when pushing a `v*` tag (publishing only top-level `- ...` summary bullets to GitHub Releases and Telegram while keeping indented `  - ...` details here).
 Starting from `v0.3.1`, entries are grouped under both Chinese and English into four categories (omitting empty sections): `新增功能 / Added`, `优化改进 / Improved`, `Bug 修复 / Fixed`, and `破坏性变更 / Breaking Changes`.
 
+## Unreleased
+
+### 中文
+
+#### 新增功能
+- 软件包商店支持 Nix 文件冲突裁决、优先级共存与自动优先级保留
+  - 在 `NixCommonLogic` 中新增 `ProfileConflict` 解析与多行 `extractError()` 保留（覆盖 `nix profile install`/`add` 冲突文件、已有/新包路径与优先级，以及以 `:`/`;` 结尾的多行 Nix 构建错误），`GuestCommandRunner` 同步将冲突摘要写入日志（[`3efb77c`](https://github.com/Era-Nova/oronix/commit/3efb77c)）
+  - 在 `NixStoreLogic` / `NixStoreRepo` / `StorePackageDialog` 中解析 `manifest.json` 优先级、计算跨全 profile 防二次撞车的共存优先级并弹出冲突裁决对话框（支持「共存并优先新包」「共存并保留旧包」离线秒级重试及「卸载冲突包」），更新或回滚已有包时自动沿用原优先级，并在替换安装失败时通过 `OLD_PROF` 校验安全执行 `nix profile rollback` 防止误删旧包（[`3efb77c`](https://github.com/Era-Nova/oronix/commit/3efb77c)）
+
+### English
+
+#### Added
+- Add interactive Nix profile file-conflict resolution, priority coexistence, and automatic priority preservation in Package Store
+  - Adds `NixCommonLogic.ProfileConflict` parsing and bounded multi-line `extractError()` preservation (surfacing conflicting files, existing/new package names, and priority for `nix profile install`/`add` collisions as well as trailing `:`/`;` Nix errors), with conflict summaries logged via `GuestCommandRunner` ([`3efb77c`](https://github.com/Era-Nova/oronix/commit/3efb77c))
+  - Parses per-element `priority` from `manifest.json`, computes collision-free coexistence priorities across the live profile, and surfaces a conflict dialog in `StorePackageDialog` (coexist preferring new/existing via offline `--priority <N>` retry, or uninstall conflicting package); preserves non-default priorities automatically on single/batch updates and rollbacks, and guards failed replacement installs with an `OLD_PROF`-verified `nix profile rollback` ([`3efb77c`](https://github.com/Era-Nova/oronix/commit/3efb77c))
+
 ## v0.5.10 (2026-12-26)
 
 ### 中文
