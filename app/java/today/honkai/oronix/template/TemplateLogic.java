@@ -95,7 +95,8 @@ public final class TemplateLogic {
         boolean disableAutoIme;
         String imeAutoPopup = "";
         String hwKbdMode = "";
-        String hwKbdImeWindowMode = "";
+        String hwKbdAutoShow = "";
+        String floatingBtnMode = "";
         String imeDismissPolicy = "";
         String backMode = "";
         String windowSize = "";
@@ -112,7 +113,8 @@ public final class TemplateLogic {
                 && !disableAutoIme
                 && (imeAutoPopup == null || imeAutoPopup.isEmpty())
                 && (hwKbdMode == null || hwKbdMode.isEmpty())
-                && (hwKbdImeWindowMode == null || hwKbdImeWindowMode.isEmpty())
+                && (hwKbdAutoShow == null || hwKbdAutoShow.isEmpty())
+                && (floatingBtnMode == null || floatingBtnMode.isEmpty())
                 && (imeDismissPolicy == null || imeDismissPolicy.isEmpty())
                 && (backMode == null || backMode.isEmpty())
                 && (windowSize == null || windowSize.isEmpty())

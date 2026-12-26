@@ -401,13 +401,17 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_ime_hw_kbd_direct_title),
             "physical hardware keyboard local direct passthrough android ime bridge xr desktop 本机 实体键盘 物理键盘 直通 输入法桥接"));
         entries.add(new Entry(
-            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_hw_win),
-            I18n.t(S.setsec_ime_hw_win_auto_title),
-            "hardware physical keyboard ime window candidate bar floating button xime gboard toggle ime 实体键盘 候选条 候选项 输入法窗口 悬浮键盘 唤起 输入法"));
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_hw_auto_show_title),
+            I18n.t(S.setsec_ime_sec_auto_popup),
+            "hardware physical keyboard ime window candidate bar xime gboard auto show 实体键盘 候选条 候选项 输入法窗口 自动请求"));
+        entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_floating_btn),
+            I18n.t(S.setsec_ime_btn_tap_title) + " \u00b7 " + I18n.t(S.setsec_ime_btn_long_title),
+            "floating button tap long press action menu ime picker switch keyboard 悬浮按钮 悬浮键盘 点按 长按 菜单 切换输入法"));
         entries.add(new Entry(
             TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_dismiss),
             I18n.t(S.setsec_ime_dismiss_latch_title),
-            "ime dismiss latch auto reset restore ctrl+alt+k direct passthrough 锁存 保持直通 切框恢复 手动关闭"));
+            "ime dismiss latch auto reset restore bridge direct passthrough 锁存 保持直通 切框恢复 手动切换"));
 
         /* Debug Overlay sub-settings */
         String grpHud = I18n.t(S.main_set_hud);

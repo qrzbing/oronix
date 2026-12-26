@@ -657,8 +657,12 @@ public final class WaylandServer {
         return WaylandWindowRegistry.windowHwKbdMode(ctx, winId, displayOverride);
     }
 
-    public static String windowHwKbdImeWindowMode(Context ctx, int winId) {
-        return WaylandWindowRegistry.windowHwKbdImeWindowMode(ctx, winId);
+    public static boolean windowHwKbdAutoShow(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowHwKbdAutoShow(ctx, winId);
+    }
+
+    public static String windowFloatingBtnMode(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowFloatingBtnMode(ctx, winId);
     }
 
     public static String windowImeDismissPolicy(Context ctx, int winId) {

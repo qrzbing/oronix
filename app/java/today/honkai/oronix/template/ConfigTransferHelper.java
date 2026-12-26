@@ -43,6 +43,7 @@ import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCatalog;
+import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
@@ -175,7 +176,10 @@ public final class ConfigTransferHelper {
         d.extDockPos = PrefsStore.getExtDockPos(app);
         d.extHwKbdMode = PrefsStore.getExtHwKbdMode(app);
         d.localHwKbdMode = PrefsStore.getLocalHwKbdMode(app);
-        d.localHwKbdImeWindow = PrefsStore.getLocalHwKbdImeWindowMode(app);
+        d.hwKbdAutoShow = PrefsStore.isHwKbdAutoShowImeEnabled(app);
+        d.imeFloatingBtnMode = PrefsStore.getImeFloatingBtnMode(app);
+        d.imeFloatingBtnTapAction = PrefsStore.getImeFloatingBtnTapAction(app);
+        d.imeFloatingBtnLongPressAction = PrefsStore.getImeFloatingBtnLongPressAction(app);
         d.fileDialogMode = PrefsStore.getFileDialogMode(app);
         d.castCodec = PrefsStore.getCastCodec(app);
         d.castResCap = PrefsStore.getCastResCap(app);
@@ -301,7 +305,8 @@ public final class ConfigTransferHelper {
             dst.disableAutoIme = src.disableAutoIme;
             dst.imeAutoPopup = src.imeAutoPopup != null ? src.imeAutoPopup : "";
             dst.hwKbdMode = src.hwKbdMode != null ? src.hwKbdMode : "";
-            dst.hwKbdImeWindowMode = src.hwKbdImeWindowMode != null ? src.hwKbdImeWindowMode : "";
+            dst.hwKbdAutoShow = src.hwKbdAutoShow != null ? src.hwKbdAutoShow : "";
+            dst.floatingBtnMode = src.floatingBtnMode != null ? src.floatingBtnMode : "";
             dst.imeDismissPolicy = src.imeDismissPolicy != null ? src.imeDismissPolicy : "";
             dst.backMode = src.backMode != null ? src.backMode : "";
             dst.windowSize = src.windowSize != null ? src.windowSize : "";
@@ -1001,7 +1006,20 @@ public final class ConfigTransferHelper {
             if (d.extDockPos != null) PrefsStore.setExtDockPos(app, d.extDockPos);
             if (d.extHwKbdMode != null) PrefsStore.setExtHwKbdMode(app, d.extHwKbdMode);
             if (d.localHwKbdMode != null) PrefsStore.setLocalHwKbdMode(app, d.localHwKbdMode);
-            if (d.localHwKbdImeWindow != null) PrefsStore.setLocalHwKbdImeWindowMode(app, d.localHwKbdImeWindow);
+            if (d.hwKbdAutoShow != null) {
+                PrefsStore.setHwKbdAutoShowImeEnabled(app, d.hwKbdAutoShow);
+            } else if (d.localHwKbdImeWindow != null) {
+                PrefsStore.setHwKbdAutoShowImeEnabled(app,
+                    ImePolicyLogic.migrateLegacyHwKbdAutoShow(false, false, true, d.localHwKbdImeWindow));
+            }
+            if (d.imeFloatingBtnMode != null) {
+                PrefsStore.setImeFloatingBtnMode(app, d.imeFloatingBtnMode);
+            } else if (d.localHwKbdImeWindow != null) {
+                PrefsStore.setImeFloatingBtnMode(app,
+                    ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, d.localHwKbdImeWindow));
+            }
+            if (d.imeFloatingBtnTapAction != null) PrefsStore.setImeFloatingBtnTapAction(app, d.imeFloatingBtnTapAction);
+            if (d.imeFloatingBtnLongPressAction != null) PrefsStore.setImeFloatingBtnLongPressAction(app, d.imeFloatingBtnLongPressAction);
             if (d.fileDialogMode != null) PrefsStore.setFileDialogMode(app, d.fileDialogMode);
             if (d.castCodec != null) PrefsStore.setCastCodec(app, d.castCodec);
             if (d.castResCap != null) PrefsStore.setCastResCap(app, d.castResCap);

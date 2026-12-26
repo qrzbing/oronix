@@ -144,8 +144,8 @@ final class ImeDebugOverlayView extends View {
 
             /* 4. Floating coordinate/state pill near the cursor rect */
             drawBadge(c, s.formatOverlayBadge(), b.left, b.top, b.bottom, vw, vh);
-        } else if (s.binding.isBound() || s.override == ImePolicyLogic.UserOverride.FORCE_OFF) {
-            /* Bound without a cursor rect (e.g. X11, terminal, or FORCE_OFF): subtle status chip */
+        } else if (s.binding.isBound() || s.override != ImePolicyLogic.UserOverride.AUTO) {
+            /* Bound or manually pinned without a cursor rect (e.g. X11, terminal, PIN_DIRECT): subtle status chip */
             String txt = "NO CURSOR · " + s.formatOverlayBadge();
             float tw = badgeTextPaint.measureText(txt);
             float x = Math.max(8f * density, (vw - tw) * 0.5f);

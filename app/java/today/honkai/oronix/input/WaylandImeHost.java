@@ -38,7 +38,7 @@ public interface WaylandImeHost {
     }
 
     /** Optional callback for hosts using an integrated toolbar keyboard button instead of a floating button. */
-    default void onImeButtonStateChanged(boolean suggestShow, boolean active,
+    default void onImeButtonStateChanged(ImePolicyLogic.FloatingBtnState btnState,
                                          boolean imeEnabled, boolean autoDisabled) {}
 
     /** Optional floating-button viewport hooks (implemented only by WaylandActivity). */
@@ -50,8 +50,17 @@ public interface WaylandImeHost {
     /** Host hook for physical-keyboard IME suppression policy ("direct" or "android_ime"). */
     default String getHwKbdMode() { return ExternalDisplayLogic.HW_KBD_ANDROID_IME; }
 
-    /** Host hook for single-screen physical-keyboard IME window policy ("off", "manual", or "auto"). */
-    default String getHwKbdImeWindowMode() { return ImePolicyLogic.HW_KBD_IME_WIN_OFF; }
+    /** Host hook for physical-keyboard auto-show IME window policy (under android_ime). */
+    default boolean isHwKbdAutoShowImeEnabled() { return false; }
+
+    /** Host hook for floating IME button visibility ("auto", "always", or "never"). */
+    default String getFloatingImeButtonMode() { return ImePolicyLogic.DEFAULT_FLOATING_BTN_MODE; }
+
+    /** Host hook for floating IME button tap action. */
+    default String getFloatingImeButtonTapAction() { return ImePolicyLogic.DEFAULT_FLOATING_BTN_TAP_ACTION; }
+
+    /** Host hook for floating IME button long-press action. */
+    default String getFloatingImeButtonLongPressAction() { return ImePolicyLogic.DEFAULT_FLOATING_BTN_LONG_PRESS_ACTION; }
 
     /** Host hook for IME viewport layout avoidance ("resize" or "overlay"). */
     default String getImeLayoutMode() { return ImePolicyLogic.IME_MODE_RESIZE; }

@@ -39,7 +39,8 @@ final class WindowDisplayOverrides {
     boolean disableAutoIme;
     String imeAutoPopup = ""; /* "" = inherit global | on | off */
     String hwKbdMode = "";    /* "" = inherit global/display | android_ime | direct */
-    String hwKbdImeWindowMode = ""; /* "" = inherit global | off | manual | auto */
+    String hwKbdAutoShow = "";   /* "" = inherit global | on | off */
+    String floatingBtnMode = ""; /* "" = inherit global | auto | always | never */
     String imeDismissPolicy = "";   /* "" = inherit global | latch | auto_reset */
     String backMode = "";   /* "" = inherit global | esc | nav_back | background | double_close | ignore */
     String windowSize = ""; /* resolved from AppOverride / parent / sibling */
@@ -54,7 +55,8 @@ final class WindowDisplayOverrides {
         final boolean disableAutoIme;
         final String imeAutoPopup;
         final String hwKbdMode;
-        final String hwKbdImeWindowMode;
+        final String hwKbdAutoShow;
+        final String floatingBtnMode;
         final String imeDismissPolicy;
         final String backMode;
         final String windowSize;
@@ -67,7 +69,8 @@ final class WindowDisplayOverrides {
             this.disableAutoIme = d.disableAutoIme;
             this.imeAutoPopup = d.imeAutoPopup;
             this.hwKbdMode = d.hwKbdMode;
-            this.hwKbdImeWindowMode = d.hwKbdImeWindowMode;
+            this.hwKbdAutoShow = d.hwKbdAutoShow;
+            this.floatingBtnMode = d.floatingBtnMode;
             this.imeDismissPolicy = d.imeDismissPolicy;
             this.backMode = d.backMode;
             this.windowSize = d.windowSize;
@@ -81,7 +84,8 @@ final class WindowDisplayOverrides {
                 || d.disableAutoIme != disableAutoIme
                 || !d.imeAutoPopup.equals(imeAutoPopup)
                 || !d.hwKbdMode.equals(hwKbdMode)
-                || !d.hwKbdImeWindowMode.equals(hwKbdImeWindowMode)
+                || !d.hwKbdAutoShow.equals(hwKbdAutoShow)
+                || !d.floatingBtnMode.equals(floatingBtnMode)
                 || !d.imeDismissPolicy.equals(imeDismissPolicy)
                 || !d.windowSize.equals(windowSize);
         }
@@ -103,7 +107,8 @@ final class WindowDisplayOverrides {
         disableAutoIme = false;
         imeAutoPopup = "";
         hwKbdMode = "";
-        hwKbdImeWindowMode = "";
+        hwKbdAutoShow = "";
+        floatingBtnMode = "";
         imeDismissPolicy = "";
         backMode = "";
         windowSize = "";
@@ -116,7 +121,8 @@ final class WindowDisplayOverrides {
             && !imeMode.isEmpty()
             && !imeAutoPopup.isEmpty()
             && !hwKbdMode.isEmpty()
-            && !hwKbdImeWindowMode.isEmpty()
+            && !hwKbdAutoShow.isEmpty()
+            && !floatingBtnMode.isEmpty()
             && !imeDismissPolicy.isEmpty()
             && !backMode.isEmpty()
             && !windowSize.isEmpty();
@@ -130,7 +136,8 @@ final class WindowDisplayOverrides {
         disableAutoIme = inst.isAppAutoImeDisabled(appKey);
         imeAutoPopup = inst.effectiveAppImeAutoPopupOverride(appKey);
         hwKbdMode = inst.effectiveAppHwKbdModeOverride(appKey);
-        hwKbdImeWindowMode = inst.effectiveAppHwKbdImeWindowModeOverride(appKey);
+        hwKbdAutoShow = inst.effectiveAppHwKbdAutoShowOverride(appKey);
+        floatingBtnMode = inst.effectiveAppFloatingBtnModeOverride(appKey);
         imeDismissPolicy = inst.effectiveAppImeDismissPolicyOverride(appKey);
         backMode = inst.effectiveAppBackModeOverride(appKey);
         windowSize = inst.effectiveAppWindowSize(appKey);
@@ -145,7 +152,8 @@ final class WindowDisplayOverrides {
         if (!disableAutoIme && src.disableAutoIme) disableAutoIme = true;
         if (imeAutoPopup.isEmpty() && !src.imeAutoPopup.isEmpty()) imeAutoPopup = src.imeAutoPopup;
         if (hwKbdMode.isEmpty() && !src.hwKbdMode.isEmpty()) hwKbdMode = src.hwKbdMode;
-        if (hwKbdImeWindowMode.isEmpty() && !src.hwKbdImeWindowMode.isEmpty()) hwKbdImeWindowMode = src.hwKbdImeWindowMode;
+        if (hwKbdAutoShow.isEmpty() && !src.hwKbdAutoShow.isEmpty()) hwKbdAutoShow = src.hwKbdAutoShow;
+        if (floatingBtnMode.isEmpty() && !src.floatingBtnMode.isEmpty()) floatingBtnMode = src.floatingBtnMode;
         if (imeDismissPolicy.isEmpty() && !src.imeDismissPolicy.isEmpty()) imeDismissPolicy = src.imeDismissPolicy;
         if (backMode.isEmpty() && !src.backMode.isEmpty()) backMode = src.backMode;
         if (windowSize.isEmpty() && !src.windowSize.isEmpty()) windowSize = src.windowSize;
@@ -166,8 +174,11 @@ final class WindowDisplayOverrides {
         if (hwKbdMode.isEmpty() && ov.hwKbdMode != null && !ov.hwKbdMode.isEmpty()) {
             hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(ov.hwKbdMode);
         }
-        if (hwKbdImeWindowMode.isEmpty() && ov.hwKbdImeWindowMode != null && !ov.hwKbdImeWindowMode.isEmpty()) {
-            hwKbdImeWindowMode = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(ov.hwKbdImeWindowMode);
+        if (hwKbdAutoShow.isEmpty() && ov.hwKbdAutoShow != null && !ov.hwKbdAutoShow.isEmpty()) {
+            hwKbdAutoShow = ImePolicyLogic.normalizeAutoPopupOverride(ov.hwKbdAutoShow);
+        }
+        if (floatingBtnMode.isEmpty() && ov.floatingBtnMode != null && !ov.floatingBtnMode.isEmpty()) {
+            floatingBtnMode = ImePolicyLogic.normalizeFloatingBtnModeOverride(ov.floatingBtnMode);
         }
         if (imeDismissPolicy.isEmpty() && ov.imeDismissPolicy != null && !ov.imeDismissPolicy.isEmpty()) {
             imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicyOverride(ov.imeDismissPolicy);
@@ -226,10 +237,16 @@ final class WindowDisplayOverrides {
             e != null ? e.display.hwKbdMode : "");
     }
 
-    static String resolveWindowHwKbdImeWindowMode(Context ctx, WaylandWindowRegistry.WindowEntry e) {
-        return ImePolicyLogic.resolveHwKbdImeWindowMode(
-            PrefsStore.getLocalHwKbdImeWindowMode(ctx),
-            e != null ? e.display.hwKbdImeWindowMode : "");
+    static boolean resolveWindowHwKbdAutoShow(Context ctx, WaylandWindowRegistry.WindowEntry e) {
+        return ImePolicyLogic.resolveHwKbdAutoShow(
+            PrefsStore.isHwKbdAutoShowImeEnabled(ctx),
+            e != null ? e.display.hwKbdAutoShow : "");
+    }
+
+    static String resolveWindowFloatingBtnMode(Context ctx, WaylandWindowRegistry.WindowEntry e) {
+        return ImePolicyLogic.resolveFloatingBtnMode(
+            PrefsStore.getImeFloatingBtnMode(ctx),
+            e != null ? e.display.floatingBtnMode : "");
     }
 
     static String resolveWindowImeDismissPolicy(Context ctx, WaylandWindowRegistry.WindowEntry e) {

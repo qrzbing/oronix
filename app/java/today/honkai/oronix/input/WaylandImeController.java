@@ -34,6 +34,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private final WaylandInputConnection.SurroundingState surr = new WaylandInputConnection.SurroundingState();
     private final WaylandInputConnection.TextRouter textRouter = new WaylandInputConnection.TextRouter();
     private final HardwareKeyboardObserver hwKbdObserver;
+    private final ImeActionMenu actionMenu = new ImeActionMenu();
     private FloatingImeButton kbdBtn;
     private WaylandInputConnection activeIc;
 
@@ -46,13 +47,15 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private boolean hasImeCursor;
     private int imeCurX, imeCurY, imeCurW, imeCurH;
 
-    /* Orthogonal FSM state */
+    /* Orthogonal 3-level lattice FSM state */
+    private ImePolicyLogic.ImeLevel currentAutoLevel = ImePolicyLogic.ImeLevel.DIRECT;
+    private ImePolicyLogic.ImeLevel currentEffectiveLevel = ImePolicyLogic.ImeLevel.DIRECT;
     private ImePolicyLogic.UserOverride userOverride = ImePolicyLogic.UserOverride.AUTO;
     private ImePolicyLogic.BindingState currentBinding = ImePolicyLogic.BindingState.UNBOUND;
     private ImePolicyLogic.SoftUiIntent currentSoftUi = ImePolicyLogic.SoftUiIntent.HIDE;
     private boolean imeInsetsVisible;
     private boolean bindingDirty;
-    private long lastForceOnMs;
+    private long lastPinShowMs;
 
     /* Deferred restart (virtual modifier composing interception) & cursor anchor reporting */
     private boolean imeDeferredRestartPending;
@@ -261,7 +264,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             host.getImeLayoutMode(),
             autoPopup,
             host.getHwKbdMode(),
-            host.getHwKbdImeWindowMode(),
+            host.isHwKbdAutoShowImeEnabled(),
+            host.getFloatingImeButtonMode(),
             host.getImeDismissPolicy());
     }
 
@@ -278,7 +282,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void initViewConfiguration(int kbdDragSlopSq, long longPressTimeoutMs) {
         this.kbdDragSlopSq = kbdDragSlopSq;
         this.longPressTimeoutMs = longPressTimeoutMs;
-        if (kbdBtn != null) kbdBtn.setDragSlopSq(kbdDragSlopSq);
+        if (kbdBtn != null) {
+            kbdBtn.setDragSlopSq(kbdDragSlopSq);
+            kbdBtn.setLongPressTimeoutMs(longPressTimeoutMs);
+        }
         hwKbdObserver.initBaseline(hostConfig());
     }
 
@@ -333,9 +340,37 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             @Override public int getGestureInsetRight() { return host.getImeGestureInsetRight(); }
             @Override public int getOverlayBottomInset() { return host.getImeOverlayBottomInset(); }
             @Override public void setExclusionRect(Rect rect) { host.setImeButtonExclusionRect(rect); }
-            @Override public void onToggleRequested() { toggleFromFloatingButton(); }
-        }, kbdDragSlopSq);
+            @Override public boolean hasLongPressAction() {
+                return resolveLongPressAction() != ImePolicyLogic.ImeAction.NONE;
+            }
+            @Override public void onTapRequested(View anchor) { onFloatingButtonTap(anchor); }
+            @Override public void onLongPressRequested(View anchor) { onFloatingButtonLongPress(anchor); }
+        }, kbdDragSlopSq, longPressTimeoutMs);
         kbdBtn.attachTo(root);
+    }
+
+    public boolean dismissActionMenuIfOpen() {
+        if (!actionMenu.isShowing()) return false;
+        actionMenu.dismiss();
+        return true;
+    }
+
+    private ImePolicyLogic.ImeAction resolveTapAction() {
+        return ImePolicyLogic.ImeAction.fromId(
+            host.getFloatingImeButtonTapAction(), ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI);
+    }
+
+    private ImePolicyLogic.ImeAction resolveLongPressAction() {
+        return ImePolicyLogic.ImeAction.fromId(
+            host.getFloatingImeButtonLongPressAction(), ImePolicyLogic.ImeAction.SHOW_ACTION_MENU);
+    }
+
+    public void onFloatingButtonTap(View anchor) {
+        dispatchImeAction(resolveTapAction(), anchor);
+    }
+
+    public void onFloatingButtonLongPress(View anchor) {
+        dispatchImeAction(resolveLongPressAction(), anchor);
     }
 
     public void onImeInsetsChanged(boolean imeVis) {
@@ -347,7 +382,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                 userOverride, hwKbd, true);
             if (next != userOverride) {
                 userOverride = next;
-                reconcile(hostConfig(), false, false);
+                reconcile(hostConfig(), false, false, false);
                 return;
             }
             /* Re-sync floating button state & debug HUD when soft keyboard hides */
@@ -367,7 +402,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         Configuration cfg = hostConfig();
         syncHardwareKeyboardPolicy(cfg);
         if (currentSoftUi == ImePolicyLogic.SoftUiIntent.SHOW && !imeInsetsVisible) {
-            reconcile(cfg, true, false);
+            reconcile(cfg, true, false, false);
         }
     }
 
@@ -389,20 +424,22 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         if (wasHw != hwKbd) {
             userOverride = ImePolicyLogic.nextOverrideOnHwKeyboardChanged(userOverride, wasHw, hwKbd);
         }
-        reconcile(cfg, false, false);
+        reconcile(cfg, false, false, false);
     }
 
     public void onPause() {
+        actionMenu.dismiss();
         hwKbdObserver.unregister();
         imeReshowToken++;
         cancelDeferredRestartInput();
-        if (userOverride == ImePolicyLogic.UserOverride.FORCE_ON) {
+        if (userOverride == ImePolicyLogic.UserOverride.PIN_SHOW) {
             userOverride = ImePolicyLogic.UserOverride.AUTO;
-            reconcile(hostConfig(), false, false);
+            reconcile(hostConfig(), false, false, false);
         }
     }
 
     public void onDestroy() {
+        actionMenu.dismiss();
         hwKbdObserver.unregister();
         imeReshowToken++;
         cancelPendingImeDisable();
@@ -412,6 +449,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     public void onActiveWindowChanged(int newWinId, int cachedState, int cachedHint,
                                       int cachedPurpose, boolean cachedSuppressAuto) {
+        actionMenu.dismiss();
         cancelPendingImeDisable();
         cancelDeferredRestartInput();
         imeReshowToken++;
@@ -428,19 +466,21 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         surr.clear();
         imeSeq++;
 
+        Configuration cfg = hostConfig();
         ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
-        userOverride = ImePolicyLogic.nextOverrideOnWindowChanged(userOverride, effCfg.dismissPolicy);
+        userOverride = ImePolicyLogic.nextOverrideOnWindowChanged(
+            userOverride, effCfg.dismissPolicy, isHardKeyboardActive(cfg));
 
         if (newWinId > 0 && cachedState != 0) {
             onImeState(cachedState, cachedHint, cachedPurpose, cachedSuppressAuto);
         } else {
             bindingDirty = true;
-            reconcile(hostConfig(), false, false);
+            reconcile(cfg, false, false, false);
         }
     }
 
     public void syncHwX11Ime(Configuration cfg) {
-        reconcile(cfg, false, false);
+        reconcile(cfg, false, false, false);
     }
 
     public void syncManualImeButton() {
@@ -453,23 +493,52 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
         ImePolicyLogic.ImeDecision dec = ImePolicyLogic.evaluate(
             target, hwKbd, effCfg, userOverride, imeInsetsVisible);
-        boolean show = dec.floatingBtn != ImePolicyLogic.FloatingBtnState.HIDDEN;
-        boolean active = dec.floatingBtn == ImePolicyLogic.FloatingBtnState.ACTIVE;
-        host.onImeButtonStateChanged(show, active, wlEnabled, !effCfg.autoPopup);
-        if (kbdBtn != null) kbdBtn.syncState(show, active, !effCfg.autoPopup);
+        host.onImeButtonStateChanged(dec.floatingBtn, wlEnabled, !effCfg.autoPopup);
+        if (kbdBtn != null) kbdBtn.syncState(dec.floatingBtn);
     }
 
-    /** Keyboard shortcut / external toggle (e.g. Ctrl+Alt+K). */
+    /** Keyboard shortcut / external L1 bridge toggle (KeybindingLogic.Action.TOGGLE_IME). */
     public void toggleManualIme() {
-        performToggle(false);
+        dispatchImeAction(ImePolicyLogic.ImeAction.TOGGLE_BRIDGE, null);
     }
 
-    private void toggleFromFloatingButton() {
-        performToggle(true);
-    }
+    /** Dispatches a pure semantic IME action (trigger-agnostic). */
+    public void dispatchImeAction(ImePolicyLogic.ImeAction action, View anchor) {
+        if (!isHostAlive() || action == null || action == ImePolicyLogic.ImeAction.NONE) return;
 
-    private void performToggle(boolean fromFloatingButton) {
-        if (winId() <= 0 || !isHostAlive()) return;
+        if (action == ImePolicyLogic.ImeAction.SHOW_IME_PICKER) {
+            actionMenu.dismiss();
+            InputMethodManager imm = getImm();
+            if (imm != null) {
+                try { imm.showInputMethodPicker(); } catch (Throwable ignored) {}
+            }
+            return;
+        }
+
+        if (action == ImePolicyLogic.ImeAction.SHOW_ACTION_MENU) {
+            if (actionMenu.isShowing()) {
+                actionMenu.dismiss();
+                return;
+            }
+            Configuration cfg = hostConfig();
+            ImePolicyLogic.GuestTarget target = computeGuestTarget();
+            boolean hwKbd = isHardKeyboardActive(cfg);
+            ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
+            boolean curVis = ImePlatformAdapter.isImeInsetsVisible(rootView(), imeInsetsVisible);
+            imeInsetsVisible = curVis;
+            ImePolicyLogic.ImeDecision dec = ImePolicyLogic.evaluate(
+                target, hwKbd, effCfg, userOverride, curVis);
+            actionMenu.show(
+                host.getHostActivity(), rootView(), anchor != null ? anchor : kbdBtn,
+                host.getImeOverlayBottomInset(),
+                dec.effectiveLevel, userOverride, curVis, dec.binding.isBound(),
+                chosen -> dispatchImeAction(chosen, anchor));
+            return;
+        }
+
+        actionMenu.dismiss();
+        if (winId() <= 0) return;
+
         Configuration cfg = hostConfig();
         ImePolicyLogic.GuestTarget target = computeGuestTarget();
         boolean hwKbd = isHardKeyboardActive(cfg);
@@ -477,16 +546,23 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         boolean curVis = ImePlatformAdapter.isImeInsetsVisible(rootView(), imeInsetsVisible);
         imeInsetsVisible = curVis;
 
-        ImePolicyLogic.UserOverride next = ImePolicyLogic.nextOverrideOnToggle(
-            userOverride, target, hwKbd, effCfg, curVis, fromFloatingButton);
+        ImePolicyLogic.UserOverride next = ImePolicyLogic.nextOverrideOnAction(
+            userOverride, action, target, hwKbd, effCfg, curVis);
+        ImePolicyLogic.ImeDecision nextDec = ImePolicyLogic.evaluate(
+            target, hwKbd, effCfg, next, curVis);
         userOverride = next;
-        if (next == ImePolicyLogic.UserOverride.FORCE_ON) {
-            lastForceOnMs = SystemClock.uptimeMillis();
+        if (next == ImePolicyLogic.UserOverride.PIN_SHOW) {
+            lastPinShowMs = SystemClock.uptimeMillis();
         }
-        reconcile(cfg, next == ImePolicyLogic.UserOverride.FORCE_ON, true);
+        boolean forceShow = nextDec.softUi == ImePolicyLogic.SoftUiIntent.SHOW
+            && (next == ImePolicyLogic.UserOverride.PIN_SHOW || !curVis);
+        boolean forceHide = action == ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI
+            && curVis && nextDec.softUi != ImePolicyLogic.SoftUiIntent.SHOW;
+        reconcile(cfg, forceShow, forceHide, true);
     }
 
-    private void reconcile(Configuration cfg, boolean forceShowIfShow, boolean forceRestartIfBound) {
+    private void reconcile(Configuration cfg, boolean forceShowIfShow,
+                           boolean forceHideIfNotShow, boolean forceRestartIfBound) {
         if (!isHostAlive()) return;
         ImePolicyLogic.GuestTarget target = computeGuestTarget();
         boolean hwKbd = isHardKeyboardActive(cfg);
@@ -500,6 +576,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         ImePolicyLogic.SoftUiIntent prevSoftUi = currentSoftUi;
 
         boolean bindingChanged = dec.binding != prevBinding;
+        currentAutoLevel = dec.autoLevel;
+        currentEffectiveLevel = dec.effectiveLevel;
         currentBinding = dec.binding;
 
         if (!currentBinding.isBound()) {
@@ -528,7 +606,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                     ImePlatformAdapter.showSoftIme(imm, targetV);
                 }
             } else if (dec.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE) {
-                if (prevSoftUi == ImePolicyLogic.SoftUiIntent.SHOW && imeInsetsVisible) {
+                if ((prevSoftUi == ImePolicyLogic.SoftUiIntent.SHOW || forceHideIfNotShow) && imeInsetsVisible) {
                     ImePlatformAdapter.hideSoftIme(imm, targetV);
                 }
             } else {
@@ -539,10 +617,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             currentSoftUi = dec.softUi;
         }
 
-        boolean showBtn = dec.floatingBtn != ImePolicyLogic.FloatingBtnState.HIDDEN;
-        boolean activeBtn = dec.floatingBtn == ImePolicyLogic.FloatingBtnState.ACTIVE;
-        host.onImeButtonStateChanged(showBtn, activeBtn, wlEnabled, !effCfg.autoPopup);
-        if (kbdBtn != null) kbdBtn.syncState(showBtn, activeBtn, !effCfg.autoPopup);
+        host.onImeButtonStateChanged(dec.floatingBtn, wlEnabled, !effCfg.autoPopup);
+        if (kbdBtn != null) kbdBtn.syncState(dec.floatingBtn);
         emitDebugSnapshotIfActive(target, hwKbd, effCfg);
     }
 
@@ -555,19 +631,19 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private void commitImeDisable() {
         wlDisablePending = false;
         if (!wlEnabled) return;
-        boolean withinManualGrace = userOverride == ImePolicyLogic.UserOverride.FORCE_ON
-            && (SystemClock.uptimeMillis() - lastForceOnMs) < IME_MANUAL_GRACE_MS;
+        boolean withinManualGrace = userOverride == ImePolicyLogic.UserOverride.PIN_SHOW
+            && (SystemClock.uptimeMillis() - lastPinShowMs) < IME_MANUAL_GRACE_MS;
         wlEnabled = false;
         wlSuppressAuto = false;
         hasImeCursor = false;
         cursorMonitorActive = false;
         hasLastCursorAnchor = false;
         surr.clear();
-        if (!withinManualGrace && userOverride == ImePolicyLogic.UserOverride.FORCE_ON) {
+        if (!withinManualGrace && userOverride == ImePolicyLogic.UserOverride.PIN_SHOW) {
             userOverride = ImePolicyLogic.UserOverride.AUTO;
         }
         bindingDirty = true;
-        reconcile(hostConfig(), withinManualGrace, false);
+        reconcile(hostConfig(), withinManualGrace, false, false);
     }
 
     public void onImeState(int state, int hint, int purpose, boolean suppressAuto) {
@@ -598,14 +674,15 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         surr.clear();
         imeSeq++;
 
+        Configuration cfg = hostConfig();
         ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
         userOverride = ImePolicyLogic.nextOverrideOnTextInputEnable(
-            userOverride, effCfg.dismissPolicy, isFreshEnable);
+            userOverride, effCfg.dismissPolicy, isFreshEnable, isHardKeyboardActive(cfg));
 
         if (!wasEnabled || fromDebounce || state == 2 || contentChanged) {
             bindingDirty = true;
         }
-        reconcile(hostConfig(), false, false);
+        reconcile(cfg, false, false, false);
     }
 
     public void onImeSurrounding(byte[] utf8, int cursorByte, int anchorByte, int cause) {
@@ -614,7 +691,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         if (wlSuppressAuto && wlEnabled) {
             wlSuppressAuto = false;
             bindingDirty = true;
-            reconcile(hostConfig(), false, false);
+            reconcile(hostConfig(), false, false, false);
         }
         if (cause == 1 && wlEnabled && currentBinding == ImePolicyLogic.BindingState.BOUND_WAYLAND && target != null) {
             imeSeq++;
@@ -718,7 +795,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         int compLen = activeIc != null ? activeIc.composingLength() : 0;
         int effApi = ImePlatformAdapter.effectiveApiLevel(host.getHostActivity());
         return new ImePolicyLogic.ImeDebugSnapshot(
-            winId(), target, userOverride, currentBinding, currentSoftUi,
+            winId(), target, currentAutoLevel, currentEffectiveLevel,
+            userOverride, currentBinding, currentSoftUi,
             hwKbd, effCfg, imeInsetsVisible, compLen,
             surr.length(), surr.getCursor(), surr.getAnchor(),
             cursorMonitorActive, hasImeCursor && wlEnabled,
@@ -787,13 +865,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     private boolean canTapReshowIme() {
-        if (userOverride == ImePolicyLogic.UserOverride.FORCE_OFF) return false;
+        if (userOverride == ImePolicyLogic.UserOverride.PIN_DIRECT) return false;
         Configuration cfg = hostConfig();
         boolean hwKbd = isHardKeyboardActive(cfg);
         ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
-        if (!hwKbd) return true;
-        return effCfg.isAndroidImeHwKbd()
-            && ImePolicyLogic.HW_KBD_IME_WIN_AUTO.equals(effCfg.hwKbdSoftUi);
+        if (!hwKbd) return effCfg.autoPopup;
+        return effCfg.isAndroidImeHwKbd() && effCfg.hwKbdAutoShow;
     }
 
     public void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
@@ -846,6 +923,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     private void tryAutoReshowIme() {
-        reconcile(hostConfig(), true, false);
+        Configuration cfg = hostConfig();
+        if (!isHardKeyboardActive(cfg) && userOverride == ImePolicyLogic.UserOverride.PIN_BRIDGE) {
+            userOverride = ImePolicyLogic.UserOverride.AUTO;
+        }
+        reconcile(cfg, true, false, false);
     }
 }

@@ -104,7 +104,8 @@ public final class ConfigBundleLogic {
         public boolean disableAutoIme;
         public String imeAutoPopup = "";
         public String hwKbdMode = "";
-        public String hwKbdImeWindowMode = "";
+        public String hwKbdAutoShow = "";
+        public String floatingBtnMode = "";
         public String imeDismissPolicy = "";
         public String backMode = "";
         public String windowSize = "";
@@ -126,7 +127,8 @@ public final class ConfigBundleLogic {
                 || disableAutoIme
                 || (imeAutoPopup != null && !imeAutoPopup.isEmpty())
                 || (hwKbdMode != null && !hwKbdMode.isEmpty())
-                || (hwKbdImeWindowMode != null && !hwKbdImeWindowMode.isEmpty())
+                || (hwKbdAutoShow != null && !hwKbdAutoShow.isEmpty())
+                || (floatingBtnMode != null && !floatingBtnMode.isEmpty())
                 || (imeDismissPolicy != null && !imeDismissPolicy.isEmpty())
                 || (backMode != null && !backMode.isEmpty())
                 || (windowSize != null && !windowSize.isEmpty())
@@ -237,7 +239,11 @@ public final class ConfigBundleLogic {
         public String extDockPos;
         public String extHwKbdMode;
         public String localHwKbdMode;
-        public String localHwKbdImeWindow;
+        public Boolean hwKbdAutoShow;
+        public String imeFloatingBtnMode;
+        public String imeFloatingBtnTapAction;
+        public String imeFloatingBtnLongPressAction;
+        public String localHwKbdImeWindow; /* legacy backup read compatibility */
         public String fileDialogMode;
         public String castCodec;
         public String castResCap;
@@ -270,7 +276,10 @@ public final class ConfigBundleLogic {
                 && backMode == null && hudEnabled == null && debugImeHud == null && debugImeOverlay == null && hudPosition == null
                 && extDisplayMode == null && extAutoProject == null && extResolution == null
                 && extOledDim == null && extModBarRight == null && extDockPos == null
-                && extHwKbdMode == null && localHwKbdMode == null && localHwKbdImeWindow == null
+                && extHwKbdMode == null && localHwKbdMode == null
+                && hwKbdAutoShow == null && imeFloatingBtnMode == null
+                && imeFloatingBtnTapAction == null && imeFloatingBtnLongPressAction == null
+                && localHwKbdImeWindow == null
                 && fileDialogMode == null
                 && castCodec == null && castResCap == null && touchMode == null
                 && trackpadSensitivity == null && trackpadNaturalScroll == null && trackpadTapClick == null
@@ -605,6 +614,10 @@ public final class ConfigBundleLogic {
         if (d.extDockPos != null) w.fieldStr("extDockPos", ExternalDisplayLogic.normalizeDockPos(d.extDockPos));
         if (d.extHwKbdMode != null) w.fieldStr("extHwKbdMode", ExternalDisplayLogic.normalizeHwKbdMode(d.extHwKbdMode));
         if (d.localHwKbdMode != null) w.fieldStr("localHwKbdMode", ExternalDisplayLogic.normalizeHwKbdMode(d.localHwKbdMode));
+        if (d.hwKbdAutoShow != null) w.fieldBool("hwKbdAutoShow", d.hwKbdAutoShow);
+        if (d.imeFloatingBtnMode != null) w.fieldStr("imeFloatingBtnMode", ImePolicyLogic.normalizeFloatingBtnMode(d.imeFloatingBtnMode));
+        if (d.imeFloatingBtnTapAction != null) w.fieldStr("imeFloatingBtnTapAction", ImePolicyLogic.normalizeFloatingBtnTapAction(d.imeFloatingBtnTapAction));
+        if (d.imeFloatingBtnLongPressAction != null) w.fieldStr("imeFloatingBtnLongPressAction", ImePolicyLogic.normalizeFloatingBtnLongPressAction(d.imeFloatingBtnLongPressAction));
         if (d.localHwKbdImeWindow != null) w.fieldStr("localHwKbdImeWindow", ImePolicyLogic.normalizeHwKbdImeWindowMode(d.localHwKbdImeWindow));
         if (d.fileDialogMode != null) w.fieldStr("fileDialogMode", ExternalDisplayLogic.normalizeFileDialogMode(d.fileDialogMode));
         if (d.castCodec != null) w.fieldStr("castCodec", CastProtocolLogic.normalizeCodecPref(d.castCodec));
@@ -832,8 +845,10 @@ public final class ConfigBundleLogic {
             if (!ap.isEmpty()) w.fieldStr("imeAutoPopup", ap);
             String hkm = ImePolicyLogic.normalizeHwKbdModeOverride(ov.hwKbdMode);
             if (!hkm.isEmpty()) w.fieldStr("hwKbdMode", hkm);
-            String hkw = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(ov.hwKbdImeWindowMode);
-            if (!hkw.isEmpty()) w.fieldStr("hwKbdImeWindowMode", hkw);
+            String hkas = ImePolicyLogic.normalizeAutoPopupOverride(ov.hwKbdAutoShow);
+            if (!hkas.isEmpty()) w.fieldStr("hwKbdAutoShow", hkas);
+            String fbm = ImePolicyLogic.normalizeFloatingBtnModeOverride(ov.floatingBtnMode);
+            if (!fbm.isEmpty()) w.fieldStr("floatingBtnMode", fbm);
             String dp = ImePolicyLogic.normalizeDismissPolicyOverride(ov.imeDismissPolicy);
             if (!dp.isEmpty()) w.fieldStr("imeDismissPolicy", dp);
             String back = ViewportLayoutLogic.normalizeBackModeOverride(ov.backMode);
@@ -1168,6 +1183,10 @@ public final class ConfigBundleLogic {
             else if ("extDockPos".equals(k) && js.peekNonWs() == '"') d.extDockPos = ExternalDisplayLogic.normalizeDockPos(js.readString());
             else if ("extHwKbdMode".equals(k) && js.peekNonWs() == '"') d.extHwKbdMode = ExternalDisplayLogic.normalizeHwKbdMode(js.readString());
             else if ("localHwKbdMode".equals(k) && js.peekNonWs() == '"') d.localHwKbdMode = ExternalDisplayLogic.normalizeHwKbdMode(js.readString());
+            else if ("hwKbdAutoShow".equals(k)) d.hwKbdAutoShow = readNullableBool(js);
+            else if ("imeFloatingBtnMode".equals(k) && js.peekNonWs() == '"') d.imeFloatingBtnMode = ImePolicyLogic.normalizeFloatingBtnMode(js.readString());
+            else if ("imeFloatingBtnTapAction".equals(k) && js.peekNonWs() == '"') d.imeFloatingBtnTapAction = ImePolicyLogic.normalizeFloatingBtnTapAction(js.readString());
+            else if ("imeFloatingBtnLongPressAction".equals(k) && js.peekNonWs() == '"') d.imeFloatingBtnLongPressAction = ImePolicyLogic.normalizeFloatingBtnLongPressAction(js.readString());
             else if ("localHwKbdImeWindow".equals(k) && js.peekNonWs() == '"') d.localHwKbdImeWindow = ImePolicyLogic.normalizeHwKbdImeWindowMode(js.readString());
             else if ("fileDialogMode".equals(k) && js.peekNonWs() == '"') d.fileDialogMode = ExternalDisplayLogic.normalizeFileDialogMode(js.readString());
             else if ("castCodec".equals(k) && js.peekNonWs() == '"') d.castCodec = CastProtocolLogic.normalizeCodecPref(js.readString());
@@ -1596,8 +1615,14 @@ public final class ConfigBundleLogic {
                         ov.imeAutoPopup = ImePolicyLogic.normalizeAutoPopupOverride(js.readString());
                     } else if ("hwKbdMode".equals(fk) && js.peekNonWs() == '"') {
                         ov.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(js.readString());
+                    } else if ("hwKbdAutoShow".equals(fk) && js.peekNonWs() == '"') {
+                        ov.hwKbdAutoShow = ImePolicyLogic.normalizeAutoPopupOverride(js.readString());
+                    } else if ("floatingBtnMode".equals(fk) && js.peekNonWs() == '"') {
+                        ov.floatingBtnMode = ImePolicyLogic.normalizeFloatingBtnModeOverride(js.readString());
                     } else if ("hwKbdImeWindowMode".equals(fk) && js.peekNonWs() == '"') {
-                        ov.hwKbdImeWindowMode = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(js.readString());
+                        String leg = js.readString();
+                        ov.hwKbdAutoShow = ImePolicyLogic.migrateLegacyAppHwKbdAutoShow(ov.hwKbdAutoShow, leg);
+                        ov.floatingBtnMode = ImePolicyLogic.migrateLegacyAppFloatingBtnMode(ov.floatingBtnMode, leg);
                     } else if ("imeDismissPolicy".equals(fk) && js.peekNonWs() == '"') {
                         ov.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicyOverride(js.readString());
                     } else if ("backMode".equals(fk) && js.peekNonWs() == '"') {
@@ -1833,7 +1858,8 @@ public final class ConfigBundleLogic {
             dst.disableAutoIme = src.disableAutoIme;
             dst.imeAutoPopup = ImePolicyLogic.normalizeAutoPopupOverride(src.imeAutoPopup);
             dst.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(src.hwKbdMode);
-            dst.hwKbdImeWindowMode = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(src.hwKbdImeWindowMode);
+            dst.hwKbdAutoShow = ImePolicyLogic.normalizeAutoPopupOverride(src.hwKbdAutoShow);
+            dst.floatingBtnMode = ImePolicyLogic.normalizeFloatingBtnModeOverride(src.floatingBtnMode);
             dst.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicyOverride(src.imeDismissPolicy);
             dst.backMode = ViewportLayoutLogic.normalizeBackModeOverride(src.backMode);
             dst.windowSize = ViewportLayoutLogic.normalizeWindowSize(src.windowSize);

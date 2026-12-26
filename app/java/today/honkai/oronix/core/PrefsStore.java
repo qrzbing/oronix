@@ -100,6 +100,10 @@ public final class PrefsStore {
     static final String KEY_EXT_HW_KBD_MODE = "ext_display_hw_kbd_mode";
     static final String KEY_LOCAL_HW_KBD_MODE = "wayland_local_hw_kbd_mode";
     static final String KEY_LOCAL_HW_KBD_IME_WINDOW = "wayland_local_hw_kbd_ime_window";
+    static final String KEY_HW_KBD_AUTO_SHOW = "wayland_hw_kbd_auto_show";
+    static final String KEY_IME_FLOATING_BTN_MODE = "wayland_ime_floating_btn_mode";
+    static final String KEY_IME_FLOATING_BTN_TAP = "wayland_ime_floating_btn_tap";
+    static final String KEY_IME_FLOATING_BTN_LONG_PRESS = "wayland_ime_floating_btn_long_press";
     public static final String FILE_DIALOG_LINUX = ExternalDisplayLogic.FILE_DIALOG_LINUX_NATIVE;
     public static final String FILE_DIALOG_ANDROID = ExternalDisplayLogic.FILE_DIALOG_ANDROID_SAF;
     static final String KEY_FILE_DIALOG_MODE = "file_dialog_mode";
@@ -540,11 +544,19 @@ public final class PrefsStore {
             ? I18n.t(S.setsec_ime_hw_kbd_android_short)
             : I18n.t(S.setsec_ime_hw_kbd_direct_short);
     }
-    public static String hwKbdImeWindowModeLabel(String mode) {
-        String m = ImePolicyLogic.normalizeHwKbdImeWindowMode(mode);
-        if (ImePolicyLogic.HW_KBD_IME_WIN_MANUAL.equals(m)) return I18n.t(S.setsec_ime_hw_win_manual_short);
-        if (ImePolicyLogic.HW_KBD_IME_WIN_AUTO.equals(m)) return I18n.t(S.setsec_ime_hw_win_auto_short);
-        return I18n.t(S.setsec_ime_hw_win_off_short);
+    public static String imeFloatingBtnModeLabel(String mode) {
+        String m = ImePolicyLogic.normalizeFloatingBtnMode(mode);
+        if (ImePolicyLogic.FLOATING_BTN_ALWAYS.equals(m)) return I18n.t(S.setsec_ime_btn_always_short);
+        if (ImePolicyLogic.FLOATING_BTN_NEVER.equals(m)) return I18n.t(S.setsec_ime_btn_never_short);
+        return I18n.t(S.setsec_ime_btn_auto_short);
+    }
+    public static String imeFloatingBtnActionLabel(String action) {
+        String a = ImePolicyLogic.normalizeFloatingBtnAction(action, ImePolicyLogic.ACTION_NONE);
+        if (ImePolicyLogic.ACTION_TOGGLE_SOFT_UI.equals(a)) return I18n.t(S.setsec_ime_act_soft_short);
+        if (ImePolicyLogic.ACTION_TOGGLE_BRIDGE.equals(a)) return I18n.t(S.setsec_ime_act_bridge_short);
+        if (ImePolicyLogic.ACTION_IME_PICKER.equals(a)) return I18n.t(S.setsec_ime_act_picker_short);
+        if (ImePolicyLogic.ACTION_MENU.equals(a)) return I18n.t(S.setsec_ime_act_menu_short);
+        return I18n.t(S.common_none);
     }
     public static String imeSummary(Context ctx) {
         return imeModeLabel(getImeMode(ctx))
@@ -670,13 +682,44 @@ public final class PrefsStore {
     public static void setLocalHwKbdMode(Context ctx, String mode) {
         prefs(ctx).edit().putString(KEY_LOCAL_HW_KBD_MODE, normalizeExtHwKbdMode(mode)).apply();
     }
-    public static String getLocalHwKbdImeWindowMode(Context ctx) {
-        return ImePolicyLogic.normalizeHwKbdImeWindowMode(
-            prefs(ctx).getString(KEY_LOCAL_HW_KBD_IME_WINDOW, ImePolicyLogic.DEFAULT_HW_KBD_IME_WIN));
+    public static boolean isHwKbdAutoShowImeEnabled(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        return ImePolicyLogic.migrateLegacyHwKbdAutoShow(
+            sp.contains(KEY_HW_KBD_AUTO_SHOW),
+            sp.getBoolean(KEY_HW_KBD_AUTO_SHOW, false),
+            sp.contains(KEY_LOCAL_HW_KBD_IME_WINDOW),
+            sp.getString(KEY_LOCAL_HW_KBD_IME_WINDOW, ImePolicyLogic.DEFAULT_HW_KBD_IME_WIN));
     }
-    public static void setLocalHwKbdImeWindowMode(Context ctx, String mode) {
+    public static void setHwKbdAutoShowImeEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_HW_KBD_AUTO_SHOW, enabled).apply();
+    }
+    public static String getImeFloatingBtnMode(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        return ImePolicyLogic.migrateLegacyFloatingBtnMode(
+            sp.contains(KEY_IME_FLOATING_BTN_MODE),
+            sp.getString(KEY_IME_FLOATING_BTN_MODE, ImePolicyLogic.DEFAULT_FLOATING_BTN_MODE),
+            sp.contains(KEY_LOCAL_HW_KBD_IME_WINDOW),
+            sp.getString(KEY_LOCAL_HW_KBD_IME_WINDOW, ImePolicyLogic.DEFAULT_HW_KBD_IME_WIN));
+    }
+    public static void setImeFloatingBtnMode(Context ctx, String mode) {
         prefs(ctx).edit().putString(
-            KEY_LOCAL_HW_KBD_IME_WINDOW, ImePolicyLogic.normalizeHwKbdImeWindowMode(mode)).apply();
+            KEY_IME_FLOATING_BTN_MODE, ImePolicyLogic.normalizeFloatingBtnMode(mode)).apply();
+    }
+    public static String getImeFloatingBtnTapAction(Context ctx) {
+        return ImePolicyLogic.normalizeFloatingBtnTapAction(
+            prefs(ctx).getString(KEY_IME_FLOATING_BTN_TAP, ImePolicyLogic.DEFAULT_FLOATING_BTN_TAP_ACTION));
+    }
+    public static void setImeFloatingBtnTapAction(Context ctx, String action) {
+        prefs(ctx).edit().putString(
+            KEY_IME_FLOATING_BTN_TAP, ImePolicyLogic.normalizeFloatingBtnTapAction(action)).apply();
+    }
+    public static String getImeFloatingBtnLongPressAction(Context ctx) {
+        return ImePolicyLogic.normalizeFloatingBtnLongPressAction(
+            prefs(ctx).getString(KEY_IME_FLOATING_BTN_LONG_PRESS, ImePolicyLogic.DEFAULT_FLOATING_BTN_LONG_PRESS_ACTION));
+    }
+    public static void setImeFloatingBtnLongPressAction(Context ctx, String action) {
+        prefs(ctx).edit().putString(
+            KEY_IME_FLOATING_BTN_LONG_PRESS, ImePolicyLogic.normalizeFloatingBtnLongPressAction(action)).apply();
     }
     public static String getFileDialogMode(Context ctx) {
         if (ctx == null) return ExternalDisplayLogic.DEFAULT_FILE_DIALOG_MODE;

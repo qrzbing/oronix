@@ -262,7 +262,8 @@ public final class WaylandWindowRegistry {
     public static String windowImeLayoutMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowImeLayoutMode(ctx, getWindowEntry(winId)); }
     public static boolean windowImeAutoPopup(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowImeAutoPopup(ctx, getWindowEntry(winId)); }
     public static String windowHwKbdMode(Context ctx, int winId, String displayOverride) { return WindowDisplayOverrides.resolveWindowHwKbdMode(ctx, getWindowEntry(winId), displayOverride); }
-    public static String windowHwKbdImeWindowMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowHwKbdImeWindowMode(ctx, getWindowEntry(winId)); }
+    public static boolean windowHwKbdAutoShow(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowHwKbdAutoShow(ctx, getWindowEntry(winId)); }
+    public static String windowFloatingBtnMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowFloatingBtnMode(ctx, getWindowEntry(winId)); }
     public static String windowImeDismissPolicy(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowImeDismissPolicy(ctx, getWindowEntry(winId)); }
     public static boolean isWindowImeActive(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.imeState > 0; }
     public static boolean isWindowPointerLocked(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.pointerLocked; }

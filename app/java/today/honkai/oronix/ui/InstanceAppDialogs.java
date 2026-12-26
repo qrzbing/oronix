@@ -52,8 +52,8 @@ final class InstanceAppDialogs {
         "", PrefsStore.EXT_HW_KBD_ANDROID_IME, PrefsStore.EXT_HW_KBD_DIRECT
     };
 
-    private static final String[] HW_KBD_SOFT_UI_KEYS = {
-        "", ImePolicyLogic.HW_KBD_IME_WIN_OFF, ImePolicyLogic.HW_KBD_IME_WIN_MANUAL, ImePolicyLogic.HW_KBD_IME_WIN_AUTO
+    private static final String[] FLOATING_BTN_MODE_KEYS = {
+        "", ImePolicyLogic.FLOATING_BTN_AUTO, ImePolicyLogic.FLOATING_BTN_ALWAYS, ImePolicyLogic.FLOATING_BTN_NEVER
     };
 
     private static final String[] IME_DISMISS_KEYS = {
@@ -167,7 +167,8 @@ final class InstanceAppDialogs {
         ChoiceField<String> imeModeField = null;
         ChoiceField<String> autoImeField = null;
         ChoiceField<String> hwKbdModeField = null;
-        ChoiceField<String> hwKbdSoftUiField = null;
+        ChoiceField<String> hwKbdAutoShowField = null;
+        ChoiceField<String> floatingBtnField = null;
         ChoiceField<String> imeDismissField = null;
         ChoiceField<String> backModeField = null;
         if (!app.terminal) {
@@ -201,15 +202,25 @@ final class InstanceAppDialogs {
                 HW_KBD_MODE_KEYS, hwKbdLabels, cur.hwKbdMode);
             box.addView(hwKbdModeField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-            String[] hwWinLabels = {
-                I18n.t(S.inst_ime_opt_follow, PrefsStore.hwKbdImeWindowModeLabel(PrefsStore.getLocalHwKbdImeWindowMode(act))),
-                I18n.t(S.setsec_ime_hw_win_off_short),
-                I18n.t(S.setsec_ime_hw_win_manual_short),
-                I18n.t(S.setsec_ime_hw_win_auto_short)
+            String globalHwAutoLabel = I18n.t(PrefsStore.isHwKbdAutoShowImeEnabled(act) ? S.common_enabled : S.common_disabled);
+            String[] hwAutoLabels = {
+                I18n.t(S.inst_ime_opt_follow, globalHwAutoLabel),
+                I18n.t(S.common_enabled),
+                I18n.t(S.common_disabled)
             };
-            hwKbdSoftUiField = singleChoiceField(act, p, I18n.t(S.inst_app_hw_kbd_soft_ui),
-                HW_KBD_SOFT_UI_KEYS, hwWinLabels, cur.hwKbdImeWindowMode);
-            box.addView(hwKbdSoftUiField.root, UiKit.lpMatchWrap(act, 12, 0));
+            hwKbdAutoShowField = singleChoiceField(act, p, I18n.t(S.inst_app_hw_kbd_auto_show),
+                AUTO_POPUP_KEYS, hwAutoLabels, cur.hwKbdAutoShow);
+            box.addView(hwKbdAutoShowField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+            String[] btnLabels = {
+                I18n.t(S.inst_ime_opt_follow, PrefsStore.imeFloatingBtnModeLabel(PrefsStore.getImeFloatingBtnMode(act))),
+                I18n.t(S.setsec_ime_btn_auto_short),
+                I18n.t(S.setsec_ime_btn_always_short),
+                I18n.t(S.setsec_ime_btn_never_short)
+            };
+            floatingBtnField = singleChoiceField(act, p, I18n.t(S.inst_app_floating_ime_btn),
+                FLOATING_BTN_MODE_KEYS, btnLabels, cur.floatingBtnMode);
+            box.addView(floatingBtnField.root, UiKit.lpMatchWrap(act, 12, 0));
 
             String[] dismissLabels = {
                 I18n.t(S.inst_ime_opt_follow, PrefsStore.imeDismissPolicyLabel(PrefsStore.getImeDismissPolicy(act))),
@@ -262,7 +273,8 @@ final class InstanceAppDialogs {
         ChoiceField<String> finalImeMode = imeModeField;
         ChoiceField<String> finalAutoIme = autoImeField;
         ChoiceField<String> finalHwKbdMode = hwKbdModeField;
-        ChoiceField<String> finalHwKbdSoftUi = hwKbdSoftUiField;
+        ChoiceField<String> finalHwKbdAutoShow = hwKbdAutoShowField;
+        ChoiceField<String> finalFloatingBtn = floatingBtnField;
         ChoiceField<String> finalImeDismiss = imeDismissField;
         ChoiceField<String> finalBackMode = backModeField;
 
@@ -302,7 +314,8 @@ final class InstanceAppDialogs {
                 base.disableAutoIme = ImePolicyLogic.AUTO_POPUP_OFF.equals(base.imeAutoPopup);
             }
             if (finalHwKbdMode != null) base.hwKbdMode = finalHwKbdMode.get();
-            if (finalHwKbdSoftUi != null) base.hwKbdImeWindowMode = finalHwKbdSoftUi.get();
+            if (finalHwKbdAutoShow != null) base.hwKbdAutoShow = finalHwKbdAutoShow.get();
+            if (finalFloatingBtn != null) base.floatingBtnMode = finalFloatingBtn.get();
             if (finalImeDismiss != null) base.imeDismissPolicy = finalImeDismiss.get();
             if (finalBackMode != null) base.backMode = finalBackMode.get();
             base.extraArgs = argsField.getTrimmed();

@@ -489,7 +489,10 @@ public final class WaylandActivity extends Activity
     @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, winId); }
     @Override public boolean isImeAutoPopupEnabled() { return WaylandServer.windowImeAutoPopup(this, winId); }
     @Override public String getHwKbdMode() { return WaylandServer.windowHwKbdMode(this, winId, ""); }
-    @Override public String getHwKbdImeWindowMode() { return WaylandServer.windowHwKbdImeWindowMode(this, winId); }
+    @Override public boolean isHwKbdAutoShowImeEnabled() { return WaylandServer.windowHwKbdAutoShow(this, winId); }
+    @Override public String getFloatingImeButtonMode() { return WaylandServer.windowFloatingBtnMode(this, winId); }
+    @Override public String getFloatingImeButtonTapAction() { return PrefsStore.getImeFloatingBtnTapAction(this); }
+    @Override public String getFloatingImeButtonLongPressAction() { return PrefsStore.getImeFloatingBtnLongPressAction(this); }
     @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, winId); }
     @Override public boolean isImeDebugActive() { return BuildFlags.DEBUG && PrefsStore.isAnyImeDebugEnabled(this); }
     @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
@@ -663,6 +666,7 @@ public final class WaylandActivity extends Activity
             return;
         }
         if (winId <= 0 || isFinishing() || isDestroyed()) return;
+        if (ime.dismissActionMenuIfOpen()) return;
         if (popups.hasPopups() && WaylandServer.dismissPopups(winId)) return;
         String mode = WaylandServer.windowBackMode(this, winId);
         if (ViewportLayoutLogic.BACK_MODE_IGNORE.equals(mode)) return;

@@ -30,7 +30,8 @@ public final class Instance {
         public boolean disableAutoIme;  /* legacy flag; upgraded into imeAutoPopup ("off") */
         public String imeAutoPopup = ""; /* "" = inherit global | on | off */
         public String hwKbdMode = "";    /* "" = inherit global/display | android_ime | direct */
-        public String hwKbdImeWindowMode = ""; /* "" = inherit global | off | manual | auto */
+        public String hwKbdAutoShow = "";   /* "" = inherit global | on | off */
+        public String floatingBtnMode = ""; /* "" = inherit global | auto | always | never */
         public String imeDismissPolicy = "";   /* "" = inherit global | latch | auto_reset */
         public String backMode = "";    /* "" = inherit global | esc | nav_back | background | double_close | ignore */
         public String windowSize = "";  /* "" = fullscreen | WxH | WxH@fit | client | client@fit */
@@ -46,7 +47,8 @@ public final class Instance {
                 && !disableAutoIme
                 && (imeAutoPopup == null || imeAutoPopup.isEmpty())
                 && (hwKbdMode == null || hwKbdMode.isEmpty())
-                && (hwKbdImeWindowMode == null || hwKbdImeWindowMode.isEmpty())
+                && (hwKbdAutoShow == null || hwKbdAutoShow.isEmpty())
+                && (floatingBtnMode == null || floatingBtnMode.isEmpty())
                 && (imeDismissPolicy == null || imeDismissPolicy.isEmpty())
                 && (backMode == null || backMode.isEmpty())
                 && (windowSize == null || windowSize.isEmpty())
@@ -66,7 +68,8 @@ public final class Instance {
             if (disableAutoIme) o.put("disableAutoIme", true);
             if (imeAutoPopup != null && !imeAutoPopup.isEmpty()) o.put("imeAutoPopup", imeAutoPopup);
             if (hwKbdMode != null && !hwKbdMode.isEmpty()) o.put("hwKbdMode", hwKbdMode);
-            if (hwKbdImeWindowMode != null && !hwKbdImeWindowMode.isEmpty()) o.put("hwKbdImeWindowMode", hwKbdImeWindowMode);
+            if (hwKbdAutoShow != null && !hwKbdAutoShow.isEmpty()) o.put("hwKbdAutoShow", hwKbdAutoShow);
+            if (floatingBtnMode != null && !floatingBtnMode.isEmpty()) o.put("floatingBtnMode", floatingBtnMode);
             if (imeDismissPolicy != null && !imeDismissPolicy.isEmpty()) o.put("imeDismissPolicy", imeDismissPolicy);
             if (backMode != null && !backMode.isEmpty()) o.put("backMode", backMode);
             String ws = ViewportLayoutLogic.normalizeWindowSize(windowSize);
@@ -91,7 +94,11 @@ public final class Instance {
                 ov.imeAutoPopup = ImePolicyLogic.AUTO_POPUP_OFF;
             }
             ov.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(o.optString("hwKbdMode", ""));
-            ov.hwKbdImeWindowMode = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(o.optString("hwKbdImeWindowMode", ""));
+            String legacyWin = o.optString("hwKbdImeWindowMode", "");
+            ov.hwKbdAutoShow = ImePolicyLogic.migrateLegacyAppHwKbdAutoShow(
+                o.optString("hwKbdAutoShow", ""), legacyWin);
+            ov.floatingBtnMode = ImePolicyLogic.migrateLegacyAppFloatingBtnMode(
+                o.optString("floatingBtnMode", ""), legacyWin);
             ov.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicyOverride(o.optString("imeDismissPolicy", ""));
             ov.backMode = ViewportLayoutLogic.normalizeBackModeOverride(o.optString("backMode", ""));
             ov.windowSize = ViewportLayoutLogic.normalizeWindowSize(o.optString("windowSize", ""));
@@ -277,9 +284,14 @@ public final class Instance {
         return ov != null ? ImePolicyLogic.normalizeHwKbdModeOverride(ov.hwKbdMode) : "";
     }
 
-    public String effectiveAppHwKbdImeWindowModeOverride(String appKey) {
+    public String effectiveAppHwKbdAutoShowOverride(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
-        return ov != null ? ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(ov.hwKbdImeWindowMode) : "";
+        return ov != null ? ImePolicyLogic.normalizeAutoPopupOverride(ov.hwKbdAutoShow) : "";
+    }
+
+    public String effectiveAppFloatingBtnModeOverride(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null ? ImePolicyLogic.normalizeFloatingBtnModeOverride(ov.floatingBtnMode) : "";
     }
 
     public String effectiveAppImeDismissPolicyOverride(String appKey) {

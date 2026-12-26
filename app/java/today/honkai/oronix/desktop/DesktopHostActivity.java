@@ -238,14 +238,19 @@ public final class DesktopHostActivity extends Activity implements
         buildFallbackOverlay(root);
         updateFallbackOverlay(false, "", DesktopWmSupervisor.State.STARTING, sessionHost.desktopWm);
 
+        ime.attachManualImeButton(root);
         input.attachModifierRail(root);
         startMenu = WaylandTaskController.createDesktopStartMenu(this);
         if (startMenu != null) {
             root.addView(startMenu.getRootView(), new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         }
-        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> input.clampModifierRail());
+        root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or2, ob) -> {
+            ime.clampKbdButton(false);
+            input.clampModifierRail();
+        });
         ime.syncHwX11Ime(getResources().getConfiguration());
+        ime.syncManualImeButton();
         setContentView(root);
         applyWindowChrome(getResources().getConfiguration(), true);
         if (Build.VERSION.SDK_INT >= 33) {
@@ -784,6 +789,7 @@ public final class DesktopHostActivity extends Activity implements
                 imeVisible = insets.isVisible(WindowInsets.Type.ime());
                 imeBottomPx = imeVisible ? imeIns.bottom : 0;
                 ime.onImeInsetsChanged(imeVisible);
+                ime.updateKbdButtonImeMargin(imeBottomPx);
                 input.onViewportInsetsChanged(imeBottomPx);
                 if (sessionHost != null) sessionHost.onInsetsChanged(safeLeftPx, safeTopPx, safeRightPx, safeBottomPx, imeBottomPx, imeVisible);
                 return WindowInsets.CONSUMED;
@@ -1070,6 +1076,7 @@ public final class DesktopHostActivity extends Activity implements
     @SuppressWarnings("deprecation") @Override public void onBackPressed() { handleBackAction(); }
 
     private void handleBackAction() {
+        if (ime.dismissActionMenuIfOpen()) return;
         if (isStartMenuOpen()) { startMenu.dismiss(); return; }
         if (sessionHost != null && sessionHost.sendBack()) return;
         int wid = sessionHost != null ? sessionHost.focusedWinId : 0;
@@ -1100,11 +1107,17 @@ public final class DesktopHostActivity extends Activity implements
         hud.onActiveWindowChanged();
     }
 
-    void onRequestShowIme(int winId) { if (isHostAlive() && winId > 0 && !imeVisible) ime.toggleManualIme(); }
+    void onRequestShowIme(int winId) {
+        if (isHostAlive() && winId > 0 && !imeVisible) {
+            ime.dispatchImeAction(ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI, null);
+        }
+    }
 
     void onRequestHideIme() {
         if (!isHostAlive()) return;
-        if (imeVisible && getImeWinId() > 0) ime.toggleManualIme();
+        if (imeVisible && getImeWinId() > 0) {
+            ime.dispatchImeAction(ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI, null);
+        }
         if (sv != null && sv.getWindowToken() != null) {
             try {
                 InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
@@ -1163,12 +1176,19 @@ public final class DesktopHostActivity extends Activity implements
             ? PrefsStore.getExtHwKbdModeOverride(this) : "";
         return WaylandServer.windowHwKbdMode(this, getImeWinId(), dispOv);
     }
-    @Override public String getHwKbdImeWindowMode() {
+    @Override public boolean isHwKbdAutoShowImeEnabled() {
+        Display d = resolveActivityDisplay();
+        return (d == null || d.getDisplayId() == Display.DEFAULT_DISPLAY)
+            && WaylandServer.windowHwKbdAutoShow(this, getImeWinId());
+    }
+    @Override public String getFloatingImeButtonMode() {
         Display d = resolveActivityDisplay();
         return (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
-            ? ImePolicyLogic.HW_KBD_IME_WIN_OFF
-            : WaylandServer.windowHwKbdImeWindowMode(this, getImeWinId());
+            ? ImePolicyLogic.FLOATING_BTN_NEVER
+            : WaylandServer.windowFloatingBtnMode(this, getImeWinId());
     }
+    @Override public String getFloatingImeButtonTapAction() { return PrefsStore.getImeFloatingBtnTapAction(this); }
+    @Override public String getFloatingImeButtonLongPressAction() { return PrefsStore.getImeFloatingBtnLongPressAction(this); }
     @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, getImeWinId()); }
     @Override public boolean isImeDebugActive() { return BuildFlags.DEBUG && PrefsStore.isAnyImeDebugEnabled(this); }
     @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {

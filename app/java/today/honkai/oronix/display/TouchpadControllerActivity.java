@@ -39,6 +39,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.input.CapturedMouseController;
 import today.honkai.oronix.input.ExternalStylusController;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.input.KeyBridgeClient;
 import today.honkai.oronix.input.KeyBridgeHost;
 import today.honkai.oronix.input.KeyBridgeLogic;
@@ -557,7 +558,8 @@ public final class TouchpadControllerActivity extends Activity
             @Override public void onTabletPillClicked() { handleTabletPillClick(); }
             @Override public void onTabletPillLongClicked() { openExternalDisplaySettings(); }
             @Override public void onDimButtonClicked() { oledDimmed = !oledDimmed; applyOledDimState(); }
-            @Override public void onKbdButtonClicked() { ime.toggleManualIme(); }
+            @Override public void onKbdButtonClicked(View anchor) { ime.onFloatingButtonTap(anchor); }
+            @Override public void onKbdButtonLongClicked(View anchor) { ime.onFloatingButtonLongPress(anchor); }
             @Override public void onExitButtonClicked() { ExternalDisplayController.getInstance().stopProjection(true); }
         });
         root.addView(topBar, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -858,6 +860,7 @@ public final class TouchpadControllerActivity extends Activity
 
     private void handleBackAction() {
         if (!isAlive()) return;
+        if (ime != null && ime.dismissActionMenuIfOpen()) return;
         if (isStartMenuOpen()) { dismissStartMenu(); return; }
         if (dockMenu != null && dockMenu.isShowing()) { dismissDockMenu(); return; }
         if (activeWinId > 0 && hasOpenPopups() && WaylandServer.dismissPopups(activeWinId)) return;
@@ -891,12 +894,18 @@ public final class TouchpadControllerActivity extends Activity
             || (dockMenu != null && dockMenu.isShowing());
     }
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
-    @Override public void onImeButtonStateChanged(boolean s, boolean active, boolean en, boolean ad) { imeBtnActive = active; syncKbdButton(); }
+    @Override public void onImeButtonStateChanged(ImePolicyLogic.FloatingBtnState btnState, boolean en, boolean ad) {
+        imeBtnActive = btnState == ImePolicyLogic.FloatingBtnState.SHOW
+            || btnState == ImePolicyLogic.FloatingBtnState.BRIDGE;
+        syncKbdButton();
+    }
     @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, activeWinId); }
     @Override public boolean isImeAutoPopupEnabled() { return WaylandServer.windowImeAutoPopup(this, activeWinId); }
     @Override public String getHwKbdMode() {
         return WaylandServer.windowHwKbdMode(this, activeWinId, PrefsStore.getExtHwKbdModeOverride(this));
     }
+    @Override public String getFloatingImeButtonTapAction() { return PrefsStore.getImeFloatingBtnTapAction(this); }
+    @Override public String getFloatingImeButtonLongPressAction() { return PrefsStore.getImeFloatingBtnLongPressAction(this); }
     @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, activeWinId); }
     @Override public int getActiveVirtualModMask() { return railLogic != null ? railLogic.getActiveVirtualModMask() : 0; }
     @Override public boolean supportsCursorAnchorReporting() { return false; }
