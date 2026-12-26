@@ -152,13 +152,69 @@ jobs:
           elif candidates:
               prev_tag = candidates[0]
 
-          # 1. Try extracting matching version section from CHANGELOG.md
+          # 1. Try extracting matching version section from CHANGELOG.md (top-level summary bullets only)
+          def extract_summary_notes(section_lines):
+              out = []
+              in_top_fence = False
+              in_stripped_sub = False
+              in_stripped_fence = False
+              last_top_bullet_idx = -1
+
+              def strip_trailing_colon(s):
+                  s = re.sub(r"(\*\*|__)\s*[：:]\s*$", r"\1", s)
+                  s = re.sub(r"[：:]\s*(\*\*|__)\s*$", r"\1", s)
+                  return re.sub(r"[：:]\s*$", "", s)
+
+              for raw_line in section_lines:
+                  trimmed = raw_line.strip()
+                  if in_stripped_sub:
+                      if in_stripped_fence:
+                          if re.match(r"^[ \t]*```", raw_line):
+                              in_stripped_fence = False
+                          continue
+                      if re.match(r"^[ \t]+```", raw_line):
+                          in_stripped_fence = True
+                          continue
+                      if trimmed == "" or re.match(r"^[ \t]+", raw_line):
+                          continue
+                      in_stripped_sub = False
+                      if out and out[-1] != "" and re.match(r"^#{1,6}\s+", raw_line):
+                          out.append("")
+
+                  if not in_top_fence and re.match(r"^```", trimmed):
+                      in_top_fence = True
+                      last_top_bullet_idx = -1
+                      out.append(raw_line)
+                      continue
+                  if in_top_fence:
+                      if re.match(r"^```", trimmed):
+                          in_top_fence = False
+                      out.append(raw_line)
+                      continue
+
+                  if re.match(r"^[ \t]+(?:[-*+]|\d+\.)\s+", raw_line):
+                      in_stripped_sub = True
+                      if last_top_bullet_idx >= 0:
+                          out[last_top_bullet_idx] = strip_trailing_colon(out[last_top_bullet_idx])
+                      continue
+
+                  if re.match(r"^(?:[-*+]|\d+\.)\s+", raw_line):
+                      last_top_bullet_idx = len(out)
+                      out.append(raw_line)
+                      continue
+
+                  if trimmed != "":
+                      last_top_bullet_idx = -1
+                  out.append(raw_line)
+
+              return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
+
           notes = ""
           if os.path.isfile("CHANGELOG.md"):
               with open("CHANGELOG.md", "r", encoding="utf-8") as f:
                   lines = f.read().splitlines()
               heading_re = re.compile(
-                  rf"^##\s+\[?v?{re.escape(tag_no_v)}\]?(?:\s|$|[(-])"
+                  rf"^##\s+\[?v?{re.escape(tag_no_v)}\]?(?:\s|$|[(\u2013\u2014])"
               )
               collecting = False
               buf = []
@@ -170,7 +226,7 @@ jobs:
                       if re.match(r"^##\s+", line):
                           break
                       buf.append(line)
-              notes = "\n".join(buf).strip()
+              notes = extract_summary_notes(buf)
 
           # 2. Fallback to grouped git commit log since prev_tag
           if not notes:
