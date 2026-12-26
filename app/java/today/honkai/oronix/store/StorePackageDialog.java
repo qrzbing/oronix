@@ -25,6 +25,7 @@ import java.util.function.Consumer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.S;
 import today.honkai.oronix.core.HttpClient;
+import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.platform.ReliabilityMonitor;
 import today.honkai.oronix.platform.ReliabilityUi;
@@ -57,6 +58,9 @@ final class StorePackageDialog {
         void reloadStateAsync();
         <T> void runCancellableOp(String title, boolean cancellable,
                                   StoreActivity.OpBody<T> body, Consumer<T> onDone);
+        <T> void runCancellableOp(String title, boolean cancellable,
+                                  StoreActivity.OpBody<T> body, Consumer<T> onDone,
+                                  Consumer<Throwable> onError);
     }
 
     private StorePackageDialog() {}
@@ -543,18 +547,109 @@ final class StorePackageDialog {
                                      String overrideFlakeRef, String attr, String version, boolean allowLocalBuild,
                                      boolean localGlueOffline, List<String> preFetchPaths,
                                      boolean allowUnfree, boolean primaryOnly, boolean allowFallback) {
+        startInstall(host, targetSpec, targetState, overrideFlakeRef, attr, version,
+            allowLocalBuild, localGlueOffline, preFetchPaths, allowUnfree, primaryOnly, allowFallback, null);
+    }
+
+    private static void startInstall(Host host, NixStoreLogic.SourceSpec targetSpec, NixStoreLogic.SourceState targetState,
+                                     String overrideFlakeRef, String attr, String version, boolean allowLocalBuild,
+                                     boolean localGlueOffline, List<String> preFetchPaths,
+                                     boolean allowUnfree, boolean primaryOnly, boolean allowFallback,
+                                     Integer profilePriority) {
         StoreActivity act = host.activity();
         String title = I18n.t(allowLocalBuild && !localGlueOffline ? S.store_op_build_install : S.store_op_install, attr);
         host.runCancellableOp(title, true, (cancel, onStatus) ->
             NixStoreRepo.installPackage(act.getApplicationContext(), host.instance(), targetSpec, targetState,
                 overrideFlakeRef, attr, version, allowLocalBuild, localGlueOffline, preFetchPaths,
-                allowUnfree, primaryOnly, allowFallback, cancel, onStatus),
+                allowUnfree, primaryOnly, allowFallback, profilePriority, cancel, onStatus),
             entry -> {
                 int dn = entry.desktopKeys.size();
                 String note = dn == 0 ? "" : I18n.p(S.store_installed_apps_added_one, S.store_installed_apps_added_other, dn, dn);
                 Toast.makeText(act, I18n.t(S.store_installed_toast, entry.attr, note), Toast.LENGTH_SHORT).show();
                 host.reloadStateAsync();
+            },
+            err -> {
+                if (err instanceof NixStoreRepo.ProfileConflictException) {
+                    showProfileConflictDialog(host, attr, (NixStoreRepo.ProfileConflictException) err, prio ->
+                        startInstall(host, targetSpec, targetState, overrideFlakeRef, attr, version,
+                            allowLocalBuild, localGlueOffline, preFetchPaths, allowUnfree, primaryOnly,
+                            allowFallback, prio));
+                } else {
+                    AsyncActionRunner.showError(act, host.palette(), I18n.t(S.turnip_op_failed), err);
+                }
             });
+    }
+
+    private static void showProfileConflictDialog(Host host, String targetName,
+                                                  NixStoreRepo.ProfileConflictException ex,
+                                                  Consumer<Integer> onRetryWithPriority) {
+        StoreActivity act = host.activity();
+        if (!act.isAlive()) return;
+        UiKit.Palette p = host.palette();
+        NixCommonLogic.ProfileConflict c = ex.conflict;
+        String existingName = !ex.existingDisplayName.isEmpty() ? ex.existingDisplayName : I18n.t(S.store_info_external);
+
+        LinearLayout box = new LinearLayout(act);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        TextView msgTv = UiKit.text(act, I18n.t(S.store_conflict_msg, targetName, existingName),
+            13.5f, p.textSecondary, UiKit.SANS);
+        msgTv.setLineSpacing(dp(act, 2), 1f);
+        box.addView(msgTv);
+
+        StringBuilder detail = new StringBuilder();
+        String file = c != null ? c.displayFile() : "";
+        if (!file.isEmpty()) {
+            detail.append(I18n.t(S.store_conflict_detail_file, file));
+        }
+        String existingDetail = existingName;
+        if (c != null && !c.existingPkgName.isEmpty() && !c.existingPkgName.equals(existingName)) {
+            existingDetail += " (" + c.existingPkgName + ")";
+        }
+        if (c != null && c.hasConflictPriority) {
+            existingDetail += " [priority " + c.conflictPriority + "]";
+        }
+        if (detail.length() > 0) detail.append('\n');
+        detail.append(I18n.t(S.store_conflict_detail_existing, existingDetail));
+        String newDetail = (c != null && !c.newPkgName.isEmpty()) ? c.newPkgName : targetName;
+        detail.append('\n').append(I18n.t(S.store_conflict_detail_new, newDetail));
+
+        TextView detailTv = UiKit.text(act, detail.toString(), 11.5f, p.textPrimary, Typeface.MONOSPACE);
+        detailTv.setBackground(UiKit.roundRect(act, p.bg, 10f));
+        detailTv.setPadding(dp(act, 10), dp(act, 8), dp(act, 10), dp(act, 8));
+        box.addView(detailTv, UiKit.lpMatchWrap(act, 10, 4));
+
+        final UiKit.StyledDialog[] dlgRef = { null };
+        box.addView(buildDialogActionRow(act, p,
+            I18n.t(S.store_conflict_prefer_new_title, targetName, ex.preferNewPriority),
+            I18n.t(S.store_conflict_prefer_new_sub, targetName, existingName),
+            true, v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                onRetryWithPriority.accept(ex.preferNewPriority);
+            }));
+        box.addView(buildDialogActionRow(act, p,
+            I18n.t(S.store_conflict_prefer_existing_title, existingName, ex.preferExistingPriority),
+            I18n.t(S.store_conflict_prefer_existing_sub, existingName, targetName),
+            true, v -> {
+                if (dlgRef[0] != null) dlgRef[0].dismiss();
+                onRetryWithPriority.accept(ex.preferExistingPriority);
+            }));
+        if (ex.existingInstalledPkg != null) {
+            box.addView(buildDialogActionRow(act, p,
+                I18n.t(S.store_conflict_uninstall_existing_title, existingName),
+                I18n.t(S.store_conflict_uninstall_existing_sub, targetName),
+                true, v -> {
+                    if (dlgRef[0] != null) dlgRef[0].dismiss();
+                    host.confirmRemove(ex.existingInstalledPkg);
+                }));
+        }
+
+        ScrollView sv = UiKit.cappedScrollView(act, 0.62f);
+        sv.addView(box);
+        UiKit.StyledDialog sd = UiKit.styledDialog(act, p, I18n.t(S.store_conflict_title, targetName), sv);
+        dlgRef[0] = sd;
+        sd.addPrimaryAction(p, I18n.t(S.common_cancel), sd::dismiss);
+        sd.show();
     }
 
     /* ======================== INSTALLED INFO & PACKAGE HISTORY ======================== */
@@ -575,6 +670,9 @@ final class StorePackageDialog {
             sb.append(I18n.t(S.store_info_cur_source, curSrcVal)).append('\n');
         }
         if (!pkg.profileKey.isEmpty()) sb.append(I18n.t(S.store_info_profile_key, pkg.profileKey)).append('\n');
+        if (pkg.priority != NixStoreLogic.DEFAULT_PROFILE_PRIORITY) {
+            sb.append(I18n.t(S.store_info_priority, pkg.priority)).append('\n');
+        }
         if (!pkg.storePath.isEmpty()) sb.append(I18n.t(S.store_info_store_path, pkg.storePath)).append('\n');
         if (!pkg.desktopKeys.isEmpty()) {
             sb.append(I18n.t(S.store_info_desktop_entries, TextUtils.join(", ", pkg.desktopKeys)));
@@ -653,13 +751,7 @@ final class StorePackageDialog {
                 if (local) {
                     UiKit.styledConfirmDialog(act, p, I18n.t(S.store_rollback_title, h.displayVersion()),
                         I18n.t(S.store_rollback_msg, pkg.displayTitle()), I18n.t(S.store_rollback_btn), false,
-                        () -> host.runCancellableOp(I18n.t(S.store_op_rollback, pkg.displayTitle()), true,
-                            (cancel, onStatus) -> NixStoreRepo.restoreLocalPackage(
-                                act.getApplicationContext(), host.instance(), pkg, h, cancel, onStatus),
-                            entry -> {
-                                Toast.makeText(act, I18n.t(S.store_rolled_back, h.displayVersion()), Toast.LENGTH_SHORT).show();
-                                host.reloadStateAsync();
-                            }));
+                        () -> startRollback(host, pkg, h, null));
                 } else {
                     String sid = !h.sourceId.isEmpty() ? h.sourceId : "flake";
                     NixStoreLogic.SourceSpec spec = NixStoreRepo.findSource(act, sid);
@@ -681,6 +773,27 @@ final class StorePackageDialog {
         dlgRef[0] = sd;
         sd.addPrimaryAction(p, I18n.t(S.common_close), sd::dismiss);
         sd.show();
+    }
+
+    private static void startRollback(Host host, NixStoreLogic.InstalledPkg pkg,
+                                      NixStoreLogic.PkgVersion target, Integer profilePriority) {
+        StoreActivity act = host.activity();
+        host.runCancellableOp(I18n.t(S.store_op_rollback, pkg.displayTitle()), true,
+            (cancel, onStatus) -> NixStoreRepo.restoreLocalPackage(
+                act.getApplicationContext(), host.instance(), pkg, target, profilePriority, cancel, onStatus),
+            entry -> {
+                Toast.makeText(act, I18n.t(S.store_rolled_back, target.displayVersion()), Toast.LENGTH_SHORT).show();
+                host.reloadStateAsync();
+            },
+            err -> {
+                if (err instanceof NixStoreRepo.ProfileConflictException) {
+                    showProfileConflictDialog(host, pkg.displayTitle(),
+                        (NixStoreRepo.ProfileConflictException) err,
+                        prio -> startRollback(host, pkg, target, prio));
+                } else {
+                    AsyncActionRunner.showError(act, host.palette(), I18n.t(S.turnip_op_failed), err);
+                }
+            });
     }
 
     /* ======================== HELPERS ======================== */

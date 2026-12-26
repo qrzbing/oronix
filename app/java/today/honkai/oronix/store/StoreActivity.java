@@ -134,7 +134,11 @@ public final class StoreActivity extends OronixActivity {
         @Override public void confirmRemove(NixStoreLogic.InstalledPkg pkg) { StoreActivity.this.confirmRemove(pkg); }
         @Override public void reloadStateAsync() { StoreActivity.this.reloadStateAsync(); }
         @Override public <T> void runCancellableOp(String title, boolean cancellable, OpBody<T> body, Consumer<T> onDone) {
-            StoreActivity.this.runCancellableOp(title, cancellable, body, onDone);
+            StoreActivity.this.runCancellableOp(title, cancellable, body, onDone, null);
+        }
+        @Override public <T> void runCancellableOp(String title, boolean cancellable, OpBody<T> body,
+                                                   Consumer<T> onDone, Consumer<Throwable> onError) {
+            StoreActivity.this.runCancellableOp(title, cancellable, body, onDone, onError);
         }
     };
 
@@ -968,6 +972,11 @@ public final class StoreActivity extends OronixActivity {
     }
 
     <T> void runCancellableOp(String title, boolean cancellable, OpBody<T> body, Consumer<T> onDone) {
+        runCancellableOp(title, cancellable, body, onDone, null);
+    }
+
+    <T> void runCancellableOp(String title, boolean cancellable, OpBody<T> body,
+                              Consumer<T> onDone, Consumer<Throwable> onError) {
         if (!isAlive() || activeOp.get() != null || batchUpdateActive) return;
         HttpClient.CancelToken tok = AsyncActionRunner.runWithProgress(this, p, title,
             I18n.t(S.common_preparing), cancellable, I18n.t(S.turnip_op_failed),
@@ -982,7 +991,11 @@ public final class StoreActivity extends OronixActivity {
             },
             t -> {
                 activeOp.set(null);
-                AsyncActionRunner.showError(this, p, I18n.t(S.turnip_op_failed), t);
+                if (onError != null) {
+                    onError.accept(t);
+                } else {
+                    AsyncActionRunner.showError(this, p, I18n.t(S.turnip_op_failed), t);
+                }
             });
         activeOp.set(tok);
     }

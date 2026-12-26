@@ -806,6 +806,190 @@ public final class NixStoreLogicTest {
             && "1.50 GiB".equals(NixStoreLogic.formatBinaryBytes(1610612736L)),
             "formatBinaryBytes formats binary units cleanly");
 
+        /* 10. Profile priority parsing, coexistence calculation, and --priority + safe rollback commands */
+        String prioManifestJson = "{\"elements\":{"
+            + "\"dart\":{\"active\":true,\"attrPath\":\"legacyPackages.aarch64-linux.dart\",\"priority\":5,"
+            + "\"storePaths\":[\"/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-dart-3.10.0\"]},"
+            + "\"flutter347\":{\"active\":true,\"attrPath\":\"legacyPackages.aarch64-linux.flutter347\",\"priority\":4,"
+            + "\"storePaths\":[\"/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-flutter-3.47.0\"]},"
+            + "\"neg\":{\"active\":true,\"priority\":-2,"
+            + "\"storePaths\":[\"/nix/store/cccccccccccccccccccccccccccccccc-neg-1.0\"]},"
+            + "\"badprio\":{\"active\":true,\"priority\":null,"
+            + "\"storePaths\":[\"/nix/store/dddddddddddddddddddddddddddddddd-badprio-1.0\"]}"
+            + "},\"version\":3}";
+        Map<String, NixStoreLogic.ProfileElem> prioMf = NixStoreLogic.parseManifestJson(prioManifestJson);
+        check(prioMf.size() == 4
+            && prioMf.get("dart").priority == 5
+            && prioMf.get("flutter347").priority == 4
+            && prioMf.get("neg").priority == -2
+            && prioMf.get("badprio").priority == NixStoreLogic.DEFAULT_PROFILE_PRIORITY,
+            "parseManifestJson parses signed integer priorities and defaults invalid/null to 5");
+
+        List<NixStoreLogic.InstalledPkg> savedWithPrio = Collections.singletonList(
+            new NixStoreLogic.InstalledPkg("nixos-unstable", "flutter347", NixStoreLogic.DEFAULT_REV,
+                "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-flutter-3.47.0", Collections.emptyList(), "flutter347"));
+        List<NixStoreLogic.InstalledPkg> mergedPrio = NixStoreLogic.mergeInstalled(savedWithPrio, prioMf);
+        NixStoreLogic.InstalledPkg mFlutter347 = null, mNeg = null;
+        for (NixStoreLogic.InstalledPkg p : mergedPrio) {
+            if ("flutter347".equals(p.profileKey)) mFlutter347 = p;
+            if ("neg".equals(p.profileKey)) mNeg = p;
+        }
+        check(mFlutter347 != null && mFlutter347.priority == 4
+            && mNeg != null && mNeg.priority == -2,
+            "mergeInstalled propagates live manifest priority to managed and external packages");
+
+        NixCommonLogic.ProfileConflict sampleConflict = NixCommonLogic.parseProfileConflict(
+            "error: An existing package already provides the following file:\n"
+            + "  /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-dart-3.10.0/bin/dart\n"
+            + "This is the conflicting file from the new package:\n"
+            + "  /nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-flutter-3.50.3/bin/dart\n"
+            + "To remove the existing package:\n"
+            + "  nix profile remove dart\n"
+            + "The conflicting packages have a priority of 5.\n"
+            + "To prioritise the new package:\n"
+            + "  nix profile install nixpkgs#flutter --priority 4\n"
+            + "To prioritise the existing package:\n"
+            + "  nix profile install nixpkgs#flutter --priority 6\n");
+        check(sampleConflict != null, "sample conflict parsed");
+        NixStoreLogic.ProfileElem foundElem = NixStoreLogic.findConflictingElem(sampleConflict, prioMf);
+        check(foundElem != null && "dart".equals(foundElem.key), "findConflictingElem matches existing element");
+
+        Map<String, NixStoreLogic.ProfileElem> simpleMf = new LinkedHashMap<>();
+        simpleMf.put("dart", prioMf.get("dart"));
+        int[] simplePrios = NixStoreLogic.computeCoexistPriorities(sampleConflict, simpleMf, "");
+        check(simplePrios[0] == 4 && simplePrios[1] == 6,
+            "computeCoexistPriorities matches Nix 4/6 on default-priority profile");
+
+        Map<String, NixStoreLogic.ProfileElem> stackedMf = new LinkedHashMap<>();
+        stackedMf.put("dart", prioMf.get("dart"));
+        stackedMf.put("flutter347", prioMf.get("flutter347"));
+        int[] stackedPrios = NixStoreLogic.computeCoexistPriorities(sampleConflict, stackedMf, "");
+        check(stackedPrios[0] == 3 && stackedPrios[1] == 6,
+            "computeCoexistPriorities avoids existing priority 4 by picking 3/6");
+
+        int[] excludedPrios = NixStoreLogic.computeCoexistPriorities(sampleConflict, prioMf, "neg");
+        check(excludedPrios[0] == 3 && excludedPrios[1] == 6,
+            "computeCoexistPriorities excludes replaceProfileKey when computing bounds");
+
+        String prioInst = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "flutter",
+            false, false, null, false, null, false, "", "", 4);
+        check(prioInst.contains("nix profile install --max-jobs 0 --offline --option flake-registry '' --priority 4 --profile \"$PROF\"")
+            && !prioInst.contains("--priority=4"),
+            "buildInstallCmd emits space-separated --priority 4");
+
+        String negPrioInst = NixStoreLogic.buildInstallCmd("nix", def.flakeRef(true), "flutter",
+            false, false, null, false, null, false, "flutter",
+            "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-flutter-3.49.0", -1);
+        check(negPrioInst.contains("--priority -1 --profile \"$PROF\"")
+            && negPrioInst.contains("OLD_PROF=$(readlink \"$PROF\" 2>/dev/null || true)")
+            && negPrioInst.contains("nix profile rollback --profile \"$PROF\""),
+            "buildInstallCmd supports negative priority and rollback guard on failed replacement");
+
+        String prioRestore = NixStoreLogic.buildRestoreFlakeCmd("nix", def.flakeRef(true), "flutter",
+            false, "flutter", 6);
+        check(prioRestore.contains("--priority 6 --profile \"$PROF\"")
+            && prioRestore.contains("nix profile rollback --profile \"$PROF\""),
+            "buildRestoreFlakeCmd emits --priority and rollback guard");
+
+        String prioStorePath = NixStoreLogic.buildInstallStorePathCmd("nix",
+            "/nix/store/ffffffffffffffffffffffffffffffff-flutter-3.50.3", "flutter", 6);
+        check(prioStorePath.contains("--priority 6 --profile \"$PROF\"")
+            && prioStorePath.contains("nix profile rollback --profile \"$PROF\""),
+            "buildInstallStorePathCmd emits --priority and rollback guard");
+
+        if (Files.isExecutable(Path.of("/bin/sh"))) {
+            verifyReplaceRollbackShell(negPrioInst);
+        }
+
         System.out.println("NixStoreLogicTest: ALL PASSED");
+    }
+
+    private static void verifyReplaceRollbackShell(String cmdTemplate) throws Exception {
+        Path tmp = Files.createTempDirectory("oronix-profile-rb-");
+        try {
+            Path bin = Files.createDirectory(tmp.resolve("bin"));
+            Path prof = tmp.resolve("profile");
+            Path log = tmp.resolve("nix.log");
+            String cmd = cmdTemplate.replace("/nix/var/nix/profiles/oronix/nix/profile", prof.toString());
+
+            Path stub = bin.resolve("nix");
+            String stubScript = "#!/bin/sh\n"
+                + "echo \"$*\" >> " + log + "\n"
+                + "if [ \"$1\" = \"build\" ]; then\n"
+                + "  echo /nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-flutter-3.50.3\n"
+                + "  exit 0\n"
+                + "fi\n"
+                + "if [ \"$1\" = \"profile\" ] && [ \"$2\" = \"remove\" ]; then\n"
+                + "  if [ \"${SIM_REMOVE_NOOP:-0}\" != \"1\" ]; then\n"
+                + "    ln -sfn profile-2-link " + prof + "\n"
+                + "  fi\n"
+                + "  exit 0\n"
+                + "fi\n"
+                + "if [ \"$1\" = \"profile\" ] && [ \"$2\" = \"install\" ]; then\n"
+                + "  exit \"${SIM_INSTALL_RC:-0}\"\n"
+                + "fi\n"
+                + "if [ \"$1\" = \"profile\" ] && [ \"$2\" = \"rollback\" ]; then\n"
+                + "  ln -sfn profile-1-link " + prof + "\n"
+                + "  exit 0\n"
+                + "fi\n"
+                + "exit 0\n";
+            Files.write(stub, stubScript.getBytes(StandardCharsets.UTF_8));
+            stub.toFile().setExecutable(true);
+
+            /* Case A: remove advances profile, install fails with rc=42 -> rollback runs and exits 42 */
+            Files.deleteIfExists(prof);
+            Files.createSymbolicLink(prof, Path.of("profile-1-link"));
+            Files.deleteIfExists(log);
+            ProcessBuilder pbA = new ProcessBuilder("/bin/sh", "-c", cmd);
+            pbA.environment().put("PATH", bin + ":" + pbA.environment().getOrDefault("PATH", "/usr/bin:/bin"));
+            pbA.environment().put("SIM_INSTALL_RC", "42");
+            pbA.redirectErrorStream(true);
+            Process pA = pbA.start();
+            pA.getInputStream().readAllBytes();
+            int rcA = pA.waitFor();
+            String logA = Files.readString(log);
+            check(rcA == 42 && logA.contains("profile rollback --profile " + prof)
+                && "profile-1-link".equals(Files.readSymbolicLink(prof).toString()),
+                "failed replace rolls back changed profile and preserves exact exit code (rc=" + rcA + ")");
+
+            /* Case B: remove is no-op, install fails with rc=1 -> rollback MUST NOT run */
+            Files.deleteIfExists(prof);
+            Files.createSymbolicLink(prof, Path.of("profile-1-link"));
+            Files.deleteIfExists(log);
+            ProcessBuilder pbB = new ProcessBuilder("/bin/sh", "-c", cmd);
+            pbB.environment().put("PATH", bin + ":" + pbB.environment().getOrDefault("PATH", "/usr/bin:/bin"));
+            pbB.environment().put("SIM_REMOVE_NOOP", "1");
+            pbB.environment().put("SIM_INSTALL_RC", "1");
+            pbB.redirectErrorStream(true);
+            Process pB = pbB.start();
+            pB.getInputStream().readAllBytes();
+            int rcB = pB.waitFor();
+            String logB = Files.readString(log);
+            check(rcB == 1 && !logB.contains("profile rollback"),
+                "failed replace skips rollback when remove did not change profile");
+
+            /* Case C: install succeeds -> no rollback, passes --priority -1, prints storePath marker */
+            Files.deleteIfExists(prof);
+            Files.createSymbolicLink(prof, Path.of("profile-1-link"));
+            Files.deleteIfExists(log);
+            ProcessBuilder pbC = new ProcessBuilder("/bin/sh", "-c", cmd);
+            pbC.environment().put("PATH", bin + ":" + pbC.environment().getOrDefault("PATH", "/usr/bin:/bin"));
+            pbC.environment().put("SIM_INSTALL_RC", "0");
+            pbC.redirectErrorStream(true);
+            Process pC = pbC.start();
+            String outC = new String(pC.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            int rcC = pC.waitFor();
+            String logC = Files.readString(log);
+            check(rcC == 0 && !logC.contains("profile rollback")
+                && logC.contains("--priority -1")
+                && outC.contains("ORONIX_STORE_PATH=/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-flutter-3.50.3"),
+                "successful replace passes --priority -1, skips rollback, and prints store path");
+        } finally {
+            Files.deleteIfExists(tmp.resolve("nix.log"));
+            Files.deleteIfExists(tmp.resolve("profile"));
+            Files.deleteIfExists(tmp.resolve("bin/nix"));
+            Files.deleteIfExists(tmp.resolve("bin"));
+            Files.deleteIfExists(tmp);
+        }
     }
 }

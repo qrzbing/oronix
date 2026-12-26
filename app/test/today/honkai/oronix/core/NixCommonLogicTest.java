@@ -126,6 +126,96 @@ public final class NixCommonLogicTest {
         check("exit 137 (SIGKILL)".equals(NixCommonLogic.extractError(137, "")), "137 empty output");
         check("tail line".equals(NixCommonLogic.extractError(2, "tail line\n")), "falls back to tail output");
 
+        /* Multi-line Nix error extraction & profile file-collision parsing */
+        String nix223Collision =
+            "\u001b[31;1merror:\u001b[0m An existing package already provides the following file:\n"
+            + "\n"
+            + "         \u001b[35;1m/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-dart-3.10.0/bin/dart\u001b[0m\n"
+            + "\n"
+            + "       This is the conflicting file from the new package:\n"
+            + "\n"
+            + "         \u001b[35;1m/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-flutter-3.50.3/bin/dart\u001b[0m\n"
+            + "\n"
+            + "       To remove the existing package:\n"
+            + "\n"
+            + "         nix profile remove dart\n"
+            + "\n"
+            + "       The new package can also be installed next to the existing one by assigning a different priority.\n"
+            + "       The conflicting packages have a priority of 5.\n"
+            + "       To prioritise the new package:\n"
+            + "\n"
+            + "         nix profile install 'path:/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source#flutter' --priority 4\n"
+            + "\n"
+            + "       To prioritise the existing package:\n"
+            + "\n"
+            + "         nix profile install 'path:/nix/store/vgmdc5mrvn9byp027m0pyj4rixgciw5r-source#flutter' --priority 6\n";
+        NixCommonLogic.ProfileConflict pc223 = NixCommonLogic.parseProfileConflict(nix223Collision);
+        check(pc223 != null
+            && "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-dart-3.10.0/bin/dart".equals(pc223.existingFilePath)
+            && "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-flutter-3.50.3/bin/dart".equals(pc223.newFilePath)
+            && "bin/dart".equals(pc223.relativePath)
+            && "/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-dart-3.10.0".equals(pc223.existingStorePath)
+            && "dart-3.10.0".equals(pc223.existingPkgName)
+            && "/nix/store/bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb-flutter-3.50.3".equals(pc223.newStorePath)
+            && "flutter-3.50.3".equals(pc223.newPkgName)
+            && "dart".equals(pc223.existingProfileKey)
+            && pc223.hasConflictPriority && pc223.conflictPriority == 5
+            && pc223.prioritizeNewPriority == 4 && pc223.prioritizeExistingPriority == 6,
+            "parseProfileConflict extracts full Nix 2.23 collision details");
+        String extracted223 = NixCommonLogic.extractError(1, nix223Collision);
+        check(extracted223.contains("bin/dart")
+            && extracted223.contains("dart-3.10.0")
+            && extracted223.contains("flutter-3.50.3")
+            && extracted223.contains("priority 5"),
+            "extractError formats profile collision with file and both packages: " + extracted223);
+
+        String nix235NegCollision =
+            "error: An existing package already provides the following file:\n"
+            + "  /nix/store/cccccccccccccccccccccccccccccccc-tool-a-1.0/share/man/man1/tool.1.gz\n"
+            + "This is the conflicting file from the new package:\n"
+            + "  /nix/store/dddddddddddddddddddddddddddddddd-tool-b-2.0/share/man/man1/tool.1.gz\n"
+            + "To remove the existing package:\n"
+            + "  nix profile remove --profile /nix/var/nix/profiles/oronix/inst/profile 'tool-a'\n"
+            + "The conflicting packages have a priority of 0.\n"
+            + "To prioritize the new package:\n"
+            + "  nix profile add nixpkgs#tool-b --priority -1\n"
+            + "To prioritize the existing package:\n"
+            + "  nix profile add nixpkgs#tool-b --priority 1\n";
+        NixCommonLogic.ProfileConflict pcNeg = NixCommonLogic.parseProfileConflict(nix235NegCollision);
+        check(pcNeg != null
+            && "share/man/man1/tool.1.gz".equals(pcNeg.relativePath)
+            && "tool-a".equals(pcNeg.existingProfileKey)
+            && pcNeg.conflictPriority == 0
+            && pcNeg.prioritizeNewPriority == -1
+            && pcNeg.prioritizeExistingPriority == 1,
+            "parseProfileConflict handles Nix 2.24+ add syntax, quoted remove key, and negative priority");
+        check(NixCommonLogic.parseProfileConflict("error: An existing package already provides the following file:\n") == null,
+            "parseProfileConflict returns null when no conflicting paths are present");
+        check(NixCommonLogic.parseProfileConflict("error: something else\n") == null,
+            "parseProfileConflict ignores unrelated errors");
+
+        String builderErr =
+            "error: builder for '/nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-demo.drv' failed with exit code 1;\n"
+            + "       last 10 log lines:\n"
+            + "       > cc: fatal error: missing.h\n"
+            + "       > compilation terminated.\n"
+            + "warning: trailing warning ignored\n";
+        String extractedBuilder = NixCommonLogic.extractError(1, builderErr);
+        check(extractedBuilder.contains("failed with exit code 1;")
+            && extractedBuilder.contains("last 10 log lines:")
+            && extractedBuilder.contains("> cc: fatal error: missing.h")
+            && !extractedBuilder.contains("trailing warning"),
+            "extractError preserves indented continuation lines after trailing ';' and stops at warning");
+
+        String evalWithTrace =
+            "error:\n"
+            + "       … while evaluating the attribute 'foo'\n"
+            + "       error: attribute 'foo' missing\n"
+            + "       at /nix/store/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-source/default.nix:10:5:\n"
+            + "           9|   a = 1;\n";
+        check("attribute 'foo' missing".equals(NixCommonLogic.extractError(1, evalWithTrace)),
+            "extractError keeps complete single-line eval errors concise without trailing source snippet");
+
         /* Shared prefetch & flake.lock helpers */
         String preCmd = NixCommonLogic.buildPrefetchTarballCmd("/tmp/oronix-flake-1.tar.gz", "source");
         check(preCmd.contains("nix store prefetch-file --unpack --json --name 'source' 'file:///tmp/oronix-flake-1.tar.gz'"),

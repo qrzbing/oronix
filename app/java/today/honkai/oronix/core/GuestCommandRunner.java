@@ -254,9 +254,15 @@ public final class GuestCommandRunner {
         } else {
             String src = (sourceLabel != null && !sourceLabel.isEmpty()) ? sourceLabel : "guest";
             String cleanInst = instanceId != null ? instanceId : "";
-            List<String> tail = DiagnosticsLogic.extractBoundedTailLines(output, 3, 200);
-            String detail = !tail.isEmpty() ? String.join(" | ", tail)
-                : (message != null ? message.replace('\n', ' ').trim() : "");
+            NixCommonLogic.ProfileConflict conflict = NixCommonLogic.parseProfileConflict(output);
+            String detail;
+            if (conflict != null) {
+                detail = conflict.formatSummary().replace("\n", " | ");
+            } else {
+                List<String> tail = DiagnosticsLogic.extractBoundedTailLines(output, 3, 200);
+                detail = !tail.isEmpty() ? String.join(" | ", tail)
+                    : (message != null ? message.replace('\n', ' ').trim() : "");
+            }
             if (detail.length() > 360) detail = detail.substring(0, 357) + "...";
             String line = DiagnosticsLogic.redact(
                 "Guest command failed (source=" + src + ", rc=" + exitCode

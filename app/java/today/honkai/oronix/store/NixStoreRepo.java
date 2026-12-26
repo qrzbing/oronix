@@ -30,6 +30,7 @@ import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.GuestPathResolver;
 import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
+import today.honkai.oronix.core.NixCommonLogic;
 import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCatalog;
@@ -770,13 +771,34 @@ public final class NixStoreRepo {
         }
     }
 
+    public static final class ProfileConflictException extends GuestCommandRunner.GuestCommandException {
+        public final NixCommonLogic.ProfileConflict conflict;
+        public final String existingDisplayName;
+        public final NixStoreLogic.InstalledPkg existingInstalledPkg;
+        public final int preferNewPriority;
+        public final int preferExistingPriority;
+
+        ProfileConflictException(int exitCode, String message,
+                                 NixCommonLogic.ProfileConflict conflict,
+                                 String existingDisplayName,
+                                 NixStoreLogic.InstalledPkg existingInstalledPkg,
+                                 int preferNewPriority, int preferExistingPriority) {
+            super(exitCode, message, null, null);
+            this.conflict = conflict;
+            this.existingDisplayName = existingDisplayName != null ? existingDisplayName : "";
+            this.existingInstalledPkg = existingInstalledPkg;
+            this.preferNewPriority = preferNewPriority;
+            this.preferExistingPriority = preferExistingPriority;
+        }
+    }
+
     static NixStoreLogic.InstalledPkg installPackage(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
                                                      NixStoreLogic.SourceState src, String overrideFlakeRef,
                                                      String attr, String version, boolean allowLocalBuild,
                                                      boolean allowUnfree, boolean primaryOnly, boolean allowFallback,
                                                      HttpClient.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         return installPackage(ctx, inst, spec, src, overrideFlakeRef, attr, version,
-            allowLocalBuild, false, null, allowUnfree, primaryOnly, allowFallback, cancel, onStatus);
+            allowLocalBuild, false, null, allowUnfree, primaryOnly, allowFallback, null, cancel, onStatus);
     }
 
     public static NixStoreLogic.InstalledPkg installPackage(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
@@ -784,6 +806,18 @@ public final class NixStoreRepo {
                                                      String attr, String version, boolean allowLocalBuild,
                                                      boolean localGlueOffline, List<String> preFetchPaths,
                                                      boolean allowUnfree, boolean primaryOnly, boolean allowFallback,
+                                                     HttpClient.CancelToken cancel, Consumer<String> onStatus) throws IOException {
+        return installPackage(ctx, inst, spec, src, overrideFlakeRef, attr, version,
+            allowLocalBuild, localGlueOffline, preFetchPaths, allowUnfree, primaryOnly, allowFallback,
+            null, cancel, onStatus);
+    }
+
+    public static NixStoreLogic.InstalledPkg installPackage(Context ctx, Instance inst, NixStoreLogic.SourceSpec spec,
+                                                     NixStoreLogic.SourceState src, String overrideFlakeRef,
+                                                     String attr, String version, boolean allowLocalBuild,
+                                                     boolean localGlueOffline, List<String> preFetchPaths,
+                                                     boolean allowUnfree, boolean primaryOnly, boolean allowFallback,
+                                                     Integer profilePriority,
                                                      HttpClient.CancelToken cancel, Consumer<String> onStatus) throws IOException {
         SharedNixStore.ensureSharedNix(ctx);
         FlakeAssetSync.syncRuntimeConfig(ctx, inst);
@@ -815,14 +849,19 @@ public final class NixStoreRepo {
                 NixStoreLogic.InstalledPkg prev = findExistingPkg(mergedBefore, sid, attr);
                 String replaceKey = prev != null ? prev.profileKey : "";
                 String existingSp = prev != null ? prev.storePath : "";
+                Integer effPriority = resolveEffectivePriority(profilePriority, before, replaceKey);
                 status(onStatus, allowLocalBuild ? I18n.t(S.repo_stage_local_build_install) : I18n.t(S.repo_stage_cache_dl_install));
                 boolean effAllowFallback = allowFallback || !allowLocalBuild || twoPhaseOronixGlue;
                 String cmd = NixStoreLogic.buildInstallCmd(
                     safeId, flakeRef, attr, allowLocalBuild, twoPhaseOronixGlue, preFetchPaths,
-                    allowUnfree, null, effAllowFallback, replaceKey, existingSp);
+                    allowUnfree, null, effAllowFallback, replaceKey, existingSp, effPriority);
                 GuestCommandRunner.CmdResult r = GuestCommandRunner.runGuestCmdFull(ctx, rootfs, inst.effectiveProxy(ctx),
                     cmd, MAX_CMD_BYTES, cancel, onStatus);
                 if (r.exitCode != 0) {
+                    NixCommonLogic.ProfileConflict conflict = NixCommonLogic.parseProfileConflict(r.output);
+                    if (conflict != null) {
+                        throw buildConflictException(ctx, inst, r, conflict, before, mergedBefore, replaceKey);
+                    }
                     throw GuestCommandRunner.guestCommandFailed(ctx, "nix", inst.id, r,
                         NixStoreLogic.extractError(r.exitCode, r.output));
                 }
@@ -840,9 +879,14 @@ public final class NixStoreRepo {
                     ? (!flakeRef.startsWith("path:") ? flakeRef : (src != null ? src.lockedUrl : ""))
                     : "";
                 List<NixStoreLogic.PkgVersion> history = NixStoreLogic.pushPkgHistory(prev, storePath, System.currentTimeMillis());
+                int livePriority = elem != null ? elem.priority
+                    : (effPriority != null ? NixCommonLogic.clampProfilePriority(effPriority) : NixStoreLogic.DEFAULT_PROFILE_PRIORITY);
                 NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
                     sid, attr, rev, storePath, desktopKeys, profileKey,
-                    version != null ? version : "", sourceRef, lockedUrl, allowUnfree, history);
+                    version != null ? version : "", sourceRef, lockedUrl, allowUnfree, history,
+                    elem != null ? NixStoreLogic.stripSystemAttrPrefix(elem.attrPath) : "",
+                    elem != null ? elem.url : "",
+                    livePriority);
 
                 upsertInstalledEntry(inst, entry, prev != null ? prev.profileKey : "");
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
@@ -859,6 +903,15 @@ public final class NixStoreRepo {
                                                           NixStoreLogic.PkgVersion target,
                                                           HttpClient.CancelToken cancel,
                                                           Consumer<String> onStatus) throws IOException {
+        return restoreLocalPackage(ctx, inst, current, target, null, cancel, onStatus);
+    }
+
+    static NixStoreLogic.InstalledPkg restoreLocalPackage(Context ctx, Instance inst,
+                                                          NixStoreLogic.InstalledPkg current,
+                                                          NixStoreLogic.PkgVersion target,
+                                                          Integer profilePriority,
+                                                          HttpClient.CancelToken cancel,
+                                                          Consumer<String> onStatus) throws IOException {
         SharedNixStore.ensureSharedNix(ctx);
         if (!isLocalStorePathPresent(ctx, target.storePath)) {
             throw new IOException(I18n.t(S.repo_err_pkg_history_gc));
@@ -872,12 +925,14 @@ public final class NixStoreRepo {
                 if (cancel != null) cancel.check();
                 SharedNixStore.syncInstanceNixLinks(ctx, inst);
                 Map<String, NixStoreLogic.ProfileElem> before = readManifest(rootfs, safeId);
+                List<NixStoreLogic.InstalledPkg> mergedBefore = NixStoreLogic.mergeInstalled(readInstalled(inst), before);
                 String replaceKey = current.profileKey;
                 if ((replaceKey.isEmpty() || !before.containsKey(replaceKey)) && !current.storePath.isEmpty()) {
                     for (NixStoreLogic.ProfileElem e : before.values()) {
                         if (e.storePaths.contains(current.storePath)) { replaceKey = e.key; break; }
                     }
                 }
+                Integer effPriority = resolveEffectivePriority(profilePriority, before, replaceKey);
                 String sourceRef = target.sourceRef;
                 String rev = target.rev;
                 String lockedUrl = target.lockedUrl;
@@ -911,23 +966,33 @@ public final class NixStoreRepo {
                 status(onStatus, I18n.t(S.repo_stage_offline_switch, target.displayVersion()));
 
                 GuestCommandRunner.CmdResult r = null;
+                NixCommonLogic.ProfileConflict conflict = null;
                 String srcSp = withRef.immutableSourceStorePath();
                 if (!srcSp.isEmpty() && isStorePathDir(ctx, srcSp) && NixStoreLogic.isValidAttr(attr)) {
                     r = GuestCommandRunner.runGuestCmdFull(ctx, rootfs, proxy,
-                        NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, target.unfree, replaceKey),
+                        NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, target.unfree, replaceKey, effPriority),
                         MAX_CMD_BYTES, cancel, onStatus);
                     if (r.exitCode != 0 && !target.unfree && NixStoreLogic.stripAnsi(r.output).contains("unfree license")) {
                         r = GuestCommandRunner.runGuestCmdFull(ctx, rootfs, proxy,
-                            NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, true, replaceKey),
+                            NixStoreLogic.buildRestoreFlakeCmd(safeId, sourceRef, attr, true, replaceKey, effPriority),
                             MAX_CMD_BYTES, cancel, onStatus);
                     }
+                    if (r.exitCode != 0) {
+                        conflict = NixCommonLogic.parseProfileConflict(r.output);
+                    }
                 }
-                if (r == null || r.exitCode != 0) {
+                if (conflict == null && (r == null || r.exitCode != 0)) {
                     r = GuestCommandRunner.runGuestCmdFull(ctx, rootfs, proxy,
-                        NixStoreLogic.buildInstallStorePathCmd(safeId, target.storePath, replaceKey),
+                        NixStoreLogic.buildInstallStorePathCmd(safeId, target.storePath, replaceKey, effPriority),
                         MAX_CMD_BYTES, cancel, onStatus);
+                    if (r.exitCode != 0) {
+                        conflict = NixCommonLogic.parseProfileConflict(r.output);
+                    }
                 }
                 if (r.exitCode != 0) {
+                    if (conflict != null) {
+                        throw buildConflictException(ctx, inst, r, conflict, before, mergedBefore, replaceKey);
+                    }
                     throw GuestCommandRunner.guestCommandFailed(ctx, "nix", inst.id, r,
                         NixStoreLogic.extractError(r.exitCode, r.output));
                 }
@@ -939,12 +1004,17 @@ public final class NixStoreRepo {
                 NixStoreLogic.ProfileElem elem = after.get(profileKey);
                 List<String> allPaths = (elem != null && !elem.storePaths.isEmpty()) ? elem.storePaths : Collections.singletonList(storePath);
                 List<String> desktopKeys = scanDesktopKeys(rootfs, allPaths);
+                int livePriority = elem != null ? elem.priority
+                    : (effPriority != null ? NixCommonLogic.clampProfilePriority(effPriority) : NixStoreLogic.DEFAULT_PROFILE_PRIORITY);
                 String sid = !target.sourceId.isEmpty() ? target.sourceId : current.sourceId;
                 if (!sid.isEmpty()) {
                     List<NixStoreLogic.PkgVersion> history = NixStoreLogic.pushPkgHistory(current, storePath, System.currentTimeMillis());
                     NixStoreLogic.InstalledPkg entry = new NixStoreLogic.InstalledPkg(
                         sid, attr, rev, storePath, desktopKeys, profileKey,
-                        target.version, sourceRef, lockedUrl, target.unfree, history);
+                        target.version, sourceRef, lockedUrl, target.unfree, history,
+                        elem != null ? NixStoreLogic.stripSystemAttrPrefix(elem.attrPath) : "",
+                        elem != null ? elem.url : "",
+                        livePriority);
                     upsertInstalledEntry(inst, entry, replaceKey);
                     FlakeAssetSync.syncRuntimeConfig(ctx, inst);
                     AppCatalog.invalidate(inst.id);
@@ -952,11 +1022,72 @@ public final class NixStoreRepo {
                 }
                 FlakeAssetSync.syncRuntimeConfig(ctx, inst);
                 AppCatalog.invalidate(inst.id);
-                return new NixStoreLogic.InstalledPkg("", profileKey, "", storePath, desktopKeys, profileKey);
+                return new NixStoreLogic.InstalledPkg("", profileKey, "", storePath, desktopKeys, profileKey,
+                    "", "", "", false, Collections.emptyList(),
+                    elem != null ? NixStoreLogic.stripSystemAttrPrefix(elem.attrPath) : "",
+                    elem != null ? elem.url : "",
+                    livePriority);
             } finally {
                 SharedNixStore.exitNixLock();
             }
         }
+    }
+
+    private static Integer resolveEffectivePriority(Integer overridePriority,
+                                                    Map<String, NixStoreLogic.ProfileElem> before,
+                                                    String replaceKey) {
+        if (overridePriority != null) return NixCommonLogic.clampProfilePriority(overridePriority);
+        if (replaceKey != null && !replaceKey.isEmpty() && before != null) {
+            NixStoreLogic.ProfileElem prevElem = before.get(replaceKey);
+            if (prevElem != null && prevElem.priority != NixStoreLogic.DEFAULT_PROFILE_PRIORITY) {
+                return prevElem.priority;
+            }
+        }
+        return null;
+    }
+
+    private static ProfileConflictException buildConflictException(Context ctx, Instance inst,
+                                                                   GuestCommandRunner.CmdResult r,
+                                                                   NixCommonLogic.ProfileConflict conflict,
+                                                                   Map<String, NixStoreLogic.ProfileElem> before,
+                                                                   List<NixStoreLogic.InstalledPkg> mergedBefore,
+                                                                   String excludeProfileKey) {
+        String msg = NixStoreLogic.extractError(r.exitCode, r.output);
+        GuestCommandRunner.guestCommandFailed(ctx, "nix", inst.id, r, msg);
+        NixStoreLogic.ProfileElem matchElem = NixStoreLogic.findConflictingElem(conflict, before);
+        NixStoreLogic.InstalledPkg existingPkg = findConflictingInstalledPkg(conflict, matchElem, mergedBefore);
+        String existingDisplay;
+        if (existingPkg != null && !existingPkg.displayTitle().isEmpty()) {
+            existingDisplay = existingPkg.displayTitle();
+        } else if (matchElem != null && !matchElem.key.isEmpty()) {
+            existingDisplay = matchElem.key;
+        } else if (!conflict.existingProfileKey.isEmpty()) {
+            existingDisplay = conflict.existingProfileKey;
+        } else {
+            existingDisplay = !conflict.existingPkgName.isEmpty() ? conflict.existingPkgName : conflict.existingStorePath;
+        }
+        int[] prios = NixStoreLogic.computeCoexistPriorities(conflict, before, excludeProfileKey);
+        return new ProfileConflictException(r.exitCode, msg, conflict, existingDisplay, existingPkg, prios[0], prios[1]);
+    }
+
+    private static NixStoreLogic.InstalledPkg findConflictingInstalledPkg(NixCommonLogic.ProfileConflict conflict,
+                                                                          NixStoreLogic.ProfileElem matchElem,
+                                                                          List<NixStoreLogic.InstalledPkg> installed) {
+        if (installed == null || installed.isEmpty()) return null;
+        String wantKey = matchElem != null ? matchElem.key
+            : (conflict != null ? conflict.existingProfileKey : "");
+        if (!wantKey.isEmpty()) {
+            for (NixStoreLogic.InstalledPkg p : installed) {
+                if (wantKey.equals(p.profileKey)) return p;
+            }
+        }
+        String wantSp = conflict != null ? conflict.existingStorePath : "";
+        if (!wantSp.isEmpty()) {
+            for (NixStoreLogic.InstalledPkg p : installed) {
+                if (wantSp.equals(p.storePath)) return p;
+            }
+        }
+        return null;
     }
 
     private static NixStoreLogic.InstalledPkg findExistingPkg(List<NixStoreLogic.InstalledPkg> list,

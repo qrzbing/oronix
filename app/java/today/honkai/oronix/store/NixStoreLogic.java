@@ -76,6 +76,7 @@ public final class NixStoreLogic {
     static final String NIXPKGS_GCROOT_PREFIX = NixCommonLogic.NIXPKGS_GCROOT_PREFIX;
     static final String STORE_PATH_MARKER = "ORONIX_STORE_PATH=";
     public static final String NIX_ENV_PREFIX = NixCommonLogic.NIX_ENV_PREFIX;
+    public static final int DEFAULT_PROFILE_PRIORITY = NixCommonLogic.DEFAULT_PROFILE_PRIORITY;
 
     private static final byte[] K_PACKAGES = utf8("packages");
     private static final byte[] K_PNAME = utf8("pname");
@@ -463,16 +464,22 @@ public final class NixStoreLogic {
         final String attrPath;
         final String url;
         final List<String> storePaths;
+        final int priority;
 
         ProfileElem(String key, String attrPath, List<String> storePaths) {
-            this(key, attrPath, "", storePaths);
+            this(key, attrPath, "", storePaths, DEFAULT_PROFILE_PRIORITY);
         }
 
         ProfileElem(String key, String attrPath, String url, List<String> storePaths) {
+            this(key, attrPath, url, storePaths, DEFAULT_PROFILE_PRIORITY);
+        }
+
+        ProfileElem(String key, String attrPath, String url, List<String> storePaths, int priority) {
             this.key = key;
             this.attrPath = attrPath != null ? attrPath : "";
             this.url = url != null ? url.trim() : "";
             this.storePaths = storePaths != null ? storePaths : Collections.emptyList();
+            this.priority = NixCommonLogic.clampProfilePriority(priority);
         }
 
         String firstStorePath() {
@@ -545,24 +552,34 @@ public final class NixStoreLogic {
         final List<PkgVersion> history;
         public final String manifestAttrPath;
         final String manifestUrl;
+        public final int priority;
 
         public InstalledPkg(String sourceId, String attr, String rev, String storePath,
                      List<String> desktopKeys, String profileKey) {
             this(sourceId, attr, rev, storePath, desktopKeys, profileKey,
-                "", "", "", false, Collections.emptyList(), "", "");
+                "", "", "", false, Collections.emptyList(), "", "", DEFAULT_PROFILE_PRIORITY);
         }
 
         public InstalledPkg(String sourceId, String attr, String rev, String storePath,
                      List<String> desktopKeys, String profileKey, String version,
                      String sourceRef, String lockedUrl, boolean unfree, List<PkgVersion> history) {
             this(sourceId, attr, rev, storePath, desktopKeys, profileKey,
-                version, sourceRef, lockedUrl, unfree, history, "", "");
+                version, sourceRef, lockedUrl, unfree, history, "", "", DEFAULT_PROFILE_PRIORITY);
         }
 
         public InstalledPkg(String sourceId, String attr, String rev, String storePath,
                      List<String> desktopKeys, String profileKey, String version,
                      String sourceRef, String lockedUrl, boolean unfree, List<PkgVersion> history,
                      String manifestAttrPath, String manifestUrl) {
+            this(sourceId, attr, rev, storePath, desktopKeys, profileKey,
+                version, sourceRef, lockedUrl, unfree, history,
+                manifestAttrPath, manifestUrl, DEFAULT_PROFILE_PRIORITY);
+        }
+
+        public InstalledPkg(String sourceId, String attr, String rev, String storePath,
+                     List<String> desktopKeys, String profileKey, String version,
+                     String sourceRef, String lockedUrl, boolean unfree, List<PkgVersion> history,
+                     String manifestAttrPath, String manifestUrl, int priority) {
             this.sourceId = sourceId != null ? sourceId : "";
             this.attr = attr != null ? attr : "";
             this.rev = rev != null ? rev : "";
@@ -576,6 +593,7 @@ public final class NixStoreLogic {
             this.history = history != null ? Collections.unmodifiableList(new ArrayList<>(history)) : Collections.emptyList();
             this.manifestAttrPath = manifestAttrPath != null ? manifestAttrPath.trim() : "";
             this.manifestUrl = manifestUrl != null ? manifestUrl.trim() : "";
+            this.priority = NixCommonLogic.clampProfilePriority(priority);
         }
 
         public boolean isManaged() {
@@ -1532,6 +1550,16 @@ public final class NixStoreLogic {
                                   List<String> preFetchPaths, boolean allowUnfree,
                                   String substitutersOrNull, boolean allowFallback,
                                   String replaceProfileKey, String existingStorePath) {
+        return buildInstallCmd(safeId, flakeRef, attr, allowLocalBuild, localGlueOffline, preFetchPaths,
+            allowUnfree, substitutersOrNull, allowFallback, replaceProfileKey, existingStorePath, null);
+    }
+
+    static String buildInstallCmd(String safeId, String flakeRef, String attr,
+                                  boolean allowLocalBuild, boolean localGlueOffline,
+                                  List<String> preFetchPaths, boolean allowUnfree,
+                                  String substitutersOrNull, boolean allowFallback,
+                                  String replaceProfileKey, String existingStorePath,
+                                  Integer profilePriority) {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
@@ -1588,11 +1616,13 @@ public final class NixStoreLogic {
         if (allowUnfree) inst.append("NIXPKGS_ALLOW_UNFREE=1 ");
         inst.append("nix profile install --max-jobs 0 --offline --option flake-registry ''");
         if (allowUnfree) inst.append(" --impure");
+        if (profilePriority != null) {
+            inst.append(" --priority ").append(NixCommonLogic.clampProfilePriority(profilePriority));
+        }
         inst.append(" --profile \"$PROF\" ").append(target);
         if (replaceProfileKey != null && !replaceProfileKey.isEmpty() && isValidStorePath(existingStorePath)) {
             sb.append("if [ \"$PRIMARY\" != ").append(GuestConfigLogic.shQuote(existingStorePath)).append(" ]; then\n");
-            sb.append("  nix profile remove --profile \"$PROF\" ").append(GuestConfigLogic.shQuote(replaceProfileKey)).append(" || true\n");
-            sb.append("  ").append(inst).append('\n');
+            appendSafeReplaceProfileInstall(sb, "  ", replaceProfileKey, inst.toString());
             sb.append("fi\n");
         } else {
             sb.append(inst).append('\n');
@@ -1601,14 +1631,37 @@ public final class NixStoreLogic {
         return sb.toString();
     }
 
+    private static void appendSafeReplaceProfileInstall(StringBuilder sb, String indent,
+                                                        String replaceProfileKey, String installCmd) {
+        sb.append(indent).append("OLD_PROF=$(readlink \"$PROF\" 2>/dev/null || true)\n");
+        sb.append(indent).append("nix profile remove --profile \"$PROF\" ")
+            .append(GuestConfigLogic.shQuote(replaceProfileKey)).append(" || true\n");
+        sb.append(indent).append("rc=0\n");
+        sb.append(indent).append(installCmd).append(" || rc=$?\n");
+        sb.append(indent).append("if [ \"$rc\" -ne 0 ]; then\n");
+        sb.append(indent).append("  if [ -n \"$OLD_PROF\" ] && [ \"$(readlink \"$PROF\" 2>/dev/null || true)\" != \"$OLD_PROF\" ]; then\n");
+        sb.append(indent).append("    nix profile rollback --profile \"$PROF\" >/dev/null 2>&1 || true\n");
+        sb.append(indent).append("  fi\n");
+        sb.append(indent).append("  exit \"$rc\"\n");
+        sb.append(indent).append("fi\n");
+    }
+
     static String buildRestoreFlakeCmd(String safeId, String flakeRef, String attr,
                                        boolean allowUnfree, String replaceProfileKey) {
+        return buildRestoreFlakeCmd(safeId, flakeRef, attr, allowUnfree, replaceProfileKey, null);
+    }
+
+    static String buildRestoreFlakeCmd(String safeId, String flakeRef, String attr,
+                                       boolean allowUnfree, String replaceProfileKey,
+                                       Integer profilePriority) {
         if (flakeRef == null || flakeRef.isEmpty()) throw new IllegalArgumentException("empty flakeRef");
         if (!isValidAttr(attr)) throw new IllegalArgumentException("invalid attr: " + attr);
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
         String target = GuestConfigLogic.shQuote(flakeRef + "#" + attr);
         String env = allowUnfree ? "NIXPKGS_ALLOW_UNFREE=1 " : "";
         String imp = allowUnfree ? " --impure" : "";
+        String prio = profilePriority != null
+            ? (" --priority " + NixCommonLogic.clampProfilePriority(profilePriority)) : "";
         StringBuilder sb = new StringBuilder();
         sb.append("set -eu\n").append(NIX_ENV_PREFIX).append('\n');
         sb.append("PROF=").append(GuestConfigLogic.shQuote(profile)).append('\n');
@@ -1617,27 +1670,38 @@ public final class NixStoreLogic {
             + " --option flake-registry ''").append(imp).append(' ').append(target).append(")\n");
         sb.append("set -- $OUT\n");
         sb.append("[ \"$#\" -ge 1 ] || { echo \"nix build returned no valid store path\" >&2; exit 1; }\n");
+        String instCmd = env + "nix profile install --max-jobs 0 --offline --option flake-registry ''"
+            + imp + prio + " --profile \"$PROF\" " + target;
         if (replaceProfileKey != null && !replaceProfileKey.isEmpty()) {
-            sb.append("nix profile remove --profile \"$PROF\" ").append(GuestConfigLogic.shQuote(replaceProfileKey)).append(" || true\n");
+            appendSafeReplaceProfileInstall(sb, "", replaceProfileKey, instCmd);
+        } else {
+            sb.append(instCmd).append('\n');
         }
-        sb.append(env).append("nix profile install --max-jobs 0 --offline --option flake-registry ''")
-            .append(imp).append(" --profile \"$PROF\" ").append(target).append('\n');
         sb.append("for p in \"$@\"; do printf '").append(STORE_PATH_MARKER).append("%s\\n' \"$p\"; done\n");
         return sb.toString();
     }
 
     static String buildInstallStorePathCmd(String safeId, String storePath, String replaceProfileKey) {
+        return buildInstallStorePathCmd(safeId, storePath, replaceProfileKey, null);
+    }
+
+    static String buildInstallStorePathCmd(String safeId, String storePath, String replaceProfileKey,
+                                           Integer profilePriority) {
         if (!isValidStorePath(storePath)) throw new IllegalArgumentException("invalid storePath");
         String profile = MirrorLogic.nixInstanceProfilePath(safeId);
+        String prio = profilePriority != null
+            ? (" --priority " + NixCommonLogic.clampProfilePriority(profilePriority)) : "";
         StringBuilder sb = new StringBuilder();
         sb.append("set -eu\n").append(NIX_ENV_PREFIX).append('\n');
         sb.append("PROF=").append(GuestConfigLogic.shQuote(profile)).append('\n');
         sb.append("mkdir -p \"$(dirname \"$PROF\")\"\n");
+        String instCmd = "nix profile install --max-jobs 0 --offline --option flake-registry ''"
+            + prio + " --profile \"$PROF\" " + GuestConfigLogic.shQuote(storePath);
         if (replaceProfileKey != null && !replaceProfileKey.isEmpty()) {
-            sb.append("nix profile remove --profile \"$PROF\" ").append(GuestConfigLogic.shQuote(replaceProfileKey)).append(" || true\n");
+            appendSafeReplaceProfileInstall(sb, "", replaceProfileKey, instCmd);
+        } else {
+            sb.append(instCmd).append('\n');
         }
-        sb.append("nix profile install --max-jobs 0 --offline --option flake-registry '' --profile \"$PROF\" ")
-            .append(GuestConfigLogic.shQuote(storePath)).append('\n');
         sb.append("printf '").append(STORE_PATH_MARKER).append("%s\\n' ").append(GuestConfigLogic.shQuote(storePath)).append('\n');
         return sb.toString();
     }
@@ -1742,7 +1806,9 @@ public final class NixStoreLogic {
             if (exitCode == 137) {
                 err = extractError(exitCode, rawOutput);
             } else {
-                err = !lastError.isEmpty() ? lastError : tailNonEmpty(clean, 300);
+                String extracted = !clean.trim().isEmpty() ? extractError(exitCode, rawOutput) : "";
+                err = !extracted.isEmpty() ? extracted
+                    : (!lastError.isEmpty() ? lastError : tailNonEmpty(clean, 300));
                 if (err.isEmpty()) err = I18n.t(S.nix_err_exit_code, exitCode);
             }
             return new DryRunPlan(Collections.emptyList(), Collections.emptyList(), skipped, "", false, err, usedFallback, exitCode);
@@ -2022,6 +2088,7 @@ public final class NixStoreLogic {
                             String attrPath = "", url = "", origUrl = "";
                             List<String> sps = new ArrayList<>();
                             boolean active = true;
+                            int priority = DEFAULT_PROFILE_PRIORITY;
                             while (!js.tryConsume('}')) {
                                 String fk = js.readString();
                                 js.expect(':');
@@ -2029,7 +2096,14 @@ public final class NixStoreLogic {
                                 else if ("url".equals(fk) && js.peekNonWs() == '"') url = js.readString();
                                 else if ("originalUrl".equals(fk) && js.peekNonWs() == '"') origUrl = js.readString();
                                 else if ("active".equals(fk)) active = js.readBooleanOrSkip();
-                                else if ("storePaths".equals(fk) && js.peekNonWs() == '[') {
+                                else if ("priority".equals(fk)) {
+                                    int pk = js.peekNonWs();
+                                    if ((pk >= '0' && pk <= '9') || pk == '-') {
+                                        priority = NixCommonLogic.clampProfilePriority(js.readLongOrSkip());
+                                    } else {
+                                        js.skipValue(0);
+                                    }
+                                } else if ("storePaths".equals(fk) && js.peekNonWs() == '[') {
                                     js.expect('[');
                                     while (!js.tryConsume(']')) {
                                         if (js.peekNonWs() == '"') sps.add(js.readString());
@@ -2040,7 +2114,7 @@ public final class NixStoreLogic {
                                 if (!js.tryConsume(',')) { js.expect('}'); break; }
                             }
                             if (url.isEmpty()) url = origUrl;
-                            if (active && !ek.isEmpty()) out.put(ek, new ProfileElem(ek, attrPath, url, sps));
+                            if (active && !ek.isEmpty()) out.put(ek, new ProfileElem(ek, attrPath, url, sps, priority));
                         } else {
                             js.skipValue(0);
                         }
@@ -2202,8 +2276,9 @@ public final class NixStoreLogic {
                     ? le.primaryStorePath() : p.storePath;
                 String mAttr = le != null ? stripSystemAttrPrefix(le.attrPath) : "";
                 String mUrl = le != null ? le.url : "";
+                int prio = le != null ? le.priority : DEFAULT_PROFILE_PRIORITY;
                 out.add(new InstalledPkg(p.sourceId, p.attr, p.rev, sp, p.desktopKeys, liveKey,
-                    p.version, p.sourceRef, p.lockedUrl, p.unfree, p.history, mAttr, mUrl));
+                    p.version, p.sourceRef, p.lockedUrl, p.unfree, p.history, mAttr, mUrl, prio));
             }
         }
         for (ProfileElem e : live.values()) {
@@ -2211,11 +2286,57 @@ public final class NixStoreLogic {
             String mAttr = stripSystemAttrPrefix(e.attrPath);
             String displayAttr = !mAttr.isEmpty() ? mAttr : e.key;
             out.add(new InstalledPkg("", displayAttr, "", e.primaryStorePath(), Collections.emptyList(), e.key,
-                "", "", "", false, Collections.emptyList(), mAttr, e.url));
+                "", "", "", false, Collections.emptyList(), mAttr, e.url, e.priority));
         }
         out.sort(Comparator.comparing((InstalledPkg p) -> !p.isManaged())
             .thenComparing(p -> p.displayTitle().toLowerCase(Locale.ROOT)));
         return out;
+    }
+
+    /** Matches a parsed {@link NixCommonLogic.ProfileConflict} back to the live profile manifest element. */
+    static ProfileElem findConflictingElem(NixCommonLogic.ProfileConflict conflict, Map<String, ProfileElem> manifest) {
+        if (conflict == null || manifest == null || manifest.isEmpty()) return null;
+        if (!conflict.existingProfileKey.isEmpty()) {
+            ProfileElem byKey = manifest.get(conflict.existingProfileKey);
+            if (byKey != null) {
+                if (conflict.existingStorePath.isEmpty() || byKey.storePaths.contains(conflict.existingStorePath)) {
+                    return byKey;
+                }
+            }
+        }
+        if (!conflict.existingStorePath.isEmpty()) {
+            for (ProfileElem e : manifest.values()) {
+                if (e != null && e.storePaths.contains(conflict.existingStorePath)) return e;
+            }
+        }
+        return !conflict.existingProfileKey.isEmpty() ? manifest.get(conflict.existingProfileKey) : null;
+    }
+
+    /**
+     * Computes collision-free coexistence priorities {@code [preferNew, preferExisting]} across the whole
+     * live profile manifest (excluding {@code excludeProfileKey} when replacing an existing package),
+     * avoiding cascading collisions when multiple priorities are already in use.
+     */
+    static int[] computeCoexistPriorities(NixCommonLogic.ProfileConflict conflict,
+                                          Map<String, ProfileElem> manifest,
+                                          String excludeProfileKey) {
+        int baseNew = conflict != null ? conflict.prioritizeNewPriority : (DEFAULT_PROFILE_PRIORITY - 1);
+        int baseExisting = conflict != null ? conflict.prioritizeExistingPriority : (DEFAULT_PROFILE_PRIORITY + 1);
+        long minPrio = conflict != null ? conflict.conflictPriority : DEFAULT_PROFILE_PRIORITY;
+        long maxPrio = conflict != null ? conflict.conflictPriority : DEFAULT_PROFILE_PRIORITY;
+        if (manifest != null) {
+            for (ProfileElem e : manifest.values()) {
+                if (e == null) continue;
+                if (excludeProfileKey != null && !excludeProfileKey.isEmpty() && excludeProfileKey.equals(e.key)) {
+                    continue;
+                }
+                if (e.priority < minPrio) minPrio = e.priority;
+                if (e.priority > maxPrio) maxPrio = e.priority;
+            }
+        }
+        int preferNew = NixCommonLogic.clampProfilePriority(Math.min((long) baseNew, minPrio - 1L));
+        int preferExisting = NixCommonLogic.clampProfilePriority(Math.max((long) baseExisting, maxPrio + 1L));
+        return new int[]{ preferNew, preferExisting };
     }
 
     static String jsonStr(String s) {
