@@ -161,7 +161,7 @@ public final class ConfigTransferHelper {
         d.statusBarMode = PrefsStore.getStatusBarMode(app);
         d.cutoutMaxDp = PrefsStore.getCutoutMaxDp(app);
         d.imeMode = PrefsStore.getImeMode(app);
-        d.imeAutoPopup = PrefsStore.isImeAutoPopupEnabled(app);
+        d.imeAutoShow = PrefsStore.getImeAutoShow(app);
         d.imeDismissPolicy = PrefsStore.getImeDismissPolicy(app);
         d.backMode = PrefsStore.getBackMode(app);
         d.hudEnabled = PrefsStore.isHudEnabled(app);
@@ -992,7 +992,7 @@ public final class ConfigTransferHelper {
             if (d.statusBarMode != null) PrefsStore.setStatusBarMode(app, d.statusBarMode);
             if (d.cutoutMaxDp != null) PrefsStore.setCutoutMaxDp(app, d.cutoutMaxDp);
             if (d.imeMode != null) PrefsStore.setImeMode(app, d.imeMode);
-            if (d.imeAutoPopup != null) PrefsStore.setImeAutoPopupEnabled(app, d.imeAutoPopup);
+            if (d.imeAutoShow != null) PrefsStore.setImeAutoShow(app, d.imeAutoShow);
             if (d.imeDismissPolicy != null) PrefsStore.setImeDismissPolicy(app, d.imeDismissPolicy);
             if (d.backMode != null) PrefsStore.setBackMode(app, d.backMode);
             if (d.hudEnabled != null) PrefsStore.setHudEnabled(app, d.hudEnabled);

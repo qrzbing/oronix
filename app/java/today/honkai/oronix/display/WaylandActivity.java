@@ -492,7 +492,7 @@ public final class WaylandActivity extends Activity
     }
     @Override public void setImeButtonExclusionRect(Rect rect) { viewport.setKbdGestureExclusionRect(rect); }
     @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, winId); }
-    @Override public boolean isImeAutoPopupEnabled() { return WaylandServer.windowImeAutoPopup(this, winId); }
+    @Override public String getImeAutoShow() { return WaylandServer.windowImeAutoShow(this, winId); }
     @Override public String getHwKbdMode() { return WaylandServer.windowHwKbdMode(this, winId, ""); }
     @Override public boolean isHwKbdAutoShowImeEnabled() { return WaylandServer.windowHwKbdAutoShow(this, winId); }
     @Override public String getFloatingImeButtonMode() { return WaylandServer.windowFloatingBtnMode(this, winId); }

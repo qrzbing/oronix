@@ -224,7 +224,8 @@ public final class ConfigBundleLogic {
         public String statusBarMode;
         public Integer cutoutMaxDp;
         public String imeMode;
-        public Boolean imeAutoPopup;
+        /** Touch auto-show threshold (focus / tap / manual). Legacy boolean "imeAutoPopup" is read as true -> focus, false -> tap. */
+        public String imeAutoShow;
         public String imeDismissPolicy;
         public String backMode;
         public Boolean hudEnabled;
@@ -273,7 +274,7 @@ public final class ConfigBundleLogic {
 
         public boolean isEmpty() {
             return appLang == null && theme == null && statusBarMode == null && cutoutMaxDp == null
-                && imeMode == null && imeAutoPopup == null && imeDismissPolicy == null
+                && imeMode == null && imeAutoShow == null && imeDismissPolicy == null
                 && backMode == null && hudEnabled == null && debugImeHud == null && debugImeOverlay == null && hudPosition == null
                 && extDisplayMode == null && extAutoProject == null && extResolution == null
                 && extOledDim == null && extModBarRight == null && extDockPos == null
@@ -601,7 +602,7 @@ public final class ConfigBundleLogic {
         if (d.statusBarMode != null) w.fieldStr("statusBarMode", ViewportLayoutLogic.normalizeStatusBarMode(d.statusBarMode));
         if (d.cutoutMaxDp != null) w.fieldInt("cutoutMaxDp", ViewportLayoutLogic.normalizeCutoutMaxDp(d.cutoutMaxDp));
         if (d.imeMode != null) w.fieldStr("imeMode", ImePolicyLogic.normalizeImeMode(d.imeMode));
-        if (d.imeAutoPopup != null) w.fieldBool("imeAutoPopup", d.imeAutoPopup);
+        if (d.imeAutoShow != null) w.fieldStr("imeAutoShow", ImePolicyLogic.normalizeAutoShow(d.imeAutoShow));
         if (d.imeDismissPolicy != null) w.fieldStr("imeDismissPolicy", ImePolicyLogic.normalizeDismissPolicy(d.imeDismissPolicy));
         if (d.backMode != null) w.fieldStr("backMode", ViewportLayoutLogic.normalizeBackMode(d.backMode));
         if (d.hudEnabled != null) w.fieldBool("hudEnabled", d.hudEnabled);
@@ -844,7 +845,7 @@ public final class ConfigBundleLogic {
             String ime = ImePolicyLogic.normalizeImeModeOverride(ov.imeMode);
             if (!ime.isEmpty()) w.fieldStr("imeMode", ime);
             if (ov.disableAutoIme) w.fieldBool("disableAutoIme", true);
-            String ap = ImePolicyLogic.normalizeAutoPopupOverride(ov.imeAutoPopup);
+            String ap = ImePolicyLogic.normalizeAutoShowOverride(ov.imeAutoPopup);
             if (!ap.isEmpty()) w.fieldStr("imeAutoPopup", ap);
             String hkm = ImePolicyLogic.normalizeHwKbdModeOverride(ov.hwKbdMode);
             if (!hkm.isEmpty()) w.fieldStr("hwKbdMode", hkm);
@@ -1171,7 +1172,14 @@ public final class ConfigBundleLogic {
                 Integer v = readNullableInt(js);
                 if (v != null) d.cutoutMaxDp = ViewportLayoutLogic.normalizeCutoutMaxDp(v);
             } else if ("imeMode".equals(k) && js.peekNonWs() == '"') d.imeMode = ImePolicyLogic.normalizeImeMode(js.readString());
-            else if ("imeAutoPopup".equals(k)) d.imeAutoPopup = readNullableBool(js);
+            else if ("imeAutoShow".equals(k) && js.peekNonWs() == '"') d.imeAutoShow = ImePolicyLogic.normalizeAutoShow(js.readString());
+            else if ("imeAutoPopup".equals(k)) {
+                /* Legacy boolean; an explicit imeAutoShow in the same bundle wins. */
+                Boolean legacy = readNullableBool(js);
+                if (legacy != null && d.imeAutoShow == null) {
+                    d.imeAutoShow = ImePolicyLogic.migrateLegacyAutoShow(false, "", true, legacy);
+                }
+            }
             else if ("imeDismissPolicy".equals(k) && js.peekNonWs() == '"') d.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicy(js.readString());
             else if ("backMode".equals(k) && js.peekNonWs() == '"') d.backMode = ViewportLayoutLogic.normalizeBackMode(js.readString());
             else if ("hudEnabled".equals(k)) d.hudEnabled = readNullableBool(js);
@@ -1616,7 +1624,7 @@ public final class ConfigBundleLogic {
                     } else if ("disableAutoIme".equals(fk)) {
                         ov.disableAutoIme = js.readBooleanOrSkip();
                     } else if ("imeAutoPopup".equals(fk) && js.peekNonWs() == '"') {
-                        ov.imeAutoPopup = ImePolicyLogic.normalizeAutoPopupOverride(js.readString());
+                        ov.imeAutoPopup = ImePolicyLogic.normalizeAutoShowOverride(js.readString());
                     } else if ("hwKbdMode".equals(fk) && js.peekNonWs() == '"') {
                         ov.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(js.readString());
                     } else if ("hwKbdAutoShow".equals(fk) && js.peekNonWs() == '"') {
@@ -1860,7 +1868,7 @@ public final class ConfigBundleLogic {
             dst.orientation = ViewportLayoutLogic.normalizeOrientation(src.orientation);
             dst.imeMode = ImePolicyLogic.normalizeImeModeOverride(src.imeMode);
             dst.disableAutoIme = src.disableAutoIme;
-            dst.imeAutoPopup = ImePolicyLogic.normalizeAutoPopupOverride(src.imeAutoPopup);
+            dst.imeAutoPopup = ImePolicyLogic.normalizeAutoShowOverride(src.imeAutoPopup);
             dst.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(src.hwKbdMode);
             dst.hwKbdAutoShow = ImePolicyLogic.normalizeAutoPopupOverride(src.hwKbdAutoShow);
             dst.floatingBtnMode = ImePolicyLogic.normalizeFloatingBtnModeOverride(src.floatingBtnMode);

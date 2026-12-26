@@ -401,8 +401,13 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_ime_hw_kbd_direct_title),
             "physical hardware keyboard local direct passthrough android ime bridge xr desktop 本机 实体键盘 物理键盘 直通 输入法桥接"));
         entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_auto_popup),
+            I18n.t(S.setsec_ime_auto_show_focus_title) + " \u00b7 " + I18n.t(S.setsec_ime_auto_show_tap_title)
+                + " \u00b7 " + I18n.t(S.setsec_ime_auto_show_manual_title),
+            "soft keyboard auto show popup touch focus tap manual threshold 软键盘 自动弹出 触屏 焦点 点击 手动 时机"));
+        entries.add(new Entry(
             TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_hw_auto_show_title),
-            I18n.t(S.setsec_ime_sec_auto_popup),
+            I18n.t(S.setsec_ime_sec_compat),
             "hardware physical keyboard ime window candidate bar xime gboard auto show 实体键盘 候选条 候选项 输入法窗口 自动请求"));
         entries.add(new Entry(
             TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_floating_btn),

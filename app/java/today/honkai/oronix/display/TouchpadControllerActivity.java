@@ -905,7 +905,7 @@ public final class TouchpadControllerActivity extends Activity
         syncKbdButton();
     }
     @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, activeWinId); }
-    @Override public boolean isImeAutoPopupEnabled() { return WaylandServer.windowImeAutoPopup(this, activeWinId); }
+    @Override public String getImeAutoShow() { return WaylandServer.windowImeAutoShow(this, activeWinId); }
     @Override public String getHwKbdMode() {
         return WaylandServer.windowHwKbdMode(this, activeWinId, PrefsStore.getExtHwKbdModeOverride(this));
     }

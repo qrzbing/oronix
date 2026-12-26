@@ -304,6 +304,22 @@ public final class ConfigBundleLogicTest {
             "extHwKbdMode explicit android_ime override round-trips");
         d.extHwKbdMode = "direct";
 
+        /* Touch auto-show threshold round-trips; a legacy boolean bundle migrates (true -> focus, false -> tap). */
+        d.imeAutoShow = "manual";
+        pFollow = ConfigBundleLogic.parseJson(ConfigBundleLogic.serialize(b), false);
+        check("manual".equals(pFollow.globalSettings.displayAndInput.imeAutoShow),
+            "imeAutoShow threshold round-trips");
+        String autoShowJson = ConfigBundleLogic.serialize(b);
+        check(autoShowJson.contains("\"imeAutoShow\": \"manual\""), "backup JSON writes imeAutoShow as a string");
+        ConfigBundleLogic.ConfigBundle pLegacyOff = ConfigBundleLogic.parseJson(
+            autoShowJson.replace("\"imeAutoShow\": \"manual\"", "\"imeAutoPopup\": false"), false);
+        ConfigBundleLogic.ConfigBundle pLegacyOn = ConfigBundleLogic.parseJson(
+            autoShowJson.replace("\"imeAutoShow\": \"manual\"", "\"imeAutoPopup\": true"), false);
+        check("tap".equals(pLegacyOff.globalSettings.displayAndInput.imeAutoShow)
+            && "focus".equals(pLegacyOn.globalSettings.displayAndInput.imeAutoShow),
+            "legacy boolean imeAutoPopup migrates to the auto-show threshold");
+        d.imeAutoShow = null;
+
         ConfigBundleLogic.NetworkAndMirrorsSettings pn = p.globalSettings.networkAndMirrors;
         check("corp-mirror".equals(pn.mirror) && Boolean.FALSE.equals(pn.syncMirrors)
             && "custom".equals(pn.githubMirrorMode) && "https://gh.example.com".equals(pn.githubCustomMirror)

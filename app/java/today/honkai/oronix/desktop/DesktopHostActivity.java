@@ -1178,7 +1178,7 @@ public final class DesktopHostActivity extends Activity implements
     @Override public int getImeOverlayBottomInset() { return imeBottomPx; }
     @Override public int getActiveVirtualModMask() { return input.getActiveVirtualModMask(); }
     @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, getImeWinId()); }
-    @Override public boolean isImeAutoPopupEnabled() { return WaylandServer.windowImeAutoPopup(this, getImeWinId()); }
+    @Override public String getImeAutoShow() { return WaylandServer.windowImeAutoShow(this, getImeWinId()); }
     @Override public String getHwKbdMode() {
         Display d = resolveActivityDisplay();
         String dispOv = (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)

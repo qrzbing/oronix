@@ -120,13 +120,13 @@ flowchart TD
 | 字段 | 可选值（默认值） | 职责 |
 | :--- | :--- | :--- |
 | `layoutMode` | `resize`（默认） / `overlay` | 软键盘弹出时是否压缩 Wayland 视口 |
-| `autoPopup` | `true`（默认） / `false` | 触屏聚焦 Wayland 输入框时是否自动弹出软键盘 |
+| `autoShow` | `focus`（默认） / `tap` / `manual` | 触屏自动弹出阈值：足以弹出软键盘的最弱“用户想打字”证据（见 §3.1） |
 | `hwKbdMode` | `android_ime`（默认） / `direct` | 接入实体键盘时的默认 L1 基线（`BRIDGE` vs `DIRECT`） |
 | `hwKbdAutoShow` | `false`（默认） / `true` | 实体键盘 + `android_ime` 下，聚焦输入框/敲字时是否主动请求 IME 窗体（面向 Xime 等不主动弹候选条的输入法） |
 | `floatingBtnMode` | `auto`（默认） / `always` / `never` | 悬浮输入法按钮显隐策略，与 `direct`/`android_ime` 完全正交 |
 | `dismissPolicy` | `latch`（默认） / `auto_reset` | 手动 L1 锁定（对称作用于 `PIN_DIRECT` 与 `PIN_BRIDGE`）的归位时机 |
 
-> **向后兼容**：旧版 3 选 1 配置键 `wayland_local_hw_kbd_ime_window`（`off` / `manual` / `auto`）通过 `migrateLegacyHwKbdAutoShow` 与 `migrateLegacyFloatingBtnMode` 无损迁移到正交字段 `hwKbdAutoShow` + `floatingBtnMode`。
+> **向后兼容**：旧版 3 选 1 配置键 `wayland_local_hw_kbd_ime_window`（`off` / `manual` / `auto`）通过 `migrateLegacyHwKbdAutoShow` 与 `migrateLegacyFloatingBtnMode` 无损迁移到正交字段 `hwKbdAutoShow` + `floatingBtnMode`（旧 `manual` 与 `auto` 在实体键盘下都保留屏幕按钮，因此都映射为 `floatingBtnMode = always`）。旧的布尔型自动弹出偏好与单应用 `on`/`off` 覆盖通过 `migrateLegacyAutoShow` / `normalizeAutoShowOverride` 迁移为 `on → focus`、`off → tap`。
 
 ---
 
@@ -172,15 +172,42 @@ stateDiagram-v2
     PIN_SHOW --> AUTO : 软键盘收起 (insets hidden)\n或 TOGGLE_SOFT_UI (autoLevel < 2)\n或 切窗 / onPause / 接入实体键盘
     PIN_SHOW --> PIN_BRIDGE : TOGGLE_SOFT_UI\n(当 autoLevel == 2 且已显)
     PIN_SHOW --> PIN_DIRECT : TOGGLE_BRIDGE\n(当 autoLevel > 0)
+
+    AUTO --> PIN_SHOW : EDIT_TAP\n(达到阈值且 autoLevel < 2)
+    PIN_BRIDGE --> AUTO : EDIT_TAP\n(达到阈值且 autoLevel == 2)
+    PIN_BRIDGE --> PIN_SHOW : EDIT_TAP\n(达到阈值且 autoLevel < 2)
 ```
 
 > **非 FSM 动作**：`SHOW_IME_PICKER`（系统输入法切换器）与 `SHOW_ACTION_MENU`（窗口内菜单）不修改 `UserOverride`。
+
+### 3.1 自动弹出阈值与 `EDIT_TAP` 事件
+
+触屏下宿主无法直接观测“用户想打字”，只能从证据推断。证据恰好分为三类，按强度构成全序：
+
+| 证据 | 含义 | 来源 |
+| :--- | :--- | :--- |
+| **焦点** | 输入框被激活，但不一定来自用户手势（应用启动自动聚焦、切换窗口、分屏切回） | 客户端首次 `zwp_text_input_v3.enable` |
+| **编辑点击** | 用户的手指点在了已激活输入框的内部 | 点击沉降（100 ms）后：客户端在 text-input 上作出了响应（`imeSeq` 前进——重发 `enable` 或上报用户引起的变化），**或**落点在上报的光标附近；无法定位光标的客户端（终端、既无 surrounding text 也无光标矩形）按“是”处理（`isEditTap`） |
+| **宿主触发器** | 明确的请求 | 悬浮按钮、快捷键、快捷菜单（`ImeAction`） |
+
+`autoShow` 就是这个全序上的**阈值**——足以弹出软键盘的最弱证据。单个布尔值无法表达它：“关”有两种不同含义（`tap` 与 `manual`），这正是旧布尔开关会落入未定义中间行为的原因。
+
+编辑点击是状态机的一等事件，而不是旁路。`shouldShowOnEditTap` 判定它在当前阈值下是否有效（触屏：`autoShow != manual`；实体键盘：`android_ime` + `hwKbdAutoShow`），且永不覆盖显式的 `PIN_DIRECT`。`nextOverrideOnEditTap` 随后用能到达 `SHOW` 的最弱覆写完成转移：`autoLevel` 本身已是 `SHOW` 时只撤销收起锁存（`→ AUTO`），否则为当前输入框会话置 `PIN_SHOW`（按既有的 `PIN_SHOW` 规则释放：软键盘收起、输入框停用、切换窗口、切后台）。
+
+| 情形（触屏、输入框已激活） | `focus` | `tap` | `manual` |
+| :--- | :---: | :---: | :---: |
+| 输入框未经触摸获得焦点（启动自动聚焦、切换窗口） | 弹出 | — | — |
+| 第一次点进输入框 | 弹出 | 弹出 | — |
+| 收起软键盘后，再点输入框文字区域 | 弹出 | 弹出 | — |
+| 收起软键盘后，点同一窗口的非文字区域 | — | — | — |
+| 已锁存 `PIN_DIRECT` 后点输入框 | — | — | — |
+| 悬浮按钮 / 快捷键 / 快捷菜单 | 有效 | 有效 | 有效 |
 
 ---
 
 ## 4. 纯函数求值真值表（`computeAutoLevel`）
 
-| `GuestTarget` | 触屏 (`hw=false`, `autoPopup=true`) | 触屏 (`hw=false`, `autoPopup=false`) | 实体键盘 (`direct`) | 实体键盘 (`android_ime`, `autoShow=false`) | 实体键盘 (`android_ime`, `autoShow=true`) |
+| `GuestTarget` | 触屏 (`hw=false`, `autoShow=focus`) | 触屏 (`hw=false`, `autoShow=tap` / `manual`) | 实体键盘 (`direct`) | 实体键盘 (`android_ime`, `autoShow=false`) | 实体键盘 (`android_ime`, `autoShow=true`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | `NONE` | `DIRECT` | `DIRECT` | `DIRECT` | `DIRECT` | `DIRECT` |
 | `WL_TEXT_ACTIVE` | `SHOW` | `DIRECT` | `DIRECT` | `BRIDGE` | `SHOW` |
@@ -193,7 +220,7 @@ stateDiagram-v2
 **悬浮按钮 4 态（`FloatingBtnState`）**：
 - `floatingBtnMode == never` 或 `GuestTarget == NONE` → `HIDDEN`
 - `floatingBtnMode == always` → 始终可见（哪怕在 `direct` 模式下，点击即可一键进入 `BRIDGE` 或 `SHOW`）
-- `floatingBtnMode == auto` → 实体键盘下隐藏；触屏下仅在需要人工入口时显示（`!autoPopup`、`WL_NO_PROTOCOL`、`X11_XTEST`、`PIN_DIRECT` 或 `WL_TEXT_IDLE + PIN_SHOW`）
+- `floatingBtnMode == auto` → 实体键盘下隐藏；触屏下仅在需要人工入口时显示（`autoShow == manual`、`WL_NO_PROTOCOL`、`X11_XTEST`、`PIN_DIRECT` 或 `WL_TEXT_IDLE + PIN_SHOW`）
 - 可见时视觉三态与当前真实状态对齐：`!binding.isBound() → DIRECT`；`imeWindowVisible || (effLevel==SHOW && PIN_SHOW) → SHOW`；其余 → `BRIDGE`。
 
 ---

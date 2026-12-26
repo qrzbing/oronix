@@ -37,7 +37,7 @@ final class WindowDisplayOverrides {
     String orientation = ""; /* "" | landscape | portrait */
     String imeMode = "";    /* "" = inherit global | resize | overlay */
     boolean disableAutoIme;
-    String imeAutoPopup = ""; /* "" = inherit global | on | off */
+    String imeAutoPopup = ""; /* "" = inherit global | focus | tap | manual */
     String hwKbdMode = "";    /* "" = inherit global/display | android_ime | direct */
     String hwKbdAutoShow = "";   /* "" = inherit global | on | off */
     String floatingBtnMode = ""; /* "" = inherit global | auto | always | never */
@@ -167,9 +167,9 @@ final class WindowDisplayOverrides {
         if (imeMode.isEmpty() && ov.imeMode != null && !ov.imeMode.isEmpty()) imeMode = ov.imeMode;
         if (!disableAutoIme && ov.disableAutoIme) disableAutoIme = true;
         if (imeAutoPopup.isEmpty()) {
-            String ap = ImePolicyLogic.normalizeAutoPopupOverride(ov.imeAutoPopup);
+            String ap = ImePolicyLogic.normalizeAutoShowOverride(ov.imeAutoPopup);
             if (!ap.isEmpty()) imeAutoPopup = ap;
-            else if (ov.disableAutoIme) imeAutoPopup = ImePolicyLogic.AUTO_POPUP_OFF;
+            else if (ov.disableAutoIme) imeAutoPopup = ImePolicyLogic.AUTO_SHOW_TAP;
         }
         if (hwKbdMode.isEmpty() && ov.hwKbdMode != null && !ov.hwKbdMode.isEmpty()) {
             hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(ov.hwKbdMode);
@@ -223,9 +223,9 @@ final class WindowDisplayOverrides {
         return ImePolicyLogic.resolveImeMode(PrefsStore.getImeMode(ctx), e != null ? e.display.imeMode : "");
     }
 
-    static boolean resolveWindowImeAutoPopup(Context ctx, WaylandWindowRegistry.WindowEntry e) {
-        return ImePolicyLogic.resolveAutoPopup(
-            PrefsStore.isImeAutoPopupEnabled(ctx),
+    static String resolveWindowImeAutoShow(Context ctx, WaylandWindowRegistry.WindowEntry e) {
+        return ImePolicyLogic.resolveAutoShow(
+            PrefsStore.getImeAutoShow(ctx),
             e != null ? e.display.imeAutoPopup : "",
             e != null && e.display.disableAutoIme);
     }

@@ -48,6 +48,10 @@ final class InstanceAppDialogs {
         "", ImePolicyLogic.AUTO_POPUP_ON, ImePolicyLogic.AUTO_POPUP_OFF
     };
 
+    private static final String[] AUTO_SHOW_KEYS = {
+        "", ImePolicyLogic.AUTO_SHOW_FOCUS, ImePolicyLogic.AUTO_SHOW_TAP, ImePolicyLogic.AUTO_SHOW_MANUAL
+    };
+
     private static final String[] HW_KBD_MODE_KEYS = {
         "", PrefsStore.EXT_HW_KBD_ANDROID_IME, PrefsStore.EXT_HW_KBD_DIRECT
     };
@@ -181,16 +185,17 @@ final class InstanceAppDialogs {
                 IME_MODE_KEYS, imeLabels, cur.imeMode);
             box.addView(imeModeField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-            String globalAutoLabel = I18n.t(PrefsStore.isImeAutoPopupEnabled(act) ? S.common_enabled : S.common_disabled);
-            String curAutoOv = !cur.imeAutoPopup.isEmpty()
-                ? cur.imeAutoPopup : (cur.disableAutoIme ? ImePolicyLogic.AUTO_POPUP_OFF : "");
+            String globalAutoLabel = PrefsStore.imeAutoShowLabel(PrefsStore.getImeAutoShow(act));
+            String curAutoOv = ImePolicyLogic.normalizeAutoShowOverride(cur.imeAutoPopup);
+            if (curAutoOv.isEmpty() && cur.disableAutoIme) curAutoOv = ImePolicyLogic.AUTO_SHOW_TAP;
             String[] autoLabels = {
                 I18n.t(S.inst_ime_opt_follow, globalAutoLabel),
-                I18n.t(S.inst_auto_ime_on),
-                I18n.t(S.inst_auto_ime_off)
+                I18n.t(S.setsec_ime_auto_show_focus_short),
+                I18n.t(S.setsec_ime_auto_show_tap_short),
+                I18n.t(S.setsec_ime_auto_show_manual_short)
             };
             autoImeField = singleChoiceField(act, p, I18n.t(S.inst_app_auto_ime),
-                AUTO_POPUP_KEYS, autoLabels, curAutoOv);
+                AUTO_SHOW_KEYS, autoLabels, curAutoOv);
             box.addView(autoImeField.root, UiKit.lpMatchWrap(act, 12, 0));
 
             String[] hwKbdLabels = {
@@ -311,7 +316,9 @@ final class InstanceAppDialogs {
             if (finalImeMode != null) base.imeMode = finalImeMode.get();
             if (finalAutoIme != null) {
                 base.imeAutoPopup = finalAutoIme.get();
-                base.disableAutoIme = ImePolicyLogic.AUTO_POPUP_OFF.equals(base.imeAutoPopup);
+                /* Legacy flag kept in sync for older readers: any non-focus threshold. */
+                base.disableAutoIme = !base.imeAutoPopup.isEmpty()
+                    && !ImePolicyLogic.AUTO_SHOW_FOCUS.equals(base.imeAutoPopup);
             }
             if (finalHwKbdMode != null) base.hwKbdMode = finalHwKbdMode.get();
             if (finalHwKbdAutoShow != null) base.hwKbdAutoShow = finalHwKbdAutoShow.get();

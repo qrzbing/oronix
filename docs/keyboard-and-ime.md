@@ -27,7 +27,7 @@ Oronix supports touch soft keyboards (Gboard, Sogou, Baidu, Samsung, etc.), phys
 - **Wayland CJK / Unicode IME (`zwp_text_input_v3`)**: Configure **Settings → On-Screen Keyboard** (controls soft-keyboard layout only; local physical keyboard mode is under **Settings → Hardware Keyboard & Shortcuts**) to:
   - **Resize Window (Default)**: Shrinks the Wayland viewport above the keyboard so editor and terminal inputs stay visible.
   - **Floating Overlay**: Floats the soft keyboard over the window without triggering a resize (ideal for games and fullscreen apps).
-  - Auto-popup behavior can also be overridden per app by long-pressing an app card inside an instance.
+  - **Show Soft Keyboard (Touch)** sets how much evidence is needed before the soft keyboard opens: **When a Text Field Gets Focus** (default), **When I Tap a Text Field**, or **Only on Request** (floating IME button, shortcut, action menu). It can also be overridden per app by long-pressing an app card inside an instance.
 - **Rootless X11 IME (`X11ImeBridge`)**: Works when committing Unicode/CJK text from a manually opened soft keyboard or an attached physical keyboard using Android IME.
 
 ### Floating Modifier Rail + Soft-Keyboard Shortcut Routing

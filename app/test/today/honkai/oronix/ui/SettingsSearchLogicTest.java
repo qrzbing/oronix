@@ -151,6 +151,8 @@ public final class SettingsSearchLogicTest {
         String[][] expectedQueries = {
             { "实体键盘", SettingsSearchLogic.TARGET_KEYBINDINGS },
             { "候选条", SettingsSearchLogic.TARGET_IME_MODE },
+            { "自动弹出", SettingsSearchLogic.TARGET_IME_MODE },
+            { "auto show", SettingsSearchLogic.TARGET_IME_MODE },
             { "candidate bar", SettingsSearchLogic.TARGET_IME_MODE },
             { "锁存", SettingsSearchLogic.TARGET_IME_MODE },
             { "keyboard", SettingsSearchLogic.TARGET_KEYBINDINGS },

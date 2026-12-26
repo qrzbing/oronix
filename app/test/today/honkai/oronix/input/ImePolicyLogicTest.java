@@ -688,11 +688,97 @@ public final class ImePolicyLogicTest {
         check("auto_reset".equals(ImePolicyLogic.resolveDismissPolicy("latch", "auto_reset"))
             && "latch".equals(ImePolicyLogic.resolveDismissPolicy("latch", "")),
             "resolveDismissPolicy");
-        check(ImePolicyLogic.resolveAutoPopup(true, "", false)
-            && !ImePolicyLogic.resolveAutoPopup(true, "", true)
-            && ImePolicyLogic.resolveAutoPopup(false, "on", true)
-            && !ImePolicyLogic.resolveAutoPopup(true, "off", false),
-            "resolveAutoPopup handles explicit override and legacy disableAutoIme");
+        /* Touch auto-show threshold: focus < tap < manual */
+        check("focus".equals(ImePolicyLogic.normalizeAutoShow(null))
+            && "focus".equals(ImePolicyLogic.normalizeAutoShow("bogus"))
+            && "tap".equals(ImePolicyLogic.normalizeAutoShow(" TAP "))
+            && "manual".equals(ImePolicyLogic.normalizeAutoShow("manual")),
+            "normalizeAutoShow defaults to focus");
+        check("".equals(ImePolicyLogic.normalizeAutoShowOverride(null))
+            && "".equals(ImePolicyLogic.normalizeAutoShowOverride("bogus"))
+            && "focus".equals(ImePolicyLogic.normalizeAutoShowOverride("on"))
+            && "tap".equals(ImePolicyLogic.normalizeAutoShowOverride("off"))
+            && "manual".equals(ImePolicyLogic.normalizeAutoShowOverride("Manual")),
+            "normalizeAutoShowOverride migrates legacy on/off to focus/tap");
+        check("focus".equals(ImePolicyLogic.resolveAutoShow("focus", "", false))
+            && "tap".equals(ImePolicyLogic.resolveAutoShow("focus", "", true))
+            && "focus".equals(ImePolicyLogic.resolveAutoShow("manual", "on", true))
+            && "manual".equals(ImePolicyLogic.resolveAutoShow("focus", "manual", false))
+            && "tap".equals(ImePolicyLogic.resolveAutoShow("tap", "", false)),
+            "resolveAutoShow handles explicit override and legacy disableAutoIme");
+        check("focus".equals(ImePolicyLogic.migrateLegacyAutoShow(false, "", false, true))
+            && "focus".equals(ImePolicyLogic.migrateLegacyAutoShow(false, "", true, true))
+            && "tap".equals(ImePolicyLogic.migrateLegacyAutoShow(false, "", true, false))
+            && "manual".equals(ImePolicyLogic.migrateLegacyAutoShow(true, "manual", true, true)),
+            "migrateLegacyAutoShow maps the legacy boolean to focus/tap");
+
+        ImePolicyLogic.EffectiveImeConfig asFocus = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "focus", "android_ime", false, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig asTap = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "tap", "android_ime", false, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig asManual = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "manual", "android_ime", false, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig asHwAutoShow = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "focus", "android_ime", true, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig asHwDirect = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "focus", "direct", true, "auto", "latch");
+        ImePolicyLogic.GuestTarget tActive = ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE;
+        check(new ImePolicyLogic.EffectiveImeConfig("resize", true, "android_ime", false, "auto", "latch").showsOnFocus()
+            && !new ImePolicyLogic.EffectiveImeConfig("resize", false, "android_ime", false, "auto", "latch").showsOnEditTap(),
+            "boolean shorthand maps true -> focus and false -> manual");
+        check(ImePolicyLogic.computeAutoLevel(tActive, false, asFocus) == ImePolicyLogic.ImeLevel.SHOW
+            && ImePolicyLogic.computeAutoLevel(tActive, false, asTap) == ImePolicyLogic.ImeLevel.DIRECT
+            && ImePolicyLogic.computeAutoLevel(tActive, false, asManual) == ImePolicyLogic.ImeLevel.DIRECT,
+            "only the focus threshold shows the soft keyboard on focus alone");
+        check(ImePolicyLogic.evaluate(tActive, false, asTap, ImePolicyLogic.UserOverride.AUTO, false).floatingBtn
+                == ImePolicyLogic.FloatingBtnState.HIDDEN
+            && ImePolicyLogic.evaluate(tActive, false, asManual, ImePolicyLogic.UserOverride.AUTO, false).floatingBtn
+                == ImePolicyLogic.FloatingBtnState.DIRECT,
+            "smart floating button appears on touch only when taps cannot summon the keyboard");
+
+        check(!ImePolicyLogic.isEditTap(false, true, true, true, true)
+            && ImePolicyLogic.isEditTap(true, true, false, true, false)
+            && ImePolicyLogic.isEditTap(true, false, true, true, false)
+            && ImePolicyLogic.isEditTap(true, false, false, true, true)
+            && ImePolicyLogic.isEditTap(true, false, false, false, false)
+            && !ImePolicyLogic.isEditTap(true, false, false, true, false),
+            "isEditTap needs an active editor plus client response, caret proximity, or no way to locate the caret");
+
+        ImePolicyLogic.UserOverride ovAuto = ImePolicyLogic.UserOverride.AUTO;
+        ImePolicyLogic.UserOverride ovBridge = ImePolicyLogic.UserOverride.PIN_BRIDGE;
+        ImePolicyLogic.UserOverride ovDirect = ImePolicyLogic.UserOverride.PIN_DIRECT;
+        ImePolicyLogic.UserOverride ovShow = ImePolicyLogic.UserOverride.PIN_SHOW;
+        check(ImePolicyLogic.nextOverrideOnEditTap(ovAuto, tActive, false, asTap, false) == ovShow,
+            "tap threshold: edit tap pins SHOW for this editor session");
+        check(ImePolicyLogic.evaluate(tActive, false, asTap, ovShow, false).softUi == ImePolicyLogic.SoftUiIntent.SHOW
+            && ImePolicyLogic.evaluate(tActive, false, asTap, ovShow, false).binding == ImePolicyLogic.BindingState.BOUND_WAYLAND
+            && ImePolicyLogic.nextOverrideOnImeInsetsHidden(ovShow, false, true) == ovAuto
+            && ImePolicyLogic.evaluate(tActive, false, asTap, ovAuto, false).binding == ImePolicyLogic.BindingState.UNBOUND,
+            "tap threshold: dismissing the keyboard returns to DIRECT until the next edit tap");
+        check(ImePolicyLogic.shouldShowOnEditTap(ovBridge, tActive, false, asFocus, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovBridge, tActive, false, asFocus, false) == ovAuto
+            && ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, false, asFocus, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovAuto, tActive, false, asFocus, false) == ovAuto,
+            "focus threshold: edit tap re-shows a dismissed keyboard by dropping the dismissal latch");
+        check(!ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, false, asManual, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovAuto, tActive, false, asManual, false) == ovAuto,
+            "manual threshold: edit taps never show the keyboard");
+        check(!ImePolicyLogic.shouldShowOnEditTap(ovDirect, tActive, false, asFocus, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovDirect, tActive, false, asTap, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovDirect, tActive, false, asTap, false) == ovDirect,
+            "edit tap never overrides an explicit PIN_DIRECT latch");
+        check(!ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, false, asTap, true),
+            "edit tap is a no-op while the IME window is already visible");
+        check(!ImePolicyLogic.shouldShowOnEditTap(ovAuto, ImePolicyLogic.GuestTarget.WL_TEXT_IDLE, false, asTap, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, ImePolicyLogic.GuestTarget.WL_TEXT_SUPPRESSED, false, asTap, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, ImePolicyLogic.GuestTarget.WL_NO_PROTOCOL, false, asTap, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, ImePolicyLogic.GuestTarget.NONE, false, asTap, false),
+            "edit tap requires an active protocol editor");
+        check(ImePolicyLogic.shouldShowOnEditTap(ovBridge, tActive, true, asHwAutoShow, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovBridge, tActive, true, asHwAutoShow, false) == ovAuto
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, true, asFocus, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, true, asHwDirect, false),
+            "hardware keyboard: edit tap shows the IME window only with android_ime + auto-show");
         check(ImePolicyLogic.resolveHwKbdAutoShow(false, "on")
             && !ImePolicyLogic.resolveHwKbdAutoShow(true, "off")
             && ImePolicyLogic.resolveHwKbdAutoShow(true, ""),

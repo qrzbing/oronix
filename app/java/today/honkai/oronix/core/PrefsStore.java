@@ -68,7 +68,9 @@ public final class PrefsStore {
     static final String KEY_STATUS_BAR_MODE = "wayland_status_bar";
     static final String KEY_CUTOUT_MAX_DP = "wayland_cutout_max_dp";
     static final String KEY_IME_MODE = "wayland_ime_mode";
+    /** Legacy boolean (pre three-level threshold); migrated by ImePolicyLogic.migrateLegacyAutoShow. */
     static final String KEY_IME_AUTO_POPUP = "wayland_ime_auto_popup";
+    static final String KEY_IME_AUTO_SHOW = "wayland_ime_auto_show";
     static final String KEY_IME_DISMISS_POLICY = "wayland_ime_dismiss_policy";
     static final String KEY_BACK_MODE = "wayland_back_mode";
     static final String KEY_HUD_ENABLED = "wayland_hud_enabled";
@@ -525,11 +527,21 @@ public final class PrefsStore {
         return ImePolicyLogic.isImeOverlay(ImePolicyLogic.normalizeImeMode(mode))
             ? I18n.t(S.distro_ime_overlay) : I18n.t(S.distro_ime_resize);
     }
-    public static boolean isImeAutoPopupEnabled(Context ctx) {
-        return prefs(ctx).getBoolean(KEY_IME_AUTO_POPUP, true);
+    /** Touch soft-keyboard auto-show threshold: focus / tap / manual. */
+    public static String getImeAutoShow(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        return ImePolicyLogic.migrateLegacyAutoShow(
+            sp.contains(KEY_IME_AUTO_SHOW), sp.getString(KEY_IME_AUTO_SHOW, ""),
+            sp.contains(KEY_IME_AUTO_POPUP), sp.getBoolean(KEY_IME_AUTO_POPUP, true));
     }
-    public static void setImeAutoPopupEnabled(Context ctx, boolean enabled) {
-        prefs(ctx).edit().putBoolean(KEY_IME_AUTO_POPUP, enabled).apply();
+    public static void setImeAutoShow(Context ctx, String autoShow) {
+        prefs(ctx).edit().putString(KEY_IME_AUTO_SHOW, ImePolicyLogic.normalizeAutoShow(autoShow)).apply();
+    }
+    public static String imeAutoShowLabel(String autoShow) {
+        String m = ImePolicyLogic.normalizeAutoShow(autoShow);
+        if (ImePolicyLogic.AUTO_SHOW_TAP.equals(m)) return I18n.t(S.setsec_ime_auto_show_tap_short);
+        if (ImePolicyLogic.AUTO_SHOW_MANUAL.equals(m)) return I18n.t(S.setsec_ime_auto_show_manual_short);
+        return I18n.t(S.setsec_ime_auto_show_focus_short);
     }
     public static String getImeDismissPolicy(Context ctx) {
         return ImePolicyLogic.normalizeDismissPolicy(
@@ -772,7 +784,7 @@ public final class PrefsStore {
     }
     public static boolean isImeSettingsDefault(Context ctx) {
         return ImePolicyLogic.IME_MODE_RESIZE.equals(getImeMode(ctx))
-            && isImeAutoPopupEnabled(ctx)
+            && ImePolicyLogic.DEFAULT_AUTO_SHOW.equals(getImeAutoShow(ctx))
             && EXT_HW_KBD_ANDROID_IME.equals(getLocalHwKbdMode(ctx))
             && !isHwKbdAutoShowImeEnabled(ctx)
             && ImePolicyLogic.DEFAULT_FLOATING_BTN_MODE.equals(getImeFloatingBtnMode(ctx))
@@ -786,6 +798,7 @@ public final class PrefsStore {
         prefs(ctx).edit()
             .remove(KEY_IME_MODE)
             .remove(KEY_IME_AUTO_POPUP)
+            .remove(KEY_IME_AUTO_SHOW)
             .remove(KEY_LOCAL_HW_KBD_MODE)
             .remove(KEY_LOCAL_HW_KBD_IME_WINDOW)
             .remove(KEY_HW_KBD_AUTO_SHOW)

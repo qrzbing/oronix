@@ -120,13 +120,13 @@ All 6 dimensions are strictly orthogonal:
 | Field | Values (Default) | Responsibility |
 | :--- | :--- | :--- |
 | `layoutMode` | `resize` (default) / `overlay` | Viewport resize vs overlay when soft keyboard opens |
-| `autoPopup` | `true` (default) / `false` | Auto-show soft keyboard when focusing a Wayland editor on touch |
+| `autoShow` | `focus` (default) / `tap` / `manual` | Touch auto-show threshold: the weakest evidence of "the user wants to type" that suffices to show the soft keyboard (see §3.1) |
 | `hwKbdMode` | `android_ime` (default) / `direct` | Default L1 baseline with physical keyboard (`BRIDGE` vs `DIRECT`) |
 | `hwKbdAutoShow` | `false` (default) / `true` | Proactively request IME window under `android_ime` + hardware keyboard (for IMEs like Xime) |
 | `floatingBtnMode` | `auto` (default) / `always` / `never` | Floating IME button visibility, fully orthogonal to `direct`/`android_ime` |
 | `dismissPolicy` | `latch` (default) / `auto_reset` | Reset timing for manual L1 overrides (symmetric for `PIN_DIRECT` and `PIN_BRIDGE`) |
 
-> **Lossless Migration**: Legacy 3-way `wayland_local_hw_kbd_ime_window` (`off`/`manual`/`auto`) migrates losslessly via `migrateLegacyHwKbdAutoShow` and `migrateLegacyFloatingBtnMode` into `hwKbdAutoShow` + `floatingBtnMode`.
+> **Lossless Migration**: Legacy 3-way `wayland_local_hw_kbd_ime_window` (`off`/`manual`/`auto`) migrates losslessly via `migrateLegacyHwKbdAutoShow` and `migrateLegacyFloatingBtnMode` into `hwKbdAutoShow` + `floatingBtnMode` (legacy `manual` and `auto` both map to `floatingBtnMode = always`, since both kept an on-screen button with a hardware keyboard). The former boolean auto-popup preference and per-app `on`/`off` override migrate via `migrateLegacyAutoShow` / `normalizeAutoShowOverride` as `on → focus`, `off → tap`.
 
 ---
 
@@ -170,15 +170,42 @@ stateDiagram-v2
     PIN_SHOW --> AUTO : Soft UI hidden (insets)\nor TOGGLE_SOFT_UI (autoLevel < 2)\nor window change / onPause / hwKbd attached
     PIN_SHOW --> PIN_BRIDGE : TOGGLE_SOFT_UI\n(when autoLevel == 2 & shown)
     PIN_SHOW --> PIN_DIRECT : TOGGLE_BRIDGE\n(when autoLevel > 0)
+
+    AUTO --> PIN_SHOW : EDIT_TAP\n(threshold reached & autoLevel < 2)
+    PIN_BRIDGE --> AUTO : EDIT_TAP\n(threshold reached & autoLevel == 2)
+    PIN_BRIDGE --> PIN_SHOW : EDIT_TAP\n(threshold reached & autoLevel < 2)
 ```
 
 > **Non-FSM actions**: `SHOW_IME_PICKER` and `SHOW_ACTION_MENU` leave `UserOverride` untouched.
+
+### 3.1 Auto-Show Threshold & the `EDIT_TAP` Event
+
+On a touch screen the host cannot observe "the user wants to type"; it can only infer it from evidence. There are exactly three classes of evidence, totally ordered by strength:
+
+| Evidence | Meaning | Source |
+| :--- | :--- | :--- |
+| **Focus** | An editor became active, not necessarily by a user gesture (app launch auto-focus, window switch, split-screen return) | Client's first `zwp_text_input_v3.enable` |
+| **Edit tap** | The user touched inside the active editor | After the tap settles (100 ms): the client answered on its text-input (`imeSeq` advanced — re-sent `enable` or a user-caused change), **or** the tap landed near the reported caret; clients that give no way to locate the caret (terminals, no surrounding text and no cursor rectangle) get the benefit of the doubt (`isEditTap`) |
+| **Host trigger** | An explicit request | Floating button, shortcut, action menu (`ImeAction`) |
+
+`autoShow` is the **threshold** on that order — the weakest evidence that suffices. A single boolean cannot express it: "off" has two distinct meanings (`tap` and `manual`), which is why the former boolean produced an undefined in-between behaviour.
+
+An edit tap is a first-class FSM event, not a side path. `shouldShowOnEditTap` decides whether it counts under the current threshold (touch: `autoShow != manual`; hardware keyboard: `android_ime` + `hwKbdAutoShow`), and it never overrides an explicit `PIN_DIRECT`. `nextOverrideOnEditTap` then reaches `SHOW` with the weakest override that does so: drop a dismissal latch (`→ AUTO`) when `autoLevel` already is `SHOW`, otherwise `PIN_SHOW` for the current editor session (released by the usual `PIN_SHOW` rules: soft UI hidden, editor disabled, window change, pause).
+
+| Situation (touch, editor active) | `focus` | `tap` | `manual` |
+| :--- | :---: | :---: | :---: |
+| Editor gains focus without a touch (launch auto-focus, window switch) | show | — | — |
+| First tap into an editor | show | show | — |
+| Keyboard dismissed, then tap inside the editor text | show | show | — |
+| Keyboard dismissed, then tap a non-text area of the same window | — | — | — |
+| `PIN_DIRECT` latched, then tap inside the editor | — | — | — |
+| Floating button / shortcut / action menu | works | works | works |
 
 ---
 
 ## 4. Pure Evaluator Truth Table (`computeAutoLevel`)
 
-| `GuestTarget` | Touch (`autoPopup=true`) | Touch (`autoPopup=false`) | HwKbd (`direct`) | HwKbd (`android_ime`, `autoShow=false`) | HwKbd (`android_ime`, `autoShow=true`) |
+| `GuestTarget` | Touch (`autoShow=focus`) | Touch (`autoShow=tap` / `manual`) | HwKbd (`direct`) | HwKbd (`android_ime`, `autoShow=false`) | HwKbd (`android_ime`, `autoShow=true`) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | `NONE` | `DIRECT` | `DIRECT` | `DIRECT` | `DIRECT` | `DIRECT` |
 | `WL_TEXT_ACTIVE` | `SHOW` | `DIRECT` | `DIRECT` | `BRIDGE` | `SHOW` |
@@ -191,7 +218,7 @@ stateDiagram-v2
 **Floating Button 4-State (`FloatingBtnState`)**:
 - `floatingBtnMode == never` or `GuestTarget == NONE` → `HIDDEN`
 - `floatingBtnMode == always` → always visible (even in `direct` mode, giving 1-tap access to `BRIDGE` / `SHOW`)
-- `floatingBtnMode == auto` → hidden with physical keyboard; shown on touch when manual access is needed (`!autoPopup`, `WL_NO_PROTOCOL`, `X11_XTEST`, `PIN_DIRECT`, or `WL_TEXT_IDLE + PIN_SHOW`)
+- `floatingBtnMode == auto` → hidden with physical keyboard; shown on touch when manual access is needed (`autoShow == manual`, `WL_NO_PROTOCOL`, `X11_XTEST`, `PIN_DIRECT`, or `WL_TEXT_IDLE + PIN_SHOW`)
 - When visible: `!binding.isBound() → DIRECT`; `imeWindowVisible || (effLevel==SHOW && PIN_SHOW) → SHOW`; otherwise `BRIDGE`.
 
 ---

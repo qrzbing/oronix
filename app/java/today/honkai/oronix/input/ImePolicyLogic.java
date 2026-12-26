@@ -36,6 +36,17 @@ public final class ImePolicyLogic {
     public static final String AUTO_POPUP_ON = "on";
     public static final String AUTO_POPUP_OFF = "off";
 
+    /**
+     * Soft-keyboard auto-show threshold: the weakest evidence of "the user wants to type" that
+     * suffices to show the soft keyboard on a touch screen. Totally ordered:
+     * focus (editor merely focused) &lt; tap (user tapped inside the editor) &lt; manual (explicit
+     * host trigger only: floating button, shortcut, action menu).
+     */
+    public static final String AUTO_SHOW_FOCUS = "focus";
+    public static final String AUTO_SHOW_TAP = "tap";
+    public static final String AUTO_SHOW_MANUAL = "manual";
+    public static final String DEFAULT_AUTO_SHOW = AUTO_SHOW_FOCUS;
+
     public static final int DEBUG_IME_API_NATIVE = 0;
     public static final int DEBUG_IME_API_29 = 29;
     public static final int DEBUG_IME_API_30 = 30;
@@ -149,17 +160,26 @@ public final class ImePolicyLogic {
     /** Effective resolved IME configuration after Global -> Display -> Per-App inheritance. */
     public static final class EffectiveImeConfig {
         public final String layoutMode;
-        public final boolean autoPopup;
+        /** Touch auto-show threshold: {@link #AUTO_SHOW_FOCUS} / {@link #AUTO_SHOW_TAP} / {@link #AUTO_SHOW_MANUAL}. */
+        public final String autoShow;
         public final String hwKbdMode;
         public final boolean hwKbdAutoShow;
         public final String floatingBtnMode;
         public final String dismissPolicy;
 
-        public EffectiveImeConfig(String layoutMode, boolean autoPopup,
+        /** Two-point shorthand: {@code true} = {@link #AUTO_SHOW_FOCUS}, {@code false} = {@link #AUTO_SHOW_MANUAL}. */
+        public EffectiveImeConfig(String layoutMode, boolean showOnFocus,
+                                  String hwKbdMode, boolean hwKbdAutoShow,
+                                  String floatingBtnMode, String dismissPolicy) {
+            this(layoutMode, showOnFocus ? AUTO_SHOW_FOCUS : AUTO_SHOW_MANUAL,
+                hwKbdMode, hwKbdAutoShow, floatingBtnMode, dismissPolicy);
+        }
+
+        public EffectiveImeConfig(String layoutMode, String autoShow,
                                   String hwKbdMode, boolean hwKbdAutoShow,
                                   String floatingBtnMode, String dismissPolicy) {
             this.layoutMode = normalizeImeMode(layoutMode);
-            this.autoPopup = autoPopup;
+            this.autoShow = normalizeAutoShow(autoShow);
             this.hwKbdMode = ExternalDisplayLogic.normalizeHwKbdMode(hwKbdMode);
             this.hwKbdAutoShow = hwKbdAutoShow;
             this.floatingBtnMode = normalizeFloatingBtnMode(floatingBtnMode);
@@ -170,6 +190,16 @@ public final class ImePolicyLogic {
             return new EffectiveImeConfig(
                 IME_MODE_RESIZE, true, ExternalDisplayLogic.HW_KBD_ANDROID_IME,
                 false, DEFAULT_FLOATING_BTN_MODE, DEFAULT_IME_DISMISS_POLICY);
+        }
+
+        /** Touch: a focused editor alone is enough to show the soft keyboard. */
+        public boolean showsOnFocus() {
+            return AUTO_SHOW_FOCUS.equals(autoShow);
+        }
+
+        /** Touch: a tap inside the active editor is enough to show the soft keyboard. */
+        public boolean showsOnEditTap() {
+            return !AUTO_SHOW_MANUAL.equals(autoShow);
         }
 
         public boolean isAndroidImeHwKbd() {
@@ -751,13 +781,39 @@ public final class ImePolicyLogic {
         return "";
     }
 
-    public static boolean resolveAutoPopup(boolean globalAutoPopup, String appOverride,
-                                           boolean legacyDisableAutoIme) {
-        String ov = normalizeAutoPopupOverride(appOverride);
-        if (AUTO_POPUP_ON.equals(ov)) return true;
-        if (AUTO_POPUP_OFF.equals(ov)) return false;
-        if (legacyDisableAutoIme) return false;
-        return globalAutoPopup;
+    public static String normalizeAutoShow(String raw) {
+        String ov = normalizeAutoShowOverride(raw);
+        return ov.isEmpty() ? DEFAULT_AUTO_SHOW : ov;
+    }
+
+    /**
+     * Normalizes an auto-show threshold override ("" = inherit). The former two-state values
+     * migrate as {@code on -> focus} and {@code off -> tap}: "off" used to keep a tap near the
+     * text cursor as the way to summon the keyboard, which is what {@code tap} formalizes.
+     */
+    public static String normalizeAutoShowOverride(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (AUTO_SHOW_FOCUS.equals(s) || AUTO_POPUP_ON.equals(s)) return AUTO_SHOW_FOCUS;
+        if (AUTO_SHOW_TAP.equals(s) || AUTO_POPUP_OFF.equals(s)) return AUTO_SHOW_TAP;
+        if (AUTO_SHOW_MANUAL.equals(s)) return AUTO_SHOW_MANUAL;
+        return "";
+    }
+
+    public static String resolveAutoShow(String globalAutoShow, String appOverride,
+                                         boolean legacyDisableAutoIme) {
+        String ov = normalizeAutoShowOverride(appOverride);
+        if (!ov.isEmpty()) return ov;
+        if (legacyDisableAutoIme) return AUTO_SHOW_TAP;
+        return normalizeAutoShow(globalAutoShow);
+    }
+
+    /** Global migration from the former boolean "auto popup" preference. */
+    public static String migrateLegacyAutoShow(boolean hasNewKey, String newVal,
+                                               boolean hasLegacyKey, boolean legacyAutoPopup) {
+        if (hasNewKey) return normalizeAutoShow(newVal);
+        if (hasLegacyKey && !legacyAutoPopup) return AUTO_SHOW_TAP;
+        return DEFAULT_AUTO_SHOW;
     }
 
     public static boolean resolveHwKbdAutoShow(boolean globalAutoShow, String appOverride) {
@@ -904,7 +960,7 @@ public final class ImePolicyLogic {
 
         if (!hwKeyboardActive) {
             if (t == GuestTarget.WL_TEXT_ACTIVE || t == GuestTarget.X11_EXT_XIM) {
-                return c.autoPopup ? ImeLevel.SHOW : ImeLevel.DIRECT;
+                return c.showsOnFocus() ? ImeLevel.SHOW : ImeLevel.DIRECT;
             }
             return ImeLevel.DIRECT;
         }
@@ -996,7 +1052,7 @@ public final class ImePolicyLogic {
         } else {
             /* FLOATING_BTN_AUTO: shown on touch when needed; hidden when hw keyboard attached. */
             if (!hwKeyboardActive) {
-                showBtn = !c.autoPopup
+                showBtn = !c.showsOnEditTap()
                     || t == GuestTarget.WL_NO_PROTOCOL
                     || t == GuestTarget.X11_XTEST
                     || ov == UserOverride.PIN_DIRECT
@@ -1077,6 +1133,57 @@ public final class ImePolicyLogic {
             return UserOverride.PIN_BRIDGE;
         }
         return UserOverride.AUTO;
+    }
+
+    /**
+     * Classifies a settled tap on guest content as an "edit tap": the user touched inside the
+     * active editor. Evidence, strongest first: the client answered the tap on its text-input
+     * (re-sent {@code enable} / reported a user-caused change), or the tap landed near the
+     * caret the client reports. Clients that give us nothing to locate the caret with
+     * (terminals, no surrounding text and no cursor rectangle) get the benefit of the doubt.
+     */
+    public static boolean isEditTap(boolean editorActive,
+                                    boolean clientRespondedSinceTapDown,
+                                    boolean tapNearCursor,
+                                    boolean canLocateCursor,
+                                    boolean terminalPurpose) {
+        if (!editorActive) return false;
+        return clientRespondedSinceTapDown || tapNearCursor || terminalPurpose || !canLocateCursor;
+    }
+
+    /**
+     * Whether an edit tap (see {@link #isEditTap}) should bring up the soft keyboard. It is a
+     * show request strictly weaker than the host triggers: it never overrides an explicit
+     * {@link UserOverride#PIN_DIRECT} latch and is ignored when the configured threshold is
+     * above "tap" (touch: {@link #AUTO_SHOW_MANUAL}; hardware keyboard: IME-window auto-show off).
+     */
+    public static boolean shouldShowOnEditTap(UserOverride current,
+                                              GuestTarget target,
+                                              boolean hwKeyboardActive,
+                                              EffectiveImeConfig cfg,
+                                              boolean imeWindowVisible) {
+        if (imeWindowVisible) return false;
+        if (target != GuestTarget.WL_TEXT_ACTIVE && target != GuestTarget.X11_EXT_XIM) return false;
+        if (current == UserOverride.PIN_DIRECT) return false;
+        EffectiveImeConfig c = cfg != null ? cfg : EffectiveImeConfig.defaults();
+        if (hwKeyboardActive) return c.isAndroidImeHwKbd() && c.hwKbdAutoShow;
+        return c.showsOnEditTap();
+    }
+
+    /**
+     * State transition for an edit tap accepted by {@link #shouldShowOnEditTap}: reach
+     * {@link ImeLevel#SHOW} with the weakest override that does so (drop a dismissal latch when
+     * the automatic level already is SHOW, otherwise pin SHOW for this editor session).
+     */
+    public static UserOverride nextOverrideOnEditTap(UserOverride current,
+                                                     GuestTarget target,
+                                                     boolean hwKeyboardActive,
+                                                     EffectiveImeConfig cfg,
+                                                     boolean imeWindowVisible) {
+        UserOverride cur = current != null ? current : UserOverride.AUTO;
+        if (!shouldShowOnEditTap(cur, target, hwKeyboardActive, cfg, imeWindowVisible)) return cur;
+        return computeAutoLevel(target, hwKeyboardActive, cfg) == ImeLevel.SHOW
+            ? UserOverride.AUTO : UserOverride.PIN_SHOW;
     }
 
     public static UserOverride nextOverrideOnWindowChanged(UserOverride current,

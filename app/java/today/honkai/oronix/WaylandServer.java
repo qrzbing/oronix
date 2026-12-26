@@ -649,8 +649,8 @@ public final class WaylandServer {
         return WaylandWindowRegistry.windowImeLayoutMode(ctx, winId);
     }
 
-    public static boolean windowImeAutoPopup(Context ctx, int winId) {
-        return WaylandWindowRegistry.windowImeAutoPopup(ctx, winId);
+    public static String windowImeAutoShow(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowImeAutoShow(ctx, winId);
     }
 
     public static String windowHwKbdMode(Context ctx, int winId, String displayOverride) {
@@ -667,10 +667,6 @@ public final class WaylandServer {
 
     public static String windowImeDismissPolicy(Context ctx, int winId) {
         return WaylandWindowRegistry.windowImeDismissPolicy(ctx, winId);
-    }
-
-    public static boolean isWindowAutoImeDisabled(int winId) {
-        return WaylandWindowRegistry.isWindowAutoImeDisabled(winId);
     }
 
     public static String windowBackMode(Context ctx, int winId) {

@@ -208,14 +208,20 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             host.render();
         });
 
-        /* 3. Automatic popup (touch) */
-        form.section(I18n.t(S.setsec_ime_sec_auto_popup), card -> card.toggle(
-            I18n.t(S.setsec_ime_auto_popup_title), I18n.t(S.setsec_ime_auto_popup_sub),
-            PrefsStore.isImeAutoPopupEnabled(act), on -> {
-                PrefsStore.setImeAutoPopupEnabled(act, on);
-                WaylandServer.refreshDisplaySettings();
-                host.render();
-            }));
+        /* 3. Touch auto-show threshold: weakest evidence that suffices to show the soft keyboard */
+        List<FormBuilder.RadioOption> autoShowOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(ImePolicyLogic.AUTO_SHOW_FOCUS,
+                I18n.t(S.setsec_ime_auto_show_focus_title), I18n.t(S.setsec_ime_auto_show_focus_sub)),
+            FormBuilder.RadioOption.of(ImePolicyLogic.AUTO_SHOW_TAP,
+                I18n.t(S.setsec_ime_auto_show_tap_title), I18n.t(S.setsec_ime_auto_show_tap_sub)),
+            FormBuilder.RadioOption.of(ImePolicyLogic.AUTO_SHOW_MANUAL,
+                I18n.t(S.setsec_ime_auto_show_manual_title), I18n.t(S.setsec_ime_auto_show_manual_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_ime_sec_auto_popup), autoShowOpts, PrefsStore.getImeAutoShow(act), key -> {
+            PrefsStore.setImeAutoShow(act, key);
+            WaylandServer.refreshDisplaySettings();
+            host.render();
+        });
 
         /* 4. Floating IME button (orthogonal to direct / android_ime; customizable tap & long-press) */
         String curBtnMode = PrefsStore.getImeFloatingBtnMode(act);

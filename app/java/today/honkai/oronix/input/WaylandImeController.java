@@ -479,12 +479,9 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     private ImePolicyLogic.EffectiveImeConfig resolveEffectiveConfig() {
-        int wid = winId();
-        boolean autoPopup = host.isImeAutoPopupEnabled()
-            && !(wid > 0 && WaylandServer.isWindowAutoImeDisabled(wid));
         return new ImePolicyLogic.EffectiveImeConfig(
             host.getImeLayoutMode(),
-            autoPopup,
+            host.getImeAutoShow(),
             host.getHwKbdMode(),
             host.isHwKbdAutoShowImeEnabled(),
             host.getFloatingImeButtonMode(),
@@ -867,7 +864,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
         ImePolicyLogic.ImeDecision dec = ImePolicyLogic.evaluate(
             target, hwKbd, effCfg, userOverride, imeInsetsVisible);
-        host.onImeButtonStateChanged(dec.floatingBtn, wlEnabled, !effCfg.autoPopup);
+        host.onImeButtonStateChanged(dec.floatingBtn, wlEnabled, !effCfg.showsOnFocus());
         if (kbdBtn != null) kbdBtn.syncState(dec.floatingBtn);
     }
 
@@ -1048,7 +1045,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             }
         }
 
-        host.onImeButtonStateChanged(dec.floatingBtn, wlEnabled, !effCfg.autoPopup);
+        host.onImeButtonStateChanged(dec.floatingBtn, wlEnabled, !effCfg.showsOnFocus());
         if (kbdBtn != null) kbdBtn.syncState(dec.floatingBtn);
         emitDebugSnapshotIfActive(target, hwKbd, effCfg);
     }
@@ -1372,15 +1369,6 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         imm.updateCursorAnchorInfo(target, b.build());
     }
 
-    private boolean canTapReshowIme() {
-        if (userOverride == ImePolicyLogic.UserOverride.PIN_DIRECT) return false;
-        Configuration cfg = hostConfig();
-        boolean hwKbd = isHardKeyboardActive(cfg);
-        ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
-        if (!hwKbd) return effCfg.autoPopup;
-        return effCfg.isAndroidImeHwKbd() && effCfg.hwKbdAutoShow;
-    }
-
     public void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
                                        boolean tapMoved, boolean tapWasPopupOpen, int tapDownImeSeq,
                                        MotionEvent ev) {
@@ -1389,6 +1377,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             tapMoved, tapWasPopupOpen, tapDownImeSeq, ev.getEventTime());
     }
 
+    /**
+     * Feeds a finished tap on guest content into the IME state machine. After the client has
+     * had {@link #TAP_SETTLE_MS} to answer the tap, it is classified by
+     * {@link ImePolicyLogic#isEditTap}; an edit tap is then dispatched as an FSM event
+     * ({@link #dispatchEditTap}) whose effect depends only on the configured auto-show threshold.
+     */
     public void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
                                        boolean tapMoved, boolean tapWasPopupOpen, int tapDownImeSeq,
                                        long tapUpTime) {
@@ -1398,47 +1392,67 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             target.postDelayed(provisionalValidateTask, TAP_SETTLE_MS);
         }
         if (popupId != 0 || tapMoved || tapWasPopupOpen || target == null
-            || (tapUpTime - tapDownTime) >= longPressTimeoutMs
-            || !canTapReshowIme()) {
+            || (tapUpTime - tapDownTime) >= longPressTimeoutMs) {
             return;
         }
-        boolean autoPopup = resolveEffectiveConfig().autoPopup;
-        if (autoPopup && wlEnabled && !wlDisablePending && !wlSuppressAuto
-            && (imePurpose == 13 || (!surr.hasSurrounding() && !hasImeCursor))) {
-            tryAutoReshowIme();
+        boolean editorActive = isWaylandEditorSettled();
+        if (!editorActive) {
+            /* The tap may be focusing an editor right now. If a fresh enable shows the keyboard
+             * by itself under the current policy, there is nothing left for the tap to do. */
+            ImePolicyLogic.ImeLevel freshLevel = ImePolicyLogic.computeAutoLevel(
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+                isHardKeyboardActive(hostConfig()), resolveEffectiveConfig());
+            if (freshLevel == ImePolicyLogic.ImeLevel.SHOW) return;
+        } else if (ImePolicyLogic.isEditTap(true, false, false, canLocateImeCursor(), imePurpose == 13)) {
+            /* Nothing to wait for: the client gives us no way to locate its caret. */
+            dispatchEditTap();
             return;
         }
-        if (autoPopup && (!wlEnabled || wlSuppressAuto)) return;
         final float tx = tapDownX, ty = tapDownY;
         final int seq = tapDownImeSeq, tok = ++imeReshowToken;
         target.postDelayed(() -> {
-            if (tok != imeReshowToken || !wlEnabled || wlDisablePending || wlSuppressAuto
-                || !hasWindowFocus() || host.hasOpenPopups()
-                || !canTapReshowIme()) return;
-            boolean near = false;
-            if (hasImeCursor) {
-                cursorTransformBuf[0] = 0f;
-                cursorTransformBuf[1] = 0f;
-                cursorTransformBuf[2] = 1f;
-                cursorTransformBuf[3] = 1f;
-                if (host.getImeCursorTransform(cursorTransformBuf)) {
-                    int mappedX = Math.round(cursorTransformBuf[0] + imeCurX * cursorTransformBuf[2]);
-                    int mappedY = Math.round(cursorTransformBuf[1] + imeCurY * cursorTransformBuf[3]);
-                    int mappedW = Math.round(imeCurW * cursorTransformBuf[2]);
-                    int mappedH = Math.round(imeCurH * cursorTransformBuf[3]);
-                    near = ImePolicyLogic.isTapNearImeCursor(
-                        tx, ty, mappedX, mappedY, mappedW, mappedH, host.getImeCursorDensity());
-                }
+            if (tok != imeReshowToken || !isHostAlive() || !hasWindowFocus() || host.hasOpenPopups()) return;
+            if (ImePolicyLogic.isEditTap(isWaylandEditorSettled(), imeSeq != seq,
+                    isTapNearImeCursor(tx, ty), canLocateImeCursor(), imePurpose == 13)) {
+                dispatchEditTap();
             }
-            if (!autoPopup ? near : (imeSeq != seq || near)) tryAutoReshowIme();
         }, TAP_SETTLE_MS);
     }
 
-    private void tryAutoReshowIme() {
+    private boolean isWaylandEditorSettled() {
+        return wlEnabled && !wlDisablePending && !wlSuppressAuto;
+    }
+
+    private boolean canLocateImeCursor() {
+        return surr.hasSurrounding() || hasImeCursor;
+    }
+
+    private boolean isTapNearImeCursor(float tx, float ty) {
+        if (!hasImeCursor) return false;
+        cursorTransformBuf[0] = 0f;
+        cursorTransformBuf[1] = 0f;
+        cursorTransformBuf[2] = 1f;
+        cursorTransformBuf[3] = 1f;
+        if (!host.getImeCursorTransform(cursorTransformBuf)) return false;
+        int mappedX = Math.round(cursorTransformBuf[0] + imeCurX * cursorTransformBuf[2]);
+        int mappedY = Math.round(cursorTransformBuf[1] + imeCurY * cursorTransformBuf[3]);
+        int mappedW = Math.round(imeCurW * cursorTransformBuf[2]);
+        int mappedH = Math.round(imeCurH * cursorTransformBuf[3]);
+        return ImePolicyLogic.isTapNearImeCursor(
+            tx, ty, mappedX, mappedY, mappedW, mappedH, host.getImeCursorDensity());
+    }
+
+    /** FSM event: the user tapped inside the active editor (a show request weaker than host triggers). */
+    private void dispatchEditTap() {
         Configuration cfg = hostConfig();
-        if (!isHardKeyboardActive(cfg) && userOverride == ImePolicyLogic.UserOverride.PIN_BRIDGE) {
-            userOverride = ImePolicyLogic.UserOverride.AUTO;
-        }
+        ImePolicyLogic.GuestTarget target = computeGuestTarget();
+        boolean hwKbd = isHardKeyboardActive(cfg);
+        ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
+        boolean curVis = ImePlatformAdapter.isImeInsetsVisible(rootView(), imeInsetsVisible);
+        imeInsetsVisible = curVis;
+        if (!ImePolicyLogic.shouldShowOnEditTap(userOverride, target, hwKbd, effCfg, curVis)) return;
+        userOverride = ImePolicyLogic.nextOverrideOnEditTap(userOverride, target, hwKbd, effCfg, curVis);
+        recordDebugEvent("editTap");
         reconcile(cfg, true, false, false);
     }
 }

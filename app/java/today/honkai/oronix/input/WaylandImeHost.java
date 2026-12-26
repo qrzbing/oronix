@@ -65,8 +65,8 @@ public interface WaylandImeHost {
     /** Host hook for IME viewport layout avoidance ("resize" or "overlay"). */
     default String getImeLayoutMode() { return ImePolicyLogic.IME_MODE_RESIZE; }
 
-    /** Host hook for global/per-app auto-popup policy. */
-    default boolean isImeAutoPopupEnabled() { return true; }
+    /** Resolved touch auto-show threshold: {@code focus} / {@code tap} / {@code manual}. */
+    default String getImeAutoShow() { return ImePolicyLogic.DEFAULT_AUTO_SHOW; }
 
     /** Host hook for manual-dismiss reset policy ("latch" or "auto_reset"). */
     default String getImeDismissPolicy() { return ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY; }
