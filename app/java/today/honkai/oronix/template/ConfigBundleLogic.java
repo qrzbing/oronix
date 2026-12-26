@@ -614,7 +614,7 @@ public final class ConfigBundleLogic {
         if (d.extOledDim != null) w.fieldBool("extOledDim", d.extOledDim);
         if (d.extModBarRight != null) w.fieldBool("extModBarRight", d.extModBarRight);
         if (d.extDockPos != null) w.fieldStr("extDockPos", ExternalDisplayLogic.normalizeDockPos(d.extDockPos));
-        if (d.extHwKbdMode != null) w.fieldStr("extHwKbdMode", ExternalDisplayLogic.normalizeHwKbdMode(d.extHwKbdMode));
+        if (d.extHwKbdMode != null) w.fieldStr("extHwKbdMode", ImePolicyLogic.normalizeHwKbdModeOverride(d.extHwKbdMode));
         if (d.localHwKbdMode != null) w.fieldStr("localHwKbdMode", ExternalDisplayLogic.normalizeHwKbdMode(d.localHwKbdMode));
         if (d.hwKbdAutoShow != null) w.fieldBool("hwKbdAutoShow", d.hwKbdAutoShow);
         if (d.imeFloatingBtnMode != null) w.fieldStr("imeFloatingBtnMode", ImePolicyLogic.normalizeFloatingBtnMode(d.imeFloatingBtnMode));
@@ -1184,7 +1184,7 @@ public final class ConfigBundleLogic {
             else if ("extOledDim".equals(k)) d.extOledDim = readNullableBool(js);
             else if ("extModBarRight".equals(k)) d.extModBarRight = readNullableBool(js);
             else if ("extDockPos".equals(k) && js.peekNonWs() == '"') d.extDockPos = ExternalDisplayLogic.normalizeDockPos(js.readString());
-            else if ("extHwKbdMode".equals(k) && js.peekNonWs() == '"') d.extHwKbdMode = ExternalDisplayLogic.normalizeHwKbdMode(js.readString());
+            else if ("extHwKbdMode".equals(k) && js.peekNonWs() == '"') d.extHwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(js.readString());
             else if ("localHwKbdMode".equals(k) && js.peekNonWs() == '"') d.localHwKbdMode = ExternalDisplayLogic.normalizeHwKbdMode(js.readString());
             else if ("hwKbdAutoShow".equals(k)) d.hwKbdAutoShow = readNullableBool(js);
             else if ("imeFloatingBtnMode".equals(k) && js.peekNonWs() == '"') d.imeFloatingBtnMode = ImePolicyLogic.normalizeFloatingBtnMode(js.readString());

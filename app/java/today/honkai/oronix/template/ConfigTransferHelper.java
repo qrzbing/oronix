@@ -174,7 +174,7 @@ public final class ConfigTransferHelper {
         d.extOledDim = PrefsStore.isExtOledDimEnabled(app);
         d.extModBarRight = PrefsStore.isExtModBarRight(app);
         d.extDockPos = PrefsStore.getExtDockPos(app);
-        d.extHwKbdMode = PrefsStore.getExtHwKbdMode(app);
+        d.extHwKbdMode = PrefsStore.getExtHwKbdModeOverride(app);
         d.localHwKbdMode = PrefsStore.getLocalHwKbdMode(app);
         d.hwKbdAutoShow = PrefsStore.isHwKbdAutoShowImeEnabled(app);
         d.imeFloatingBtnMode = PrefsStore.getImeFloatingBtnMode(app);

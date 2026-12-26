@@ -293,6 +293,17 @@ public final class ConfigBundleLogicTest {
             && Boolean.TRUE.equals(pd.keepCpuAwake),
             "all displayAndInput settings round-tripped");
 
+        /* External-display "Follow Global" (empty override) must survive a backup round-trip. */
+        d.extHwKbdMode = "";
+        ConfigBundleLogic.ConfigBundle pFollow = ConfigBundleLogic.parseJson(ConfigBundleLogic.serialize(b), false);
+        check("".equals(pFollow.globalSettings.displayAndInput.extHwKbdMode),
+            "extHwKbdMode follow-global override round-trips as empty");
+        d.extHwKbdMode = "android_ime";
+        pFollow = ConfigBundleLogic.parseJson(ConfigBundleLogic.serialize(b), false);
+        check("android_ime".equals(pFollow.globalSettings.displayAndInput.extHwKbdMode),
+            "extHwKbdMode explicit android_ime override round-trips");
+        d.extHwKbdMode = "direct";
+
         ConfigBundleLogic.NetworkAndMirrorsSettings pn = p.globalSettings.networkAndMirrors;
         check("corp-mirror".equals(pn.mirror) && Boolean.FALSE.equals(pn.syncMirrors)
             && "custom".equals(pn.githubMirrorMode) && "https://gh.example.com".equals(pn.githubCustomMirror)
