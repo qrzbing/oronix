@@ -29,6 +29,15 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - 移除主仓内嵌的 `keybridge/` 目录、`Makefile` 的 `keybridge-apk` 目标及 CI/Release 中的伴生构建上传步骤，主包继续保留键盘输入栈、`KeyBridgeClient`/`KeyBridgeHost`、4 份冻结共享契约与零无障碍权限门禁（[`2967f0a`](https://github.com/Era-Nova/oronix/commit/2967f0a)）
 - 改用 `vX.Y.Z-rcN` 预发布流程并精简发版摘要
   - 下线滚动 `prerelease` 标签，统一采用带版本号的 SemVer RC 标签（`vX.Y.Z-rcN`）向开发群组推送预发布；`.github/workflows/release.yml` 仅提取 `CHANGELOG.md` 一级概括项以避免 Telegram 截断（[`7729dbc`](https://github.com/Era-Nova/oronix/commit/7729dbc)、[`391982f`](https://github.com/Era-Nova/oronix/commit/391982f)）
+- 增强 Wayland `wl_surface.set_opaque_region` 支持、原生 `wl_log` 诊断与 `PortalBridge` 系统设置项
+  - 在 `libwlbridge.so` 中实现基于防溢出 `int64_t` 与 `exact_rect` 的 `wl_surface.set_opaque_region`（覆盖 `wl_shm`、`dmabuf` 及同步子表面，规避 CSD 圆角/阴影误判），并将 `wl_display.error`、限频 GPU dmabuf 导入/提交失败及每窗口一次性首帧缓冲摘要写入进程内 `wl_log` 环，便于在屏蔽 `logcat` 的 OEM ROM 上直接排查黑屏与渲染路径（新增 `wl_opaque_region_test`）
+  - 扩展 `PortalBridge` 的 `org.freedesktop.portal.Settings` v2 纯 JVM 编码与宿主读取（补全 `org.freedesktop.appearance` 的 `contrast`/`reduced-motion` 以及 `org.gnome.desktop.interface`/`a11y` 保守键并双命名空间广播 `SettingChanged`），消除 Flutter / GTK 应用启动期的 `NotFound` 告警噪音
+
+#### Bug 修复
+- 修复从 VS Code 等剥离 `LD_PRELOAD` 的 IDE/调试器直接启动 Flutter / OpenGL / Vulkan 应用退化为 `wl_shm` 甚至黑屏的问题
+  - VS Code Extension Host（`removeDangerousEnvVariables()`）在保留 `WAYLAND_DISPLAY`、`MESA_LOADER_DRIVER_OVERRIDE=zink` 与 `VK_DRIVER_FILES` 的同时剥离 `LD_PRELOAD`，且 Nixpkgs glibc 不读取 `/etc/ld.so.preload`，导致子进程丢失 `libzinkkopper.so` 退回 `wl_shm`；`janux` 现于 `exec_guest_image()` 对 glibc 动态 ELF（`ld-linux*`）在 Wayland+GPU 环境生效且 `/run/user/0/libzinkkopper.so` 可读时自动补回（已包含时零系统调用快路径，支持 `ORONIX_DISABLE_ZINK_SHIM=1` 显式关闭，绝不注入 `libvgbm.so`，`XwaylandSupervisor` 保持显式退出）
+- 修复小米 HyperOS `SwipeUpClean` 强杀退出记录在事后诊断中漏判的问题
+  - 在 `ReliabilityLogic` 中将 `swipeupclean` / `swipe_up_clean` / `swipe-up-clean` 准确归类为 `OEM_SWIPE_FORCE_STOP` 并保留良性退出过滤，补充对应单元测试
 
 ### English
 
@@ -53,6 +62,15 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - Removes `keybridge/`, the `Makefile` `keybridge-apk` target, and companion build/upload steps from CI and Release workflows while keeping the host keyboard stack, `KeyBridgeClient`/`KeyBridgeHost`, the 4 frozen shared contract files, and the main APK's zero-accessibility gates intact ([`2967f0a`](https://github.com/Era-Nova/oronix/commit/2967f0a))
 - Switch to tagged `vX.Y.Z-rcN` pre-releases and concise summary-only release notes
   - Retires the rolling `prerelease` tag in favor of SemVer RC tags (`vX.Y.Z-rcN`) delivered to the dev group, and updates `.github/workflows/release.yml` to publish only top-level `CHANGELOG.md` summary bullets so Telegram posts do not truncate ([`7729dbc`](https://github.com/Era-Nova/oronix/commit/7729dbc), [`391982f`](https://github.com/Era-Nova/oronix/commit/391982f))
+- Add Wayland `wl_surface.set_opaque_region`, expanded `wl_log` diagnostics, and broader `PortalBridge` Settings v2 support
+  - Implements sound `int64_t` / `exact_rect` `wl_surface.set_opaque_region` tracking in `libwlbridge.so` across `wl_shm`, `dmabuf`, and synchronous subsurfaces (zero CSD rounded-corner false positives), and mirrors `wl_display.error`, rate-limited GPU dmabuf import/submit failures, and one-shot per-window first-frame summaries into the in-process `wl_log` ring for OEM ROMs that silence `logcat` (backed by new `wl_opaque_region_test`)
+  - Expands pure-JVM `DbusCodec` / `PortalBridge` `org.freedesktop.portal.Settings` v2 coverage (`org.freedesktop.appearance` `contrast`/`reduced-motion` plus conservative host-backed `org.gnome.desktop.interface`/`a11y` keys with dual-namespace `SettingChanged` broadcasts), eliminating noisy `NotFound` warnings on Flutter/GTK startup
+
+#### Fixed
+- Fix Flutter / OpenGL / Vulkan apps launched from VS Code (or other `LD_PRELOAD`-stripping IDEs/debuggers) falling back to `wl_shm` or black-screening
+  - VS Code's Extension Host (`removeDangerousEnvVariables()`) strips `LD_PRELOAD` while preserving `WAYLAND_DISPLAY`, `MESA_LOADER_DRIVER_OVERRIDE=zink`, and `VK_DRIVER_FILES`, and Nixpkgs glibc ignores `/etc/ld.so.preload`, causing child processes to lose `libzinkkopper.so` and drop out of Kopper `dmabuf`; `janux` now restores `/run/user/0/libzinkkopper.so` in `exec_guest_image()` for glibc dynamic ELFs (`ld-linux*`) when Wayland+GPU env is active and the shim is readable (zero-syscall fast path when present, `ORONIX_DISABLE_ZINK_SHIM=1` opt-out, never injects `libvgbm.so`, with `XwaylandSupervisor` explicitly opted out)
+- Fix missed Xiaomi HyperOS `SwipeUpClean` force-stop classification in post-mortem reliability diagnostics
+  - Classifies `swipeupclean` / `swipe_up_clean` / `swipe-up-clean` as `OEM_SWIPE_FORCE_STOP` in `ReliabilityLogic` while preserving benign exit guards, backed by `ReliabilityLogicTest` regressions
 
 ## v0.5.9 (2026-12-26)
 
