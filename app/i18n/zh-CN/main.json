@@ -158,7 +158,7 @@
   "main.set_host_kernel": "宿主内核",
   "main.set_host_turnip": "宿主 GPU 驱动（Android）",
   "main.set_hud": "调试浮窗",
-  "main.set_hud_sub": "实时显示渲染路径/帧率、输入法状态监控与光标区域可视化（关闭时零开销）",
+  "main.set_hud_sub": "实时显示渲染路径/帧率、输入法状态监控与光标区域可视化",
   "main.set_ime_mode": "输入法 (IME)",
   "main.set_ime_mode_sub": "窗口避让、自动弹出、实体键盘输入法与手动关闭恢复策略（可按应用覆盖）",
   "main.set_input_controls": "触控与触控板",

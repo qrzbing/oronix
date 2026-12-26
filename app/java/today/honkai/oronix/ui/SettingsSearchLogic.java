@@ -275,10 +275,6 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_usb_sub),
             "usb usbbridge libusb fastboot adb dfu dfu-util openocd stlink jtag esp32 esptool flasher serial otg termux-usb oronix-usb /dev/bus/usb 烧录 刷机 串口 外设 透传 调试器"));
         entries.add(new Entry(
-            TARGET_HUD, secComponents, I18n.t(S.main_set_hud),
-            I18n.t(S.main_set_hud_sub),
-            "debug hud fps frame rate performance overlay gpu path dmabuf shm ime state cursor bounds inspector 调试 调试浮窗 性能 浮窗 帧率 监控 输入法 光标 框"));
-        entries.add(new Entry(
             TARGET_COMPAT, secComponents, I18n.t(S.main_set_compat_render),
             I18n.t(S.main_set_compat_render_sub),
             "render rendering compatibility zink opengl gles kopper vgbm drm gbm glycin bwrap browser electron sandbox clipboard data control 渲染 兼容 沙盒 剪贴板"));
@@ -349,6 +345,10 @@ public final class SettingsSearchLogic {
             I18n.t(api31Plus ? S.main_set_phantom : S.rel_page_title),
             I18n.t(api31Plus ? S.main_set_phantom_sub : S.rel_page_sub),
             "phantom process limit 32 child process sigkill 137 adb developer options oom lmkd wakelock diagnostics report 子进程 幽灵进程 限制 后台防杀 32 进程 崩溃 诊断 报告 唤醒锁"));
+        entries.add(new Entry(
+            TARGET_HUD, secServiceAbout, I18n.t(S.main_set_hud),
+            I18n.t(S.main_set_hud_sub),
+            "debug hud fps frame rate performance overlay gpu path dmabuf shm ime state cursor bounds inspector 调试 调试浮窗 性能 浮窗 帧率 监控 输入法 光标 框"));
         entries.add(new Entry(
             TARGET_LOGS, secServiceAbout, I18n.t(S.main_set_all_logs),
             I18n.t(S.main_set_all_logs_short),

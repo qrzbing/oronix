@@ -1150,9 +1150,6 @@ public final class MainActivity extends OronixActivity {
                 .nav(I18n.t(S.main_set_usb), I18n.t(S.main_set_usb_sub),
                     SettingsSectionActivity.usbBridgeSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_USB))
-                .nav(I18n.t(S.main_set_hud), null,
-                    PrefsStore.debugOverlaySummary(this),
-                    () -> openSettingsSection(SettingsSectionActivity.SECTION_HUD))
                 .nav(I18n.t(S.main_set_compat_render), I18n.t(S.main_set_compat_render_sub),
                     SettingsSectionActivity.compatSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_COMPAT))
@@ -1205,6 +1202,9 @@ public final class MainActivity extends OronixActivity {
                             : I18n.t(S.main_set_permissions_sub_ok),
                         SettingsSectionActivity.permissionsSummary(this),
                         () -> openSettingsSection(SettingsSectionActivity.SECTION_PERMISSIONS))
+                    .nav(I18n.t(S.main_set_hud), null,
+                        PrefsStore.debugOverlaySummary(this),
+                        () -> openSettingsSection(SettingsSectionActivity.SECTION_HUD))
                     .nav(I18n.t(S.main_set_all_logs), I18n.t(S.main_set_all_logs_short), this::openAllLogs)
                     .action(I18n.t(S.main_set_restart_wl), I18n.t(S.main_set_restart_wl_short), false,
                         this::confirmRestartWayland)

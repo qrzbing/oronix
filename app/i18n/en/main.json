@@ -158,7 +158,7 @@
   "main.set_host_kernel": "Host Kernel",
   "main.set_host_turnip": "Host GPU Driver (Android)",
   "main.set_hud": "Debug Overlay",
-  "main.set_hud_sub": "Real-time GPU/FPS telemetry, IME state inspector & cursor bounds overlay (zero overhead when off)",
+  "main.set_hud_sub": "Real-time GPU/FPS telemetry, IME state inspector & cursor bounds overlay",
   "main.set_ime_mode": "Input Method (IME)",
   "main.set_ime_mode_sub": "Keyboard layout, auto-popup, physical keyboard IME & dismiss recovery (overridable per app)",
   "main.set_input_controls": "Touch & Trackpad",

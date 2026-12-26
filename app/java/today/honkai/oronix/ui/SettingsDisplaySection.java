@@ -28,7 +28,9 @@ import today.honkai.oronix.display.ExternalDisplayController;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.HudLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
+import today.honkai.oronix.display.WaylandDesktopActivity;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.input.KeyBridgeClient;
 import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastProtocolLogic;
 import today.honkai.oronix.platform.CastServer;
@@ -82,6 +84,8 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
             host.render();
         } else if (SettingsSectionActivity.SECTION_CUTOUT.equals(section)) {
             host.page().root.post(this::refreshCutoutHint);
+        } else if (SettingsSectionActivity.SECTION_DESKTOP_MODE.equals(section)) {
+            host.render();
         }
     }
 
@@ -123,6 +127,9 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
     public void render(String section, FormBuilder form) {
         cutoutDetectTv = null;
         switch (section) {
+            case SettingsSectionActivity.SECTION_DESKTOP_MODE:
+                renderDesktopMode(form);
+                break;
             case SettingsSectionActivity.SECTION_CUTOUT:
                 renderCutout(form);
                 break;
@@ -143,6 +150,60 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 renderStatusBar(form);
                 break;
         }
+    }
+
+    /* ======================== DESKTOP MODE ======================== */
+
+    private void renderDesktopMode(FormBuilder form) {
+        Activity act = host.activity();
+        host.page().setTitle(I18n.t(S.main_set_desktop_mode));
+        host.page().setSubtitle(I18n.t(S.setsec_desk_sub));
+
+        boolean enabled = PrefsStore.isDesktopModeEnabled(act);
+        int curScale = PrefsStore.getDesktopScale120(act);
+        int[] scaleVals = { 0, 120, 150, 180, 240 };
+        String[] scaleLabels = {
+            I18n.t(S.setsec_desk_scale_auto),
+            "1.0× (100%)",
+            "1.25× (125%)",
+            "1.5× (150%)",
+            "2.0× (200%)"
+        };
+
+        form.section(I18n.t(S.main_set_desktop_mode), card -> card
+                .toggle(I18n.t(S.setsec_desk_toggle_title), I18n.t(S.setsec_desk_toggle_sub), enabled, on -> {
+                    PrefsStore.setDesktopModeEnabled(act, on);
+                    if (!on) WaylandDesktopActivity.closeAndReleaseToMultiWindow();
+                    host.render();
+                })
+                .action(I18n.t(S.setsec_desk_open_btn), I18n.t(S.setsec_desk_open_sub), false,
+                    () -> WaylandDesktopActivity.open(act)))
+            .section(I18n.t(S.setsec_desk_scale_title), card -> {
+                for (int i = 0; i < scaleVals.length; i++) {
+                    final int sv = scaleVals[i];
+                    boolean selected = (curScale == sv);
+                    card.option(scaleLabels[i], null, selected, () -> {
+                        if (!selected) {
+                            PrefsStore.setDesktopScale120(act, sv);
+                            WaylandServer.refreshDisplaySettings();
+                            host.render();
+                        }
+                    });
+                }
+            })
+            .section(I18n.t(S.setsec_desk_shortcuts_sec), card -> card
+                .info("Super / Win", I18n.t(S.setsec_desk_sc_super))
+                .info("Alt + Tab / Alt + Shift + Tab", I18n.t(S.setsec_desk_sc_alttab))
+                .info("Alt + F4", I18n.t(S.setsec_desk_sc_altf4))
+                .info("Ctrl + Alt + G", I18n.t(S.setsec_desk_sc_unlock))
+                .info(I18n.t(S.setsec_desk_sc_chrome_title), I18n.t(S.setsec_desk_sc_chrome_sub))
+                .info(I18n.t(S.setsec_desk_sc_taskbar_title), I18n.t(S.setsec_desk_sc_taskbar_sub))
+                .nav(I18n.t(S.main_set_keybindings), I18n.t(S.setsec_desk_sc_a11y_nav_sub),
+                    KeyBridgeClient.getInstance().getStatusSnapshot(act).state == KeyBridgeClient.CompanionState.CONNECTED
+                        ? I18n.t(S.common_enabled) : I18n.t(S.common_disabled),
+                    () -> act.startActivity(SettingsSectionActivity.intent(
+                        act, SettingsSectionActivity.SECTION_KEYBINDINGS))))
+            .footer(I18n.t(S.setsec_desk_footer));
     }
 
     /* ======================== STATUS BAR ======================== */
@@ -428,10 +489,13 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
 
     private void renderHud(FormBuilder form) {
         Activity act = host.activity();
+        UiKit.Palette p = host.palette();
         host.page().setTitle(I18n.t(S.main_set_hud));
         host.page().setSubtitle(I18n.t(S.setsec_hud_sub));
 
-        form.section(I18n.t(S.setsec_hud_sec_modules), card -> card
+        /* 1. Render & FPS */
+        String curPos = PrefsStore.getHudPosition(act);
+        form.section(I18n.t(S.setsec_hud_sec_render), card -> card
             .toggle(
                 I18n.t(S.setsec_hud_enable_title), I18n.t(S.setsec_hud_enable_sub),
                 PrefsStore.isHudEnabled(act), on -> {
@@ -439,6 +503,26 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                     WaylandServer.refreshDisplaySettings();
                     host.render();
                 })
+            .nav(
+                I18n.t(S.setsec_hud_sec_pos), null,
+                PrefsStore.hudPositionLabel(curPos),
+                () -> {
+                    List<SelectionDialog.Option> posOpts = Arrays.asList(
+                        SelectionDialog.Option.of(HudLogic.POS_TOP_END,
+                            I18n.t(S.distro_hud_pos_top_end), I18n.t(S.setsec_hud_pos_top_end_sub)),
+                        SelectionDialog.Option.of(HudLogic.POS_TOP_START,
+                            I18n.t(S.distro_hud_pos_top_start), I18n.t(S.setsec_hud_pos_top_start_sub))
+                    );
+                    SelectionDialog.showSingleChoice(
+                        act, p, I18n.t(S.setsec_hud_sec_pos), null, posOpts, curPos, opt -> {
+                            PrefsStore.setHudPosition(act, opt.key);
+                            WaylandServer.refreshDisplaySettings();
+                            host.render();
+                        });
+                }));
+
+        /* 2. Input Method (IME) */
+        form.section(I18n.t(S.setsec_hud_sec_ime), card -> card
             .toggle(
                 I18n.t(S.setsec_hud_ime_state_title), I18n.t(S.setsec_hud_ime_state_sub),
                 BuildFlags.DEBUG && PrefsStore.isDebugImeHudEnabled(act), on -> {
@@ -463,19 +547,6 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                     WaylandServer.refreshDisplaySettings();
                     host.render();
                 }));
-
-        List<FormBuilder.RadioOption> opts = Arrays.asList(
-            FormBuilder.RadioOption.of(HudLogic.POS_TOP_END,
-                I18n.t(S.distro_hud_pos_top_end), I18n.t(S.setsec_hud_pos_top_end_sub)),
-            FormBuilder.RadioOption.of(HudLogic.POS_TOP_START,
-                I18n.t(S.distro_hud_pos_top_start), I18n.t(S.setsec_hud_pos_top_start_sub))
-        );
-        form.radioSection(I18n.t(S.setsec_hud_sec_pos), opts, PrefsStore.getHudPosition(act), key -> {
-            PrefsStore.setHudPosition(act, key);
-            WaylandServer.refreshDisplaySettings();
-            host.render();
-        });
-        form.footer(I18n.t(S.setsec_hud_footer));
     }
 
     /* ======================== AQUICAST ======================== */
