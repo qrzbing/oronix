@@ -57,6 +57,7 @@ public final class UsbStorageManager {
         final File storageDir;
         final Object dirLock = new Object();
         volatile boolean closed = false;
+        volatile boolean disconnected = false;
 
         InstanceTarget(String instId, File storageDir) {
             this.instId = instId;
@@ -292,6 +293,60 @@ public final class UsbStorageManager {
         scheduleScan(0L, true);
     }
 
+    /**
+     * Immediately disconnects all active {@code /mnt/usb} instance projections: cancels pending
+     * media/attach rescans, marks active targets disconnected so stray media broadcasts cannot
+     * re-populate symlinks, and unlinks every managed {@code /mnt/usb/*} symlink immediately.
+     */
+    public static void disconnectAllSessions() {
+        List<InstanceTarget> targets;
+        synchronized (LOCK) {
+            cancelFuture(pendingAttachFirst);
+            cancelFuture(pendingAttachSecond);
+            cancelFuture(pendingMediaFollowup);
+            pendingAttachFirst = null;
+            pendingAttachSecond = null;
+            pendingMediaFollowup = null;
+            cachedLinks = Collections.emptyList();
+            if (instances.isEmpty()) {
+                targets = Collections.emptyList();
+            } else {
+                targets = new ArrayList<>(instances.values());
+                for (InstanceTarget t : targets) {
+                    if (t != null) t.disconnected = true;
+                }
+            }
+        }
+        for (InstanceTarget target : targets) {
+            if (target == null) continue;
+            synchronized (target.dirLock) {
+                removeManagedSymlinks(target.storageDir);
+            }
+        }
+        for (Listener l : listeners) {
+            try {
+                l.onUsbStorageUpdated();
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    /** Re-enables previously disconnected targets when the user turns USB Bridge back ON. */
+    public static void reconnectAllSessions(Context ctx) {
+        boolean anyReconnected = false;
+        synchronized (LOCK) {
+            if (ctx != null) appCtx = ctx.getApplicationContext();
+            for (InstanceTarget t : instances.values()) {
+                if (t != null && !t.closed && t.disconnected) {
+                    t.disconnected = false;
+                    anyReconnected = true;
+                }
+            }
+        }
+        if (anyReconnected) {
+            scheduleScan(0L, true);
+        }
+    }
+
     private static void ensureExecutorLocked() {
         if (syncExec == null || syncExec.isShutdown()) {
             ScheduledThreadPoolExecutor exec = new ScheduledThreadPoolExecutor(1, r -> {
@@ -381,9 +436,9 @@ public final class UsbStorageManager {
 
         List<UsbStorageLogic.PlannedLink> planned = queryMountedVolumes(ctx);
         for (InstanceTarget target : targets) {
-            if (target == null || target.closed) continue;
+            if (target == null || target.closed || target.disconnected) continue;
             synchronized (target.dirLock) {
-                if (!target.closed) {
+                if (!target.closed && !target.disconnected) {
                     syncDirectory(target.storageDir, planned);
                 }
             }

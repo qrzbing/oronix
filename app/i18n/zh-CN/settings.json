@@ -794,6 +794,8 @@
   "setsec.usb_policy_ask": "逐设备确认",
   "setsec.usb_policy_off": "已关闭",
   "setsec.usb_restart_hint_toast": "请重启运行中的 Linux 实例以使 USB 挂载生效",
+  "setsec.usb_sdl_hid_sub": "默认关闭，避免与虚拟手柄桥接冲突。开启后为新启动的游戏与模拟器注入 SDL_HINT_HIDAPI_LIBUSB=1，使 SDL2/SDL3 应用可通过 USB 访问 DualSense / Switch Pro 原生 HID 特性。",
+  "setsec.usb_sdl_hid_title": "允许 SDL 通过 libusb 访问 HID（DualSense / Switch Pro）",
   "setsec.usb_sec_companion": "UsbBridge 伴侣应用",
   "setsec.usb_sec_devices": "已连接的 USB 设备（/dev/bus/usb）",
   "setsec.usb_sec_options": "USB 透传开关",

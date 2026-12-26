@@ -2,6 +2,7 @@
 #include "harness.h"
 
 #include <dirent.h>
+#include <linux/filter.h>
 #include <linux/netlink.h>
 #include <poll.h>
 #include <sched.h>
@@ -113,6 +114,7 @@ static int run_mock_server(const char *dir) {
         "001/010", "001/011", "001/012", "001/013", "001/014", "001/015",
         "001/016", "001/017", "001/018", "001/019", "001/020", "001/021",
         "001/022", "001/023", "001/024",
+        "001/030", "001/031", "001/032",
     };
     for (size_t i = 0; i < sizeof(empty_nodes) / sizeof(empty_nodes[0]); i++) {
         snprintf(pbuf, sizeof(pbuf), "%s/dev/%s", dir, empty_nodes[i]);
@@ -133,6 +135,37 @@ static int run_mock_server(const char *dir) {
 
     int peers[64];
     int npeers = 0;
+    int uevent_subs[16];
+    int nuevent_subs = 0;
+
+    static const char k_add_uevent[] =
+        "add@/devices/virtual/usb/1-2\0"
+        "ACTION=add\0"
+        "DEVPATH=/devices/virtual/usb/1-2\0"
+        "SUBSYSTEM=usb\0"
+        "DEVTYPE=usb_device\0"
+        "MAJOR=189\0"
+        "MINOR=1\0"
+        "DEVNAME=bus/usb/001/002\0"
+        "BUSNUM=001\0"
+        "DEVNUM=002\0"
+        "PRODUCT=18d1/4ee0/100\0"
+        "TYPE=0/0/0\0"
+        "SEQNUM=101";
+    static const char k_remove_uevent[] =
+        "remove@/devices/virtual/usb/1-2\0"
+        "ACTION=remove\0"
+        "DEVPATH=/devices/virtual/usb/1-2\0"
+        "SUBSYSTEM=usb\0"
+        "DEVTYPE=usb_device\0"
+        "MAJOR=189\0"
+        "MINOR=1\0"
+        "DEVNAME=bus/usb/001/002\0"
+        "BUSNUM=001\0"
+        "DEVNUM=002\0"
+        "PRODUCT=18d1/4ee0/100\0"
+        "TYPE=0/0/0\0"
+        "SEQNUM=102";
 
     for (;;) {
         struct pollfd pfds[1 + 64];
@@ -157,8 +190,7 @@ static int run_mock_server(const char *dir) {
                 ssize_t nr = recv(c, &req, sizeof(req), 0);
                 if (nr != (ssize_t)sizeof(req) ||
                     req.magic != VUSB_CTL_MAGIC ||
-                    req.version != VUSB_PROTO_VER ||
-                    req.op != VUSB_OP_OPEN) {
+                    req.version != VUSB_PROTO_VER) {
                     close(c);
                     continue;
                 }
@@ -167,6 +199,72 @@ static int run_mock_server(const char *dir) {
                 memset(&resp, 0, sizeof(resp));
                 resp.magic = VUSB_CTL_MAGIC;
                 resp.version = VUSB_PROTO_VER;
+
+                if (req.op == VUSB_OP_SUBSCRIBE_UEVENT) {
+                    char rej_path[4096];
+                    snprintf(rej_path, sizeof(rej_path), "%s/reject_uevent", dir);
+                    struct stat rst;
+                    if (stat(rej_path, &rst) == 0 || nuevent_subs >= 16) {
+                        resp.err = -EMFILE;
+                        send_resp_fds(c, &resp, sizeof(resp), NULL, 0);
+                        close(c);
+                    } else {
+                        resp.err = 0;
+                        send_resp_fds(c, &resp, sizeof(resp), NULL, 0);
+                        uevent_subs[nuevent_subs++] = c;
+                    }
+                    continue;
+                }
+
+                if (req.op != VUSB_OP_OPEN) {
+                    resp.err = -EOPNOTSUPP;
+                    send_resp_fds(c, &resp, sizeof(resp), NULL, 0);
+                    close(c);
+                    continue;
+                }
+
+                if (req.bus == 1 && req.dev == 30) {
+                    int dst = 0;
+                    for (int i = 0; i < nuevent_subs; i++) {
+                        ssize_t sw = send(uevent_subs[i], k_add_uevent, sizeof(k_add_uevent),
+                                          MSG_DONTWAIT | MSG_NOSIGNAL);
+                        if (sw < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                            close(uevent_subs[i]);
+                        } else {
+                            uevent_subs[dst++] = uevent_subs[i];
+                        }
+                    }
+                    nuevent_subs = dst;
+                    resp.err = -ENOENT;
+                    send_resp_fds(c, &resp, sizeof(resp), NULL, 0);
+                    close(c);
+                    continue;
+                } else if (req.bus == 1 && req.dev == 31) {
+                    int dst = 0;
+                    for (int i = 0; i < nuevent_subs; i++) {
+                        ssize_t sw = send(uevent_subs[i], k_remove_uevent, sizeof(k_remove_uevent),
+                                          MSG_DONTWAIT | MSG_NOSIGNAL);
+                        if (sw < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                            close(uevent_subs[i]);
+                        } else {
+                            uevent_subs[dst++] = uevent_subs[i];
+                        }
+                    }
+                    nuevent_subs = dst;
+                    resp.err = -ENOENT;
+                    send_resp_fds(c, &resp, sizeof(resp), NULL, 0);
+                    close(c);
+                    continue;
+                } else if (req.bus == 1 && req.dev == 32) {
+                    for (int i = 0; i < nuevent_subs; i++) {
+                        close(uevent_subs[i]);
+                    }
+                    nuevent_subs = 0;
+                    resp.err = -ENOENT;
+                    send_resp_fds(c, &resp, sizeof(resp), NULL, 0);
+                    close(c);
+                    continue;
+                }
 
                 if (req.bus == 1 && req.dev == 2) {
                     int sv[2];
@@ -402,6 +500,178 @@ static int run_uevent_test(void) {
     return 0;
 }
 
+static void assert_recv_uevent(int ufd, const char *expected_buf, size_t expected_len) {
+    struct pollfd pfd = { .fd = ufd, .events = POLLIN, .revents = 0 };
+    TEST_ASSERT(poll(&pfd, 1, 1000) == 1 && (pfd.revents & POLLIN) != 0);
+
+    char payload[VUSB_MAX_UEVENT_LEN];
+    memset(payload, 0x55, sizeof(payload));
+    struct iovec iov = { .iov_base = payload, .iov_len = sizeof(payload) };
+    struct sockaddr_nl from;
+    memset(&from, 0xAA, sizeof(from));
+    union {
+        char buf[CMSG_SPACE(sizeof(struct ucred))];
+        struct cmsghdr align;
+    } cbuf;
+    memset(&cbuf, 0xBB, sizeof(cbuf));
+
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_name = &from;
+    msg.msg_namelen = sizeof(from);
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+    msg.msg_control = cbuf.buf;
+    msg.msg_controllen = sizeof(cbuf.buf);
+
+    ssize_t n = recvmsg(ufd, &msg, 0);
+    TEST_ASSERT(n == (ssize_t)expected_len);
+    TEST_ASSERT(memcmp(payload, expected_buf, expected_len) == 0);
+    TEST_ASSERT(msg.msg_namelen == sizeof(struct sockaddr_nl));
+    TEST_ASSERT(from.nl_family == AF_NETLINK && from.nl_pid == 0 && from.nl_groups == 1);
+
+    int saw_cred = 0;
+    for (struct cmsghdr *cm = CMSG_FIRSTHDR(&msg); cm != NULL; cm = CMSG_NXTHDR(&msg, cm)) {
+        if (cm->cmsg_level == SOL_SOCKET && cm->cmsg_type == SCM_CREDENTIALS) {
+            struct ucred cr;
+            memcpy(&cr, CMSG_DATA(cm), sizeof(cr));
+            TEST_ASSERT(cr.pid == 0 && cr.uid == 0 && cr.gid == 0);
+            saw_cred = 1;
+        }
+    }
+    TEST_ASSERT(saw_cred == 1);
+}
+
+static int run_uevent_live_test(void) {
+    static const char k_expected_add[] =
+        "add@/devices/virtual/usb/1-2\0"
+        "ACTION=add\0"
+        "DEVPATH=/devices/virtual/usb/1-2\0"
+        "SUBSYSTEM=usb\0"
+        "DEVTYPE=usb_device\0"
+        "MAJOR=189\0"
+        "MINOR=1\0"
+        "DEVNAME=bus/usb/001/002\0"
+        "BUSNUM=001\0"
+        "DEVNUM=002\0"
+        "PRODUCT=18d1/4ee0/100\0"
+        "TYPE=0/0/0\0"
+        "SEQNUM=101";
+    static const char k_expected_remove[] =
+        "remove@/devices/virtual/usb/1-2\0"
+        "ACTION=remove\0"
+        "DEVPATH=/devices/virtual/usb/1-2\0"
+        "SUBSYSTEM=usb\0"
+        "DEVTYPE=usb_device\0"
+        "MAJOR=189\0"
+        "MINOR=1\0"
+        "DEVNAME=bus/usb/001/002\0"
+        "BUSNUM=001\0"
+        "DEVNUM=002\0"
+        "PRODUCT=18d1/4ee0/100\0"
+        "TYPE=0/0/0\0"
+        "SEQNUM=102";
+
+    int fds_before = count_open_fds();
+
+    int ufd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, 15 /* NETLINK_KOBJECT_UEVENT */);
+    TEST_ASSERT(ufd >= 0);
+    int fdfl = fcntl(ufd, F_GETFD);
+    TEST_ASSERT(fdfl >= 0 && (fdfl & FD_CLOEXEC) != 0);
+    int fl = fcntl(ufd, F_GETFL);
+    TEST_ASSERT(fl >= 0 && (fl & O_NONBLOCK) != 0);
+
+    /* systemd/libudev sets SO_PASSCRED and attaches a BPF filter checking 0xfeedcafe at offset 8
+     * (passing non-libudev kernel uevent packets through). Verify both succeed on SOCK_SEQPACKET. */
+    int one = 1;
+    TEST_ASSERT(setsockopt(ufd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) == 0);
+    struct sock_filter udev_flt[] = {
+        BPF_STMT(BPF_LD | BPF_W | BPF_ABS, 8),
+        BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0xfeedcafeU, 1, 0),
+        BPF_STMT(BPF_RET | BPF_K, 0xFFFFFFFFU),
+        BPF_STMT(BPF_RET | BPF_K, 0),
+    };
+    struct sock_fprog udev_prog = {
+        .len = (unsigned short)(sizeof(udev_flt) / sizeof(udev_flt[0])),
+        .filter = udev_flt,
+    };
+    TEST_ASSERT(setsockopt(ufd, SOL_SOCKET, SO_ATTACH_FILTER, &udev_prog, sizeof(udev_prog)) == 0);
+
+    struct sockaddr_nl snl;
+    memset(&snl, 0, sizeof(snl));
+    snl.nl_family = AF_NETLINK;
+    snl.nl_pid = 0;
+    snl.nl_groups = 1;
+    TEST_ASSERT(bind(ufd, (struct sockaddr *)&snl, sizeof(snl)) == 0);
+
+    /* Quiet before server broadcasts any event */
+    struct pollfd pfd = { .fd = ufd, .events = POLLIN, .revents = 0 };
+    TEST_ASSERT(poll(&pfd, 1, 20) == 0 && pfd.revents == 0);
+
+    /* Trigger live add uevent and verify payload, msg_name, and SCM_CREDENTIALS */
+    TEST_ASSERT_ERRNO(open("/dev/bus/usb/001/030", O_RDONLY | O_CLOEXEC), ENOENT);
+    assert_recv_uevent(ufd, k_expected_add, sizeof(k_expected_add));
+
+    /* Trigger live remove uevent and read through dup'd fd to prove stateless FD identity */
+    int dufd = dup(ufd);
+    TEST_ASSERT(dufd >= 0);
+    TEST_ASSERT_ERRNO(open("/dev/bus/usb/001/031", O_RDONLY | O_CLOEXEC), ENOENT);
+    assert_recv_uevent(dufd, k_expected_remove, sizeof(k_expected_remove));
+    close(dufd);
+
+    /* Trigger server-side subscriber close (kill-switch): recvmsg converts EOF to idle EAGAIN,
+     * and subsequent poll() sleeps cleanly without POLLHUP busy-spin. */
+    TEST_ASSERT_ERRNO(open("/dev/bus/usb/001/032", O_RDONLY | O_CLOEXEC), ENOENT);
+    char tmp[64];
+    struct iovec tiov = { .iov_base = tmp, .iov_len = sizeof(tmp) };
+    struct msghdr tmsg;
+    memset(&tmsg, 0, sizeof(tmsg));
+    tmsg.msg_iov = &tiov;
+    tmsg.msg_iovlen = 1;
+    errno = 0;
+    TEST_ASSERT(recvmsg(ufd, &tmsg, MSG_DONTWAIT) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
+    pfd.revents = 0;
+    TEST_ASSERT(poll(&pfd, 1, 30) == 0 && pfd.revents == 0);
+
+    close(ufd);
+    TEST_ASSERT(count_open_fds() == fds_before);
+    printf("VUSB_UEVENT_LIVE_OK\n");
+    return 0;
+}
+
+static int run_uevent_fallback_test(void) {
+    int fds_before = count_open_fds();
+    int ufd = socket(AF_NETLINK, SOCK_RAW | SOCK_CLOEXEC | SOCK_NONBLOCK, 15 /* NETLINK_KOBJECT_UEVENT */);
+    TEST_ASSERT(ufd >= 0);
+    TEST_ASSERT((fcntl(ufd, F_GETFD) & FD_CLOEXEC) != 0);
+    TEST_ASSERT((fcntl(ufd, F_GETFL) & O_NONBLOCK) != 0);
+
+    int one = 1;
+    TEST_ASSERT(setsockopt(ufd, SOL_SOCKET, SO_PASSCRED, &one, sizeof(one)) == 0);
+    struct sockaddr_nl snl;
+    memset(&snl, 0, sizeof(snl));
+    snl.nl_family = AF_NETLINK;
+    snl.nl_groups = 2;
+    TEST_ASSERT(bind(ufd, (struct sockaddr *)&snl, sizeof(snl)) == 0);
+
+    struct pollfd pfd = { .fd = ufd, .events = POLLIN, .revents = 0 };
+    TEST_ASSERT(poll(&pfd, 1, 30) == 0 && pfd.revents == 0);
+
+    char tmp[64];
+    struct iovec tiov = { .iov_base = tmp, .iov_len = sizeof(tmp) };
+    struct msghdr tmsg;
+    memset(&tmsg, 0, sizeof(tmsg));
+    tmsg.msg_iov = &tiov;
+    tmsg.msg_iovlen = 1;
+    errno = 0;
+    TEST_ASSERT(recvmsg(ufd, &tmsg, MSG_DONTWAIT) == -1 && (errno == EAGAIN || errno == EWOULDBLOCK));
+
+    close(ufd);
+    TEST_ASSERT(count_open_fds() == fds_before);
+    printf("VUSB_UEVENT_FALLBACK_OK\n");
+    return 0;
+}
+
 static int run_post_exec_test(int keep_fd, int closed_fd) {
     struct stat st;
     TEST_ASSERT_ERRNO(fstat(closed_fd, &st), EBADF);
@@ -455,6 +725,12 @@ int main(int argc, char **argv) {
     }
     if (argc >= 2 && strcmp(argv[1], "--uevent-only") == 0) {
         return run_uevent_test();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--uevent-live") == 0) {
+        return run_uevent_live_test();
+    }
+    if (argc >= 2 && strcmp(argv[1], "--uevent-fallback") == 0) {
+        return run_uevent_fallback_test();
     }
     if (argc >= 4 && strcmp(argv[1], "--post-exec") == 0) {
         return run_post_exec_test(atoi(argv[2]), atoi(argv[3]));

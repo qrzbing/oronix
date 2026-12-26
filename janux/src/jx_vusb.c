@@ -469,15 +469,7 @@ static int __attribute__((noinline)) vdev_classify_fd(int fd) {
     return VINPUT_FD_NONE;
 }
 
-/* Idle AF_UNIX SOCK_DGRAM substitute for Android-denied NETLINK_KOBJECT_UEVENT sockets.
- * Bound to abstract "\0oxue:<pid>:<seq>" for stateless identification across dup/fork/execve. */
-static long __attribute__((noinline)) vdev_open_uevent_socket(long type) {
-    int base_type = (int)(type & 0xFFL);
-    if (base_type != SOCK_DGRAM && base_type != SOCK_RAW) return -EACCES;
-    long stype = (long)SOCK_DGRAM | (type & (long)(SOCK_NONBLOCK | SOCK_CLOEXEC));
-    int sfd = (int)sc3(__NR_socket, AF_UNIX, stype, 0);
-    if (sfd < 0) return -EACCES;
-
+static int vdev_bind_uevent_addr(int sfd) {
     uint32_t pid = (uint32_t)sc0(__NR_getpid);
     struct sockaddr_un local;
     long br = -EADDRINUSE;
@@ -496,11 +488,154 @@ static long __attribute__((noinline)) vdev_open_uevent_socket(long type) {
         br = sc3(__NR_bind, sfd, (long)&local, (long)alen);
         if (br == 0 || br != -EADDRINUSE) break;
     }
-    if (br < 0) {
+    return br == 0 ? 0 : -1;
+}
+
+static long __attribute__((noinline)) vdev_open_idle_uevent_socket(long type) {
+    long stype = (long)SOCK_DGRAM | (type & (long)(SOCK_NONBLOCK | SOCK_CLOEXEC));
+    int sfd = (int)sc3(__NR_socket, AF_UNIX, stype, 0);
+    if (sfd < 0) return -EACCES;
+    if (vdev_bind_uevent_addr(sfd) != 0) {
         (void)sc1(__NR_close, sfd);
         return -EACCES;
     }
     return sfd;
+}
+
+/* AF_UNIX substitute for Android-denied NETLINK_KOBJECT_UEVENT sockets.
+ * Bound to abstract "\0oxue:<pid>:<seq>" for stateless identification across dup/fork/execve.
+ * When vusb is active, subscribes over SOCK_SEQPACKET to <g_vusb_dir>/ctl for live kernel
+ * uevent datagrams; gracefully falls back to an idle SOCK_DGRAM socket if ctl is unavailable. */
+static long __attribute__((noinline)) vdev_open_uevent_socket(long type) {
+    int base_type = (int)(type & 0xFFL);
+    if (base_type != SOCK_DGRAM && base_type != SOCK_RAW) return -EACCES;
+
+#if JANUX_ENABLE_VUSB
+    if (vusb_is_enabled()) {
+        int sfd = (int)sc3(__NR_socket, AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+        if (sfd >= 0) {
+            if (vdev_bind_uevent_addr(sfd) == 0) {
+                struct k_timeval tv;
+                tv.tv_sec = 1L;
+                tv.tv_usec = 500000L;
+                (void)sc5(__NR_setsockopt, sfd, K_SOL_SOCKET, SO_RCVTIMEO, (long)&tv, sizeof(tv));
+                (void)sc5(__NR_setsockopt, sfd, K_SOL_SOCKET, SO_SNDTIMEO, (long)&tv, sizeof(tv));
+
+                if (vusb_connect_unix(sfd, "ctl") == 0) {
+                    struct vusb_ctl_req req;
+                    memset(&req, 0, sizeof(req));
+                    req.magic   = VUSB_CTL_MAGIC;
+                    req.version = VUSB_PROTO_VER;
+                    req.op      = VUSB_OP_SUBSCRIBE_UEVENT;
+
+                    struct k_iovec iov;
+                    struct k_msghdr msg;
+                    memset(&msg, 0, sizeof(msg));
+                    iov.iov_base   = &req;
+                    iov.iov_len    = sizeof(req);
+                    msg.msg_iov    = &iov;
+                    msg.msg_iovlen = 1;
+
+                    long wr;
+                    do {
+                        wr = sc3(__NR_sendmsg, sfd, (long)&msg, MSG_NOSIGNAL);
+                    } while (wr == -EINTR);
+
+                    if (wr == (long)sizeof(req)) {
+                        struct vusb_ctl_resp resp;
+                        memset(&resp, 0, sizeof(resp));
+                        memset(&msg, 0, sizeof(msg));
+                        iov.iov_base   = &resp;
+                        iov.iov_len    = sizeof(resp);
+                        msg.msg_iov    = &iov;
+                        msg.msg_iovlen = 1;
+
+                        long rr;
+                        do {
+                            rr = sc3(__NR_recvmsg, sfd, (long)&msg, K_MSG_CMSG_CLOEXEC);
+                        } while (rr == -EINTR);
+
+                        if (rr == (long)sizeof(resp) &&
+                            !(msg.msg_flags & (K_MSG_TRUNC | K_MSG_CTRUNC)) &&
+                            resp.magic == VUSB_CTL_MAGIC &&
+                            resp.version == VUSB_PROTO_VER &&
+                            resp.err == 0) {
+                            tv.tv_sec = 0;
+                            tv.tv_usec = 0;
+                            (void)sc5(__NR_setsockopt, sfd, K_SOL_SOCKET, SO_RCVTIMEO, (long)&tv, sizeof(tv));
+                            (void)sc5(__NR_setsockopt, sfd, K_SOL_SOCKET, SO_SNDTIMEO, (long)&tv, sizeof(tv));
+                            if (!(type & SOCK_CLOEXEC)) {
+                                (void)sc3(__NR_fcntl, sfd, F_SETFD, 0);
+                            }
+                            if (type & SOCK_NONBLOCK) {
+                                long fl = sc3(__NR_fcntl, sfd, F_GETFL, 0);
+                                if (fl >= 0) (void)sc3(__NR_fcntl, sfd, F_SETFL, fl | O_NONBLOCK);
+                            }
+                            return sfd;
+                        }
+                    }
+                }
+            }
+            (void)sc1(__NR_close, sfd);
+        }
+    }
+#endif
+
+    return vdev_open_idle_uevent_socket(type);
+}
+
+static void __attribute__((noinline)) vdev_patch_uevent_recvmsg(struct k_msghdr *msg,
+                                                                uint32_t orig_namelen) {
+    if (!msg) return;
+    if (msg->msg_name && orig_namelen >= (uint32_t)sizeof(struct k_sockaddr_nl)) {
+        struct k_sockaddr_nl from;
+        memset(&from, 0, sizeof(from));
+        from.nl_family = K_AF_NETLINK;
+        from.nl_pid = 0;     /* kernel origin */
+        from.nl_groups = 1U; /* NETLINK_KOBJECT_UEVENT KERNEL multicast group */
+        memcpy(msg->msg_name, &from, sizeof(from));
+        msg->msg_namelen = (uint32_t)sizeof(from);
+    }
+    if (msg->msg_control && msg->msg_controllen >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+        size_t clen = (size_t)msg->msg_controllen;
+        uint8_t *buf = (uint8_t *)msg->msg_control;
+        size_t off = 0;
+        while (off + sizeof(struct k_cmsghdr) <= clen) {
+            struct k_cmsghdr ch;
+            memcpy(&ch, buf + off, sizeof(ch));
+            if (ch.cmsg_len < sizeof(struct k_cmsghdr) || ch.cmsg_len > clen - off) break;
+            if (ch.cmsg_level == K_SOL_SOCKET && ch.cmsg_type == K_SCM_CREDENTIALS &&
+                ch.cmsg_len >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
+                struct k_ucred cr;
+                cr.pid = 0;
+                cr.uid = 0;
+                cr.gid = 0;
+                memcpy(buf + off + sizeof(struct k_cmsghdr), &cr, sizeof(cr));
+            }
+            size_t step = (size_t)((ch.cmsg_len + 7UL) & ~7UL);
+            if (step == 0 || step > clen - off) break;
+            off += step;
+        }
+    }
+}
+
+/* When UsbServer closes a subscriber (e.g. kill-switch disconnect), convert the EOF'd
+ * SOCK_SEQPACKET fd into a quiet idle SOCK_DGRAM uevent fd so poll/recvmsg loops never spin. */
+static long __attribute__((noinline)) vdev_handle_uevent_eof(int fd, struct k_msghdr *msg, long flags) {
+    long fdfl = sc3(__NR_fcntl, fd, F_GETFD, 0);
+    long fl = sc3(__NR_fcntl, fd, F_GETFL, 0);
+    int cloexec = (fdfl >= 0 && (fdfl & FD_CLOEXEC) != 0);
+    int nonblock = (fl >= 0 && (fl & O_NONBLOCK) != 0);
+    long idle = vdev_open_idle_uevent_socket(
+        (long)SOCK_DGRAM | (nonblock ? (long)SOCK_NONBLOCK : 0L) | (long)SOCK_CLOEXEC);
+    if (idle < 0) return 0;
+    long dr = sc3(__NR_dup3, idle, fd, cloexec ? O_CLOEXEC : 0);
+    (void)sc1(__NR_close, idle);
+    if (dr < 0) return 0;
+    if (nonblock || ((flags & K_MSG_DONTWAIT) != 0)) {
+        return -EAGAIN;
+    }
+    return sc3(__NR_recvmsg, fd, (long)msg, flags);
 }
 
 #else /* !JANUX_ENABLE_VINPUT && !JANUX_ENABLE_VUSB */
@@ -513,5 +648,11 @@ static inline void vdev_patch_fd_statfs(int fd, void *buf, char *p1, char *p2) {
 static inline int vdev_is_uevent_fd(int fd) { (void)fd; return 0; }
 static inline int vdev_classify_fd(int fd) { (void)fd; return VINPUT_FD_NONE; }
 static inline long vdev_open_uevent_socket(long type) { (void)type; return -EACCES; }
+static inline void vdev_patch_uevent_recvmsg(struct k_msghdr *msg, uint32_t orig_namelen) {
+    (void)msg; (void)orig_namelen;
+}
+static inline long vdev_handle_uevent_eof(int fd, struct k_msghdr *msg, long flags) {
+    (void)fd; (void)msg; (void)flags; return 0;
+}
 
 #endif /* JANUX_ENABLE_VINPUT || JANUX_ENABLE_VUSB */

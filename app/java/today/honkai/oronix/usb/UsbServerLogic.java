@@ -1,7 +1,13 @@
 package today.honkai.oronix.usb;
 
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 
 /**
  * Pure-JVM wire codec, payload formatters, errno mapping, and strict managed VFS entry
@@ -15,28 +21,39 @@ public final class UsbServerLogic {
     public static final int VUSB_REQ_SIZE = 16;
     public static final int VUSB_RESP_SIZE = 16;
     public static final int VUSB_MAX_PAYLOAD_LEN = 16384;
+    public static final int VUSB_MAX_UEVENT_LEN = 4096;
     public static final int VUSB_MAX_MINOR = UsbBridgeLogic.MAX_BUS_NUM * 128; /* 16256 */
 
     public static final int VUSB_CTL_TIMEOUT_MS = 5000;
     public static final long VUSB_PERM_WAIT_MS = 60_000L;
+    public static final int MAX_UEVENT_SUBSCRIBERS = 16;
+    public static final int MAX_UEVENT_CONSECUTIVE_EAGAIN = 8;
 
     public static final int VUSB_OP_OPEN = 1;
     public static final int VUSB_OP_LIST = 2;
     public static final int VUSB_OP_REQ_PERM = 3;
     public static final int VUSB_OP_STATUS = 4;
+    public static final int VUSB_OP_SUBSCRIBE_UEVENT = 5;
 
     public static final int VUSB_RESP_F_HAS_FD = 1 << 0;
+
+    public static final String UEVENT_ACTION_ADD = "add";
+    public static final String UEVENT_ACTION_CHANGE = "change";
+    public static final String UEVENT_ACTION_REMOVE = "remove";
 
     /* Negative Linux errno values used on the wire. */
     public static final int NEG_EPERM = -1;
     public static final int NEG_EIO = -5;
+    public static final int NEG_EBADF = -9;
     public static final int NEG_EAGAIN = -11;
     public static final int NEG_EACCES = -13;
     public static final int NEG_ENODEV = -19;
     public static final int NEG_EINVAL = -22;
     public static final int NEG_EMFILE = -24;
+    public static final int NEG_EPIPE = -32;
     public static final int NEG_EPROTO = -71;
     public static final int NEG_EOPNOTSUPP = -95;
+    public static final int NEG_ECONNRESET = -104;
     public static final int NEG_ETIMEDOUT = -110;
 
     private static final int MAX_ERROR_HINT_BYTES = 256;
@@ -59,6 +76,173 @@ public final class UsbServerLogic {
             this.dev = dev;
             this.flags = flags;
         }
+    }
+
+    public static final class UeventEvent {
+        public final String action;
+        public final UsbBridgeLogic.UsbDeviceInfo device;
+
+        public UeventEvent(String action, UsbBridgeLogic.UsbDeviceInfo device) {
+            if (!isValidUeventAction(action)) {
+                throw new IllegalArgumentException("Invalid uevent action: " + action);
+            }
+            if (device == null) {
+                throw new IllegalArgumentException("device must not be null");
+            }
+            this.action = action;
+            this.device = device;
+        }
+    }
+
+    public static boolean isValidUeventAction(String action) {
+        return UEVENT_ACTION_ADD.equals(action)
+            || UEVENT_ACTION_CHANGE.equals(action)
+            || UEVENT_ACTION_REMOVE.equals(action);
+    }
+
+    /**
+     * Computes deterministic Linux hotplug uevents transitioning from {@code prev} to {@code next}:
+     * emits {@code remove} for detached or replaced devices first, then {@code add} for newly
+     * attached or replacement devices, and {@code change} when an existing device's permission,
+     * strings, or raw descriptors changed.
+     */
+    public static List<UeventEvent> diffDevicesForUevent(
+            List<UsbBridgeLogic.UsbDeviceInfo> prev,
+            List<UsbBridgeLogic.UsbDeviceInfo> next) {
+        Map<UsbBridgeLogic.BusDev, UsbBridgeLogic.UsbDeviceInfo> prevMap = indexByBusDev(prev);
+        Map<UsbBridgeLogic.BusDev, UsbBridgeLogic.UsbDeviceInfo> nextMap = indexByBusDev(next);
+        if (prevMap.isEmpty() && nextMap.isEmpty()) {
+            return Collections.emptyList();
+        }
+        List<UeventEvent> out = new ArrayList<>();
+        for (Map.Entry<UsbBridgeLogic.BusDev, UsbBridgeLogic.UsbDeviceInfo> e : prevMap.entrySet()) {
+            UsbBridgeLogic.UsbDeviceInfo oldDev = e.getValue();
+            UsbBridgeLogic.UsbDeviceInfo newDev = nextMap.get(e.getKey());
+            if (newDev == null || isDeviceIdentityReplaced(oldDev, newDev)) {
+                out.add(new UeventEvent(UEVENT_ACTION_REMOVE, oldDev));
+            }
+        }
+        for (Map.Entry<UsbBridgeLogic.BusDev, UsbBridgeLogic.UsbDeviceInfo> e : nextMap.entrySet()) {
+            UsbBridgeLogic.UsbDeviceInfo newDev = e.getValue();
+            UsbBridgeLogic.UsbDeviceInfo oldDev = prevMap.get(e.getKey());
+            if (oldDev == null || isDeviceIdentityReplaced(oldDev, newDev)) {
+                out.add(new UeventEvent(UEVENT_ACTION_ADD, newDev));
+            } else if (hasDeviceMetadataChanged(oldDev, newDev)) {
+                out.add(new UeventEvent(UEVENT_ACTION_CHANGE, newDev));
+            }
+        }
+        return out.isEmpty() ? Collections.emptyList() : Collections.unmodifiableList(out);
+    }
+
+    /**
+     * Encodes one Linux kernel-format NUL-delimited {@code NETLINK_KOBJECT_UEVENT} datagram
+     * ({@code <= VUSB_MAX_UEVENT_LEN}) accepted directly by both {@code libudev}/{@code sd-device}
+     * and {@code libusb} {@code linux_netlink.c}.
+     */
+    public static byte[] encodeKernelUevent(
+            String action, UsbBridgeLogic.UsbDeviceInfo dev, long seqNum) {
+        if (!isValidUeventAction(action)) {
+            throw new IllegalArgumentException("Invalid uevent action: " + action);
+        }
+        if (dev == null) {
+            throw new IllegalArgumentException("dev must not be null");
+        }
+        String node = dev.sysfsNodeName();
+        String devPath = "/devices/virtual/usb/" + node;
+        String bus3 = String.format(Locale.ROOT, "%03d", dev.busNum);
+        String dev3 = String.format(Locale.ROOT, "%03d", dev.devNum);
+        String productTuple = Integer.toHexString(dev.vendorId)
+            + "/" + Integer.toHexString(dev.productId)
+            + "/" + Integer.toHexString(dev.bcdDevice());
+        long safeSeq = Math.max(1L, seqNum);
+
+        StringBuilder sb = new StringBuilder(256);
+        sb.append(action).append('@').append(devPath).append('\0');
+        sb.append("ACTION=").append(action).append('\0');
+        sb.append("DEVPATH=").append(devPath).append('\0');
+        sb.append("SUBSYSTEM=usb\0");
+        sb.append("DEVTYPE=usb_device\0");
+        sb.append("MAJOR=").append(UsbBridgeLogic.USB_CHAR_MAJOR).append('\0');
+        sb.append("MINOR=").append(dev.charMinor()).append('\0');
+        sb.append("DEVNAME=bus/usb/").append(bus3).append('/').append(dev3).append('\0');
+        sb.append("BUSNUM=").append(bus3).append('\0');
+        sb.append("DEVNUM=").append(dev3).append('\0');
+        sb.append("PRODUCT=").append(productTuple).append('\0');
+        sb.append("TYPE=").append(dev.deviceClass).append('/')
+            .append(dev.deviceSubclass).append('/')
+            .append(dev.deviceProtocol).append('\0');
+        sb.append("SEQNUM=").append(safeSeq).append('\0');
+
+        byte[] raw = sb.toString().getBytes(StandardCharsets.UTF_8);
+        if (raw.length <= VUSB_MAX_UEVENT_LEN) {
+            return raw;
+        }
+        int cut = VUSB_MAX_UEVENT_LEN;
+        while (cut > 0 && raw[cut - 1] != 0) {
+            cut--;
+        }
+        return Arrays.copyOf(raw, cut);
+    }
+
+    /**
+     * Returns {@code true} when a non-blocking {@code sendUnixPacketNoWait} return code indicates
+     * a permanently dead subscriber socket (any error other than transient {@code -EAGAIN}).
+     */
+    public static boolean isFatalSubscriberSendError(int sendRc) {
+        return sendRc < 0 && sendRc != NEG_EAGAIN;
+    }
+
+    /** Counts unique valid USB devices that currently have Android USB permission granted. */
+    public static int countAuthorizedDevices(List<UsbBridgeLogic.UsbDeviceInfo> devices) {
+        Map<UsbBridgeLogic.BusDev, UsbBridgeLogic.UsbDeviceInfo> map = indexByBusDev(devices);
+        int count = 0;
+        for (UsbBridgeLogic.UsbDeviceInfo d : map.values()) {
+            if (d.hasPermission) count++;
+        }
+        return count;
+    }
+
+    private static Map<UsbBridgeLogic.BusDev, UsbBridgeLogic.UsbDeviceInfo> indexByBusDev(
+            List<UsbBridgeLogic.UsbDeviceInfo> devices) {
+        if (devices == null || devices.isEmpty()) {
+            return Collections.emptyMap();
+        }
+        Map<UsbBridgeLogic.BusDev, UsbBridgeLogic.UsbDeviceInfo> map = new LinkedHashMap<>();
+        int limit = Math.min(devices.size(), UsbBridgeLogic.MAX_DEVICES);
+        for (int i = 0; i < limit; i++) {
+            UsbBridgeLogic.UsbDeviceInfo d = devices.get(i);
+            if (d == null || !UsbBridgeLogic.isValidBusDev(d.busNum, d.devNum)) continue;
+            map.put(new UsbBridgeLogic.BusDev(d.busNum, d.devNum), d);
+        }
+        return map;
+    }
+
+    private static boolean isDeviceIdentityReplaced(
+            UsbBridgeLogic.UsbDeviceInfo prev, UsbBridgeLogic.UsbDeviceInfo next) {
+        if (prev.vendorId != next.vendorId || prev.productId != next.productId) {
+            return true;
+        }
+        return !prev.serial.isEmpty() && !next.serial.isEmpty()
+            && !prev.serial.equals(next.serial);
+    }
+
+    private static boolean hasDeviceMetadataChanged(
+            UsbBridgeLogic.UsbDeviceInfo prev, UsbBridgeLogic.UsbDeviceInfo next) {
+        if (prev.hasPermission != next.hasPermission
+                || prev.deviceClass != next.deviceClass
+                || prev.deviceSubclass != next.deviceSubclass
+                || prev.deviceProtocol != next.deviceProtocol
+                || prev.interfaceCount != next.interfaceCount
+                || !prev.manufacturer.equals(next.manufacturer)
+                || !prev.product.equals(next.product)
+                || !prev.serial.equals(next.serial)
+                || prev.rawDescriptorsLength() != next.rawDescriptorsLength()) {
+            return true;
+        }
+        if (prev.rawDescriptorsLength() == 0) {
+            return false;
+        }
+        return !Arrays.equals(prev.rawDescriptorsCopy(), next.rawDescriptorsCopy());
     }
 
     /**

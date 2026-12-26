@@ -21,9 +21,11 @@ import today.honkai.oronix.core.ComponentHubLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.core.UpdateManifestLogic;
+import today.honkai.oronix.platform.SessionManager;
 import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.usb.UsbBridgeClient;
 import today.honkai.oronix.usb.UsbBridgeLogic;
+import today.honkai.oronix.usb.UsbServer;
 import today.honkai.oronix.usb.UsbStorageLogic;
 import today.honkai.oronix.usb.UsbStorageManager;
 
@@ -104,6 +106,7 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
         UsbBridgeClient.StatusSnapshot snap = UsbBridgeClient.getInstance().getStatusSnapshot(act);
         boolean enabled = PrefsStore.isUsbBridgeEnabled(act);
         boolean storageMountEnabled = PrefsStore.isUsbStorageMountEnabled(act);
+        boolean sdlHidEnabled = PrefsStore.isUsbSdlHidLibusbEnabled(act);
         boolean companionVerified = snap.installed && snap.signatureValid && !snap.packageDisabled;
 
         int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
@@ -217,7 +220,7 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
             card.addView(btns, UiKit.lpMatchWrap(act, 12, 0));
         });
 
-        /* 2. Switches (USB Bridge + Removable Storage Auto-Mapping) */
+        /* 2. Switches (USB Bridge + Removable Storage Auto-Mapping + Opt-In SDL HID libusb) */
         form.section(I18n.t(S.setsec_usb_sec_options), card -> {
             card.toggle(I18n.t(S.setsec_usb_enable_title), I18n.t(S.setsec_usb_enable_sub),
                 enabled, on -> applyUsbBridgeEnabled(act, on));
@@ -231,6 +234,14 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
                         if (PrefsStore.isUsbBridgeEnabled(act) && LinuxService.runningCount() > 0) {
                             Toast.makeText(act, I18n.t(S.setsec_usb_restart_hint_toast), Toast.LENGTH_LONG).show();
                         }
+                        host.render();
+                    });
+            }
+            if (enabled) {
+                card.toggle(I18n.t(S.setsec_usb_sdl_hid_title), I18n.t(S.setsec_usb_sdl_hid_sub),
+                    sdlHidEnabled, on -> {
+                        PrefsStore.setUsbSdlHidLibusbEnabled(act, on);
+                        SessionManager.syncUsbSdlHidMarkerAll(act);
                         host.render();
                     });
             }
@@ -337,10 +348,17 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
         PrefsStore.setUsbBridgeEnabled(act, on);
         UsbBridgeClient.getInstance().onConfigChanged(act);
         if (on) {
+            UsbServer.onUsbBridgeEnabledChanged(act, true);
+            UsbStorageManager.reconnectAllSessions(act);
             UsbBridgeClient.getInstance().refreshDevices(act);
             UsbStorageManager.refreshAsync(act);
+        } else {
+            UsbServer.disconnectAllSessions();
+            UsbStorageManager.disconnectAllSessions();
         }
-        if (LinuxService.runningCount() > 0) {
+        SessionManager.syncUsbSdlHidMarkerAll(act);
+        LinuxService.syncUsbNotifState();
+        if (LinuxService.runningCount() > 0 && on && UsbServer.activeInstanceCount() == 0) {
             Toast.makeText(act, I18n.t(S.setsec_usb_restart_hint_toast), Toast.LENGTH_LONG).show();
         }
         host.render();

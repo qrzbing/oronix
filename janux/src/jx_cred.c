@@ -155,8 +155,20 @@ static long __attribute__((noinline)) handle_recvmsg(long fd, struct k_msghdr *m
     int nl_handled = 0;
     long nl_ret = try_recvmsg_nl(fd, msg, flags, pbuf, slot_idx, &nl_handled);
     if (nl_handled) return nl_ret;
+    uint32_t orig_namelen = (msg && msg->msg_name) ? msg->msg_namelen : 0U;
     release_slot_now(slot_idx);
     long ret = sc3(__NR_recvmsg, fd, (long)msg, flags);
+    if (vdev_uevent_enabled() && ret >= 0 && msg &&
+        (ret == 0 || msg->msg_name != NULL ||
+         (msg->msg_control != NULL &&
+          msg->msg_controllen >= sizeof(struct k_cmsghdr) + sizeof(struct k_ucred))) &&
+        vdev_is_uevent_fd((int)fd)) {
+        if (ret == 0) {
+            return vdev_handle_uevent_eof((int)fd, msg, flags);
+        }
+        vdev_patch_uevent_recvmsg(msg, orig_namelen);
+        return ret;
+    }
     if (ret < 0 || !g_fake_root || !msg || !msg->msg_control ||
         msg->msg_controllen < sizeof(struct k_cmsghdr) + sizeof(struct k_ucred)) {
         return ret;

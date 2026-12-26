@@ -794,6 +794,8 @@
   "setsec.usb_policy_ask": "Ask per device",
   "setsec.usb_policy_off": "Off",
   "setsec.usb_restart_hint_toast": "Restart running Linux instances for USB mounts to take effect",
+  "setsec.usb_sdl_hid_sub": "Off by default to avoid conflicting with the virtual gamepad bridge. Sets SDL_HINT_HIDAPI_LIBUSB=1 for newly launched games and emulators so SDL2/SDL3 apps can use native DualSense / Switch Pro HID features over USB.",
+  "setsec.usb_sdl_hid_title": "Allow SDL HID via libusb (DualSense / Switch Pro)",
   "setsec.usb_sec_companion": "UsbBridge Companion",
   "setsec.usb_sec_devices": "Connected USB Devices (/dev/bus/usb)",
   "setsec.usb_sec_options": "USB Passthrough",
