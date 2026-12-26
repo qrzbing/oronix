@@ -160,7 +160,7 @@ void c_main(unsigned long *init_sp) {
         }
     }
     if (argc - argi < 2) {
-        write_str(2, "usage: janux [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]\n");
+        write_str(2, "usage: janux [--no-fake-root] [--user <name>] [-b host[:guest[:ro|:rw]]]... <rootfs_dir> <guest_cmd> [args...]\n");
         sc1(__NR_exit_group, 2);
     }
 

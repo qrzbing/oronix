@@ -54,6 +54,7 @@ struct bind_mount {
     size_t guest_len;
     uint8_t host_canon;
     uint8_t guest_depth;
+    uint8_t rdonly;
 };
 
 struct addr_range {
@@ -98,6 +99,7 @@ static size_t g_rootfs_len;
 static int g_rootfs_canon;
 static struct bind_mount g_binds[MAX_BINDS];
 static int g_nbinds;
+static int g_has_ro_binds = 0;
 static size_t g_max_bind_guest_len;
 static char g_guest_exe[PATH_MAX_LEN];
 static char g_ipc_dir[PATH_MAX_LEN];

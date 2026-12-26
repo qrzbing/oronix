@@ -450,6 +450,7 @@ static void __attribute__((noinline)) dmnt_activate(void) {
 
         for (int i = 0; i < g_nbinds; i++) {
             uint32_t fl = 0;
+            if (g_binds[i].rdonly) fl |= DMNT_RDONLY;
             if (vdev_has_sys_dev_char_filter() && g_binds[i].guest_len == 13 &&
                 c_strcmp(g_binds[i].guest, "/sys/dev/char") == 0) {
                 fl |= DMNT_VDEV_SYS_CHAR;
@@ -815,6 +816,11 @@ static int __attribute__((noinline)) dmnt_try_open_proc_dirfd(
         return 1;
     }
     if (dyn_mnt_active()) {
+        long ro = check_open_ro(p2, p2, flags, 0);
+        if (ro < 0) {
+            *ret_out = ro;
+            return 1;
+        }
         long r = host_open_with_proc_fallback(p2, flags, mode);
         if (r >= 0 && r < DMNT_DFD_SLOTS) {
             char fd_p[40];
@@ -842,63 +848,6 @@ static int __attribute__((noinline)) dmnt_try_open_resolved_special(
         return 1;
     }
     return 0;
-}
-
-/* Enforce MNT_RDONLY on mutating open/openat while matching Linux EEXIST & char/fifo device rules.
- * When deferred != 0 (RP_DEFER_LEAF), returns -ELOOP on leaf symlinks so caller falls back to full RP_FOLLOW. */
-static long __attribute__((noinline)) dmnt_check_open_ro(const char *host, const char *vpath,
-                                                         long flags, int deferred) {
-    if (flags & O_PATH) return 0;
-    if (!vpath || vpath[0] == '\0') return 0;
-    int acc = (int)(flags & O_ACCMODE);
-    int want_write = (acc != O_RDONLY) || ((flags & (O_CREAT | O_TRUNC)) != 0);
-    if (!want_write) return 0;
-    if (!dmnt_is_ro(vpath, c_strlen(vpath))) return 0;
-
-    int excl_creat = (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
-    int nofollow = deferred || ((flags & O_NOFOLLOW) != 0) || excl_creat;
-    struct stat st;
-    long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st,
-                  nofollow ? AT_SYMLINK_NOFOLLOW : 0);
-    if (sr == 0) {
-        if (deferred && S_ISLNK(st.st_mode)) return -ELOOP;
-        if (excl_creat) return -EEXIST;
-        if (acc == O_RDONLY && !(flags & O_TRUNC)) return 0;
-        if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
-            S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) {
-            return 0;
-        }
-        return -EROFS;
-    }
-    return (flags & O_CREAT) ? -EROFS : sr;
-}
-
-/* Enforce MNT_RDONLY on path creation/mutation (called from resolve_guest_path_bufs). */
-static int __attribute__((noinline)) dmnt_check_path_ro(const char *host, const char *vpath,
-                                                        size_t vlen, int check_create) {
-    if (vlen == 0 || !dmnt_is_ro(vpath, vlen)) return 0;
-    if (check_create) {
-        struct stat st;
-        if (sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st, AT_SYMLINK_NOFOLLOW) == 0) {
-            return -EEXIST;
-        }
-    }
-    return -EROFS;
-}
-
-/* Enforce MNT_RDONLY on access(W_OK), exempting char/blk/fifo/sock devices like Linux inode_permission. */
-static long __attribute__((noinline)) dmnt_check_access_w_ro(const char *host, const char *vpath,
-                                                             int nofollow) {
-    if (!vpath || vpath[0] == '\0') return 0;
-    if (!dmnt_is_ro(vpath, c_strlen(vpath))) return 0;
-    struct stat st;
-    if (sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st,
-            nofollow ? AT_SYMLINK_NOFOLLOW : 0) == 0 &&
-        (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
-         S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode))) {
-        return 0;
-    }
-    return -EROFS;
 }
 
 /* --- Tmpfs backing directory creation & stale-PID reaping --- */
@@ -1890,12 +1839,6 @@ static inline int dmnt_try_open_proc_dirfd(int d, const char *p, long f, long m,
 }
 static inline int dmnt_try_open_resolved_special(const char *v, long f, long *r) {
     (void)v; (void)f; (void)r; return 0;
-}
-static inline long dmnt_check_open_ro(const char *h, const char *v, long f, int d) {
-    (void)h; (void)v; (void)f; (void)d; return 0;
-}
-static inline long dmnt_check_access_w_ro(const char *h, const char *v, int nf) {
-    (void)h; (void)v; (void)nf; return 0;
 }
 static inline long handle_mount_syscall(const char *s, const char *t, const char *fs,
                                         unsigned long mf, const void *d, struct scratch_slot *sc) {

@@ -297,6 +297,145 @@ static int __attribute__((noinline)) get_base_vpath(int dirfd, char *vpath, size
     return 0;
 }
 
+static int static_bind_is_ro(const char *vpath) {
+    if (__builtin_expect(!g_has_ro_binds, 1)) return 0;
+    if (!vpath || vpath[0] == '\0') return 0;
+    int bi = find_bind_by_guest(vpath);
+    if (bi < 0) return 0;
+    if (vdev_has_sys_dev_char_filter() && g_binds[bi].guest_len == 13 &&
+        c_strcmp(g_binds[bi].guest, "/sys/dev/char") == 0 &&
+        vpath[13] == '/' && vpath[14] != '\0' &&
+        !vdev_is_sys_dev_char_entry(vpath + 14)) {
+        return 0;
+    }
+    return g_binds[bi].rdonly != 0;
+}
+
+static inline int vpath_is_ro(const char *vpath, size_t vlen) {
+    if (__builtin_expect(dyn_mnt_active(), 0)) return dmnt_is_ro(vpath, vlen);
+    return static_bind_is_ro(vpath);
+}
+
+/* Cold path: catch writes via /proc/(self|thread-self|<pid>)/fd/<N>[/<rel>] targeting a RO mount. */
+static int __attribute__((noinline)) proc_fd_vpath_is_ro(const char *vpath) {
+    const char *t = proc_strip_self_prefix(vpath, 1);
+    if (!t || c_strncmp(t, "fd/", 3) != 0) return 0;
+    t += 3;
+    if (*t < '0' || *t > '9') return 0;
+    if (*t == '0' && t[1] != '\0' && t[1] != '/') return 0;
+    long fd = 0;
+    while (*t >= '0' && *t <= '9') {
+        long d = *t++ - '0';
+        if (fd > (2147483647L - d) / 10L) return 0;
+        fd = fd * 10L + d;
+    }
+    if (*t != '\0' && *t != '/') return 0;
+
+    char host_base[PATH_MAX_LEN];
+    char fd_vp[PATH_MAX_LEN];
+    if (get_base_vpath((int)fd, fd_vp, sizeof(fd_vp), host_base, sizeof(host_base)) < 0) return 0;
+    size_t flen = c_strlen(fd_vp);
+    if (flen == 0 || fd_vp[0] != '/') return 0;
+
+    if (*t == '/') {
+        const char *p = t;
+        while (*p) {
+            while (*p == '/') p++;
+            if (!*p) break;
+            const char *cs = p;
+            while (*p && *p != '/') p++;
+            size_t cl = (size_t)(p - cs);
+            if (cl == 1 && cs[0] == '.') continue;
+            if (cl == 2 && cs[0] == '.' && cs[1] == '.') {
+                if (flen > 1) {
+                    while (flen > 1 && fd_vp[flen - 1] != '/') flen--;
+                    if (flen > 1) flen--;
+                    fd_vp[flen] = '\0';
+                }
+                continue;
+            }
+            if (flen > 1) {
+                if (flen + 1 >= sizeof(fd_vp)) return 0;
+                fd_vp[flen++] = '/';
+            }
+            if (flen + cl >= sizeof(fd_vp)) return 0;
+            memcpy(fd_vp + flen, cs, cl);
+            flen += cl;
+            fd_vp[flen] = '\0';
+        }
+    }
+    return vpath_is_ro(fd_vp, flen);
+}
+
+static inline int vpath_or_procfd_is_ro(const char *vpath, size_t vlen) {
+    if (vpath_is_ro(vpath, vlen)) return 1;
+    if (__builtin_expect(vlen >= 12 && vpath[0] == '/' && vpath[1] == 'p' &&
+                         c_strncmp(vpath, "/proc/", 6) == 0, 0)) {
+        return proc_fd_vpath_is_ro(vpath);
+    }
+    return 0;
+}
+
+/* Enforce read-only mounts (static -b ...:ro and dynamic DMNT_RDONLY) on mutating open/openat
+ * while matching Linux EEXIST, O_NOFOLLOW ELOOP, and char/blk/fifo/sock device rules.
+ * When deferred != 0 (RP_DEFER_LEAF), returns -ELOOP on leaf symlinks so caller falls back to full RP_FOLLOW. */
+static long __attribute__((noinline)) check_open_ro(const char *host, const char *vpath,
+                                                    long flags, int deferred) {
+    if (flags & O_PATH) return 0;
+    if (!vpath || vpath[0] == '\0') return 0;
+    int acc = (int)(flags & O_ACCMODE);
+    int want_write = (acc != O_RDONLY) || ((flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0);
+    if (!want_write) return 0;
+    if (!vpath_or_procfd_is_ro(vpath, c_strlen(vpath))) return 0;
+
+    int excl_creat = (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
+    int nofollow = deferred || ((flags & O_NOFOLLOW) != 0) || excl_creat;
+    struct stat st;
+    long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st,
+                  nofollow ? AT_SYMLINK_NOFOLLOW : 0);
+    if (sr == 0) {
+        if (deferred && S_ISLNK(st.st_mode)) return -ELOOP;
+        if (excl_creat) return -EEXIST;
+        if ((flags & O_NOFOLLOW) && S_ISLNK(st.st_mode)) return -ELOOP;
+        if (acc == O_RDONLY && !(flags & (O_TRUNC | O_APPEND))) return 0;
+        if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
+            S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) {
+            return 0;
+        }
+        return -EROFS;
+    }
+    return (flags & O_CREAT) ? -EROFS : sr;
+}
+
+/* Enforce read-only mounts on path creation/mutation (called from resolve_guest_path_bufs). */
+static int __attribute__((noinline)) check_path_ro(const char *host, const char *vpath,
+                                                   size_t vlen, int check_create) {
+    if (vlen == 0 || !vpath_or_procfd_is_ro(vpath, vlen)) return 0;
+    if (check_create) {
+        struct stat st;
+        if (sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st, AT_SYMLINK_NOFOLLOW) == 0) {
+            return -EEXIST;
+        }
+    }
+    return -EROFS;
+}
+
+/* Enforce read-only mounts on access(W_OK), exempting char/blk/fifo/sock devices like Linux inode_permission. */
+static long __attribute__((noinline)) check_access_w_ro(const char *host, const char *vpath,
+                                                        int nofollow) {
+    if (!vpath || vpath[0] == '\0') return 0;
+    if (!vpath_or_procfd_is_ro(vpath, c_strlen(vpath))) return 0;
+    struct stat st;
+    long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)host, (long)&st,
+                  nofollow ? AT_SYMLINK_NOFOLLOW : 0);
+    if (sr < 0) return sr;
+    if (S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) ||
+        S_ISFIFO(st.st_mode) || S_ISSOCK(st.st_mode)) {
+        return 0;
+    }
+    return -EROFS;
+}
+
 /*
  * Resolve (dirfd, guest_path) inside the virtual root, following symlinks in userspace
  * so absolute symlinks (e.g., /lib64/ld-linux-x86-64.so.2 -> /usr/lib/...) stay jailed.
@@ -656,8 +795,9 @@ static int __attribute__((noinline)) resolve_guest_path_bufs(
         if (map_rc < 0) return map_rc;
     }
     if (sc) sc->leaf_is_pass = (uint8_t)host_is_pass;
-    if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE)) && dyn_mnt_active(), 0)) {
-        return dmnt_check_path_ro(host_out, vpath, vlen, (flags & RP_CHECK_RO_CREATE) != 0);
+    if (__builtin_expect((flags & (RP_CHECK_RO | RP_CHECK_RO_CREATE)) &&
+                         (dyn_mnt_active() || g_has_ro_binds), 0)) {
+        return check_path_ro(host_out, vpath, vlen, (flags & RP_CHECK_RO_CREATE) != 0);
     }
     return 0;
 }
@@ -860,19 +1000,34 @@ static void add_bind_mount(const char *spec) {
     while (*colon && *colon != ':') colon++;
     char host_raw[PATH_MAX_LEN];
     const char *guest_raw;
+    size_t gl;
+    uint8_t rdonly = 0;
     if (*colon == ':') {
         size_t hl = (size_t)(colon - spec);
         if (hl == 0 || hl >= sizeof(host_raw)) die("invalid -b host path", 0);
         memcpy(host_raw, spec, hl);
         host_raw[hl] = '\0';
         guest_raw = colon + 1;
+        const char *colon2 = guest_raw;
+        while (*colon2 && *colon2 != ':') colon2++;
+        gl = (size_t)(colon2 - guest_raw);
+        if (*colon2 == ':') {
+            const char *opt = colon2 + 1;
+            if (c_strcmp(opt, "ro") == 0) {
+                rdonly = 1;
+            } else if (c_strcmp(opt, "rw") == 0) {
+                rdonly = 0;
+            } else {
+                die("invalid -b mount option (expected :ro or :rw)", 0);
+            }
+        }
     } else {
         size_t hl = c_strlen(spec);
         if (hl == 0 || hl >= sizeof(host_raw)) die("invalid -b path", 0);
         memcpy(host_raw, spec, hl + 1);
         guest_raw = spec;
+        gl = hl;
     }
-    size_t gl = c_strlen(guest_raw);
     if (gl == 0 || guest_raw[0] != '/' || gl >= PATH_MAX_LEN) die("invalid -b guest path (must be absolute)", 0);
     while (gl > 1 && guest_raw[gl - 1] == '/') gl--;
     if (gl == 1) die("invalid -b guest path (cannot bind /)", 0);
@@ -899,6 +1054,8 @@ static void add_bind_mount(const char *spec) {
         if (bm->guest[i] == '/' && gdepth < 255) gdepth++;
     }
     bm->guest_depth = gdepth;
+    bm->rdonly = rdonly;
+    if (rdonly) g_has_ro_binds = 1;
     if (gl > g_max_bind_guest_len) g_max_bind_guest_len = gl;
     g_nbinds++;
 }
