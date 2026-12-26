@@ -65,6 +65,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private boolean pendingPlatformSync;
     private boolean pendingPlatformHide;
     private boolean guestFocusPreservedWhileUnfocused;
+    private boolean hadWaylandEditorBeforeFocusLoss;
+    private boolean provisionalWlBind;
+    private int savedImeHint;
+    private int savedImePurpose;
     private boolean imeInputActive;
     private long lastPinShowMs;
 
@@ -534,6 +538,49 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         syncHardwareKeyboardPolicy(newConfig);
     }
 
+    /**
+     * Called synchronously from {@code Activity.onWindowFocusChanged(true)} — right before
+     * Android's {@code ImeFocusController.onPostWindowFocus()} queries {@code onCheckIsTextEditor()} —
+     * so split-screen/freeform focus handoffs back into a Linux editor deliver a valid
+     * {@code EditorInfo} atomically (zero keyboard bounce, zero Resize twitch), mirroring
+     * how native Android {@code EditText} preserves view focus across split-screen switches.
+     */
+    public void onWindowFocusGainedSync(boolean resumed) {
+        guestFocusPreservedWhileUnfocused = false;
+        if (!isHostAlive() || winId() <= 0) return;
+        if (wlDisablePending && wlEnabled) {
+            cancelPendingImeDisable();
+            provisionalWlBind = true;
+            return;
+        }
+        Configuration cfg = hostConfig();
+        boolean hwKbd = isHardKeyboardActive(cfg);
+        ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
+        if (ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                resumed, hadWaylandEditorBeforeFocusLoss, wlEnabled, hwKbd, effCfg, userOverride)) {
+            hadWaylandEditorBeforeFocusLoss = false;
+            provisionalWlBind = true;
+            wlEnabled = true;
+            wlSuppressAuto = false;
+            imeHint = savedImeHint;
+            imePurpose = savedImePurpose;
+            ImePolicyLogic.ImeDecision dec = ImePolicyLogic.evaluate(
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, hwKbd, effCfg, userOverride, imeInsetsVisible);
+            currentAutoLevel = dec.autoLevel;
+            currentEffectiveLevel = dec.effectiveLevel;
+            currentBinding = dec.binding;
+            currentSoftUi = dec.softUi;
+            pendingPlatformSync = false;
+            pendingPlatformHide = false;
+            bindingDirty = false;
+            View targetV = targetView();
+            if (targetV != null && !targetV.hasFocus()) {
+                targetV.requestFocus();
+            }
+            emitDebugSnapshotIfActive();
+        }
+    }
+
     public void onWindowFocusGainedPost() {
         guestFocusPreservedWhileUnfocused = false;
         Configuration cfg = hostConfig();
@@ -571,6 +618,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         hwKbdObserver.unregister();
         imeReshowToken++;
         guestFocusPreservedWhileUnfocused = false;
+        hadWaylandEditorBeforeFocusLoss = false;
+        provisionalWlBind = false;
         cancelDeferredRestartInput();
         if (userOverride == ImePolicyLogic.UserOverride.PIN_SHOW) {
             userOverride = ImePolicyLogic.UserOverride.AUTO;
@@ -593,6 +642,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         pendingPlatformSync = false;
         pendingPlatformHide = false;
         guestFocusPreservedWhileUnfocused = false;
+        hadWaylandEditorBeforeFocusLoss = false;
+        provisionalWlBind = false;
         userOverride = ImePolicyLogic.UserOverride.AUTO;
     }
 
@@ -659,6 +710,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         if (activeIc != null) activeIc.resetLocal();
         wlEnabled = false;
         wlSuppressAuto = false;
+        hadWaylandEditorBeforeFocusLoss = false;
+        provisionalWlBind = false;
         imeHint = 0;
         imePurpose = 0;
         hasImeCursor = false;
@@ -876,6 +929,15 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private void commitImeDisable() {
         wlDisablePending = false;
         if (!wlEnabled) return;
+        boolean focused = hasWindowFocus();
+        if (!focused && !wlSuppressAuto) {
+            hadWaylandEditorBeforeFocusLoss = true;
+            savedImeHint = imeHint;
+            savedImePurpose = imePurpose;
+        } else {
+            hadWaylandEditorBeforeFocusLoss = false;
+        }
+        provisionalWlBind = false;
         boolean withinManualGrace = userOverride == ImePolicyLogic.UserOverride.PIN_SHOW
             && (SystemClock.uptimeMillis() - lastPinShowMs) < IME_MANUAL_GRACE_MS;
         wlEnabled = false;
@@ -904,12 +966,15 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             }
             return;
         }
+        boolean wasProvisional = provisionalWlBind;
+        provisionalWlBind = false;
+        hadWaylandEditorBeforeFocusLoss = false;
         boolean fromDebounce = wlDisablePending;
         cancelPendingImeDisable();
 
         boolean wasEnabled = wlEnabled;
         boolean isFreshEnable = !wasEnabled && !fromDebounce;
-        boolean contentChanged = imeHint != hint || imePurpose != purpose;
+        boolean contentChanged = imeHint != hint || imePurpose != purpose || wlSuppressAuto != suppressAuto;
 
         wlEnabled = true;
         wlSuppressAuto = suppressAuto;
@@ -924,7 +989,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         userOverride = ImePolicyLogic.nextOverrideOnTextInputEnable(
             userOverride, effCfg.dismissPolicy, isFreshEnable, isHardKeyboardActive(cfg));
 
-        if (!wasEnabled || fromDebounce || state == 2 || contentChanged) {
+        if (!wasEnabled || fromDebounce || (state == 2 && !wasProvisional) || contentChanged) {
             bindingDirty = true;
         }
         reconcile(cfg, false, false, false);

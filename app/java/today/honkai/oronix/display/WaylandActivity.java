@@ -303,6 +303,7 @@ public final class WaylandActivity extends Activity
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
         if (hasFocus) {
+            ime.onWindowFocusGainedSync(resumed);
             WaylandTaskController.onWindowFocused(this);
             applyDisplaySettings();
             WaylandServer.syncClipboardFromAndroid(this);

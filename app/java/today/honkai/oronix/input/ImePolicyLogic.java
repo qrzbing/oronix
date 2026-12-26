@@ -978,6 +978,27 @@ public final class ImePolicyLogic {
     }
 
     /**
+     * Returns true when a resumed host regaining Android window focus (e.g. switching between
+     * split-screen/freeform windows) should synchronously re-arm its Wayland editor binding
+     * inside {@code Activity.onWindowFocusChanged(true)} — right before Android's
+     * {@code ImeFocusController.onPostWindowFocus()} queries {@code onCheckIsTextEditor()} —
+     * so Android IMMS receives a valid {@code EditorInfo} atomically and never drops/bounces
+     * the soft keyboard or twitches the Resize viewport while awaiting Wayland's async
+     * {@code zwp_text_input_v3.enable} round-trip.
+     */
+    public static boolean shouldProvisionalRebindOnFocusGain(boolean resumed,
+                                                             boolean hadWaylandEditorBeforeFocusLoss,
+                                                             boolean wlEnabled,
+                                                             boolean hwKeyboardActive,
+                                                             EffectiveImeConfig cfg,
+                                                             UserOverride override) {
+        if (!resumed || !hadWaylandEditorBeforeFocusLoss || wlEnabled) return false;
+        ImeDecision dec = evaluate(
+            GuestTarget.WL_TEXT_ACTIVE, hwKeyboardActive, cfg, override, false);
+        return dec.binding == BindingState.BOUND_WAYLAND;
+    }
+
+    /**
      * Computes the exact view-coordinate tap-near-IME-cursor bounding box used by
      * {@link #isTapNearImeCursor}, allowing the visual IME debug overlay to render the real hit zone.
      */

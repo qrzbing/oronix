@@ -404,6 +404,7 @@ public final class TouchpadControllerActivity extends Activity
         if (hasFocus) {
             WaylandServer.syncClipboardFromAndroid(this);
             if (!isStartMenuOpen()) {
+                ime.onWindowFocusGainedSync(resumed);
                 if (activeWinId > 0) {
                     WaylandServer.setFocus(activeWinId, true);
                     int mask = railLogic.getActiveVirtualModMask();

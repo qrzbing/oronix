@@ -1007,6 +1007,32 @@ public final class ImePolicyLogicTest {
         check(!ImePolicyLogic.shouldReleaseDeferredGuestFocus(false, false, false),
             "non-preserved focus does not double-release");
 
+        /* Split-screen / freeform synchronous provisional Wayland rebind on window focus gain */
+        check(ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "resumed touch host with pre-focus-loss editor provisionally rebinds synchronously");
+        check(ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, true, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "resumed hwKbd android_ime host with pre-focus-loss editor provisionally rebinds");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, true, cfgDirectAlwaysBtn, ImePolicyLogic.UserOverride.AUTO),
+            "hwKbd direct mode does not provisionally rebind");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, false, cfgNoTouchAuto, ImePolicyLogic.UserOverride.AUTO),
+            "touch autoPopup=false does not provisionally rebind");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.PIN_DIRECT),
+            "PIN_DIRECT override blocks provisional rebind");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                false, true, false, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "paused Activity never provisionally rebinds");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, false, false, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "window without prior editor never provisionally rebinds");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, true, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "already-enabled wlEnabled skips provisional rebind");
+
         /* 16. Debug overlay RectBox & ImeDebugSnapshot formatting */
         ImePolicyLogic.RectBox curBox = ImePolicyLogic.computeMappedCursorBox(100, 200, 2, 30, 10f, 20f, 1.5f, 1.5f, 2f);
         check(curBox != null && curBox.left == 160f && curBox.top == 320f && curBox.right == 163f && curBox.bottom == 365f,
