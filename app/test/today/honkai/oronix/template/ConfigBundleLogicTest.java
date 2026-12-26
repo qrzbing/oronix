@@ -794,5 +794,18 @@ public final class ConfigBundleLogicTest {
         String reserD = ConfigBundleLogic.serialize(pBk);
         check(!reserD.contains("\"pinned\"") && !reserD.contains("\"invalid\""),
             "re-serialized backup never emits pinned or invalid guestGpuMode");
+
+        /* 3. Machine-local guestGpuPackId in untrusted/legacy JSON is safely ignored and never re-serialized */
+        String withPackId = "{\n"
+            + "  \"schemaVersion\": 1, \"format\": \"oronix-config\", \"kind\": \"instance\",\n"
+            + "  \"name\": \"WithLocalPackId\",\n"
+            + "  \"instance\": { \"guestGpuMode\": \"pinned\", \"guestGpuPackId\": \"../etc/passwd\" }\n"
+            + "}";
+        ConfigBundleLogic.ConfigBundle parsedPack = ConfigBundleLogic.parseJson(withPackId, false);
+        check("default".equals(parsedPack.instance.guestGpuMode),
+            "pinned with stray guestGpuPackId normalizes cleanly to default");
+        String reserPack = ConfigBundleLogic.serialize(parsedPack);
+        check(!reserPack.contains("guestGpuPackId") && !reserPack.contains("passwd"),
+            "machine-local guestGpuPackId is never retained or re-serialized");
     }
 }

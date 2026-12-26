@@ -644,6 +644,103 @@ public final class DiagnosticsLogicTest {
             "stopped #3 omits rt probe field cleanly");
     }
 
+    private static void testGpuCatalogV2AndWsiSentinelDiagnostics() {
+        /* 1. Format helpers */
+        checkEq("verified (seq=42, generated=2026-12-26T05:00:00Z, source=Era-Nova/oronix-gpu)",
+            DiagnosticsLogic.formatCatalogV2Status(true, 42L, "2026-12-26T05:00:00Z"),
+            "verified Catalog v2 status format");
+        checkEq("seed-only fallback (no verified online catalog cached)",
+            DiagnosticsLogic.formatCatalogV2Status(false, 0L, ""),
+            "seed-only fallback format");
+        checkEq("family=turnip · channel=turnip/standard · ver=v27.0.0-r3 · minApi=30 · libhardware=yes · sha256=abcdef012345 · source=catalog",
+            DiagnosticsLogic.formatHostDriverV2Meta(
+                "turnip", "turnip/standard", "v27.0.0-r3", 30, true,
+                "ABCDEF0123456789abcdef0123456789abcdef0123456789abcdef0123456789", "catalog"),
+            "Host v2 meta format truncates sha256 to 12 hex prefix");
+        checkEq("not installed",
+            DiagnosticsLogic.formatHostDriverV2Meta("", "", "", 0, false, "", ""),
+            "empty Host v2 meta -> not installed");
+        checkEq("current=panvk-kirin990-v1 · family=panvk · channel=panvk/kirin990 · ver=kirin-1 · sha256=112233445566 · installedPacks=3",
+            DiagnosticsLogic.formatGuestGpuStoreSummary(
+                "panvk-kirin990-v1", "panvk", "panvk/kirin990", "kirin-1",
+                "11223344556677889900aabbccddeeff11223344556677889900aabbccddeeff", 3),
+            "Guest GPU store summary with current pack");
+        checkEq("current=none · installedPacks=0",
+            DiagnosticsLogic.formatGuestGpuStoreSummary("", "", "", "", "", -2),
+            "empty Guest GPU store summary clamps negative count");
+        checkEq("n/a", DiagnosticsLogic.formatWsiSentinelStatus(false, Collections.singletonList("libwayland-client.so.0")),
+            "WSI check not applicable -> n/a");
+        checkEq("ready", DiagnosticsLogic.formatWsiSentinelStatus(true, Collections.emptyList()),
+            "WSI check ready");
+        checkEq("MISSING(libwayland-client.so.0,libxcb.so.1)",
+            DiagnosticsLogic.formatWsiSentinelStatus(true, Arrays.asList("libwayland-client.so.0", "libxcb.so.1")),
+            "WSI check missing list");
+
+        /* 2. Report rendering & Update Base hint detection */
+        DiagnosticsLogic.Snapshot snapWithMissingWsi = DiagnosticsLogic.Snapshot.builder()
+            .generatedAtUtc("2026-12-26T12:00:00Z")
+            .appVersion("0.6.0")
+            .gpuRenderer("Mali-G76")
+            .recommendedTurnipVariant("panvk/kirin990 quirks=kirin990-kbase")
+            .gpuCatalogV2Status(DiagnosticsLogic.formatCatalogV2Status(true, 17L, "2026-12-26T11:00:00Z"))
+            .hostDriverV2Meta(DiagnosticsLogic.formatHostDriverV2Meta(
+                "panvk", "panvk/kirin990", "kirin-1", 28, false,
+                "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "catalog"))
+            .guestGpuStoreStatus(DiagnosticsLogic.formatGuestGpuStoreSummary(
+                "panvk-kirin990-k1", "panvk", "panvk/kirin990", "kirin-1",
+                "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", 2))
+            .activeGpuQuirkEnvKeys(Arrays.asList("PANVK_KBASE_DRI3", "MESA_DEBUG"))
+            .instances(Arrays.asList(
+                new DiagnosticsLogic.InstanceSummary(
+                    "Nix", "janux", false, true, false, "HOST_ONLY", "PanVK-Kirin990 · kirin-1",
+                    5, -1L, 1, false, false, "global", "", null,
+                    "default", "panvk-kirin990-k1", true,
+                    Arrays.asList("libwayland-client.so.0", "libX11-xcb.so.1"),
+                    Collections.singletonList("PANVK_KBASE_DRI3")),
+                new DiagnosticsLogic.InstanceSummary(
+                    "Nix", "janux", false, true, false, "TURNIP_ZINK", "PanVK-Kirin990 · kirin-1",
+                    3, -1L, 1, false, false, "global", "", null,
+                    "pinned", "panvk-kirin990-k1", true,
+                    Collections.emptyList(),
+                    Collections.singletonList("PANVK_KBASE_DRI3"))))
+            .build();
+
+        List<String> hints = DiagnosticsLogic.detectDiagnosticHints(snapWithMissingWsi);
+        checkEq(1, hints.size(), "one Update Base hint detected for missing WSI sentinel libs");
+        check(hints.get(0).contains("Update Base")
+            && hints.get(0).contains("libwayland-client.so.0")
+            && hints.get(0).contains("libX11-xcb.so.1")
+            && hints.get(0).contains("1 instance(s)"),
+            "Update Base hint lists missing libs and affected count: " + hints.get(0));
+
+        String report = DiagnosticsLogic.buildReport(snapWithMissingWsi);
+        check(report.contains("GPU Catalog v2: verified (seq=17, generated=2026-12-26T11:00:00Z, source=Era-Nova/oronix-gpu)\n"),
+            "report includes verified Catalog v2 line");
+        check(report.contains("Host Driver v2 Meta: family=panvk · channel=panvk/kirin990 · ver=kirin-1 · minApi=28 · libhardware=no · sha256=aaaaaaaaaaaa · source=catalog\n"),
+            "report includes Host v2 meta line");
+        check(report.contains("Guest GPU Store (/run/oronix/gpu): current=panvk-kirin990-k1 · family=panvk · channel=panvk/kirin990 · ver=kirin-1 · sha256=bbbbbbbbbbbb · installedPacks=2\n"),
+            "report includes Guest GPU store line");
+        check(report.contains("Active GPU Quirk Env Keys: PANVK_KBASE_DRI3, MESA_DEBUG\n"),
+            "report includes active safe quirk env keys");
+        check(report.contains("Diagnostic Hints:\n  - Option A WSI sentinel libs missing"),
+            "report includes Diagnostic Hints section in [Graphics & Turnip]");
+        check(report.contains("gpuMode=default · pack=panvk-kirin990-k1 · wsi=MISSING(libwayland-client.so.0,libX11-xcb.so.1) · quirkEnv=PANVK_KBASE_DRI3"),
+            "per-instance missing WSI + pack + quirkEnv rendered");
+        check(report.contains("gpuMode=pinned · pack=panvk-kirin990-k1 · wsi=ready · quirkEnv=PANVK_KBASE_DRI3"),
+            "per-instance ready WSI rendered");
+
+        /* Ready snapshot produces zero hints */
+        DiagnosticsLogic.Snapshot readySnap = DiagnosticsLogic.Snapshot.builder()
+            .instances(Collections.singletonList(new DiagnosticsLogic.InstanceSummary(
+                "Nix", "janux", false, true, false, "TURNIP_ZINK", "Standard · v27",
+                2, -1L, 0, false, false, "global", "", null,
+                "default", "turnip-std-v27", true, Collections.emptyList(), Collections.emptyList())))
+            .build();
+        check(DiagnosticsLogic.detectDiagnosticHints(readySnap).isEmpty(), "ready WSI -> zero hints");
+        check(!DiagnosticsLogic.buildReport(readySnap).contains("Diagnostic Hints:"),
+            "no Diagnostic Hints section when all instances ready");
+    }
+
     public static void main(String[] args) {
         testTermWsOriginValidation();
         testRedactionRules();
@@ -651,6 +748,7 @@ public final class DiagnosticsLogicTest {
         testDiagUploadContract();
         testDedicatedTerminalsNativeRingAndTailExtraction();
         testRuntimeProbeDiagnostics();
+        testGpuCatalogV2AndWsiSentinelDiagnostics();
         System.out.println("DiagnosticsLogicTest: " + passed + " checks passed");
     }
 }

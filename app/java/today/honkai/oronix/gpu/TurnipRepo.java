@@ -211,8 +211,23 @@ public final class TurnipRepo {
                                                          boolean force,
                                                          AtomicBoolean cancel,
                                                          ProgressCallback progress) throws IOException {
+        return fetchCatalogV2Internal(ctx, force, wrapCancel(cancel), progress);
+    }
+
+    /** {@link HttpClient.CancelToken} overload allowing immediate HTTP socket abort on cancel. */
+    public static GpuCatalogLogic.CatalogV2 fetchCatalogV2(Context ctx,
+                                                         boolean force,
+                                                         HttpClient.CancelToken cancel,
+                                                         ProgressCallback progress) throws IOException {
+        return fetchCatalogV2Internal(ctx, force, cancel, progress);
+    }
+
+    private static GpuCatalogLogic.CatalogV2 fetchCatalogV2Internal(Context ctx,
+                                                                  boolean force,
+                                                                  HttpClient.CancelToken cancelTok,
+                                                                  ProgressCallback progress) throws IOException {
         if (ctx == null) throw new IOException(I18n.t(S.turnip_fetch_failed));
-        checkCancel(cancel);
+        if (cancelTok != null) cancelTok.check();
 
         Context a = ctx.getApplicationContext();
         File filesDir = a.getFilesDir();
@@ -229,13 +244,12 @@ public final class TurnipRepo {
         String effProxy = PrefsStore.getProxy(a);
         Proxy proxy = HttpClient.parseProxy(effProxy);
         String savedEtag = (cached != null) ? PosixFs.readTrimmed(etagFile) : "";
-        HttpClient.CancelToken cancelTok = wrapCancel(cancel);
         List<GithubMirrorPolicy.CandidateUrl> cands = PrefsStore.githubCandidateUrls(
             a, GpuCatalogLogic.OFFICIAL_CATALOG_INDEX_URL, effProxy);
         IOException lastErr = null;
 
         for (GithubMirrorPolicy.CandidateUrl cand : cands) {
-            checkCancel(cancel);
+            if (cancelTok != null) cancelTok.check();
             if (MirrorLogic.validateHttpRedirect(
                     GpuCatalogLogic.OFFICIAL_CATALOG_INDEX_URL,
                     GpuCatalogLogic.OFFICIAL_CATALOG_INDEX_URL,
@@ -292,7 +306,7 @@ public final class TurnipRepo {
                     Log.w(TAG, warn);
                     AppLogStore.append("", AppLogStore.CAT_EVENT, "gpu", warn);
                     recordMirrorFail(cand);
-                    lastErr = new IOException("GPU Catalog v2 signature verification failed");
+                    lastErr = new IOException(I18n.t(S.turnip_catalog_v2_sig_failed));
                     continue;
                 }
 
@@ -336,11 +350,11 @@ public final class TurnipRepo {
             } catch (HttpClient.CancelledException ce) {
                 throw ce;
             } catch (IOException ioe) {
-                if (cancel != null && cancel.get()) throw new HttpClient.CancelledException();
+                if (cancelTok != null && cancelTok.isCancelled()) throw new HttpClient.CancelledException();
                 lastErr = ioe;
                 recordMirrorFail(cand);
             } catch (Throwable t) {
-                if (cancel != null && cancel.get()) throw new HttpClient.CancelledException();
+                if (cancelTok != null && cancelTok.isCancelled()) throw new HttpClient.CancelledException();
                 lastErr = new IOException(t.getMessage() != null ? t.getMessage() : t.toString(), t);
                 recordMirrorFail(cand);
             }

@@ -915,8 +915,10 @@ public final class ConfigTransferHelper {
         String bundleGpuMode = GuestConfigLogic.normalizeBundleGuestGpuMode(ib.guestGpuMode);
         if (!bundleGpuMode.isEmpty()) {
             String targetGpuMode = GuestConfigLogic.normalizeGuestGpuMode(bundleGpuMode, inst.effectiveBaseProfile());
-            if (!targetGpuMode.equals(inst.guestGpuMode)) {
+            boolean hasStalePackId = inst.guestGpuPackId != null && !inst.guestGpuPackId.isEmpty();
+            if (!targetGpuMode.equals(inst.guestGpuMode) || hasStalePackId) {
                 inst.guestGpuMode = targetGpuMode;
+                inst.guestGpuPackId = "";
                 changed = true;
             }
         }

@@ -39,6 +39,7 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.distro.SharedNixStore;
+import today.honkai.oronix.gpu.GpuCatalogLogic;
 import today.honkai.oronix.gpu.GpuDeviceProbe;
 import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipLogic;
@@ -124,7 +125,7 @@ public final class MainActivity extends OronixActivity {
         }
     };
 
-    private TurnipLogic.DeviceRecommendation deviceRec = TurnipLogic.DeviceRecommendation.unknown();
+    private GpuCatalogLogic.DeviceMatchResult deviceMatch;
     private boolean gpuProbeStarted;
     private boolean pendingStorageCheck;
     private boolean pendingBatteryCheck;
@@ -292,30 +293,24 @@ public final class MainActivity extends OronixActivity {
     }
 
     private void syncRecommendedTurnip(boolean allowAsyncProbe) {
-        if (!isArm64()) { deviceRec = TurnipLogic.DeviceRecommendation.unknown(); return; }
-        deviceRec = GpuDeviceProbe.probeRecommendation(this, GpuDeviceProbe.cachedGpuRenderer());
-        List<Instance> instances = InstanceStore.list(this);
-        TurnipLogic.HostGpuState hostState = TurnipStore.probeHostGpuState(this);
-        boolean hostReady = hostState == TurnipLogic.HostGpuState.READY_IDLE
-            || hostState == TurnipLogic.HostGpuState.ACTIVE_DMABUF;
-        boolean guestSatisfied = instances.isEmpty()
-            || TurnipStore.countInstancesWithGuestTurnip(this, instances) > 0
-            || !PrefsStore.getVkIcd(this).isEmpty();
-        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()
-            || PrefsStore.isTurnipHintDismissed(this)
-            || (hostReady && guestSatisfied)) {
+        if (!isArm64()) { deviceMatch = null; return; }
+        deviceMatch = GpuDeviceProbe.probeMatch(this, GpuDeviceProbe.cachedGpuRenderer());
+        if (!allowAsyncProbe || gpuProbeStarted || GpuDeviceProbe.isGpuProbed()) {
             return;
         }
         gpuProbeStarted = true;
         Context app = getApplicationContext();
         AsyncActionRunner.runAsync(this, () -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
-            return GpuDeviceProbe.probeRecommendation(app, gpu);
-        }, rec -> {
-            if (rec != null && (rec.status != deviceRec.status
-                    || !rec.family.equals(deviceRec.family)
-                    || !rec.variant.equals(deviceRec.variant))) {
-                deviceRec = rec;
+            return GpuDeviceProbe.probeMatch(app, gpu);
+        }, match -> {
+            UpdateHubStore.refreshSnapshotAsync(app);
+            if (match != null && (deviceMatch == null
+                    || match.supported != deviceMatch.supported
+                    || !match.familyId.equals(deviceMatch.familyId)
+                    || !match.channelId.equals(deviceMatch.channelId)
+                    || !match.quirkIds.equals(deviceMatch.quirkIds))) {
+                deviceMatch = match;
                 if (activeTab == 0) renderCurrentTab();
             }
         }, null);
@@ -499,11 +494,12 @@ public final class MainActivity extends OronixActivity {
         GuideBanners.maybeAddExternalDisplayBanner(this, p, col);
         GuideBanners.maybeAddAquicastBanner(this, p, col);
         maybeAddHomeUpdateBanner(col);
+        GuideBanners.maybeAddWsiMissingBanner(this, p, col, UpdateHubStore.getCachedSnapshot());
         ReliabilityUi.maybeAddIncidentCard(this, p, col, this::renderCurrentTab);
         boolean hasStorageGuide = GuideBanners.maybeAddStorageGuide(
             this, p, col, null, this::openStoragePermissionSettings, this::renderCurrentTab);
         boolean hasTurnipGuide = GuideBanners.maybeAddTurnipGuide(
-            this, p, col, deviceRec, instances, this::renderCurrentTab);
+            this, p, col, deviceMatch, instances, this::renderCurrentTab);
         ReliabilityUi.maybeAddBatteryGuide(this, p, col, instances.size(), running,
             hasStorageGuide, hasTurnipGuide, this::openBatterySettings, this::renderCurrentTab);
         if (instances.isEmpty()) {
@@ -1077,7 +1073,11 @@ public final class MainActivity extends OronixActivity {
         boolean gpuHasUpdate = gpuHubSt != null && gpuHubSt.actionableUpdate && !gpuHubSt.skipped;
 
         String gpuDriversSub = ComponentsActivity.gpuRowSummary(hubSnap);
-        String gpuDriversVal = gpuHasUpdate ? I18n.t(S.main_set_gpu_update_badge) : null;
+        boolean gpuMissingWsi = hubSnap != null && hubSnap.gpuSummary != null
+            && hubSnap.gpuSummary.missingWsiInstanceCount > 0;
+        String gpuDriversVal = gpuHasUpdate
+            ? I18n.t(S.main_set_gpu_update_badge)
+            : (gpuMissingWsi ? I18n.t(S.turnip_wsi_missing_pill) : null);
 
         String componentsSub;
         String componentsVal;

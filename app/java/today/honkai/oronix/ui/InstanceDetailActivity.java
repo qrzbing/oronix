@@ -20,6 +20,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,7 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.ShortcutLaunchActivity;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.display.WindowTaskMatcher;
@@ -37,11 +39,15 @@ import today.honkai.oronix.distro.FlakeAssetSync;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.gpu.GpuCatalogLogic;
 import today.honkai.oronix.gpu.GpuDeviceProbe;
+import today.honkai.oronix.gpu.GuestGpuStore;
 import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipLogic;
+import today.honkai.oronix.gpu.TurnipRepo;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.platform.TerminalActivity;
+import today.honkai.oronix.platform.UpdateHubStore;
 import today.honkai.oronix.store.StoreActivity;
 
 public final class InstanceDetailActivity extends OronixActivity {
@@ -66,9 +72,44 @@ public final class InstanceDetailActivity extends OronixActivity {
     private LinearLayout appsContainer;
     private ImageView clearSearchBtn;
 
+    private static final class GpuDetailState {
+        static final GpuDetailState EMPTY = new GpuDetailState(
+            GpuCatalogLogic.ChannelMismatch.NONE, "", false, Collections.emptyList(), false);
+
+        final GpuCatalogLogic.ChannelMismatch mismatch;
+        final String mismatchSummary;
+        final boolean missingWsiLibs;
+        final List<String> missingWsiLibNames;
+        final boolean hasNix;
+
+        GpuDetailState(GpuCatalogLogic.ChannelMismatch mismatch,
+                       String mismatchSummary,
+                       boolean missingWsiLibs,
+                       List<String> missingWsiLibNames,
+                       boolean hasNix) {
+            this.mismatch = mismatch != null ? mismatch : GpuCatalogLogic.ChannelMismatch.NONE;
+            this.mismatchSummary = mismatchSummary != null ? mismatchSummary : "";
+            this.missingWsiLibs = missingWsiLibs;
+            this.missingWsiLibNames = missingWsiLibNames != null
+                ? Collections.unmodifiableList(new ArrayList<>(missingWsiLibNames))
+                : Collections.emptyList();
+            this.hasNix = hasNix;
+        }
+
+        boolean sameAs(GpuDetailState o) {
+            if (this == o) return true;
+            if (o == null) return false;
+            return mismatch.sameAs(o.mismatch)
+                && mismatchSummary.equals(o.mismatchSummary)
+                && missingWsiLibs == o.missingWsiLibs
+                && missingWsiLibNames.equals(o.missingWsiLibNames)
+                && hasNix == o.hasNix;
+        }
+    }
+
     private List<AppCatalog.LinuxApp> allApps = new ArrayList<>();
     private final Map<String, Bitmap> iconMap = new HashMap<>();
-    private TurnipLogic.VariantMismatch gpuVariantMismatch = TurnipLogic.VariantMismatch.NONE;
+    private GpuDetailState gpuDetailState = GpuDetailState.EMPTY;
     private int gpuMismatchGen;
     private final Runnable stateListener = this::refreshHero;
     private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
@@ -324,21 +365,42 @@ public final class InstanceDetailActivity extends OronixActivity {
             return;
         }
 
-        if (gpuVariantMismatch != null && gpuVariantMismatch.hasMismatch()) {
+        if (gpuDetailState.missingWsiLibs) {
+            int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+            int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+            int amberStroke = p.dark ? 0xFFD97706 : 0xFFF59E0B;
+            String missingNames = String.join(", ", gpuDetailState.missingWsiLibNames);
+            LinearLayout wsiCard = GuideBanners.guideCard(this, p,
+                R.drawable.ic_shield, amberFg,
+                I18n.t(S.turnip_wsi_missing_title),
+                I18n.t(S.turnip_wsi_missing_pill), amberBg, amberFg,
+                I18n.t(S.turnip_wsi_missing_banner_inst, missingNames),
+                I18n.t(S.turnip_wsi_update_base_btn), R.drawable.ic_refresh,
+                () -> {
+                    if (gpuDetailState.hasNix) updateManagedBase(inst);
+                    else openInstanceTurnip(inst);
+                },
+                I18n.t(S.main_set_gpu_drivers),
+                () -> openInstanceTurnip(inst));
+            wsiCard.setBackground(UiKit.roundRectStroke(this, p.surface, amberStroke, 1.5f, 20f));
+            heroHost.addView(wsiCard, UiKit.lpMatchWrap(this, 10, 0));
+        }
+
+        if (gpuDetailState.mismatch.hasMismatch()) {
             LinearLayout banner = new LinearLayout(this);
             banner.setOrientation(LinearLayout.VERTICAL);
             banner.setBackground(UiKit.rippleRound(this, p.dangerSoft, p.surfacePressed, 16f));
             banner.setPadding(dp(16), dp(12), dp(16), dp(12));
             banner.setClickable(true);
             banner.setFocusable(true);
-            banner.addView(UiKit.text(this, I18n.t(S.turnip_variant_mismatch_title),
+            banner.addView(UiKit.text(this, I18n.t(S.turnip_channel_mismatch_title),
                 14f, p.danger, UiKit.SANS_BOLD));
-            TextView sub = UiKit.text(this, TurnipLogic.formatMismatchSummary(gpuVariantMismatch),
+            TextView sub = UiKit.text(this, gpuDetailState.mismatchSummary,
                 12.5f, p.textSecondary, UiKit.SANS);
             sub.setPadding(0, dp(2), 0, 0);
             banner.addView(sub);
-            boolean openHost = gpuVariantMismatch.kind == TurnipLogic.VariantMismatchKind.HOST_NOT_RECOMMENDED
-                || (gpuVariantMismatch.hostNotRecommended && !gpuVariantMismatch.guestNotRecommended);
+            boolean openHost = gpuDetailState.mismatch.kind == GpuCatalogLogic.ChannelMismatchKind.HOST_NOT_RECOMMENDED
+                || (gpuDetailState.mismatch.hostNotRecommended && !gpuDetailState.mismatch.guestNotRecommended);
             banner.setOnClickListener(v -> {
                 if (openHost) startActivity(TurnipActivity.intent(this, true, null));
                 else openInstanceTurnip(inst);
@@ -350,8 +412,8 @@ public final class InstanceDetailActivity extends OronixActivity {
     private void refreshGpuMismatchAsync() {
         Instance inst = InstanceStore.find(this, instanceId);
         if (inst == null || !"arm64-v8a".equals(InstanceProvisioner.deviceAbi())) {
-            if (gpuVariantMismatch != null && gpuVariantMismatch.hasMismatch()) {
-                gpuVariantMismatch = TurnipLogic.VariantMismatch.NONE;
+            if (!gpuDetailState.sameAs(GpuDetailState.EMPTY)) {
+                gpuDetailState = GpuDetailState.EMPTY;
                 refreshHero();
             }
             return;
@@ -360,14 +422,40 @@ public final class InstanceDetailActivity extends OronixActivity {
         final Context app = getApplicationContext();
         AsyncActionRunner.runAsync(this, () -> {
             String gpu = GpuDeviceProbe.probeGpuRenderer();
-            TurnipLogic.DeviceRecommendation rec = GpuDeviceProbe.probeRecommendation(app, gpu);
-            TurnipLogic.DriverCatalog cat = TurnipStore.readCachedCatalog(app);
-            return TurnipStore.evaluateInstanceVariantMismatch(app, inst, rec, cat);
-        }, mismatch -> {
+            GpuCatalogLogic.CatalogV2 cat = TurnipRepo.readCachedCatalogV2(app);
+            GpuCatalogLogic.DeviceMatchResult match = GpuCatalogLogic.matchDevice(
+                cat, GpuDeviceProbe.probeV2Input(gpu));
+            String hostMode = PrefsStore.getHostGpuMode(app);
+            boolean preferSysVk = TurnipStore.shouldPreferSysVkBeforeCustomHost(app, hostMode);
+            TurnipStore.InstalledHostInfo host = preferSysVk ? null : TurnipStore.readActiveHostDriver(app);
+            String hostFam = (host != null && !host.isCustomLocal()) ? host.family : "";
+            String hostCh = (host != null && !host.isCustomLocal()) ? host.channel : "";
+
+            GuestGpuStore.InstalledPack guestPack = GuestGpuStore.resolveInstancePack(app, inst);
+            String guestFam = (guestPack != null && !guestPack.isCustomLocal()) ? guestPack.family : "";
+            String guestCh = (guestPack != null && !guestPack.isCustomLocal()) ? guestPack.channel : "";
+
+            GpuCatalogLogic.ChannelMismatch mismatch = GpuCatalogLogic.evaluateChannelMismatch(
+                cat, match, hostFam, hostCh, guestFam, guestCh);
+            String summary = mismatch.hasMismatch()
+                ? GpuCatalogLogic.formatChannelMismatchSummary(cat, mismatch) : "";
+
+            boolean hasNix = new File(inst.rootfsDir(), "usr/bin/nix").exists();
+            boolean missingWsi = false;
+            List<String> missingLibs = Collections.emptyList();
+            if (guestPack != null) {
+                GuestGpuStore.WsiLibCheckResult wsi = GuestGpuStore.checkInstanceWsiLibs(app, inst);
+                if (!wsi.ready) {
+                    missingWsi = true;
+                    missingLibs = wsi.missingLibs;
+                }
+            }
+            return new GpuDetailState(mismatch, summary, missingWsi, missingLibs, hasNix);
+        }, next -> {
             if (gen != gpuMismatchGen || !isAlive()) return;
-            TurnipLogic.VariantMismatch next = mismatch != null ? mismatch : TurnipLogic.VariantMismatch.NONE;
-            if (!next.sameAs(gpuVariantMismatch)) {
-                gpuVariantMismatch = next;
+            GpuDetailState resolved = next != null ? next : GpuDetailState.EMPTY;
+            if (!resolved.sameAs(gpuDetailState)) {
+                gpuDetailState = resolved;
                 refreshHero();
             }
         }, null);
@@ -596,14 +684,45 @@ public final class InstanceDetailActivity extends OronixActivity {
     }
 
     private void installRuntimeBase(Instance inst) {
+        Context app = getApplicationContext();
         runProgress(I18n.t(S.inst_runtime_updating),
-            (cancel, l) -> InstanceProvisioner.installRuntimeBase(getApplicationContext(), inst, cancel, l), () -> {
+            (cancel, l) -> {
+                try {
+                    InstanceProvisioner.installRuntimeBase(app, inst, cancel, l);
+                } finally {
+                    UpdateHubStore.refreshSnapshotAsync(app);
+                }
+            }, () -> {
             AppCatalog.invalidate(inst.id);
             iconMap.clear();
+            gpuDetailState = GpuDetailState.EMPTY;
             refreshHero();
+            refreshGpuMismatchAsync();
             scanApps(true);
             Toast.makeText(this, I18n.t(S.inst_runtime_updated), Toast.LENGTH_SHORT).show();
         });
+    }
+
+    private void updateManagedBase(Instance inst) {
+        Context app = getApplicationContext();
+        AsyncActionRunner.runWithProgress(this, p, I18n.t(S.inst_base_updating), I18n.t(S.common_preparing), true,
+            I18n.t(S.inst_op_failed_short),
+            (cancel, l) -> {
+                try {
+                    InstanceProvisioner.updateManagedBase(app, inst, cancel, l);
+                } finally {
+                    UpdateHubStore.refreshSnapshotAsync(app);
+                }
+            },
+            () -> {
+                AppCatalog.invalidate(inst.id);
+                iconMap.clear();
+                gpuDetailState = GpuDetailState.EMPTY;
+                refreshHero();
+                refreshGpuMismatchAsync();
+                scanApps(true);
+                Toast.makeText(this, I18n.t(S.inst_base_updated), Toast.LENGTH_SHORT).show();
+            }, null, null);
     }
 
     private void runProgress(String title, AsyncActionRunner.VoidProgressTask body, Runnable onDone) {
@@ -634,7 +753,7 @@ public final class InstanceDetailActivity extends OronixActivity {
             return;
         }
         if (req == REQ_IMPORT_TURNIP && res == RESULT_OK) {
-            gpuVariantMismatch = TurnipLogic.VariantMismatch.NONE;
+            gpuDetailState = GpuDetailState.EMPTY;
             refreshHero();
             refreshGpuMismatchAsync();
         }

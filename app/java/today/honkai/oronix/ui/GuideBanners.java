@@ -17,6 +17,7 @@ import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
 import today.honkai.oronix.S;
+import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.core.SystemSettingsIntents;
@@ -25,11 +26,15 @@ import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.TouchpadControllerActivity;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
+import today.honkai.oronix.gpu.GpuCatalogLogic;
+import today.honkai.oronix.gpu.GuestGpuStore;
 import today.honkai.oronix.gpu.TurnipActivity;
 import today.honkai.oronix.gpu.TurnipLogic;
+import today.honkai.oronix.gpu.TurnipRepo;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.platform.CastProtocolLogic;
 import today.honkai.oronix.platform.CastServer;
+import today.honkai.oronix.platform.UpdateHubStore;
 
 /**
  * Shared reusable guide and live status banner cards for All-Files Storage Permission,
@@ -148,10 +153,22 @@ public final class GuideBanners {
 
     static LinearLayout turnipGuideCard(Activity act, UiKit.Palette p, String recommendedVariant,
                                         boolean hasHost, Runnable onDismiss) {
+        return turnipGuideCardV2(act, p, recommendedVariant, "", hasHost, onDismiss);
+    }
+
+    static LinearLayout turnipGuideCardV2(Activity act, UiKit.Palette p,
+                                          String channelLabel, String quirkNotice,
+                                          boolean hasHost, Runnable onDismiss) {
+        String msg = I18n.t(hasHost ? S.turnip_guide_guest_v2_msg : S.turnip_guide_host_v2_msg);
+        if (quirkNotice != null && !quirkNotice.trim().isEmpty()) {
+            msg = msg + "\n\n" + I18n.t(S.turnip_guide_quirk_notice_prefix, quirkNotice.trim());
+        }
+        String badge = (channelLabel != null && !channelLabel.trim().isEmpty())
+            ? I18n.t(S.main_recommended_badge, channelLabel.trim()) : null;
         return guideCard(act, p, 0, 0,
             I18n.t(S.main_turnip_guide_title),
-            I18n.t(S.main_recommended_badge, recommendedVariant), p.accentSoft, p.accentText,
-            I18n.t(hasHost ? S.main_turnip_guide_guest_msg : S.main_turnip_guide_host_msg),
+            badge, p.accentSoft, p.accentText,
+            msg,
             I18n.t(hasHost ? S.main_turnip_guide_guest_btn : S.main_turnip_guide_host_btn),
             R.drawable.ic_download,
             () -> act.startActivity(TurnipActivity.intent(act, !hasHost, null)),
@@ -160,10 +177,10 @@ public final class GuideBanners {
     }
 
     public static boolean maybeAddTurnipGuide(Activity act, UiKit.Palette p, LinearLayout parent,
-                                       TurnipLogic.DeviceRecommendation rec, List<Instance> instances,
-                                       Runnable onDismissed) {
+                                              GpuCatalogLogic.DeviceMatchResult match, List<Instance> instances,
+                                              Runnable onDismissed) {
         if (!"arm64-v8a".equals(InstanceProvisioner.deviceAbi())
-                || rec == null || !rec.isSupported()
+                || match == null || !match.supported
                 || PrefsStore.isTurnipHintDismissed(act)) {
             return false;
         }
@@ -172,14 +189,58 @@ public final class GuideBanners {
             || hostState == TurnipLogic.HostGpuState.ACTIVE_DMABUF;
         if (hasHost) {
             if (instances == null || instances.isEmpty()) return false;
-            if (TurnipStore.countInstancesWithGuestTurnip(act, instances) > 0 || !PrefsStore.getVkIcd(act).isEmpty()) {
+            boolean hasGuestConsumer = false;
+            for (Instance inst : instances) {
+                if (inst == null) continue;
+                String explicitMode = GuestConfigLogic.normalizeExplicitGuestGpuMode(inst.guestGpuMode);
+                boolean hasPinnedPack = inst.guestGpuPackId != null
+                    && GpuCatalogLogic.isValidPackId(inst.guestGpuPackId.trim());
+                String mode = !explicitMode.isEmpty()
+                    ? explicitMode
+                    : GuestConfigLogic.resolveLegacyGuestGpuMode("", inst.effectiveBaseProfile(), hasPinnedPack);
+                if (!GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(mode)) {
+                    hasGuestConsumer = true;
+                    break;
+                }
+            }
+            if (!hasGuestConsumer) return false;
+            if (GuestGpuStore.readCurrentPack(act) != null
+                    || !PrefsStore.getVkIcd(act).isEmpty()
+                    || TurnipStore.countInstancesWithGuestTurnip(act, instances) > 0) {
                 return false;
             }
         }
-        LinearLayout card = turnipGuideCard(act, p, rec.variant, hasHost, () -> {
+        GpuCatalogLogic.CatalogV2 cat = TurnipRepo.readCachedCatalogV2(act);
+        String chLabel = GpuCatalogLogic.channelDisplayName(cat, match.channelId);
+        List<String> notices = match.notices(I18n.isChinese());
+        String firstNotice = !notices.isEmpty() ? notices.get(0) : "";
+        LinearLayout card = turnipGuideCardV2(act, p, chLabel, firstNotice, hasHost, () -> {
             PrefsStore.setTurnipHintDismissed(act, true);
             if (onDismissed != null) onDismissed.run();
         });
+        parent.addView(card, UiKit.lpMatchWrap(act, 12, 0));
+        return true;
+    }
+
+    public static boolean maybeAddWsiMissingBanner(Activity act, UiKit.Palette p, LinearLayout parent,
+                                                   UpdateHubStore.HubSnapshot snap) {
+        if (snap == null || snap.gpuSummary == null || snap.gpuSummary.missingWsiInstanceCount <= 0) {
+            return false;
+        }
+        int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+        int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+        int amberStroke = p.dark ? 0xFFD97706 : 0xFFF59E0B;
+        int count = snap.gpuSummary.missingWsiInstanceCount;
+        LinearLayout card = guideCard(act, p,
+            R.drawable.ic_shield, amberFg,
+            I18n.t(S.turnip_wsi_missing_title),
+            I18n.t(S.turnip_wsi_missing_pill), amberBg, amberFg,
+            I18n.t(S.turnip_wsi_missing_banner_home, count),
+            I18n.t(S.turnip_wsi_update_base_btn), R.drawable.ic_refresh,
+            () -> act.startActivity(ComponentsActivity.intent(act)),
+            I18n.t(S.main_set_gpu_drivers),
+            () -> act.startActivity(TurnipActivity.intent(act, false, null)));
+        card.setBackground(UiKit.roundRectStroke(act, p.surface, amberStroke, 1.5f, 20f));
         parent.addView(card, UiKit.lpMatchWrap(act, 12, 0));
         return true;
     }

@@ -13,7 +13,9 @@ import java.util.Base64;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import today.honkai.oronix.I18n;
 import today.honkai.oronix.core.GuestConfigLogic;
 
 /**
@@ -52,6 +54,10 @@ public final class GpuCatalogLogicTest {
     private static final String REL_PREFIX = GpuCatalogLogic.OFFICIAL_RELEASE_PREFIX;
 
     public static void main(String[] args) throws Exception {
+        File i18nDir = new File("build/i18n-assets/i18n");
+        if (i18nDir.isDirectory()) {
+            I18n.initFromDirectory(i18nDir, I18n.TAG_EN, Locale.US);
+        }
         testConstants();
         testEcdsaP256VerificationAndRotation();
         testLiveProductionCatalogIfPresent();
@@ -64,6 +70,7 @@ public final class GpuCatalogLogicTest {
         testPackPathsAndMaterializeGuestIcdJson();
         testFindLatestCompatibleReleaseAndChannelUpdates();
         testPlanOneTapGpuScenarios();
+        testChannelDisplayAndMismatchEvaluation();
 
         System.out.println("GpuCatalogLogicTest: " + passed + " checks passed");
     }
@@ -932,5 +939,70 @@ public final class GpuCatalogLogicTest {
                 adrenoMatch, GuestConfigLogic.HOST_GPU_MODE_OFF, 34, 27,
                 false, false, false, null, null, true, false));
         check(pOff.actionType == GpuCatalogLogic.OneTapActionType.HOST_DISABLED, "off mode -> HOST_DISABLED");
+    }
+
+    /* ======================== 11. CHANNEL DISPLAY & MISMATCH EVALUATION ======================== */
+
+    private static void testChannelDisplayAndMismatchEvaluation() {
+        GpuCatalogLogic.CatalogV2 cat = GpuCatalogLogic.parseCatalog(buildSampleFullCatalogJson());
+        check("Standard".equals(GpuCatalogLogic.channelDisplayName(cat, "turnip/standard")),
+            "channelDisplayName uses catalog displayName");
+        check("MrPurple (Host-only)".equals(GpuCatalogLogic.channelDisplayName(cat, "turnip/mrpurple")),
+            "channelDisplayName for mrpurple");
+        check("custom-slug".equals(GpuCatalogLogic.channelDisplayName(null, "turnip/custom-slug")),
+            "channelDisplayName falls back to slug when catalog is null");
+
+        GpuCatalogLogic.DeviceMatchResult adrenoMatch = GpuCatalogLogic.matchDevice(
+            cat, new GpuCatalogLogic.DeviceProbeInput(true, "Adreno (TM) 750", "SM8650", "Xiaomi", "", false, null));
+
+        /* Matching host + guest == recommended -> NONE */
+        GpuCatalogLogic.ChannelMismatch ok = GpuCatalogLogic.evaluateChannelMismatch(
+            cat, adrenoMatch, "turnip", "turnip/standard", "turnip", "turnip/standard");
+        check(!ok.hasMismatch() && ok.kind == GpuCatalogLogic.ChannelMismatchKind.NONE,
+            "matching channels produce NONE");
+
+        /* Host-only turnip/mrpurple paired with fallback Guest turnip/standard -> HOST_NOT_RECOMMENDED only (no host-guest conflict!) */
+        GpuCatalogLogic.ChannelMismatch mrpPaired = GpuCatalogLogic.evaluateChannelMismatch(
+            cat, adrenoMatch, "turnip", "turnip/mrpurple", "turnip", "turnip/standard");
+        check(mrpPaired.hasMismatch() && !mrpPaired.hostGuestMismatch
+            && mrpPaired.hostNotRecommended && !mrpPaired.guestNotRecommended
+            && mrpPaired.kind == GpuCatalogLogic.ChannelMismatchKind.HOST_NOT_RECOMMENDED,
+            "Host-only mrpurple paired with fallback turnip/standard avoids false host-guest mismatch");
+
+        /* Different non-fallback channels -> HOST_GUEST_AND_RECOMMENDED_MISMATCH */
+        GpuCatalogLogic.ChannelMismatch conflict = GpuCatalogLogic.evaluateChannelMismatch(
+            cat, adrenoMatch, "turnip", "turnip/standard", "turnip", "turnip/unified-test");
+        check(conflict.hasMismatch() && conflict.hostGuestMismatch && conflict.guestNotRecommended
+            && !conflict.hostNotRecommended
+            && conflict.kind == GpuCatalogLogic.ChannelMismatchKind.HOST_GUEST_AND_RECOMMENDED_MISMATCH,
+            "Standard host vs Unified guest triggers HOST_GUEST_AND_RECOMMENDED_MISMATCH");
+
+        /* Diagnostic string formatting */
+        String diag = GpuCatalogLogic.formatChannelMismatchDiagnostic(conflict);
+        check(diag.contains("HOST_GUEST_AND_RECOMMENDED_MISMATCH")
+            && diag.contains("host=turnip/standard")
+            && diag.contains("guest=turnip/unified-test")
+            && diag.contains("rec=turnip/standard"),
+            "formatChannelMismatchDiagnostic formats channel IDs: " + diag);
+
+        /* Localized summary formatting (EN & zh-CN) */
+        I18n.setLanguage("en", Locale.US);
+        String enSum = GpuCatalogLogic.formatChannelMismatchSummary(cat, conflict);
+        check(enSum.contains("Standard") && enSum.contains("Unified"),
+            "EN channel mismatch summary includes display names: " + enSum);
+        I18n.setLanguage("zh-CN", Locale.SIMPLIFIED_CHINESE);
+        String zhSum = GpuCatalogLogic.formatChannelMismatchSummary(cat, conflict);
+        check(zhSum.contains("Standard") && zhSum.contains("Unified"),
+            "zh-CN channel mismatch summary includes display names: " + zhSum);
+        I18n.setLanguage("en", Locale.US);
+
+        /* SysVk host (empty hostChannel) + Kirin 990 guest != rec panvk/kirin990 -> GUEST_NOT_RECOMMENDED */
+        GpuCatalogLogic.DeviceMatchResult kirinMatch = GpuCatalogLogic.matchDevice(
+            cat, new GpuCatalogLogic.DeviceProbeInput(true, "Mali-G76", "KIRIN990", "HUAWEI", "", false, null));
+        GpuCatalogLogic.ChannelMismatch guestOnly = GpuCatalogLogic.evaluateChannelMismatch(
+            cat, kirinMatch, "", "", "panvk", "panvk/universal");
+        check(guestOnly.hasMismatch() && guestOnly.kind == GpuCatalogLogic.ChannelMismatchKind.GUEST_NOT_RECOMMENDED
+            && !guestOnly.hostGuestMismatch,
+            "SysVk host + non-recommended Guest channel triggers GUEST_NOT_RECOMMENDED");
     }
 }

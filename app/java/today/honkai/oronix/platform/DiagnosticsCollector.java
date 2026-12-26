@@ -30,9 +30,11 @@ import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.TimeZone;
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -43,6 +45,7 @@ import today.honkai.oronix.PulseServer;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.AppLogStore;
+import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.HttpClient;
 import today.honkai.oronix.core.MirrorLogic;
 import today.honkai.oronix.core.PosixFs;
@@ -52,8 +55,11 @@ import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
 import today.honkai.oronix.distro.SharedNixStore;
+import today.honkai.oronix.gpu.GpuCatalogLogic;
 import today.honkai.oronix.gpu.GpuDeviceProbe;
+import today.honkai.oronix.gpu.GuestGpuStore;
 import today.honkai.oronix.gpu.TurnipLogic;
+import today.honkai.oronix.gpu.TurnipRepo;
 import today.honkai.oronix.gpu.TurnipStore;
 import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.ui.AsyncActionRunner;
@@ -287,36 +293,96 @@ public final class DiagnosticsCollector {
         List<Instance> instances = InstanceStore.list(app);
         Map<String, Long> cachedSizes = readInstanceCachedSizes(app);
 
-        /* GPU, System Vulkan & read-only device-node probes */
+        /* GPU, Catalog v2, Host/Guest v2 stores, System Vulkan & read-only device-node probes */
         String gpuRenderer = "";
         try { gpuRenderer = GpuDeviceProbe.probeGpuRenderer(); } catch (Throwable ignored) {}
-        TurnipLogic.DeviceRecommendation rec = null;
+        GpuCatalogLogic.CatalogV2 catalogV2 = null;
+        boolean catalogV2Verified = false;
+        try {
+            catalogV2 = TurnipRepo.readCachedCatalogV2(app);
+            catalogV2Verified = TurnipRepo.hasVerifiedCachedCatalogV2(app);
+        } catch (Throwable ignored) {}
+        String catalogV2Status = DiagnosticsLogic.formatCatalogV2Status(
+            catalogV2Verified,
+            catalogV2 != null ? catalogV2.catalogSeq : 0L,
+            catalogV2 != null ? catalogV2.generatedAt : "");
+
+        GpuCatalogLogic.DeviceMatchResult gpuMatch = null;
         String recSummary = "";
         try {
-            rec = GpuDeviceProbe.probeRecommendation(app, gpuRenderer);
-            if (rec != null && rec.isSupported()) recSummary = rec.family + "/" + rec.variant;
-            else if (rec != null && rec.isUnsupportedKnown()) recSummary = "unsupported:" + rec.unsupportedId;
-        } catch (Throwable ignored) {}
-        TurnipLogic.DriverCatalog cachedCatalog = null;
-        try { cachedCatalog = TurnipStore.readCachedCatalog(app); } catch (Throwable ignored) {}
-        String topVariantWarn = "";
-        try {
-            TurnipLogic.VariantMismatch hostMismatch = TurnipStore.evaluateInstanceVariantMismatch(
-                app, null, rec, cachedCatalog);
-            if (hostMismatch != null && hostMismatch.hasMismatch()) {
-                topVariantWarn = TurnipLogic.formatMismatchDiagnostic(hostMismatch);
+            gpuMatch = GpuCatalogLogic.matchDevice(catalogV2, GpuDeviceProbe.probeV2Input(gpuRenderer));
+            if (gpuMatch.supported) {
+                recSummary = gpuMatch.channelId;
+                if (!gpuMatch.quirkIds.isEmpty()) {
+                    recSummary += " quirks=" + String.join(",", gpuMatch.quirkIds);
+                }
+            } else if (gpuMatch.isExplicitlyUnsupported()) {
+                recSummary = "unsupported:" + gpuMatch.ruleId;
             }
         } catch (Throwable ignored) {}
+
+        String hostGpuMode = PrefsStore.getHostGpuMode(app);
+        TurnipStore.InstalledHostInfo hostMeta = null;
+        try { hostMeta = TurnipStore.readHostMeta(app); } catch (Throwable ignored) {}
+        String hostV2Meta = hostMeta != null
+            ? DiagnosticsLogic.formatHostDriverV2Meta(
+                hostMeta.family, hostMeta.channel, hostMeta.version,
+                hostMeta.minApi, hostMeta.needsLibHardware, hostMeta.sha256, hostMeta.source)
+            : "not installed";
+
+        boolean preferSysVk = TurnipStore.shouldPreferSysVkBeforeCustomHost(app, hostGpuMode);
+        TurnipStore.InstalledHostInfo activeHost = preferSysVk ? null : TurnipStore.readActiveHostDriver(app);
+        String activeHostFam = (activeHost != null && !activeHost.isCustomLocal()) ? activeHost.family : "";
+        String activeHostCh = (activeHost != null && !activeHost.isCustomLocal()) ? activeHost.channel : "";
+
+        String topVariantWarn = "";
+        try {
+            GpuCatalogLogic.ChannelMismatch hostMismatch = GpuCatalogLogic.evaluateChannelMismatch(
+                catalogV2, gpuMatch, activeHostFam, activeHostCh, "", "");
+            if (hostMismatch.hasMismatch()) {
+                topVariantWarn = GpuCatalogLogic.formatChannelMismatchDiagnostic(hostMismatch);
+            }
+        } catch (Throwable ignored) {}
+
+        GuestGpuStore.InstalledPack currentGuestPack = null;
+        List<GuestGpuStore.InstalledPack> installedPacks = Collections.emptyList();
+        try {
+            currentGuestPack = GuestGpuStore.readCurrentPack(app);
+            installedPacks = GuestGpuStore.listInstalledPacks(app);
+        } catch (Throwable ignored) {}
+        String guestStoreStatus = currentGuestPack != null
+            ? DiagnosticsLogic.formatGuestGpuStoreSummary(
+                currentGuestPack.packId, currentGuestPack.family, currentGuestPack.channel,
+                currentGuestPack.version, currentGuestPack.sha256, installedPacks.size())
+            : DiagnosticsLogic.formatGuestGpuStoreSummary("", "", "", "", "", installedPacks.size());
+
+        Set<String> globalQuirkKeys = new LinkedHashSet<>();
+        if (gpuMatch != null && !gpuMatch.effectiveGuestEnv.isEmpty()) {
+            globalQuirkKeys.addAll(gpuMatch.effectiveGuestEnv.keySet());
+        }
+        if (currentGuestPack != null && !currentGuestPack.guestEnv.isEmpty()) {
+            globalQuirkKeys.addAll(currentGuestPack.guestEnv.keySet());
+        }
+
         TurnipLogic.GpuState globalGpu = TurnipStore.classifyGlobalGpu(app, instances);
         String globalFam = TurnipStore.detectGlobalDriverFamily(app, instances);
-        TurnipLogic.InstalledGuestInfo globalGuest = TurnipStore.readGlobalDefaultGuestDriver(app);
-        String globalGuestLabel = globalGuest != null ? globalGuest.displayName(cachedCatalog) : "none";
+        String globalGuestLabel;
+        if (currentGuestPack != null) {
+            globalGuestLabel = currentGuestPack.displayName(catalogV2);
+        } else {
+            TurnipLogic.InstalledGuestInfo legacyGlobal = TurnipStore.readGlobalDefaultGuestDriver(app);
+            globalGuestLabel = legacyGlobal != null ? legacyGlobal.displayName(null) : "none";
+        }
         String sysVkProbe = TurnipStore.probeSystemVulkanGuarded(app);
         b.gpuRenderer(gpuRenderer)
             .recommendedTurnipVariant(recSummary)
+            .gpuCatalogV2Status(catalogV2Status)
+            .hostDriverV2Meta(hostV2Meta)
+            .guestGpuStoreStatus(guestStoreStatus)
+            .activeGpuQuirkEnvKeys(new ArrayList<>(globalQuirkKeys))
             .globalGpuStateLabel(globalGpu.name() + " (" + TurnipLogic.gpuBadgeLabel(globalGpu, globalFam) + ")"
                 + "\nGlobal Guest GPU: " + globalGuestLabel)
-            .hostGpuMode(PrefsStore.getHostGpuMode(app))
+            .hostGpuMode(hostGpuMode)
             .waylandGpuStatusDetail(WaylandServer.gpuStatusLabel(app))
             .hostTurnipVersion(TurnipStore.hostTurnipSummaryWithMeta(app))
             .hostTurnipBreakerError(TurnipStore.hostTurnipBlockedError(app))
@@ -366,16 +432,50 @@ public final class DiagnosticsCollector {
         for (Instance inst : instances) {
             if (inst == null) continue;
             TurnipLogic.GpuState igpu = TurnipStore.classifyInstanceGpu(app, inst);
-            TurnipLogic.InstalledGuestInfo guestInfo = TurnipStore.readInstalledGuestTurnip(app, inst);
             String gpuMode = inst.effectiveGuestGpuMode(app);
-            String guestLabel = (guestInfo != null ? guestInfo.displayName(cachedCatalog) : "none")
-                + " · gpuMode=" + gpuMode;
+            GuestGpuStore.InstalledPack instPack = GuestGpuStore.resolveInstancePack(app, inst);
+            String packIdForDiag = "";
+            if (instPack != null) {
+                packIdForDiag = instPack.packId;
+            } else if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(gpuMode)
+                    && inst.guestGpuPackId != null
+                    && GpuCatalogLogic.isValidPackId(inst.guestGpuPackId.trim())) {
+                packIdForDiag = inst.guestGpuPackId.trim() + " (missing)";
+            }
+
+            boolean wsiApplicable = instPack != null;
+            List<String> missingWsiLibs = Collections.emptyList();
+            if (wsiApplicable) {
+                GuestGpuStore.WsiLibCheckResult wsi = GuestGpuStore.checkInstanceWsiLibs(app, inst);
+                if (!wsi.ready) missingWsiLibs = wsi.missingLibs;
+            }
+
+            Set<String> instQuirkKeys = new LinkedHashSet<>();
+            if (instPack != null) {
+                if (!instPack.guestEnv.isEmpty()) instQuirkKeys.addAll(instPack.guestEnv.keySet());
+                if (gpuMatch != null && gpuMatch.supported
+                        && instPack.family.equals(gpuMatch.familyId)
+                        && !gpuMatch.effectiveGuestEnv.isEmpty()) {
+                    instQuirkKeys.addAll(gpuMatch.effectiveGuestEnv.keySet());
+                }
+            }
+
+            String guestLabel;
+            if (instPack != null) {
+                guestLabel = instPack.displayName(catalogV2);
+            } else {
+                TurnipLogic.InstalledGuestInfo guestInfo = TurnipStore.readInstalledGuestTurnip(app, inst);
+                guestLabel = guestInfo != null ? guestInfo.displayName(null) : "none";
+            }
+
             String instVariantWarn = "";
             try {
-                TurnipLogic.VariantMismatch instMismatch = TurnipStore.evaluateInstanceVariantMismatch(
-                    app, inst, rec, cachedCatalog);
-                if (instMismatch != null && instMismatch.hasMismatch()) {
-                    instVariantWarn = TurnipLogic.formatMismatchDiagnostic(instMismatch);
+                String guestFam = (instPack != null && !instPack.isCustomLocal()) ? instPack.family : "";
+                String guestCh = (instPack != null && !instPack.isCustomLocal()) ? instPack.channel : "";
+                GpuCatalogLogic.ChannelMismatch instMismatch = GpuCatalogLogic.evaluateChannelMismatch(
+                    catalogV2, gpuMatch, activeHostFam, activeHostCh, guestFam, guestCh);
+                if (instMismatch.hasMismatch()) {
+                    instVariantWarn = GpuCatalogLogic.formatChannelMismatchDiagnostic(instMismatch);
                     if (topVariantWarn.isEmpty()) topVariantWarn = instVariantWarn;
                 }
             } catch (Throwable ignored) {}
@@ -400,7 +500,12 @@ public final class DiagnosticsCollector {
                 inst.proxy != null && !inst.proxy.trim().isEmpty(),
                 mirrorMode,
                 instVariantWarn,
-                rtProbe));
+                rtProbe,
+                gpuMode,
+                packIdForDiag,
+                wsiApplicable,
+                missingWsiLibs,
+                new ArrayList<>(instQuirkKeys)));
         }
         if (!topVariantWarn.isEmpty()) {
             b.gpuVariantWarning(topVariantWarn);

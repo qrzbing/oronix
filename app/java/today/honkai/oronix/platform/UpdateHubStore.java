@@ -6,6 +6,7 @@ import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
 import android.net.Network;
 import android.net.NetworkCapabilities;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -17,9 +18,11 @@ import java.nio.file.Files;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
@@ -39,7 +42,9 @@ import today.honkai.oronix.distro.AppCompatStore;
 import today.honkai.oronix.distro.Instance;
 import today.honkai.oronix.distro.InstanceProvisioner;
 import today.honkai.oronix.distro.InstanceStore;
+import today.honkai.oronix.gpu.GpuCatalogLogic;
 import today.honkai.oronix.gpu.GpuDeviceProbe;
+import today.honkai.oronix.gpu.GuestGpuStore;
 import today.honkai.oronix.gpu.TurnipLogic;
 import today.honkai.oronix.gpu.TurnipRepo;
 import today.honkai.oronix.gpu.TurnipStore;
@@ -106,6 +111,14 @@ public final class UpdateHubStore {
         public final int guestTurnipCount;
         public final int totalInstanceCount;
         public final TurnipLogic.InstalledGuestInfo globalDefaultGuest;
+        public final boolean catalogV2Verified;
+        public final long catalogV2Seq;
+        public final String catalogV2GeneratedAt;
+        public final GuestGpuStore.InstalledPack currentGuestPack;
+        public final int missingWsiInstanceCount;
+        public final int installedPackCount;
+        public final String recommendedChannelId;
+        public final String recommendedChannelName;
 
         public GpuSummaryInfo(String hostGpuMode, boolean hasHostFile, boolean hostTripped,
                               boolean sysVkEligible, boolean sysVkTripped,
@@ -118,6 +131,19 @@ public final class UpdateHubStore {
                               boolean sysVkEligible, boolean sysVkTripped,
                               int guestTurnipCount, int totalInstanceCount,
                               TurnipLogic.InstalledGuestInfo globalDefaultGuest) {
+            this(hostGpuMode, hasHostFile, hostTripped, sysVkEligible, sysVkTripped,
+                guestTurnipCount, totalInstanceCount, globalDefaultGuest,
+                false, 0L, "", null, 0, 0, "", "");
+        }
+
+        public GpuSummaryInfo(String hostGpuMode, boolean hasHostFile, boolean hostTripped,
+                              boolean sysVkEligible, boolean sysVkTripped,
+                              int guestTurnipCount, int totalInstanceCount,
+                              TurnipLogic.InstalledGuestInfo globalDefaultGuest,
+                              boolean catalogV2Verified, long catalogV2Seq, String catalogV2GeneratedAt,
+                              GuestGpuStore.InstalledPack currentGuestPack,
+                              int missingWsiInstanceCount, int installedPackCount,
+                              String recommendedChannelId, String recommendedChannelName) {
             this.hostGpuMode = hostGpuMode != null ? hostGpuMode : GuestConfigLogic.HOST_GPU_MODE_AUTO;
             this.hasHostFile = hasHostFile;
             this.hostTripped = hostTripped;
@@ -126,6 +152,14 @@ public final class UpdateHubStore {
             this.guestTurnipCount = Math.max(0, guestTurnipCount);
             this.totalInstanceCount = Math.max(0, totalInstanceCount);
             this.globalDefaultGuest = globalDefaultGuest;
+            this.catalogV2Verified = catalogV2Verified;
+            this.catalogV2Seq = Math.max(0L, catalogV2Seq);
+            this.catalogV2GeneratedAt = catalogV2GeneratedAt != null ? catalogV2GeneratedAt : "";
+            this.currentGuestPack = currentGuestPack;
+            this.missingWsiInstanceCount = Math.max(0, missingWsiInstanceCount);
+            this.installedPackCount = Math.max(0, installedPackCount);
+            this.recommendedChannelId = recommendedChannelId != null ? recommendedChannelId : "";
+            this.recommendedChannelName = recommendedChannelName != null ? recommendedChannelName : "";
         }
     }
 
@@ -153,6 +187,7 @@ public final class UpdateHubStore {
         public final List<String> unknownBaseInstanceIds;
         public final boolean manifestPublished;
         public final TurnipLogic.OneTapGpuPlan gpuPlan;
+        public final GpuCatalogLogic.OneTapGpuPlan gpuPlanV2;
         public final GpuSummaryInfo gpuSummary;
         public final List<BaseInstanceEntry> nixBaseInstances;
         private final Map<String, ComponentHubLogic.ComponentStatus> byIdMap;
@@ -166,6 +201,23 @@ public final class UpdateHubStore {
                            List<String> unknownBaseInstanceIds,
                            boolean manifestPublished,
                            TurnipLogic.OneTapGpuPlan gpuPlan,
+                           GpuSummaryInfo gpuSummary,
+                           List<BaseInstanceEntry> nixBaseInstances) {
+            this(components, summary, manifest, lastCheckMs, nixInstanceCount,
+                outdatedBaseInstanceIds, unknownBaseInstanceIds, manifestPublished,
+                gpuPlan, null, gpuSummary, nixBaseInstances);
+        }
+
+        public HubSnapshot(List<ComponentHubLogic.ComponentStatus> components,
+                           ComponentHubLogic.HubSummary summary,
+                           UpdateManifestLogic.UpdateManifest manifest,
+                           long lastCheckMs,
+                           int nixInstanceCount,
+                           List<String> outdatedBaseInstanceIds,
+                           List<String> unknownBaseInstanceIds,
+                           boolean manifestPublished,
+                           TurnipLogic.OneTapGpuPlan gpuPlan,
+                           GpuCatalogLogic.OneTapGpuPlan gpuPlanV2,
                            GpuSummaryInfo gpuSummary,
                            List<BaseInstanceEntry> nixBaseInstances) {
             List<ComponentHubLogic.ComponentStatus> list = components != null
@@ -190,6 +242,7 @@ public final class UpdateHubStore {
                 : Collections.emptyList();
             this.manifestPublished = manifestPublished;
             this.gpuPlan = gpuPlan;
+            this.gpuPlanV2 = gpuPlanV2;
             this.gpuSummary = gpuSummary;
             this.nixBaseInstances = nixBaseInstances != null
                 ? Collections.unmodifiableList(new ArrayList<>(nixBaseInstances))
@@ -509,16 +562,19 @@ public final class UpdateHubStore {
             }
         }
 
-        /* 5. GPU Drivers */
-        TurnipRepo.CachedCatalog cachedGpuCat = TurnipRepo.readCachedCatalog(app);
-        TurnipLogic.DriverCatalog gpuCatalog = cachedGpuCat != null ? cachedGpuCat.catalog : null;
-        TurnipLogic.DeviceRecommendation gpuRec = GpuDeviceProbe.probeRecommendation(
-            app, GpuDeviceProbe.cachedGpuRenderer());
+        /* 5. GPU Drivers (Catalog v2 + Host v2 meta + zero-Nix /run/oronix/gpu Guest packs) */
+        GpuCatalogLogic.CatalogV2 catalogV2 = TurnipRepo.readCachedCatalogV2(app);
+        boolean catalogV2Verified = TurnipRepo.hasVerifiedCachedCatalogV2(app);
+        long catalogV2Seq = (catalogV2Verified && catalogV2 != null) ? catalogV2.catalogSeq : 0L;
+        String catalogV2GeneratedAt = (catalogV2Verified && catalogV2 != null) ? catalogV2.generatedAt : "";
+        GpuCatalogLogic.DeviceMatchResult gpuMatch = GpuCatalogLogic.matchDevice(
+            catalogV2, GpuDeviceProbe.probeV2Input(GpuDeviceProbe.cachedGpuRenderer()));
+        int sdkInt = Build.VERSION.SDK_INT;
         String hostGpuMode = PrefsStore.getHostGpuMode(app);
         File hostDriverFile = TurnipStore.hostTurnipFile(app);
         boolean hasHostFile = hostDriverFile != null && hostDriverFile.isFile()
             && !PosixFs.isSymlink(hostDriverFile) && hostDriverFile.length() > 0L;
-        TurnipStore.InstalledHostInfo hostInfo = hasHostFile ? TurnipStore.readInstalledHostDriver(app) : null;
+        TurnipStore.InstalledHostInfo hostInfo = hasHostFile ? TurnipStore.readHostMeta(app) : null;
         boolean hostTripped = hasHostFile && !TurnipStore.hostTurnipBlockedError(app).isEmpty();
         boolean hostCustomMode = GuestConfigLogic.HOST_GPU_MODE_AUTO.equals(hostGpuMode)
             || GuestConfigLogic.HOST_GPU_MODE_CUSTOM.equals(hostGpuMode);
@@ -530,86 +586,136 @@ public final class UpdateHubStore {
 
         boolean hostNeedsUpdate = false;
         String hostAvailableTag = "";
-        if (hostCustomMode && hasHostFile && !preferSysVkOverCustom && hostInfo != null && gpuCatalog != null) {
-            TurnipLogic.DriverAsset hostUpd = gpuCatalog.findHostUpdateAcrossFamilies(
-                hostInfo.family, hostInfo.repo, hostInfo.tag, hostInfo.variant);
-            if (hostUpd != null) {
+        if (hostCustomMode && hasHostFile && !preferSysVkOverCustom && hostInfo != null
+                && !hostInfo.isCustomLocal() && !hostInfo.channel.isEmpty()
+                && catalogV2Verified && catalogV2 != null) {
+            GpuCatalogLogic.ChannelUpdateResult hostUpd = GpuCatalogLogic.findChannelUpdate(
+                catalogV2, hostInfo.channel, hostInfo.version, hostInfo.assetSha256,
+                GpuCatalogLogic.TARGET_HOST, sdkInt, hostVersionCode);
+            if (hostUpd.updateAvailable) {
                 hostNeedsUpdate = true;
-                hostAvailableTag = hostUpd.tag;
+                hostAvailableTag = hostUpd.latestVersion;
             }
         }
 
-        TurnipLogic.InstalledGuestInfo globalDefaultGuest = TurnipStore.readGlobalDefaultGuestDriver(app);
+        GuestGpuStore.InstalledPack currentGuestPack = GuestGpuStore.readCurrentPack(app);
+        List<GuestGpuStore.InstalledPack> installedPacks = GuestGpuStore.listInstalledPacks(app);
+        TurnipLogic.InstalledGuestInfo globalDefaultGuest = currentGuestPack != null
+            ? currentGuestPack.toLegacyGuestInfo(true) : null;
 
         int guestInstalledCount = 0;
         int guestOutdatedCount = 0;
+        int missingWsiCount = 0;
+        boolean hasAnyGuestConsumer = false;
         String guestAvailableTag = "";
-        if (!nixInstances.isEmpty() && globalDefaultGuest != null && gpuCatalog != null) {
-            TurnipLogic.VariantRelease globalUpd = gpuCatalog.findGuestUpdateAcrossFamilies(globalDefaultGuest);
-            if (globalUpd != null) {
-                guestOutdatedCount++;
-                String latestTag = !globalUpd.tag.isEmpty() ? globalUpd.tag
-                    : (globalUpd.guest != null ? globalUpd.guest.tag : "");
-                if (!latestTag.isEmpty()) guestAvailableTag = latestTag;
-            }
-        }
+        Set<String> checkedGuestPackIds = new HashSet<>();
+
         String globalVkIcd = PrefsStore.getVkIcd(app);
-        List<TurnipLogic.InstanceGpuCandidate> gpuCandidates = new ArrayList<>(nixInstances.size());
         for (Instance inst : nixInstances) {
             String customIcd = (inst.vkIcd != null ? inst.vkIcd : globalVkIcd).trim();
-            boolean hasCustomIcd = !customIcd.isEmpty();
-            String instGpuMode = inst.effectiveGuestGpuMode(app);
-            TurnipLogic.InstalledGuestInfo gi = TurnipStore.readInstalledGuestTurnip(app, inst);
-            if (gi != null) guestInstalledCount++;
-            gpuCandidates.add(new TurnipLogic.InstanceGpuCandidate(
-                inst.id, inst.name, true, inst.effectiveBaseProfile(),
-                hasCustomIcd, SessionManager.isRunning(inst.id), gi, instGpuMode));
-            if (!hasCustomIcd && GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(instGpuMode)
-                    && gpuCatalog != null) {
-                TurnipLogic.InstalledGuestInfo perInst = TurnipStore.readPerInstanceGuestDriver(app, inst);
-                TurnipLogic.VariantRelease vr = gpuCatalog.findGuestUpdateAcrossFamilies(perInst);
-                if (vr != null) {
-                    guestOutdatedCount++;
-                    if (guestAvailableTag.isEmpty()) {
-                        String latestTag = !vr.tag.isEmpty() ? vr.tag
-                            : (vr.guest != null ? vr.guest.tag : "");
-                        if (!latestTag.isEmpty()) guestAvailableTag = latestTag;
+            if (!customIcd.isEmpty()) continue;
+
+            String explicitMode = GuestConfigLogic.normalizeExplicitGuestGpuMode(inst.guestGpuMode);
+            String pinnedId = inst.guestGpuPackId != null ? inst.guestGpuPackId.trim() : "";
+            boolean hasPinnedPackId = GpuCatalogLogic.isValidPackId(pinnedId);
+            String instGpuMode = !explicitMode.isEmpty()
+                ? explicitMode
+                : GuestConfigLogic.resolveLegacyGuestGpuMode("", inst.effectiveBaseProfile(), hasPinnedPackId);
+            if (GuestConfigLogic.GUEST_GPU_MODE_MESA.equals(instGpuMode)) continue;
+
+            GuestGpuStore.InstalledPack configuredPack;
+            if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(instGpuMode)) {
+                configuredPack = hasPinnedPackId ? GuestGpuStore.readPack(app, pinnedId) : null;
+            } else {
+                hasAnyGuestConsumer = true;
+                configuredPack = currentGuestPack;
+            }
+
+            if (configuredPack != null) {
+                GuestGpuStore.WsiLibCheckResult wsi = GuestGpuStore.checkInstanceWsiLibs(app, inst);
+                if (wsi.ready) {
+                    guestInstalledCount++;
+                } else {
+                    missingWsiCount++;
+                }
+                if (GuestConfigLogic.GUEST_GPU_MODE_PINNED.equals(instGpuMode)
+                        && catalogV2Verified && catalogV2 != null
+                        && !configuredPack.isCustomLocal()
+                        && !configuredPack.channel.isEmpty()
+                        && checkedGuestPackIds.add(configuredPack.packId)) {
+                    GpuCatalogLogic.ChannelUpdateResult pinnedUpd = GpuCatalogLogic.findChannelUpdate(
+                        catalogV2, configuredPack.channel, configuredPack.version, configuredPack.assetSha256,
+                        GpuCatalogLogic.TARGET_GUEST, sdkInt, hostVersionCode);
+                    if (pinnedUpd.updateAvailable) {
+                        guestOutdatedCount++;
+                        if (guestAvailableTag.isEmpty()) guestAvailableTag = pinnedUpd.latestVersion;
                     }
                 }
             }
         }
+
+        if (currentGuestPack != null && !currentGuestPack.isCustomLocal()
+                && !currentGuestPack.channel.isEmpty()
+                && catalogV2Verified && catalogV2 != null
+                && checkedGuestPackIds.add(currentGuestPack.packId)) {
+            GpuCatalogLogic.ChannelUpdateResult globalUpd = GpuCatalogLogic.findChannelUpdate(
+                catalogV2, currentGuestPack.channel, currentGuestPack.version, currentGuestPack.assetSha256,
+                GpuCatalogLogic.TARGET_GUEST, sdkInt, hostVersionCode);
+            if (globalUpd.updateAvailable) {
+                guestOutdatedCount++;
+                if (!globalUpd.latestVersion.isEmpty()) guestAvailableTag = globalUpd.latestVersion;
+            }
+        }
+
+        String recChannelId = gpuMatch.supported ? gpuMatch.channelId : "";
+        String recChannelName = !recChannelId.isEmpty()
+            ? GpuCatalogLogic.channelDisplayName(catalogV2, recChannelId) : "";
         GpuSummaryInfo gpuSummary = new GpuSummaryInfo(
             hostGpuMode, hasHostFile, hostTripped, sysVkFeature, sysVkTripped,
-            guestInstalledCount, allInstances.size(), globalDefaultGuest);
+            guestInstalledCount, allInstances.size(), globalDefaultGuest,
+            catalogV2Verified, catalogV2Seq, catalogV2GeneratedAt,
+            currentGuestPack, missingWsiCount, installedPacks.size(),
+            recChannelId, recChannelName);
 
-        TurnipLogic.OneTapGpuPlan gpuPlan = TurnipLogic.planOneTapGpu(
-            gpuRec, gpuCatalog, hostGpuMode, hasHostFile,
-            hostInfo != null ? hostInfo.family : "",
-            hostInfo != null ? hostInfo.variant : "",
-            hostInfo != null ? hostInfo.tag : "",
-            hostTripped, sysVkEligible, gpuCandidates, globalDefaultGuest);
+        GpuCatalogLogic.InstalledDriverState hostDriverState = hostInfo != null
+            ? hostInfo.toDriverState()
+            : (hasHostFile
+                ? new GpuCatalogLogic.InstalledDriverState(true, "", "", "", true)
+                : GpuCatalogLogic.InstalledDriverState.none());
+        GpuCatalogLogic.InstalledDriverState globalGuestState = currentGuestPack != null
+            ? currentGuestPack.toDriverState()
+            : GpuCatalogLogic.InstalledDriverState.none();
+        GpuCatalogLogic.OneTapGpuPlan gpuPlanV2 = GpuCatalogLogic.planOneTapGpu(
+            catalogV2,
+            new GpuCatalogLogic.OneTapGpuInput(
+                gpuMatch, hostGpuMode, sdkInt, hostVersionCode,
+                sysVkFeature, sysVkTripped, hostTripped,
+                hostDriverState, globalGuestState,
+                hasAnyGuestConsumer, missingWsiCount > 0));
 
-        if (hostAvailableTag.isEmpty() && gpuPlan.targetHostAsset != null) {
-            hostAvailableTag = gpuPlan.targetHostAsset.tag;
+        if (hostAvailableTag.isEmpty() && gpuPlanV2.targetHostRelease != null) {
+            hostAvailableTag = gpuPlanV2.targetHostRelease.tag;
         }
-        if (guestAvailableTag.isEmpty() && gpuPlan.targetGuestRelease != null) {
-            guestAvailableTag = gpuPlan.targetGuestRelease.tag;
+        if (guestAvailableTag.isEmpty() && gpuPlanV2.targetGuestRelease != null) {
+            guestAvailableTag = gpuPlanV2.targetGuestRelease.tag;
         }
         String hostInstalledTag;
         if (hostInfo != null) {
-            hostInstalledTag = !hostInfo.tag.isEmpty() ? hostInfo.tag
-                : (!hostInfo.variant.isEmpty() ? hostInfo.variant : "custom");
-        } else if (gpuPlan.hostAlreadySysVk) {
+            hostInstalledTag = !hostInfo.version.isEmpty() ? hostInfo.version
+                : (!hostInfo.tag.isEmpty() ? hostInfo.tag
+                    : (!hostInfo.channel.isEmpty() ? hostInfo.channel : "custom"));
+        } else if (gpuPlanV2.hostAlreadySysVk) {
             hostInstalledTag = "System Vulkan";
         } else {
             hostInstalledTag = "";
         }
-        boolean hasSetupGap = gpuPlan.hasAnyMissing
-            || (gpuPlan.actionType == TurnipLogic.OneTapActionType.NO_CATALOG
-                && gpuRec.isSupported()
-                && !hasHostFile
-                && !sysVkEligible
-                && !GuestConfigLogic.HOST_GPU_MODE_OFF.equals(hostGpuMode));
+        boolean hasMissingHost = gpuPlanV2.needsHostAction && !gpuPlanV2.hostActionIsUpdate;
+        boolean hasMissingGuest = gpuPlanV2.needsGuestAction && !gpuPlanV2.guestActionIsUpdate;
+        boolean hasNoCatalogGap = gpuPlanV2.actionType == GpuCatalogLogic.OneTapActionType.NO_CATALOG
+            && gpuMatch.supported
+            && !GuestConfigLogic.HOST_GPU_MODE_OFF.equals(hostGpuMode)
+            && ((!hasHostFile && !sysVkEligible) || (hasAnyGuestConsumer && currentGuestPack == null));
+        boolean hasSetupGap = hasMissingHost || hasMissingGuest || missingWsiCount > 0 || hasNoCatalogGap;
         ComponentHubLogic.ComponentStatus gpuStatus = ComponentHubLogic.evaluateGpuDriverSummary(
             hostNeedsUpdate, hostInstalledTag, hostAvailableTag,
             guestOutdatedCount, guestAvailableTag, hasSetupGap, skipped);
@@ -644,7 +750,7 @@ public final class UpdateHubStore {
 
         HubSnapshot snap = new HubSnapshot(
             components, summary, manifest, lastCheckMs, nixInstances.size(),
-            outdatedBaseIds, unknownBaseIds, manifest != null, gpuPlan, gpuSummary, baseEntries);
+            outdatedBaseIds, unknownBaseIds, manifest != null, null, gpuPlanV2, gpuSummary, baseEntries);
         /* Prevent an older concurrent buildSnapshot() from clobbering a newer cached snapshot. */
         while (true) {
             long prevSeq = CACHED_SEQ.get();
@@ -724,9 +830,8 @@ public final class UpdateHubStore {
                     AppCompatStore.refreshWithStatus(app, null);
                 } catch (Throwable ignored) {}
                 try {
-                    TurnipRepo.CachedCatalog cc = TurnipRepo.readCachedCatalog(app);
-                    if (cc == null || !cc.fresh) {
-                        TurnipRepo.fetchCatalogOnline(app, PrefsStore.getProxy(app), cc, null);
+                    if (!TurnipRepo.isCachedCatalogV2Fresh(app)) {
+                        TurnipRepo.fetchCatalogV2(app, false, (HttpClient.CancelToken) null, null);
                     }
                 } catch (Throwable ignored) {}
                 try {
@@ -808,18 +913,21 @@ public final class UpdateHubStore {
             }
         }
 
-        /* 3. GPU driver catalog */
+        /* 3. Signed GPU driver catalog v2 (Era-Nova/oronix-gpu) */
         if (!cancelled) {
             if (isCancelled(cancel)) {
                 cancelled = true;
             } else {
                 notifyStage(onStage, STAGE_GPU_CATALOG);
                 try {
-                    TurnipRepo.CachedCatalog prev = TurnipRepo.readCachedCatalog(app);
-                    String prevGen = prev != null && prev.catalog != null ? prev.catalog.generatedAt : "";
-                    TurnipLogic.DriverCatalog online = TurnipRepo.fetchCatalogOnline(
-                        app, PrefsStore.getProxy(app), prev, cancel);
-                    if (online != null && (prev == null || !online.generatedAt.equals(prevGen))) {
+                    boolean hadVerified = TurnipRepo.hasVerifiedCachedCatalogV2(app);
+                    GpuCatalogLogic.CatalogV2 prev = hadVerified ? TurnipRepo.readCachedCatalogV2(app) : null;
+                    long prevSeq = prev != null ? prev.catalogSeq : 0L;
+                    String prevGen = prev != null ? prev.generatedAt : "";
+                    GpuCatalogLogic.CatalogV2 online = TurnipRepo.fetchCatalogV2(app, true, cancel, null);
+                    if (online != null && (!hadVerified
+                            || online.catalogSeq != prevSeq
+                            || !online.generatedAt.equals(prevGen))) {
                         anyUpdated = true;
                     }
                 } catch (HttpClient.CancelledException ce) {
@@ -830,7 +938,7 @@ public final class UpdateHubStore {
                     } else {
                         String msg = safeErr(t);
                         errors.put(STAGE_GPU_CATALOG, msg);
-                        failureSummaries.add("drivers.json: " + msg);
+                        failureSummaries.add("oronix-gpu catalog: " + msg);
                     }
                 }
             }

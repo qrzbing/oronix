@@ -98,7 +98,15 @@ public final class ComponentsActivity extends OronixActivity {
         }
 
         String guestPart;
-        if (g.globalDefaultGuest != null) {
+        if (g.currentGuestPack != null) {
+            String defName = g.currentGuestPack.displayName(null);
+            if (g.totalInstanceCount > 0) {
+                guestPart = I18n.t(S.turnip_gpu_summary_guest_default_ratio,
+                    defName, g.guestTurnipCount, g.totalInstanceCount);
+            } else {
+                guestPart = I18n.t(S.turnip_gpu_summary_guest_default, defName);
+            }
+        } else if (g.globalDefaultGuest != null) {
             String defName = g.globalDefaultGuest.displayName(null);
             if (g.totalInstanceCount > 0) {
                 guestPart = I18n.t(S.turnip_gpu_summary_guest_default_ratio,
@@ -111,7 +119,11 @@ public final class ComponentsActivity extends OronixActivity {
         } else {
             guestPart = I18n.t(S.main_set_gpu_guest_none);
         }
-        return I18n.t(S.main_set_gpu_drivers_sub, hostPart, guestPart);
+        String base = I18n.t(S.main_set_gpu_drivers_sub, hostPart, guestPart);
+        if (g.missingWsiInstanceCount > 0) {
+            return base + " \u00b7 " + I18n.t(S.turnip_wsi_missing_short);
+        }
+        return base;
     }
 
     /**
@@ -409,8 +421,8 @@ public final class ComponentsActivity extends OronixActivity {
             /* 1. GPU Drivers */
             card.row(
                 I18n.t(S.main_set_gpu_drivers),
-                gpuRowSummary(snap),
-                gpuPillWithChevron(gpuSt),
+                gpuComponentRowSubtitle(snap),
+                gpuPillWithChevron(gpuSt, snap),
                 () -> startActivity(TurnipActivity.intent(this, false, null)));
 
             /* 2. Guest Base Runtime */
@@ -731,13 +743,30 @@ public final class ComponentsActivity extends OronixActivity {
         return pillWithChevron(st);
     }
 
-    private View gpuPillWithChevron(ComponentHubLogic.ComponentStatus st) {
+    private String gpuComponentRowSubtitle(UpdateHubStore.HubSnapshot snap) {
+        String summary = gpuRowSummary(snap);
+        if (snap == null || snap.gpuSummary == null) return summary;
+        UpdateHubStore.GpuSummaryInfo g = snap.gpuSummary;
+        String catStatus = g.catalogV2Verified
+            ? (g.catalogV2Seq > 0L
+                ? I18n.t(S.turnip_catalog_v2_verified_seq, g.catalogV2Seq, "Era-Nova/oronix-gpu")
+                : I18n.t(S.turnip_catalog_v2_verified, "Era-Nova/oronix-gpu"))
+            : I18n.t(S.turnip_catalog_v2_seed_only);
+        return summary + "\n" + catStatus;
+    }
+
+    private View gpuPillWithChevron(ComponentHubLogic.ComponentStatus st, UpdateHubStore.HubSnapshot snap) {
         if (st == null) return UiKit.chevron(this, p);
         if (st.state == ComponentHubLogic.InstallState.UPDATE_AVAILABLE) {
             if (st.skipped) {
                 return makePillChevron(I18n.t(S.setsec_comp_pill_skipped), p.surfaceMuted, p.textSecondary);
             }
             return makePillChevron(I18n.t(S.setsec_comp_pill_update), p.accentSoft, p.accentText);
+        }
+        if (snap != null && snap.gpuSummary != null && snap.gpuSummary.missingWsiInstanceCount > 0) {
+            int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;
+            int amberFg = p.dark ? 0xFFFBBF24 : 0xFFB45309;
+            return makePillChevron(I18n.t(S.turnip_wsi_missing_pill), amberBg, amberFg);
         }
         if (st.state == ComponentHubLogic.InstallState.NEEDS_SETUP) {
             int amberBg = p.dark ? 0xFF3B2A12 : 0xFFFEF3C7;

@@ -752,7 +752,7 @@
   "setsec.upd_clear_skip_sub": "Restore update alerts for all previously skipped component versions",
   "setsec.upd_clear_skip_title": "Clear Skipped Versions (%d)",
   "setsec.upd_clear_skip_toast": "Cleared all skipped versions",
-  "setsec.upd_footer": "Oronix separates updates into three tiers: Tier 1 silently refreshes small rules/catalog metadata (app-recipes, drivers.json, presets); Tier 2 checks and notifies binary/APK/base updates without downloading until you confirm; Tier 3 Nix Package Store indexes always remain manual.",
+  "setsec.upd_footer": "Oronix separates updates into three tiers: Tier 1 silently refreshes small rules/catalog metadata (app-recipes, oronix-gpu catalog, presets); Tier 2 checks and notifies binary/APK/base updates without downloading until you confirm; Tier 3 Nix Package Store indexes always remain manual.",
   "setsec.upd_last_checked": "Last Checked",
   "setsec.upd_last_never": "Never checked",
   "setsec.upd_last_time": "Last checked %s",

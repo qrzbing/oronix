@@ -173,6 +173,17 @@ public final class GuestGpuStore {
             return new GpuCatalogLogic.InstalledDriverState(true, channel, version, assetSha256, isCustomLocal());
         }
 
+        /** Human-readable display label for Catalog v2 UI rows and pickers. */
+        public String displayName(GpuCatalogLogic.CatalogV2 catalog) {
+            if (!channel.isEmpty()) {
+                String chLbl = GpuCatalogLogic.channelDisplayName(catalog, channel);
+                return !version.isEmpty() ? (chLbl + " \u00b7 " + version) : chLbl;
+            }
+            String famLbl = TurnipLogic.familyShortName(family);
+            String verLbl = !version.isEmpty() ? version : packId;
+            return !verLbl.isEmpty() ? (famLbl + " \u00b7 " + verLbl) : famLbl;
+        }
+
         /** Compatibility projection for legacy UI callers awaiting Stage 3 migration. */
         public TurnipLogic.InstalledGuestInfo toLegacyGuestInfo(boolean fromGlobalDefault) {
             String slug = "";

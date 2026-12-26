@@ -207,6 +207,18 @@ public final class TurnipStore {
         public GpuCatalogLogic.InstalledDriverState toDriverState() {
             return new GpuCatalogLogic.InstalledDriverState(true, channel, version, assetSha256, isCustomLocal());
         }
+
+        public String displayName(GpuCatalogLogic.CatalogV2 catalog) {
+            if (!channel.isEmpty()) {
+                String chLbl = GpuCatalogLogic.channelDisplayName(catalog, channel);
+                String ver = !version.isEmpty() ? version : tag;
+                return !ver.isEmpty() ? (chLbl + " \u00b7 " + ver) : chLbl;
+            }
+            String ver = !version.isEmpty() ? version : tag;
+            if (!ver.isEmpty()) return !variant.isEmpty() ? (variant + " \u00b7 " + ver) : ver;
+            if (!variant.isEmpty()) return variant;
+            return TurnipLogic.familyShortName(family);
+        }
     }
 
     public static final class HostTurnipAttempt {
@@ -343,6 +355,11 @@ public final class TurnipStore {
         String source = meta != null ? meta.source : "local";
         return new InstalledHostInfo(fam, variant, tag, f.getName(), repo,
             channel, packId, version, sha, assetSha256, minApi, needsLibHw, source);
+    }
+
+    /** Alias for {@link #readInstalledHostDriver(Context)} (Catalog v2 Host metadata). */
+    public static InstalledHostInfo readHostMeta(Context ctx) {
+        return readInstalledHostDriver(ctx);
     }
 
     /**

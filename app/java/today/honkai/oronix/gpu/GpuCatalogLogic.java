@@ -22,6 +22,8 @@ import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import today.honkai.oronix.I18n;
+import today.honkai.oronix.S;
 import today.honkai.oronix.core.GuestConfigLogic;
 import today.honkai.oronix.core.JsonStream;
 
@@ -2028,6 +2030,202 @@ public final class GpuCatalogLogic {
             }
         }
         return lowest;
+    }
+
+    /* ======================== 11. CHANNEL DISPLAY & MISMATCH EVALUATION ======================== */
+
+    /** Resolves a concise human-readable label for a Catalog v2 logical channel ID. */
+    public static String channelDisplayName(CatalogV2 catalog, String channelId) {
+        String cid = nn(channelId).trim();
+        if (cid.isEmpty()) return "";
+        if (catalog != null) {
+            GpuChannel ch = catalog.channel(cid);
+            if (ch != null && !ch.displayName.isEmpty()) return ch.displayName;
+        }
+        int slash = cid.indexOf('/');
+        return (slash >= 0 && slash + 1 < cid.length()) ? cid.substring(slash + 1) : cid;
+    }
+
+    public enum ChannelMismatchKind {
+        NONE,
+        HOST_NOT_RECOMMENDED,
+        GUEST_NOT_RECOMMENDED,
+        BOTH_NOT_RECOMMENDED,
+        HOST_GUEST_MISMATCH,
+        HOST_GUEST_AND_RECOMMENDED_MISMATCH
+    }
+
+    public static final class ChannelMismatch {
+        public static final ChannelMismatch NONE = new ChannelMismatch(
+            ChannelMismatchKind.NONE, false, false, false, "", "", "", "", "", "");
+
+        public final ChannelMismatchKind kind;
+        public final boolean hostGuestMismatch;
+        public final boolean hostNotRecommended;
+        public final boolean guestNotRecommended;
+        public final String recommendedFamily;
+        public final String recommendedChannelId;
+        public final String hostFamily;
+        public final String hostChannelId;
+        public final String guestFamily;
+        public final String guestChannelId;
+
+        public ChannelMismatch(ChannelMismatchKind kind,
+                               boolean hostGuestMismatch,
+                               boolean hostNotRecommended,
+                               boolean guestNotRecommended,
+                               String recommendedFamily,
+                               String recommendedChannelId,
+                               String hostFamily,
+                               String hostChannelId,
+                               String guestFamily,
+                               String guestChannelId) {
+            this.kind = kind != null ? kind : ChannelMismatchKind.NONE;
+            this.hostGuestMismatch = hostGuestMismatch;
+            this.hostNotRecommended = hostNotRecommended;
+            this.guestNotRecommended = guestNotRecommended;
+            this.recommendedFamily = nn(recommendedFamily);
+            this.recommendedChannelId = nn(recommendedChannelId);
+            this.hostFamily = nn(hostFamily);
+            this.hostChannelId = nn(hostChannelId);
+            this.guestFamily = nn(guestFamily);
+            this.guestChannelId = nn(guestChannelId);
+        }
+
+        public boolean hasMismatch() {
+            return kind != ChannelMismatchKind.NONE;
+        }
+
+        public boolean sameAs(ChannelMismatch o) {
+            if (this == o) return true;
+            if (o == null) return false;
+            return kind == o.kind
+                && hostGuestMismatch == o.hostGuestMismatch
+                && hostNotRecommended == o.hostNotRecommended
+                && guestNotRecommended == o.guestNotRecommended
+                && recommendedFamily.equals(o.recommendedFamily)
+                && recommendedChannelId.equals(o.recommendedChannelId)
+                && hostFamily.equals(o.hostFamily)
+                && hostChannelId.equals(o.hostChannelId)
+                && guestFamily.equals(o.guestFamily)
+                && guestChannelId.equals(o.guestChannelId);
+        }
+    }
+
+    /**
+     * Evaluates installed Host and Guest Catalog v2 logical channels against each other (within
+     * the same family) and against the device's matched recommendation. Empty channels (custom
+     * local imports, System Vulkan host, Stock Mesa, or custom {@code VK_DRIVER_FILES}) and
+     * Host-only channels paired with their declared fallback channel never trigger false positives.
+     */
+    public static ChannelMismatch evaluateChannelMismatch(CatalogV2 catalog,
+                                                          DeviceMatchResult match,
+                                                          String hostFamily, String hostChannelId,
+                                                          String guestFamily, String guestChannelId) {
+        boolean hasRec = match != null && match.supported
+            && !match.familyId.trim().isEmpty() && !match.channelId.trim().isEmpty();
+        String recFam = hasRec ? match.familyId.trim().toLowerCase(Locale.US) : "";
+        String recCh = hasRec ? match.channelId.trim() : "";
+
+        String hFam = nn(hostFamily).trim().toLowerCase(Locale.US);
+        String hCh = nn(hostChannelId).trim();
+        String gFam = nn(guestFamily).trim().toLowerCase(Locale.US);
+        String gCh = nn(guestChannelId).trim();
+
+        boolean hasHost = !hFam.isEmpty() && !hCh.isEmpty();
+        boolean hasGuest = !gFam.isEmpty() && !gCh.isEmpty();
+
+        boolean hostOnlyPairedWithFallback = false;
+        if (hasHost && hasGuest && catalog != null) {
+            GpuChannel hMeta = catalog.channel(hCh);
+            if (hMeta != null && !hMeta.supportsTarget(TARGET_GUEST)
+                    && (hMeta.fallbackChannels.contains(gCh) || (hasRec && recCh.equals(gCh)))) {
+                hostOnlyPairedWithFallback = true;
+            }
+        }
+
+        boolean guestUsesRecFallbackForHostOnly = false;
+        if (hasRec && hasGuest && catalog != null) {
+            GpuChannel rMeta = catalog.channel(recCh);
+            if (rMeta != null && !rMeta.supportsTarget(TARGET_GUEST) && rMeta.fallbackChannels.contains(gCh)) {
+                guestUsesRecFallbackForHostOnly = true;
+            }
+        }
+
+        boolean hostGuestMismatch = hasHost && hasGuest && hFam.equals(gFam)
+            && !hCh.equals(gCh) && !hostOnlyPairedWithFallback;
+        boolean hostNotRec = hasRec && hasHost && recFam.equals(hFam) && !recCh.equals(hCh);
+        boolean guestNotRec = hasRec && hasGuest && recFam.equals(gFam)
+            && !recCh.equals(gCh) && !guestUsesRecFallbackForHostOnly;
+
+        if (!hostGuestMismatch && !hostNotRec && !guestNotRec) {
+            return ChannelMismatch.NONE;
+        }
+        ChannelMismatchKind kind;
+        if (hostGuestMismatch && (hostNotRec || guestNotRec)) {
+            kind = ChannelMismatchKind.HOST_GUEST_AND_RECOMMENDED_MISMATCH;
+        } else if (hostGuestMismatch) {
+            kind = ChannelMismatchKind.HOST_GUEST_MISMATCH;
+        } else if (hostNotRec && guestNotRec) {
+            kind = ChannelMismatchKind.BOTH_NOT_RECOMMENDED;
+        } else if (guestNotRec) {
+            kind = ChannelMismatchKind.GUEST_NOT_RECOMMENDED;
+        } else {
+            kind = ChannelMismatchKind.HOST_NOT_RECOMMENDED;
+        }
+        return new ChannelMismatch(kind, hostGuestMismatch, hostNotRec, guestNotRec,
+            recFam, recCh, hasHost ? hFam : "", hasHost ? hCh : "",
+            hasGuest ? gFam : "", hasGuest ? gCh : "");
+    }
+
+    /** Formats a localized user-facing summary for an installed {@link ChannelMismatch}. */
+    public static String formatChannelMismatchSummary(CatalogV2 catalog, ChannelMismatch m) {
+        if (m == null || !m.hasMismatch()) return "";
+        String hostLbl = channelDisplayName(catalog, m.hostChannelId);
+        String guestLbl = channelDisplayName(catalog, m.guestChannelId);
+        String recLbl = channelDisplayName(catalog, m.recommendedChannelId);
+        switch (m.kind) {
+            case HOST_GUEST_AND_RECOMMENDED_MISMATCH:
+                if (m.guestNotRecommended && !m.hostNotRecommended) {
+                    return I18n.t(S.turnip_channel_mismatch_guest_vs_host_rec, hostLbl, guestLbl);
+                }
+                if (m.hostNotRecommended && !m.guestNotRecommended) {
+                    return I18n.t(S.turnip_channel_mismatch_host_vs_guest_rec, guestLbl, hostLbl);
+                }
+                return I18n.t(S.turnip_channel_mismatch_host_guest_rec, hostLbl, guestLbl, recLbl);
+            case HOST_GUEST_MISMATCH:
+                return I18n.t(S.turnip_channel_mismatch_host_guest, hostLbl, guestLbl);
+            case BOTH_NOT_RECOMMENDED:
+                return I18n.t(S.turnip_channel_mismatch_both_not_rec, guestLbl, recLbl);
+            case GUEST_NOT_RECOMMENDED:
+                return I18n.t(S.turnip_channel_mismatch_guest_not_rec, guestLbl, recLbl);
+            case HOST_NOT_RECOMMENDED:
+                return I18n.t(S.turnip_channel_mismatch_host_not_rec, hostLbl, recLbl);
+            case NONE:
+            default:
+                return "";
+        }
+    }
+
+    /** Formats a concise locale-independent ASCII diagnostic token string for {@link ChannelMismatch}. */
+    public static String formatChannelMismatchDiagnostic(ChannelMismatch m) {
+        if (m == null || !m.hasMismatch()) return "";
+        StringBuilder sb = new StringBuilder(m.kind.name()).append(" (");
+        boolean first = true;
+        if (!m.hostChannelId.isEmpty()) {
+            sb.append("host=").append(m.hostChannelId);
+            first = false;
+        }
+        if (!m.guestChannelId.isEmpty()) {
+            if (!first) sb.append(", ");
+            sb.append("guest=").append(m.guestChannelId);
+            first = false;
+        }
+        if (!m.recommendedChannelId.isEmpty()) {
+            if (!first) sb.append(", ");
+            sb.append("rec=").append(m.recommendedChannelId);
+        }
+        return sb.append(')').toString();
     }
 
     /* ======================== INTERNAL JSON PARSING HELPERS ======================== */
