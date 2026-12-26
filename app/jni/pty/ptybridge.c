@@ -8,7 +8,9 @@
 #include <jni.h>
 #endif
 #include <limits.h>
+#include <poll.h>
 #include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -17,6 +19,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/time.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <termios.h>
 #include <unistd.h>
@@ -98,6 +102,194 @@ static ssize_t recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
     }
     if (out_nfds) *out_nfds = nfds;
     return n;
+}
+
+#define UNIX_PKT_MAX_JNI_LEN (4 * 1024 * 1024)
+
+static int clamp_unix_timeout_ms(int timeout_ms) {
+    if (timeout_ms < 100) return 100;
+    if (timeout_ms > 120000) return 120000;
+    return timeout_ms;
+}
+
+static int listen_unix_seqpacket(const char *socket_path) {
+    if (!socket_path || socket_path[0] == '\0') return -EINVAL;
+    size_t len = strlen(socket_path);
+    if (len >= PATH_MAX) return -ENAMETOOLONG;
+    if (socket_path[len - 1] == '/') return -EINVAL;
+
+    int fd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    if (fd < 0) return -errno;
+
+    struct sockaddr_un un;
+    memset(&un, 0, sizeof(un));
+    un.sun_family = AF_UNIX;
+
+    if (len < sizeof(un.sun_path)) {
+        (void)unlink(socket_path);
+        memcpy(un.sun_path, socket_path, len + 1);
+        socklen_t slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len + 1);
+        if (bind(fd, (struct sockaddr *)&un, slen) != 0) {
+            int err = errno;
+            close(fd);
+            return -err;
+        }
+        if (chmod(socket_path, 0600) != 0 || listen(fd, 32) != 0) {
+            int err = errno;
+            (void)unlink(socket_path);
+            close(fd);
+            return -err;
+        }
+        return fd;
+    }
+
+    const char *slash = strrchr(socket_path, '/');
+    if (!slash || slash[1] == '\0') {
+        close(fd);
+        return -ENAMETOOLONG;
+    }
+    const char *base = slash + 1;
+    size_t dir_len = (slash == socket_path) ? 1 : (size_t)(slash - socket_path);
+    char dir[PATH_MAX];
+    memcpy(dir, socket_path, dir_len);
+    dir[dir_len] = '\0';
+
+    int dfd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
+    if (dfd < 0) {
+        int err = errno;
+        close(fd);
+        return -err;
+    }
+    (void)unlinkat(dfd, base, 0);
+
+    int pn = snprintf(un.sun_path, sizeof(un.sun_path), "/proc/self/fd/%d/%s", dfd, base);
+    if (pn <= 0 || (size_t)pn >= sizeof(un.sun_path)) {
+        close(dfd);
+        close(fd);
+        return -ENAMETOOLONG;
+    }
+    socklen_t slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)pn + 1);
+    if (bind(fd, (struct sockaddr *)&un, slen) != 0) {
+        int err = errno;
+        close(dfd);
+        close(fd);
+        return -err;
+    }
+    if (fchmodat(dfd, base, 0600, 0) != 0 || listen(fd, 32) != 0) {
+        int err = errno;
+        (void)unlinkat(dfd, base, 0);
+        close(dfd);
+        close(fd);
+        return -err;
+    }
+    close(dfd);
+    return fd;
+}
+
+static int create_wake_pipe(int out_fds[2]) {
+    if (!out_fds) return -EINVAL;
+    if (pipe2(out_fds, O_NONBLOCK | O_CLOEXEC) != 0) return -errno;
+    return 0;
+}
+
+static int accept_unix_client(int listen_fd, int cancel_read_fd) {
+    if (listen_fd < 0) return -1;
+    for (;;) {
+        struct pollfd pfds[2];
+        pfds[0].fd = listen_fd;
+        pfds[0].events = POLLIN;
+        pfds[0].revents = 0;
+        nfds_t nfds = 1;
+        if (cancel_read_fd >= 0) {
+            pfds[1].fd = cancel_read_fd;
+            pfds[1].events = POLLIN;
+            pfds[1].revents = 0;
+            nfds = 2;
+        }
+
+        int pr = poll(pfds, nfds, -1);
+        if (pr < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (cancel_read_fd >= 0 &&
+            (pfds[1].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+            return -2;
+        }
+        if (pfds[0].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+            return -1;
+        }
+        if (pfds[0].revents & POLLIN) {
+            int cfd = accept4(listen_fd, NULL, NULL, SOCK_CLOEXEC);
+            if (cfd >= 0) return cfd;
+            if (errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK || errno == ECONNABORTED) {
+                continue;
+            }
+            return -1;
+        }
+    }
+}
+
+static int recv_unix_packet(int client_fd, uint8_t *buf, size_t len, int timeout_ms) {
+    if (client_fd < 0 || !buf || len == 0 || len > (size_t)INT_MAX) return -1;
+    int tms = clamp_unix_timeout_ms(timeout_ms);
+    struct timeval tv;
+    tv.tv_sec = tms / 1000;
+    tv.tv_usec = (tms % 1000) * 1000;
+    if (setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv)) != 0) {
+        return -1;
+    }
+
+    ssize_t n;
+    do {
+        n = recv(client_fd, buf, len, MSG_TRUNC);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) {
+        return (errno == EAGAIN || errno == EWOULDBLOCK) ? -2 : -1;
+    }
+    if (n == 0) return 0;
+    if ((size_t)n > len) return -2;
+    return (int)n;
+}
+
+static int send_unix_packet_with_fd(int client_fd, const uint8_t *buf, size_t len,
+                                    int fd_to_send, int timeout_ms) {
+    if (client_fd < 0 || !buf || len == 0 || len > (size_t)INT_MAX) return -EINVAL;
+    int tms = clamp_unix_timeout_ms(timeout_ms);
+    struct timeval tv;
+    tv.tv_sec = tms / 1000;
+    tv.tv_usec = (tms % 1000) * 1000;
+    if (setsockopt(client_fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv)) != 0) {
+        return -errno;
+    }
+
+    struct iovec iov = { .iov_base = (void *)buf, .iov_len = len };
+    struct msghdr msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = &iov;
+    msg.msg_iovlen = 1;
+
+    union {
+        char buf[CMSG_SPACE(sizeof(int))];
+        struct cmsghdr align;
+    } ctrl;
+    if (fd_to_send >= 0) {
+        memset(&ctrl, 0, sizeof(ctrl));
+        msg.msg_control = ctrl.buf;
+        msg.msg_controllen = sizeof(ctrl.buf);
+        struct cmsghdr *cm = CMSG_FIRSTHDR(&msg);
+        cm->cmsg_level = SOL_SOCKET;
+        cm->cmsg_type = SCM_RIGHTS;
+        cm->cmsg_len = CMSG_LEN(sizeof(int));
+        memcpy(CMSG_DATA(cm), &fd_to_send, sizeof(int));
+    }
+
+    ssize_t n;
+    do {
+        n = sendmsg(client_fd, &msg, MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) return -errno;
+    return (int)n;
 }
 
 #ifndef PTYBRIDGE_HOST_TEST
@@ -787,6 +979,96 @@ Java_today_honkai_oronix_PtyBridge_recvUnixMsg(JNIEnv *env, jclass cls, jint soc
     return (jint)n;
 }
 
+JNIEXPORT jint JNICALL
+Java_today_honkai_oronix_PtyBridge_listenUnixSeqpacket(JNIEnv *env, jclass cls, jstring jSocketPath) {
+    (void)cls;
+    if (!jSocketPath) return -EINVAL;
+    const char *path = (*env)->GetStringUTFChars(env, jSocketPath, NULL);
+    if (!path) return -ENOMEM;
+    int r = listen_unix_seqpacket(path);
+    (*env)->ReleaseStringUTFChars(env, jSocketPath, path);
+    return (jint)r;
+}
+
+JNIEXPORT jintArray JNICALL
+Java_today_honkai_oronix_PtyBridge_createWakePipe(JNIEnv *env, jclass cls) {
+    (void)cls;
+    int pfd[2] = { -1, -1 };
+    if (create_wake_pipe(pfd) != 0) return NULL;
+    jintArray out = (*env)->NewIntArray(env, 2);
+    if (!out) {
+        close(pfd[0]);
+        close(pfd[1]);
+        return NULL;
+    }
+    jint pair[2] = { (jint)pfd[0], (jint)pfd[1] };
+    (*env)->SetIntArrayRegion(env, out, 0, 2, pair);
+    return out;
+}
+
+JNIEXPORT jint JNICALL
+Java_today_honkai_oronix_PtyBridge_acceptUnixClient(JNIEnv *env, jclass cls,
+                                                    jint listenFd, jint cancelReadFd) {
+    (void)env; (void)cls;
+    return (jint)accept_unix_client((int)listenFd, (int)cancelReadFd);
+}
+
+JNIEXPORT jint JNICALL
+Java_today_honkai_oronix_PtyBridge_recvUnixPacket(JNIEnv *env, jclass cls, jint clientFd,
+                                                  jbyteArray jbuf, jint off, jint len,
+                                                  jint timeoutMs) {
+    (void)cls;
+    if (clientFd < 0 || !jbuf || off < 0 || len <= 0 || len > UNIX_PKT_MAX_JNI_LEN) return -1;
+    jsize blen = (*env)->GetArrayLength(env, jbuf);
+    if (off > blen || len > blen - off) return -1;
+
+    uint8_t stack_buf[4096];
+    uint8_t *heap_buf = NULL;
+    uint8_t *dst = stack_buf;
+    if ((size_t)len > sizeof(stack_buf)) {
+        heap_buf = malloc((size_t)len);
+        if (!heap_buf) return -1;
+        dst = heap_buf;
+    }
+
+    int r = recv_unix_packet((int)clientFd, dst, (size_t)len, (int)timeoutMs);
+    if (r > 0) {
+        (*env)->SetByteArrayRegion(env, jbuf, off, (jsize)r, (const jbyte *)dst);
+        if ((*env)->ExceptionCheck(env)) r = -1;
+    }
+    free(heap_buf);
+    return (jint)r;
+}
+
+JNIEXPORT jint JNICALL
+Java_today_honkai_oronix_PtyBridge_sendUnixPacketWithFd(JNIEnv *env, jclass cls, jint clientFd,
+                                                        jbyteArray jbuf, jint off, jint len,
+                                                        jint fdToSend, jint timeoutMs) {
+    (void)cls;
+    if (clientFd < 0 || !jbuf || off < 0 || len <= 0 || len > UNIX_PKT_MAX_JNI_LEN) return -EINVAL;
+    jsize blen = (*env)->GetArrayLength(env, jbuf);
+    if (off > blen || len > blen - off) return -EINVAL;
+
+    uint8_t stack_buf[4096];
+    uint8_t *heap_buf = NULL;
+    uint8_t *src = stack_buf;
+    if ((size_t)len > sizeof(stack_buf)) {
+        heap_buf = malloc((size_t)len);
+        if (!heap_buf) return -ENOMEM;
+        src = heap_buf;
+    }
+
+    (*env)->GetByteArrayRegion(env, jbuf, off, len, (jbyte *)src);
+    if ((*env)->ExceptionCheck(env)) {
+        free(heap_buf);
+        return -EINVAL;
+    }
+
+    int r = send_unix_packet_with_fd((int)clientFd, src, (size_t)len, (int)fdToSend, (int)timeoutMs);
+    free(heap_buf);
+    return (jint)r;
+}
+
 JNIEXPORT void JNICALL
 Java_today_honkai_oronix_PtyBridge_killGroup(JNIEnv *env, jclass cls, jint pid, jboolean reap) {
     (void)env; (void)cls;
@@ -1205,5 +1487,26 @@ size_t pty_test_format_exec_error(char *buf, size_t cap, int err) {
 
 int pty_test_is_valid_sysprop_key(const char *key) {
     return is_valid_sysprop_key(key);
+}
+
+int pty_test_listen_unix_seqpacket(const char *socket_path) {
+    return listen_unix_seqpacket(socket_path);
+}
+
+int pty_test_create_wake_pipe(int out_fds[2]) {
+    return create_wake_pipe(out_fds);
+}
+
+int pty_test_accept_unix_client(int listen_fd, int cancel_read_fd) {
+    return accept_unix_client(listen_fd, cancel_read_fd);
+}
+
+int pty_test_recv_unix_packet(int client_fd, uint8_t *buf, size_t len, int timeout_ms) {
+    return recv_unix_packet(client_fd, buf, len, timeout_ms);
+}
+
+int pty_test_send_unix_packet_with_fd(int client_fd, const uint8_t *buf, size_t len,
+                                      int fd_to_send, int timeout_ms) {
+    return send_unix_packet_with_fd(client_fd, buf, len, fd_to_send, timeout_ms);
 }
 #endif /* !PTYBRIDGE_HOST_TEST */

@@ -550,7 +550,7 @@ static void install_seccomp_and_sigsys(void) {
             list[lcnt++] = fake_root_trapped[i];
         }
     }
-    if (g_fake_root || vinput_is_enabled()) {
+    if (g_fake_root || vinput_is_enabled() || vusb_is_enabled()) {
         if (lcnt >= list_cap) die("BPF syscall list overflow", lcnt);
         list[lcnt++] = __NR_fstat;
     }
@@ -649,14 +649,6 @@ static void install_seccomp_and_sigsys(void) {
         BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, 0x00004800U, 1, 0)); /* 'H' << 8, nr != 0 */
         BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
         BPF_EMIT_TRAP_JA();
-
-        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 0, 6));
-        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
-        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_AF_NETLINK, 0, 2));
-        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])));
-        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_NETLINK_KOBJECT_UEVENT, 1, 0));
-        BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
-        BPF_EMIT_TRAP_JA();
     } else {
         BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_ioctl, 0, 8));
         BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[1])));
@@ -665,6 +657,16 @@ static void install_seccomp_and_sigsys(void) {
         BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSW2, 3, 0));
         BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_TCSETSF2, 2, 0));
         BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_SIOCGIFINDEX, 1, 0));
+        BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
+        BPF_EMIT_TRAP_JA();
+    }
+
+    if (vdev_uevent_enabled()) {
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, __NR_socket, 0, 6));
+        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[0])));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_AF_NETLINK, 0, 2));
+        BPF_EMIT(BPF_STMT(BPF_LD | BPF_W | BPF_ABS, offsetof(struct seccomp_data, args[2])));
+        BPF_EMIT(BPF_JUMP(BPF_JMP | BPF_JEQ | BPF_K, K_NETLINK_KOBJECT_UEVENT, 1, 0));
         BPF_EMIT(BPF_STMT(BPF_RET | BPF_K, SECCOMP_RET_ALLOW));
         BPF_EMIT_TRAP_JA();
     }

@@ -13,13 +13,9 @@ enum {
 
 #include "jx_vinput_proto.h"
 
-#define VINPUT_UEVENT_PREFIX     "oxue:"
-#define VINPUT_UEVENT_PREFIX_LEN 5U
-
 static char g_vinput_dir[PATH_MAX_LEN];
 static size_t g_vinput_dir_len;
 static uint32_t g_vinput_seq;
-static uint32_t g_uevent_seq;
 
 static inline int vinput_is_enabled(void) { return g_vinput_enabled; }
 static inline void vinput_disable(void) { g_vinput_enabled = 0; }
@@ -212,26 +208,6 @@ static int vinput_parse_addr(const struct sockaddr_un *un, uint32_t alen,
     return 1;
 }
 
-static int vinput_parse_uevent_addr(const struct sockaddr_un *un, uint32_t alen) {
-    if (!un || alen < offsetof(struct sockaddr_un, sun_path) + 1U + VINPUT_UEVENT_PREFIX_LEN + 3U ||
-        alen > sizeof(struct sockaddr_un) || un->sun_family != AF_UNIX) {
-        return 0;
-    }
-    const char *p = un->sun_path;
-    size_t len = (size_t)alen - offsetof(struct sockaddr_un, sun_path);
-    if (p[0] != '\0' || c_strncmp(p + 1, VINPUT_UEVENT_PREFIX, VINPUT_UEVENT_PREFIX_LEN) != 0) {
-        return 0;
-    }
-    size_t pos = 1U + VINPUT_UEVENT_PREFIX_LEN;
-    if (pos >= len || p[pos] < '0' || p[pos] > '9') return 0;
-    while (pos < len && p[pos] >= '0' && p[pos] <= '9') pos++;
-    if (pos >= len || p[pos] != ':') return 0;
-    pos++;
-    if (pos >= len || p[pos] < '0' || p[pos] > '9') return 0;
-    while (pos < len && p[pos] >= '0' && p[pos] <= '9') pos++;
-    return pos == len;
-}
-
 static int __attribute__((noinline)) vinput_identify_fd(int fd, uint8_t *kind_out, uint8_t *idx_out,
                                                         int *writable_out, uint64_t *cookie_out) {
     if (!g_vinput_enabled || fd < 0) return 0;
@@ -239,58 +215,6 @@ static int __attribute__((noinline)) vinput_identify_fd(int fd, uint8_t *kind_ou
     uint32_t alen = sizeof(un);
     if (sc3(__NR_getsockname, fd, (long)&un, (long)&alen) != 0) return 0;
     return vinput_parse_addr(&un, alen, kind_out, idx_out, writable_out, cookie_out);
-}
-
-static int __attribute__((noinline)) vinput_is_uevent_fd(int fd) {
-    if (!g_vinput_enabled || fd < 0) return 0;
-    struct sockaddr_un un;
-    uint32_t alen = sizeof(un);
-    if (sc3(__NR_getsockname, fd, (long)&un, (long)&alen) != 0) return 0;
-    return vinput_parse_uevent_addr(&un, alen);
-}
-
-static int __attribute__((noinline)) vinput_classify_fd(int fd) {
-    if (!g_vinput_enabled || fd < 0) return VINPUT_FD_NONE;
-    struct sockaddr_un un;
-    uint32_t alen = sizeof(un);
-    if (sc3(__NR_getsockname, fd, (long)&un, (long)&alen) != 0) return VINPUT_FD_NONE;
-    if (vinput_parse_addr(&un, alen, NULL, NULL, NULL, NULL)) return VINPUT_FD_DEV;
-    if (vinput_parse_uevent_addr(&un, alen)) return VINPUT_FD_UEVENT;
-    return VINPUT_FD_NONE;
-}
-
-/* Idle AF_UNIX SOCK_DGRAM substitute for Android-denied NETLINK_KOBJECT_UEVENT sockets.
- * Bound to abstract "\0oxue:<pid>:<seq>" for stateless identification across dup/fork/execve. */
-static long __attribute__((noinline)) vinput_open_uevent_socket(long type) {
-    int base_type = (int)(type & 0xFFL);
-    if (base_type != SOCK_DGRAM && base_type != SOCK_RAW) return -EACCES;
-    long stype = (long)SOCK_DGRAM | (type & (long)(SOCK_NONBLOCK | SOCK_CLOEXEC));
-    int sfd = (int)sc3(__NR_socket, AF_UNIX, stype, 0);
-    if (sfd < 0) return -EACCES;
-
-    uint32_t pid = (uint32_t)sc0(__NR_getpid);
-    struct sockaddr_un local;
-    long br = -EADDRINUSE;
-    for (int attempt = 0; attempt < 64; attempt++) {
-        uint32_t seq = __atomic_add_fetch(&g_uevent_seq, 1U, __ATOMIC_RELAXED);
-        memset(&local, 0, sizeof(local));
-        local.sun_family = AF_UNIX;
-        size_t pos = 0;
-        local.sun_path[pos++] = '\0';
-        memcpy(local.sun_path + pos, VINPUT_UEVENT_PREFIX, VINPUT_UEVENT_PREFIX_LEN);
-        pos += VINPUT_UEVENT_PREFIX_LEN;
-        pos += fmt_u64(local.sun_path + pos, pid);
-        local.sun_path[pos++] = ':';
-        pos += fmt_u64(local.sun_path + pos, seq);
-        uint32_t alen = (uint32_t)(offsetof(struct sockaddr_un, sun_path) + pos);
-        br = sc3(__NR_bind, sfd, (long)&local, (long)alen);
-        if (br == 0 || br != -EADDRINUSE) break;
-    }
-    if (br < 0) {
-        sc1(__NR_close, sfd);
-        return -EACCES;
-    }
-    return sfd;
 }
 
 static long __attribute__((noinline)) vinput_connect_unix(int sfd, const char *name) {
@@ -597,9 +521,6 @@ static inline void vinput_init(void) {}
 static inline int vinput_identify_fd(int fd, uint8_t *k, uint8_t *i, int *w, uint64_t *c) {
     (void)fd; (void)k; (void)i; (void)w; (void)c; return 0;
 }
-static inline int vinput_is_uevent_fd(int fd) { (void)fd; return 0; }
-static inline int vinput_classify_fd(int fd) { (void)fd; return VINPUT_FD_NONE; }
-static inline long vinput_open_uevent_socket(long type) { (void)type; return -EACCES; }
 static inline void vinput_patch_vpath_stat(const char *vpath, struct stat *st) {
     (void)vpath; (void)st;
 }

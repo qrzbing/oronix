@@ -17,6 +17,12 @@ public final class PtyBridge {
     public static native void closeFd(int fd);
     public static native int recvUnixMsg(int sockFd, byte[] buf, int off, int len,
                                          int[] outFds, int[] outNfds);
+    public static native int listenUnixSeqpacket(String socketPath);
+    public static native int[] createWakePipe();
+    public static native int acceptUnixClient(int listenFd, int cancelReadFd);
+    public static native int recvUnixPacket(int clientFd, byte[] buf, int off, int len, int timeoutMs);
+    public static native int sendUnixPacketWithFd(int clientFd, byte[] buf, int off, int len,
+                                                  int fdToSend, int timeoutMs);
     public static native void killGroup(int pid, boolean reap);
     public static native int killInstanceProcesses(String rootfsPath, String runtimeDir);
     public static native int waitPid(int pid);

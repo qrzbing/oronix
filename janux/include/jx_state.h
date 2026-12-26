@@ -156,6 +156,9 @@ static int g_test_force_execmod;
 #if JANUX_ENABLE_VINPUT
 static int g_vinput_enabled;
 #endif
+#if JANUX_ENABLE_VUSB
+static int g_vusb_enabled;
+#endif
 #if JANUX_ENABLE_DYN_MOUNT
 static int g_dyn_mnt_active;
 static int g_dmnt_ovl_active;

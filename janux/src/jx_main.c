@@ -223,6 +223,7 @@ void c_main(unsigned long *init_sp) {
     init_ipc_dir();
     dir_cache_init();
     vinput_init();
+    vusb_init();
 
     /* Provide clean default guest env and strip Android/host-path variables (e.g. Zygote TMPDIR) */
     size_t env_map_sz = page_up((size_t)(MAX_EXEC_ENVS + 1) * sizeof(char *));

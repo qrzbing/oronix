@@ -15,6 +15,10 @@
 #define JANUX_ENABLE_VINPUT 1
 #endif
 
+#ifndef JANUX_ENABLE_VUSB
+#define JANUX_ENABLE_VUSB 1
+#endif
+
 #ifndef JANUX_ENABLE_DIR_CACHE
 #define JANUX_ENABLE_DIR_CACHE 1
 #endif

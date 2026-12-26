@@ -176,11 +176,11 @@ static int map_vpath_to_host(const char *vpath, size_t vlen, char *out, size_t o
         return dmnt_map_vpath(vpath, vlen, out, out_sz, is_pass_out, NULL);
     }
     int bi = find_bind_by_guest(vpath);
-    if (vinput_is_enabled() && bi >= 0 && g_binds[bi].guest_len == 13 &&
+    if (vdev_has_sys_dev_char_filter() && bi >= 0 && g_binds[bi].guest_len == 13 &&
         c_strcmp(g_binds[bi].guest, "/sys/dev/char") == 0 &&
         vlen > 14 && vpath[13] == '/' &&
-        !vinput_is_sys_dev_char_entry(vpath + 14)) {
-        /* Let non-gamepad /sys/dev/char/<maj>:<min> (DRM, PTY, etc.) fall back to host passthrough */
+        !vdev_is_sys_dev_char_entry(vpath + 14)) {
+        /* Let non-virtual /sys/dev/char/<maj>:<min> (DRM, PTY, etc.) fall back to host passthrough */
         bi = -1;
     }
     if (bi >= 0) {

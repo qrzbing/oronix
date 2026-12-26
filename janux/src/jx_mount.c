@@ -19,7 +19,7 @@
 #define DMNT_PASSTHROUGH     (1U << 1)
 #define DMNT_TMPFS           (1U << 2)
 #define DMNT_FILE            (1U << 3)
-#define DMNT_VINPUT_SYS_CHAR (1U << 4)
+#define DMNT_VDEV_SYS_CHAR   (1U << 4)
 #define DMNT_NOSUID          (1U << 5)
 #define DMNT_NODEV           (1U << 6)
 #define DMNT_NOEXEC          (1U << 7)
@@ -450,9 +450,9 @@ static void __attribute__((noinline)) dmnt_activate(void) {
 
         for (int i = 0; i < g_nbinds; i++) {
             uint32_t fl = 0;
-            if (vinput_is_enabled() && g_binds[i].guest_len == 13 &&
+            if (vdev_has_sys_dev_char_filter() && g_binds[i].guest_len == 13 &&
                 c_strcmp(g_binds[i].guest, "/sys/dev/char") == 0) {
-                fl |= DMNT_VINPUT_SYS_CHAR;
+                fl |= DMNT_VDEV_SYS_CHAR;
             }
             (void)dmnt_append_locked(g_binds[i].host, g_binds[i].host_len,
                                      g_binds[i].guest, g_binds[i].guest_len, fl, -1);
@@ -474,10 +474,10 @@ static int dmnt_find_best_internal(const char *vpath, size_t vlen) {
         const struct dmnt_entry *m = &g_dmnt.mounts[i];
         size_t gl = (size_t)m->guest_len;
         if (gl >= best_len && path_prefix_match(vpath, g_dmnt.arena + m->guest_off, gl)) {
-            if ((m->flags & DMNT_VINPUT_SYS_CHAR) && vinput_is_enabled() &&
+            if ((m->flags & DMNT_VDEV_SYS_CHAR) && vdev_has_sys_dev_char_filter() &&
                 vlen > gl + 1 && vpath[gl] == '/' &&
-                !vinput_is_sys_dev_char_entry(vpath + gl + 1)) {
-                /* Let non-gamepad /sys/dev/char entries fall through to enclosing /sys passthrough */
+                !vdev_is_sys_dev_char_entry(vpath + gl + 1)) {
+                /* Let non-virtual /sys/dev/char entries fall through to enclosing /sys passthrough */
                 continue;
             }
             best = i;
@@ -1185,7 +1185,7 @@ static long __attribute__((noinline)) handle_mount_syscall(
         dmnt_seq_begin();
         int sbi = dmnt_find_best_internal(g_dmnt_wbuf2, svlen);
         uint32_t inherit = (sbi >= 0) ? g_dmnt.mounts[sbi].flags : g_dmnt.root_flags;
-        uint32_t base_fl = inherit & (DMNT_RDONLY | DMNT_PASSTHROUGH | DMNT_VINPUT_SYS_CHAR |
+        uint32_t base_fl = inherit & (DMNT_RDONLY | DMNT_PASSTHROUGH | DMNT_VDEV_SYS_CHAR |
                                       DMNT_NOSUID | DMNT_NODEV | DMNT_NOEXEC |
                                       DMNT_FS_PROC | DMNT_FS_DEVPTS | DMNT_FS_SYSFS);
         int16_t bind_ovl = -1;

@@ -15,7 +15,8 @@ JANUX_HDRS := \
 	$(JANUX_DIR)/include/jx_uapi.h \
 	$(JANUX_DIR)/include/jx_state.h \
 	$(JANUX_DIR)/include/jx_internal.h \
-	$(JANUX_DIR)/include/jx_vinput_proto.h
+	$(JANUX_DIR)/include/jx_vinput_proto.h \
+	$(JANUX_DIR)/include/jx_vusb_proto.h
 
 JANUX_SRCS := \
 	$(JANUX_ENTRY) \
@@ -25,6 +26,7 @@ JANUX_SRCS := \
 	$(JANUX_DIR)/src/jx_nix_cache.c \
 	$(JANUX_DIR)/src/jx_dir_cache.c \
 	$(JANUX_DIR)/src/jx_vinput.c \
+	$(JANUX_DIR)/src/jx_vusb.c \
 	$(JANUX_DIR)/src/jx_path.c \
 	$(JANUX_DIR)/src/jx_net_tcp.c \
 	$(JANUX_DIR)/src/jx_procfs.c \

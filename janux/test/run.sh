@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do
         -h|--help)
             cat <<'EOF'
 Usage: janux/test/run.sh [--suite <name>] [--bench [--json|--markdown]]
-Suites: fs, proc, sig, sysv, execmod, android, vinput, mount, all (default)
+Suites: fs, proc, sig, sysv, execmod, android, vinput, vusb, mount, all (default)
 Env:    CC, JANUX_BIN, JANUX_SRC, BUILD_DIR, SUITE
 EOF
             exit 0
@@ -107,7 +107,7 @@ needs_build() {
 build_guest() {
     local name="$1" src="$2"; shift 2
     local out="$BUILD_DIR/$name"
-    if needs_build "$out" "$src" "$SCRIPT_DIR/harness.h" "${GP_PROTO_INC:+$GP_PROTO_INC/jx_vinput_proto.h}"; then
+    if needs_build "$out" "$src" "$SCRIPT_DIR/harness.h" "${GP_PROTO_INC:+$GP_PROTO_INC/jx_vinput_proto.h}" "${GP_PROTO_INC:+$GP_PROTO_INC/jx_vusb_proto.h}"; then
         "$CC" "${CFLAGS_COMMON[@]}" -I"$SCRIPT_DIR" "$@" "${GUEST_LDFLAGS[@]}" "$src" -o "$out"
     fi
 }
@@ -115,7 +115,7 @@ build_guest() {
 build_host() {
     local name="$1" src="$2"; shift 2
     local out="$BUILD_DIR/$name"
-    if needs_build "$out" "$src" "${GP_PROTO_INC:+$GP_PROTO_INC/jx_vinput_proto.h}"; then
+    if needs_build "$out" "$src" "${GP_PROTO_INC:+$GP_PROTO_INC/jx_vinput_proto.h}" "${GP_PROTO_INC:+$GP_PROTO_INC/jx_vusb_proto.h}"; then
         "$CC" "${CFLAGS_COMMON[@]}" "$@" "$src" -o "$out"
     fi
 }
@@ -125,6 +125,9 @@ BIND_HOST="$(mktemp -d /tmp/janux-bind.XXXXXX)"
 BIND_SUB="$(mktemp -d /tmp/janux-bindsub.XXXXXX)"
 VINPUT_DIR="$(mktemp -d /tmp/janux-vinput.XXXXXX)"
 VINPUT_SRV_PID=""
+VUSB_DIR="$(mktemp -d /tmp/janux-vusb.XXXXXX)"
+VUSB_LONG_DIR=""
+VUSB_SRV_PID=""
 BIND_LINK="${BIND_HOST}-link"
 ln -s "$BIND_HOST" "$BIND_LINK"
 echo "hello-from-host" > "$BIND_HOST/hi.txt"
@@ -132,8 +135,9 @@ echo "hello-from-sub" > "$BIND_SUB/sub.txt"
 
 cleanup() {
     [ -n "$VINPUT_SRV_PID" ] && kill "$VINPUT_SRV_PID" 2>/dev/null || true
+    [ -n "$VUSB_SRV_PID" ] && kill "$VUSB_SRV_PID" 2>/dev/null || true
     chmod -R u+w "$ROOT/nix" "$ROOT/tmp" 2>/dev/null || true
-    rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK" "$VINPUT_DIR"
+    rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK" "$VINPUT_DIR" "$VUSB_DIR" ${VUSB_LONG_DIR:+"$VUSB_LONG_DIR"}
 }
 trap cleanup EXIT
 
@@ -525,6 +529,101 @@ suite_vinput() {
     assert_eq "UEVENT_DENIED_OK" "$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" -b "$BIND_HOST:/dev/input" "$ROOT" /bin/vinput_guest_test --uevent-denied-no-vinput)" "non-/dev bind without ctl keeps vinput disabled"
 }
 
+run_vusb_mode() {
+    local mode="$1"; shift
+    rm -rf "$VUSB_DIR"
+    mkdir -p "$VUSB_DIR/dev" "$VUSB_DIR/sys-dev-char"
+    ln -s "../../bus/usb/devices/1-1" "$VUSB_DIR/sys-dev-char/189:0"
+    ln -s "../../bus/usb/devices/1-2" "$VUSB_DIR/sys-dev-char/189:1"
+    ln -s "../../bus/usb/devices/3-5" "$VUSB_DIR/sys-dev-char/189:260"
+    ln -s "../../bus/usb/devices/127-128" "$VUSB_DIR/sys-dev-char/189:16255"
+    # Invalid names in virtual bind that MUST NOT match vusb_is_sys_dev_char_entry()
+    ln -s "../../bus/usb/devices/bad-leadzero" "$VUSB_DIR/sys-dev-char/189:01"
+    ln -s "../../bus/usb/devices/bad-overflow" "$VUSB_DIR/sys-dev-char/189:16256"
+
+    "$BUILD_DIR/t_vusb_srv" --mock-server "$VUSB_DIR" &
+    VUSB_SRV_PID=$!
+    for _ in $(seq 1 100); do
+        [ -f "$VUSB_DIR/ready" ] && break
+        sleep 0.01
+    done
+    [ -f "$VUSB_DIR/ready" ] || { echo "FAIL: vusb mock server not ready ($mode)" >&2; exit 1; }
+
+    local vout uout
+    vout="$("$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" -b "$VUSB_DIR/sys-dev-char:/sys/dev/char" "$ROOT" /bin/t_vusb)"
+    uout="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-only)"
+    kill "$VUSB_SRV_PID" 2>/dev/null || true
+    wait "$VUSB_SRV_PID" 2>/dev/null || true
+    VUSB_SRV_PID=""
+    assert_eq "VUSB_ALL_OK" "$vout" "vusb full suite ($mode)"
+    assert_eq "VUSB_UEVENT_OK" "$uout" "vusb uevent fallback without vinput ($mode)"
+}
+
+suite_vusb() {
+    [ -n "$GP_PROTO_INC" ] || { echo "ERROR: cannot find jx_vusb_proto.h for vusb tests" >&2; exit 1; }
+    build_host t_vusb_srv "$SCRIPT_DIR/t_vusb.c" -I"$GP_PROTO_INC" -I"$SCRIPT_DIR"
+    build_host uevent_eacces_wrap "$SCRIPT_DIR/test_vinput/uevent_eacces_wrap.c"
+    build_guest t_vusb "$SCRIPT_DIR/t_vusb.c" -I"$GP_PROTO_INC"
+    cp "$BUILD_DIR/t_vusb" "$ROOT/usr/bin/t_vusb"
+
+    run_vusb_mode "fake-root"
+    run_vusb_mode "no-fake-root" --no-fake-root
+
+    # Long (>108 byte) host socket directory path exercises O_PATH + /proc/self/fd/<dfd>/ctl
+    VUSB_LONG_DIR="$(mktemp -d /tmp/janux-vusb-long.XXXXXX)"
+    local deep_dir="$VUSB_LONG_DIR/aaaaaaaaaaaaaaaaaaaaaaaaaaaa/bbbbbbbbbbbbbbbbbbbbbbbbbbbb/cccccccccccccccccccccccccccc/dddddddddddddddddddd"
+    mkdir -p "$deep_dir/dev"
+    [ "${#deep_dir}" -gt 110 ] || { echo "FAIL: deep_dir too short (${#deep_dir})" >&2; exit 1; }
+    "$BUILD_DIR/t_vusb_srv" --mock-server "$deep_dir" &
+    VUSB_SRV_PID=$!
+    for _ in $(seq 1 100); do
+        [ -f "$deep_dir/ready" ] && break
+        sleep 0.01
+    done
+    [ -f "$deep_dir/ready" ] || { echo "FAIL: vusb long-path mock server not ready" >&2; exit 1; }
+    local lout
+    lout="$("$JANUX_BIN" -b "$deep_dir/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --long-path)"
+    kill "$VUSB_SRV_PID" 2>/dev/null || true
+    wait "$VUSB_SRV_PID" 2>/dev/null || true
+    VUSB_SRV_PID=""
+    assert_eq "VUSB_LONG_OK" "$lout" "vusb >=108B host ctl path fallback"
+
+    # Inertness when /dev/bus/usb is NOT bound or bound without /dev suffix & without <parent>/ctl
+    local inert_dir="$VUSB_DIR/plain_usb"
+    rm -rf "$VUSB_DIR"
+    mkdir -p "$inert_dir/001"
+    : > "$inert_dir/001/002"
+    assert_eq "VUSB_INERT_NOBIND_OK" \
+        "$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$ROOT" /bin/t_vusb --inert-no-bind)" \
+        "vusb inert without /dev/bus/usb bind"
+    assert_eq "VUSB_INERT_OK" \
+        "$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" -b "$inert_dir:/dev/bus/usb" "$ROOT" /bin/t_vusb --inert-no-ctl)" \
+        "vusb inert with non-/dev bind lacking ctl"
+
+    # Compile-time JANUX_ENABLE_VUSB=0 gate produces 0 relocs, 0 PT_INTERP, and stays inert
+    local novusb_bin="$BUILD_DIR/janux_novusb"
+    local src_dir; src_dir="$(dirname "$JANUX_SRC")"
+    local arch_flags=()
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+        arch_flags=(-mno-outline-atomics -mbranch-protection=none)
+    fi
+    if needs_build "$novusb_bin" "$JANUX_SRC" "$src_dir"/include/*.h "$src_dir"/src/*.c; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DJANUX_ENABLE_VUSB=0 -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE \
+            -I"$src_dir/include" "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker -o "$novusb_bin" "$JANUX_SRC"
+    fi
+    if readelf -r "$novusb_bin" | grep -qE 'R_(X86_64|AARCH64)_'; then
+        echo "FAIL: relocations in JANUX_ENABLE_VUSB=0 build" >&2; exit 1
+    fi
+    if readelf -l "$novusb_bin" | grep -q 'INTERP'; then
+        echo "FAIL: PT_INTERP in JANUX_ENABLE_VUSB=0 build" >&2; exit 1
+    fi
+    assert_eq "VUSB_INERT_OK" \
+        "$("$BUILD_DIR/uevent_eacces_wrap" "$novusb_bin" -b "$inert_dir:/dev/bus/usb" "$ROOT" /bin/t_vusb --inert-no-ctl)" \
+        "JANUX_ENABLE_VUSB=0 build inert"
+}
+
 find_host_bwrap() {
     if [ -n "${BWRAP_BIN:-}" ] && [ -x "$BWRAP_BIN" ]; then
         echo "$BWRAP_BIN"; return 0
@@ -747,7 +846,7 @@ suite_mount() {
         "real bwrap symlink jail escape attempts"
 
     # Test 3g: vinput /dev/input + selective /sys/dev/char preserved across bwrap --dev-bind /dev /dev --ro-bind /sys /sys
-    if [ "${JANUX_ENABLE_VINPUT:-1}" != "0" ] && LC_ALL=C grep -aq 'oxue:' "$JANUX_BIN"; then
+    if [ "${JANUX_ENABLE_VINPUT:-1}" != "0" ] && LC_ALL=C grep -aq 'oxvd:' "$JANUX_BIN"; then
         rm -rf "$VINPUT_DIR"
         mkdir -p "$VINPUT_DIR/dev" "$VINPUT_DIR/sys-dev-char"
         touch "$VINPUT_DIR/dev/event0" "$VINPUT_DIR/ctl"
@@ -840,8 +939,13 @@ suite_mount() {
 
 run_suite() {
     local name="$1" t0 t1 dt
-    if [ "$name" = "vinput" ] && { [ "${JANUX_ENABLE_VINPUT:-1}" = "0" ] || ! LC_ALL=C grep -aq 'oxue:' "$JANUX_BIN"; }; then
+    if [ "$name" = "vinput" ] && { [ "${JANUX_ENABLE_VINPUT:-1}" = "0" ] || ! LC_ALL=C grep -aq 'oxvd:' "$JANUX_BIN"; }; then
         printf '[SKIP] %-8s (JANUX_ENABLE_VINPUT=0)\n' "$name"
+        SKIPPED+=("$name")
+        return 0
+    fi
+    if [ "$name" = "vusb" ] && { [ "${JANUX_ENABLE_VUSB:-1}" = "0" ] || ! LC_ALL=C grep -aq '/dev/bus/usb' "$JANUX_BIN"; }; then
+        printf '[SKIP] %-8s (JANUX_ENABLE_VUSB=0)\n' "$name"
         SKIPPED+=("$name")
         return 0
     fi
@@ -858,7 +962,7 @@ run_suite() {
     PASSED+=("$name")
 }
 
-ALL_SUITES=(fs proc sig sysv execmod android vinput mount)
+ALL_SUITES=(fs proc sig sysv execmod android vinput vusb mount)
 PASSED=()
 SKIPPED=()
 
@@ -869,7 +973,7 @@ if [ "$SUITE" = "all" ]; then
     done
 else
     case "$SUITE" in
-        fs|proc|sig|sysv|execmod|android|vinput|mount) run_suite "$SUITE" ;;
+        fs|proc|sig|sysv|execmod|android|vinput|vusb|mount) run_suite "$SUITE" ;;
         *) echo "ERROR: unknown SUITE='$SUITE' (valid: all, ${ALL_SUITES[*]})" >&2; exit 2 ;;
     esac
 fi

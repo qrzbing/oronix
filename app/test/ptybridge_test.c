@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -18,6 +19,8 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -46,6 +49,12 @@ ssize_t pty_test_recv_unix_fds(int sock_fd, uint8_t *buf, size_t len,
                                int *out_fds, int max_fds, int *out_nfds);
 size_t pty_test_format_exec_error(char *buf, size_t cap, int err);
 int pty_test_is_valid_sysprop_key(const char *key);
+int pty_test_listen_unix_seqpacket(const char *socket_path);
+int pty_test_create_wake_pipe(int out_fds[2]);
+int pty_test_accept_unix_client(int listen_fd, int cancel_read_fd);
+int pty_test_recv_unix_packet(int client_fd, uint8_t *buf, size_t len, int timeout_ms);
+int pty_test_send_unix_packet_with_fd(int client_fd, const uint8_t *buf, size_t len,
+                                      int fd_to_send, int timeout_ms);
 
 static int g_tests_passed;
 
@@ -720,6 +729,209 @@ static void test_is_valid_sysprop_key(void) {
     assert(pty_test_is_valid_sysprop_key(too_long) == 0);
 }
 
+static int64_t monotonic_ms(void) {
+    struct timespec ts;
+    assert(clock_gettime(CLOCK_MONOTONIC, &ts) == 0);
+    return (int64_t)ts.tv_sec * 1000LL + ts.tv_nsec / 1000000LL;
+}
+
+static int connect_seqpacket_path(const char *path) {
+    int cfd = socket(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0);
+    assert(cfd >= 0);
+    struct sockaddr_un un;
+    memset(&un, 0, sizeof(un));
+    un.sun_family = AF_UNIX;
+    size_t len = strlen(path);
+    int dfd = -1;
+    socklen_t slen = 0;
+    if (len < sizeof(un.sun_path)) {
+        memcpy(un.sun_path, path, len + 1);
+        slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + len + 1);
+    } else {
+        const char *slash = strrchr(path, '/');
+        assert(slash != NULL && slash[1] != '\0');
+        char dir[PATH_MAX];
+        size_t dlen = (size_t)(slash - path);
+        memcpy(dir, path, dlen);
+        dir[dlen] = '\0';
+        dfd = open(dir, O_PATH | O_DIRECTORY | O_CLOEXEC);
+        assert(dfd >= 0);
+        int pn = snprintf(un.sun_path, sizeof(un.sun_path), "/proc/self/fd/%d/%s", dfd, slash + 1);
+        assert(pn > 0 && (size_t)pn < sizeof(un.sun_path));
+        slen = (socklen_t)(offsetof(struct sockaddr_un, sun_path) + (size_t)pn + 1);
+    }
+    int r = connect(cfd, (struct sockaddr *)&un, slen);
+    if (dfd >= 0) close(dfd);
+    assert(r == 0);
+    return cfd;
+}
+
+/* ---- Test 8: Generic Unix SOCK_SEQPACKET + SCM_RIGHTS server helpers ---- */
+static void test_unix_seqpacket_helpers(const char *tmp) {
+    int fds_start = count_open_fds();
+
+    /* Invalid paths rejected cleanly */
+    assert(pty_test_listen_unix_seqpacket(NULL) == -EINVAL);
+    assert(pty_test_listen_unix_seqpacket("") == -EINVAL);
+    assert(pty_test_listen_unix_seqpacket("/tmp/trailing/") == -EINVAL);
+    char missing_path[PATH_MAX];
+    fmt_str(missing_path, sizeof(missing_path), tmp, "/no_such_dir/ctl");
+    assert(pty_test_listen_unix_seqpacket(missing_path) == -ENOENT);
+
+    /* Short path listen + stale file unlink + chmod 0600 + SOCK_SEQPACKET + FD_CLOEXEC */
+    char short_sock[PATH_MAX];
+    fmt_str(short_sock, sizeof(short_sock), tmp, "/seq_ctl");
+    write_file_bytes(short_sock, "stale", 5);
+    int lfd = pty_test_listen_unix_seqpacket(short_sock);
+    assert(lfd >= 0);
+    int lfl = fcntl(lfd, F_GETFD);
+    assert(lfl >= 0 && (lfl & FD_CLOEXEC) != 0);
+    int stype = 0;
+    socklen_t stlen = sizeof(stype);
+    assert(getsockopt(lfd, SOL_SOCKET, SO_TYPE, &stype, &stlen) == 0 && stype == SOCK_SEQPACKET);
+    struct stat st;
+    assert(lstat(short_sock, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600);
+
+    /* create_wake_pipe: non-blocking + CLOEXEC */
+    int wake[2] = { -1, -1 };
+    assert(pty_test_create_wake_pipe(NULL) == -EINVAL);
+    assert(pty_test_create_wake_pipe(wake) == 0);
+    assert(wake[0] >= 0 && wake[1] >= 0);
+    assert((fcntl(wake[0], F_GETFD) & FD_CLOEXEC) != 0);
+    assert((fcntl(wake[1], F_GETFD) & FD_CLOEXEC) != 0);
+    assert((fcntl(wake[0], F_GETFL) & O_NONBLOCK) != 0);
+    assert((fcntl(wake[1], F_GETFL) & O_NONBLOCK) != 0);
+
+    /* accept_unix_client invalid listen fd */
+    assert(pty_test_accept_unix_client(-1, wake[0]) == -1);
+
+    /* accept_unix_client blocking wakeup via wake pipe from forked child */
+    pid_t wp = fork();
+    assert(wp >= 0);
+    if (wp == 0) {
+        usleep(30000);
+        char b = 1;
+        ssize_t w = write(wake[1], &b, 1);
+        (void)w;
+        _exit(0);
+    }
+    int64_t t0 = monotonic_ms();
+    assert(pty_test_accept_unix_client(lfd, wake[0]) == -2);
+    int64_t dt = monotonic_ms() - t0;
+    assert(dt >= 15 && dt < 2000);
+    int wst = 0;
+    assert(waitpid(wp, &wst, 0) == wp && WIFEXITED(wst) && WEXITSTATUS(wst) == 0);
+    /* Drain wake byte so pipe is quiet again */
+    char drain = 0;
+    assert(read(wake[0], &drain, 1) == 1);
+
+    /* accept_unix_client POLLHUP when wake write end closed */
+    int wake2[2] = { -1, -1 };
+    assert(pty_test_create_wake_pipe(wake2) == 0);
+    close(wake2[1]);
+    assert(pty_test_accept_unix_client(lfd, wake2[0]) == -2);
+    close(wake2[0]);
+
+    /* End-to-end connect, accept (SOCK_CLOEXEC), recv_unix_packet, send_unix_packet_with_fd */
+    int cfd = connect_seqpacket_path(short_sock);
+    int sfd = pty_test_accept_unix_client(lfd, wake[0]);
+    assert(sfd >= 0);
+    assert((fcntl(sfd, F_GETFD) & FD_CLOEXEC) != 0);
+
+    /* Invalid arguments on recv_unix_packet & send_unix_packet_with_fd */
+    uint8_t rbuf[64];
+    assert(pty_test_recv_unix_packet(-1, rbuf, sizeof(rbuf), 100) == -1);
+    assert(pty_test_recv_unix_packet(sfd, NULL, 16, 100) == -1);
+    assert(pty_test_recv_unix_packet(sfd, rbuf, 0, 100) == -1);
+    assert(pty_test_send_unix_packet_with_fd(-1, (const uint8_t *)"x", 1, -1, 100) == -EINVAL);
+    assert(pty_test_send_unix_packet_with_fd(sfd, NULL, 1, -1, 100) == -EINVAL);
+    assert(pty_test_send_unix_packet_with_fd(sfd, (const uint8_t *)"x", 0, -1, 100) == -EINVAL);
+
+    /* Plain packet without FD */
+    const uint8_t msg1[] = "REQ_USB_OPEN";
+    assert(pty_test_send_unix_packet_with_fd(cfd, msg1, sizeof(msg1) - 1, -1, 500) == (int)(sizeof(msg1) - 1));
+    int n = pty_test_recv_unix_packet(sfd, rbuf, sizeof(rbuf), 500);
+    assert(n == (int)(sizeof(msg1) - 1) && memcmp(rbuf, msg1, (size_t)n) == 0);
+
+    /* Truncation detection via MSG_TRUNC -> -2 */
+    const uint8_t big_msg[32] = "0123456789ABCDEF0123456789ABCDEF";
+    assert(pty_test_send_unix_packet_with_fd(cfd, big_msg, sizeof(big_msg), -1, 500) == (int)sizeof(big_msg));
+    assert(pty_test_recv_unix_packet(sfd, rbuf, 16, 500) == -2);
+
+    /* Timeout detection (timeoutMs=1 clamped to 100ms) -> -2 */
+    t0 = monotonic_ms();
+    assert(pty_test_recv_unix_packet(sfd, rbuf, sizeof(rbuf), 1) == -2);
+    dt = monotonic_ms() - t0;
+    assert(dt >= 80 && dt < 2000);
+
+    /* SCM_RIGHTS FD passing from server to client */
+    int pfd[2];
+    assert(pipe2(pfd, O_CLOEXEC) == 0);
+    assert(write(pfd[1], "USB_FD_OK", 9) == 9);
+    const uint8_t resp_hdr[] = "RESP_OK_WITH_FD!";
+    assert(pty_test_send_unix_packet_with_fd(sfd, resp_hdr, sizeof(resp_hdr) - 1, pfd[0], 500) ==
+           (int)(sizeof(resp_hdr) - 1));
+    /* Sender's FD remains valid until sender closes it */
+    assert(fcntl(pfd[0], F_GETFD) >= 0);
+
+    int rx_fds[4] = { -1, -1, -1, -1 };
+    int rx_nfds = 0;
+    ssize_t rn = pty_test_recv_unix_fds(cfd, rbuf, sizeof(rbuf), rx_fds, 4, &rx_nfds);
+    assert(rn == (ssize_t)(sizeof(resp_hdr) - 1) && memcmp(rbuf, resp_hdr, (size_t)rn) == 0);
+    assert(rx_nfds == 1 && rx_fds[0] >= 0 && rx_fds[0] != pfd[0]);
+    assert((fcntl(rx_fds[0], F_GETFD) & FD_CLOEXEC) != 0);
+    char pdata[16] = {0};
+    assert(read(rx_fds[0], pdata, 9) == 9 && memcmp(pdata, "USB_FD_OK", 9) == 0);
+    close(rx_fds[0]);
+    close(pfd[0]);
+    close(pfd[1]);
+
+    /* Clean EOF returns 0; send to closed peer fails with negative errno without SIGPIPE */
+    close(cfd);
+    assert(pty_test_recv_unix_packet(sfd, rbuf, sizeof(rbuf), 500) == 0);
+    int sres = pty_test_send_unix_packet_with_fd(sfd, msg1, 4, -1, 500);
+    assert(sres == -EPIPE || sres == -ECONNRESET);
+    close(sfd);
+    close(lfd);
+    unlink(short_sock);
+
+    /* Long path (>108 bytes) listen + chmod 0600 + connect + accept + packet exchange */
+    char long_dir[PATH_MAX], long_sock[PATH_MAX];
+    snprintf(long_dir, sizeof(long_dir),
+             "%s/long_a_12345678901234567890/long_b_12345678901234567890/"
+             "long_c_12345678901234567890/long_d_12345678901234567890", tmp);
+    mkdir_p(long_dir);
+    fmt_str(long_sock, sizeof(long_sock), long_dir, "/ctl");
+    assert(strlen(long_sock) > sizeof(((struct sockaddr_un *)0)->sun_path));
+
+    int llfd = pty_test_listen_unix_seqpacket(long_sock);
+    assert(llfd >= 0);
+    assert(lstat(long_sock, &st) == 0 && S_ISSOCK(st.st_mode) && (st.st_mode & 0777) == 0600);
+
+    int lcfd = connect_seqpacket_path(long_sock);
+    int lsfd = pty_test_accept_unix_client(llfd, wake[0]);
+    assert(lsfd >= 0);
+    assert(pty_test_send_unix_packet_with_fd(lcfd, (const uint8_t *)"LONG_OK", 7, -1, 500) == 7);
+    n = pty_test_recv_unix_packet(lsfd, rbuf, sizeof(rbuf), 500);
+    assert(n == 7 && memcmp(rbuf, "LONG_OK", 7) == 0);
+
+    close(lcfd);
+    close(lsfd);
+    close(llfd);
+    unlink(long_sock);
+    /* Remove nested long_dir leaves best-effort */
+    for (int i = 0; i < 4; i++) {
+        (void)rmdir(long_dir);
+        char *sl = strrchr(long_dir, '/');
+        if (!sl) break;
+        *sl = '\0';
+    }
+
+    close(wake[0]);
+    close(wake[1]);
+    assert(count_open_fds() == fds_start);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/oronix_ptybridge_test_XXXXXX";
     char *tmp = mkdtemp(tmpl);
@@ -753,6 +965,10 @@ int main(void) {
     test_is_valid_sysprop_key();
     g_tests_passed++;
     printf("  PASS: test_is_valid_sysprop_key\n");
+
+    test_unix_seqpacket_helpers(tmp);
+    g_tests_passed++;
+    printf("  PASS: test_unix_seqpacket_helpers\n");
 
     /* Best-effort cleanup of temp dirs */
     char cmd[PATH_MAX + 32];
