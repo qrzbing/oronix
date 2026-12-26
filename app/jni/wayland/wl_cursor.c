@@ -227,7 +227,7 @@ void cursor_set_surface_locked(struct wl_client *c, uint32_t err_oid,
     } else {
         cursor_on_client_change(c, 1);
     }
-    if (s->committed_frame_cb) {
+    if (s->committed_frame_cb_n > 0) {
         int vwid = cursor_find_vsync_win_id(c);
         if (vwid > 0) win_request_vsync_locked(find_win(vwid));
     }
@@ -558,12 +558,10 @@ static void cursor_fire_surf_frame_locked(struct wl_client *c, struct wl_win *wi
                                           uint32_t sid, uint32_t time_ms) {
     if (!sid) return;
     struct wl_surf *cs = surf_get(c, sid);
-    if (cs && cs->committed_frame_cb) {
+    if (cs && cs->committed_frame_cb_n > 0) {
         int vwid = cursor_find_vsync_win_id(c);
         if (vwid == win->win_id || vwid == 0) {
-            uint32_t cb = cs->committed_frame_cb;
-            cs->committed_frame_cb = 0;
-            send_callback_done(c, cb, time_ms);
+            frame_cb_fire_list(c, cs->committed_frame_cbs, &cs->committed_frame_cb_n, time_ms);
         }
     }
 }
@@ -589,7 +587,7 @@ static void cursor_sync_one_surf_locked(struct wl_client *c, struct wl_win *win,
     struct wl_surf *cs = surf_get(c, sid);
     if (!cs) return;
     if (send_scale) send_frac_scale(c, cs);
-    if (check_vsync && cs->committed_frame_cb) {
+    if (check_vsync && cs->committed_frame_cb_n > 0) {
         int vwid = cursor_find_vsync_win_id(c);
         if (vwid == win->win_id || vwid == 0) win_request_vsync_locked(win);
     }
@@ -719,7 +717,7 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
                     cursor_pix_unref(pix);
                     LOGW("SIGBUS reading cursor wl_shm buffer (%ux%u stride=%u offset=%u pool=%zu); disconnecting client",
                          bw, bh, stride, offset, map_size);
-                    if (c->in_use && !c->dead) send_error(c, 1, 3, "truncated shm pool");
+                    send_shm_sigbus_error(c, pbuf);
                     buf_unref(pbuf);
                     return;
                 }
@@ -775,18 +773,16 @@ void cursor_commit_surface(int cidx, struct wl_client *c, struct wl_surf *s,
     if (s->c_pres_n > 0) {
         pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
     }
-    if (s->pending_frame_cb) {
+    if (s->pending_frame_cb_n > 0) {
         if (s->is_cursor) {
-            if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
-            s->committed_frame_cb = s->pending_frame_cb;
-            s->pending_frame_cb = 0;
+            frame_cb_append_list(c, s->committed_frame_cbs, &s->committed_frame_cb_n,
+                                 s->pending_frame_cbs, &s->pending_frame_cb_n);
             if (cursor_surf_is_bound_locked(c, s->id)) {
                 int vwid = cursor_find_vsync_win_id(c);
                 if (vwid > 0) win_request_vsync_locked(find_win(vwid));
             }
         } else {
-            send_callback_done(c, s->pending_frame_cb, now_ms());
-            s->pending_frame_cb = 0;
+            frame_cb_fire_list(c, s->pending_frame_cbs, &s->pending_frame_cb_n, now_ms());
         }
     }
 }

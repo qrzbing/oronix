@@ -302,15 +302,19 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             uint32_t pid = rd_u32(&r);
             int32_t sz = rd_i32(&r);
             int fd = pop_in_fd(c);
-            if (!r.ok || fd < 0 || sz <= 0) {
+            if (!r.ok || sz <= 0) {
                 if (fd >= 0) close(fd);
-                send_error(c, oid, 1, "invalid shm pool");
+                send_error(c, oid, WL_SHM_ERROR_INVALID_STRIDE, "invalid shm pool");
+                return;
+            }
+            if (fd < 0) {
+                send_error(c, oid, WL_SHM_ERROR_INVALID_FD, "invalid shm fd");
                 return;
             }
             uint8_t *data = mmap(NULL, (size_t)sz, PROT_READ, MAP_SHARED, fd, 0);
             if (data == MAP_FAILED) {
                 close(fd);
-                send_error(c, oid, 2, "mmap shm pool failed");
+                send_error(c, oid, WL_SHM_ERROR_INVALID_FD, "mmap shm pool failed");
                 return;
             }
             struct shm_map *map = shm_map_new(data, (size_t)sz);
@@ -331,9 +335,19 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
             int32_t off = rd_i32(&r), w = rd_i32(&r), h = rd_i32(&r), st = rd_i32(&r);
             uint32_t fmt = rd_u32(&r);
             size_t psz = (p && p->map) ? p->map->size : 0;
-            if (!r.ok || !p || !p->map || (fmt != 0 && fmt != 1) || off < 0 || w <= 0 || h <= 0 ||
-                (uint64_t)st < (uint64_t)w * 4 || (uint64_t)off + (uint64_t)st * (uint64_t)h > (uint64_t)psz) {
-                send_error(c, oid, 1, "invalid shm buffer");
+            if (!r.ok || !p || !p->map) {
+                send_error(c, oid, WL_SHM_ERROR_INVALID_STRIDE, "invalid shm buffer");
+                return;
+            }
+            if (fmt != 0 && fmt != 1) {
+                send_error(c, oid, WL_SHM_ERROR_INVALID_FORMAT, "invalid shm format");
+                return;
+            }
+            if (off < 0 || w <= 0 || h <= 0 || st <= 0 ||
+                (uint64_t)st < (uint64_t)w * 4ULL ||
+                (uint64_t)st > (uint64_t)psz / (uint64_t)h ||
+                (uint64_t)off > (uint64_t)psz - (uint64_t)st * (uint64_t)h) {
+                send_error(c, oid, WL_SHM_ERROR_INVALID_STRIDE, "invalid shm buffer");
                 return;
             }
             struct shm_buf *b = calloc(1, sizeof(*b));
@@ -348,10 +362,16 @@ void dispatch_msg(int cidx, uint32_t oid, uint16_t op, const uint8_t *payload, s
         } else if (op == 2) { /* resize(size) */
             int32_t nsz = rd_i32(&r);
             size_t cur_sz = (p && p->map) ? p->map->size : 0;
-            if (!r.ok || !p || nsz < 0 || (size_t)nsz < cur_sz) { send_error(c, oid, 1, "invalid pool resize"); return; }
-            if ((size_t)nsz > cur_sz) {
+            if (!r.ok || !p || !p->map || nsz <= 0 || (uint64_t)nsz < (uint64_t)cur_sz) {
+                send_error(c, oid, WL_SHM_ERROR_INVALID_STRIDE, "invalid pool resize");
+                return;
+            }
+            if ((uint64_t)nsz > (uint64_t)cur_sz) {
                 uint8_t *nd = mmap(NULL, (size_t)nsz, PROT_READ, MAP_SHARED, p->fd, 0);
-                if (nd == MAP_FAILED) { send_error(c, oid, 2, "remap failed"); return; }
+                if (nd == MAP_FAILED) {
+                    send_error(c, oid, WL_SHM_ERROR_INVALID_FD, "remap failed");
+                    return;
+                }
                 struct shm_map *nm = shm_map_new(nd, (size_t)nsz);
                 if (!nm) { munmap(nd, (size_t)nsz); send_error(c, 1, 2, "oom"); return; }
                 struct shm_map *old = p->map;

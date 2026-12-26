@@ -245,6 +245,13 @@ enum obj_type {
 };
 
 #define MAX_PRES_FBS 4
+#define WL_MAX_FRAME_CBS 16
+
+/* Standard Wayland core protocol error codes (wayland.xml) */
+#define WL_SHM_ERROR_INVALID_FORMAT    0U
+#define WL_SHM_ERROR_INVALID_STRIDE    1U
+#define WL_SHM_ERROR_INVALID_FD        2U
+#define WL_SURFACE_ERROR_INVALID_SCALE 0U
 
 struct wl_pres_info {
     uint32_t output_id;
@@ -345,10 +352,12 @@ struct wl_sub {
     int32_t p_x, p_y, c_x, c_y;
     int has_p_pos;
     int has_cached;
+    int has_sync_cached;
     int has_cached_buf;
     struct shm_buf *cached_buf;
     uint32_t cached_buf_id;
-    uint32_t cached_frame_cb;
+    uint32_t cached_frame_cbs[WL_MAX_FRAME_CBS];
+    int cached_frame_cb_n;
     uint32_t cached_pres_fb[MAX_PRES_FBS];
     int cached_pres_n;
     int has_cached_src;
@@ -381,8 +390,10 @@ struct wl_surf {
     int has_pending_buf;
     struct shm_buf *pending_buf;
     uint32_t pending_buf_id;
-    uint32_t pending_frame_cb;
-    uint32_t committed_frame_cb;
+    uint32_t pending_frame_cbs[WL_MAX_FRAME_CBS];
+    int pending_frame_cb_n;
+    uint32_t committed_frame_cbs[WL_MAX_FRAME_CBS];
+    int committed_frame_cb_n;
     uint32_t p_pres_fb[MAX_PRES_FBS];
     int p_pres_n;
     uint32_t c_pres_fb[MAX_PRES_FBS];

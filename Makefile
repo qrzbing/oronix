@@ -95,7 +95,8 @@ WL_TESTS := \
 	wl_opaque_region_test \
 	wl_desktop_proto_test \
 	wl_desktop_sink_test \
-	wl_wm_ipc_test
+	wl_wm_ipc_test \
+	wl_protocol_conformance_test
 WL_TEST_OBJS := $(patsubst %,build/obj/host/tests/%.o,$(WL_TESTS))
 WL_TEST_BINS := $(patsubst %,build/%,$(WL_TESTS))
 

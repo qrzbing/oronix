@@ -302,11 +302,15 @@ void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int d
         if (cid == s->id) continue;
         struct wl_surf *cs = surf_get(c, cid);
         if (!cs || !cs->sub) continue;
-        if (cs->sub->has_cached && (!cs->sub->sync || cs->sub->has_cached_buf)) {
+        if (cs->sub->has_cached && !cs->sub->has_sync_cached) {
             apply_sub_cached(c, cidx, cs, depth + 1);
-        } else {
-            flush_attached_subs(c, cidx, cs, depth + 1);
+            if (!c->in_use || c->dead) return;
+            s = surf_get(c, snap_sid);
+            if (!s) return;
+            cs = surf_get(c, cid);
+            if (!cs) continue;
         }
+        flush_attached_subs(c, cidx, cs, depth + 1);
         if (!c->in_use || c->dead) return;
         s = surf_get(c, snap_sid);
         if (!s) return;
@@ -315,7 +319,7 @@ void flush_attached_subs(struct wl_client *c, int cidx, struct wl_surf *s, int d
 
 int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth) {
     if (!s || depth >= MAX_SUB_DEPTH) return 0;
-    if (s->committed_frame_cb || s->c_pres_n > 0) return 1;
+    if (s->committed_frame_cb_n > 0 || s->c_pres_n > 0) return 1;
     for (int i = 0; i < s->c_stack.n; i++) {
         uint32_t cid = s->c_stack.ids[i];
         if (cid != s->id && surf_tree_has_frame_cb(c, surf_get(c, cid), depth + 1)) return 1;
@@ -326,10 +330,8 @@ int surf_tree_has_frame_cb(struct wl_client *c, struct wl_surf *s, int depth) {
 void fire_tree_frames(struct wl_client *c, struct wl_surf *s, uint32_t time_ms,
                       const struct wl_pres_info *pi, int depth) {
     if (!s || depth >= MAX_SUB_DEPTH) return;
-    if (s->committed_frame_cb) {
-        uint32_t cb = s->committed_frame_cb;
-        s->committed_frame_cb = 0;
-        send_callback_done(c, cb, time_ms);
+    if (s->committed_frame_cb_n > 0) {
+        frame_cb_fire_list(c, s->committed_frame_cbs, &s->committed_frame_cb_n, time_ms);
     }
     const struct wl_pres_info *eff_pi = (s->sub && !s->sub_mapped) ? NULL : pi;
     if (s->c_pres_n > 0) {
@@ -373,14 +375,14 @@ static void sub_free_cached(struct wl_client *c, struct wl_sub *sub) {
         sub->cached_buf_id = 0;
         sub->has_cached_buf = 0;
     }
-    if (sub->cached_frame_cb) {
-        if (c && c->in_use && !c->dead) send_callback_done(c, sub->cached_frame_cb, now_ms());
-        sub->cached_frame_cb = 0;
+    if (sub->cached_frame_cb_n > 0) {
+        frame_cb_fire_list(c, sub->cached_frame_cbs, &sub->cached_frame_cb_n, now_ms());
     }
     if (sub->cached_pres_n > 0) {
         pres_discard_list(c, sub->cached_pres_fb, &sub->cached_pres_n);
     }
-    sub->has_cached = sub->has_cached_src = sub->has_cached_dst = sub->has_cached_scale = sub->has_cached_input = sub->has_cached_opaque = 0;
+    sub->has_cached = sub->has_sync_cached = sub->has_cached_src = sub->has_cached_dst =
+        sub->has_cached_scale = sub->has_cached_input = sub->has_cached_opaque = 0;
 }
 
 void sub_detach_and_free(struct wl_client *c, struct wl_sub *sub) {
@@ -809,6 +811,66 @@ void drain_sub_mailboxes(void) {
     }
 }
 
+static void flush_sync_child_caches(struct wl_client *c, int cidx, struct wl_surf *s,
+                                    int *need_geom, int depth) {
+    if (!c || !c->in_use || c->dead || !s || depth >= MAX_SUB_DEPTH) return;
+    uint32_t snap_sid = s->id;
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) continue;
+        struct wl_surf *cs = surf_get(c, cid);
+        if (!cs || !cs->sub) continue;
+        if (cs->sub->has_sync_cached) {
+            apply_sub_cached(c, cidx, cs, depth + 1);
+            if (need_geom) *need_geom = 1;
+        } else {
+            flush_sync_child_caches(c, cidx, cs, need_geom, depth + 1);
+        }
+        if (!c->in_use || c->dead) return;
+        s = surf_get(c, snap_sid);
+        if (!s) return;
+    }
+}
+
+static void flush_desync_child_caches_rec(struct wl_client *c, int cidx, struct wl_surf *s,
+                                          int *need_geom, int depth) {
+    if (!c || !c->in_use || c->dead || !s || depth >= MAX_SUB_DEPTH) return;
+    uint32_t snap_sid = s->id;
+    for (int i = 0; i < s->c_stack.n; i++) {
+        uint32_t cid = s->c_stack.ids[i];
+        if (cid == s->id) continue;
+        struct wl_surf *cs = surf_get(c, cid);
+        if (!cs || !cs->sub || cs->sub->sync) continue;
+        if (cs->sub->has_sync_cached) {
+            apply_sub_cached(c, cidx, cs, depth + 1);
+            if (need_geom) *need_geom = 1;
+            if (!c->in_use || c->dead) return;
+            s = surf_get(c, snap_sid);
+            if (!s) return;
+            cs = surf_get(c, cid);
+            if (!cs || !cs->sub || cs->sub->sync) continue;
+        }
+        flush_desync_child_caches_rec(c, cidx, cs, need_geom, depth + 1);
+        if (!c->in_use || c->dead) return;
+        s = surf_get(c, snap_sid);
+        if (!s) return;
+    }
+}
+
+void flush_desync_child_caches(struct wl_client *c, int cidx, struct wl_surf *s, int depth) {
+    if (!c || !c->in_use || c->dead || !s || depth >= MAX_SUB_DEPTH) return;
+    uint32_t snap_sid = s->id;
+    int need_geom = 0;
+    flush_desync_child_caches_rec(c, cidx, s, &need_geom, depth);
+    if (need_geom && c->in_use && !c->dead) {
+        s = surf_get(c, snap_sid);
+        if (s) {
+            struct surf_host h;
+            if (find_surf_host(c, s, &h)) restack_and_sync_tree(c, h.root, 0);
+        }
+    }
+}
+
 void commit_child_subsurfaces(struct wl_client *c, int cidx, struct wl_surf *s, int depth) {
     if (!c || !c->in_use || c->dead || !s || depth >= MAX_SUB_DEPTH) return;
     uint32_t snap_sid = s->id;
@@ -836,9 +898,14 @@ void commit_child_subsurfaces(struct wl_client *c, int cidx, struct wl_surf *s, 
             cs->sub->has_p_pos = 0;
             need_geom = 1;
         }
-        if (cs->sub->sync && cs->sub->has_cached) {
+        if (cs->sub->has_cached) {
             apply_sub_cached(c, cidx, cs, depth + 1);
             need_geom = 1;
+            if (!c->in_use || c->dead) return;
+            s = surf_get(c, snap_sid);
+            if (!s) return;
+        } else if (sub_is_eff_sync(c, cs)) {
+            flush_sync_child_caches(c, cidx, cs, &need_geom, depth + 1);
             if (!c->in_use || c->dead) return;
             s = surf_get(c, snap_sid);
             if (!s) return;
@@ -1191,18 +1258,21 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
         sub->has_cached_opaque = 0;
     }
     ptr_constraints_on_surface_commit(c, s->id);
+    int was_sync_cached = sub->has_sync_cached;
     int has_buf = sub->has_cached_buf;
     struct shm_buf *buf = sub->cached_buf;
     uint32_t buf_id = sub->cached_buf_id;
     sub->has_cached_buf = 0;
     sub->cached_buf = NULL;
     sub->cached_buf_id = 0;
-    uint32_t fcb = sub->cached_frame_cb;
-    sub->cached_frame_cb = 0;
+    uint32_t fcbs[WL_MAX_FRAME_CBS];
+    int fcb_n = 0;
+    frame_cb_take_list(fcbs, &fcb_n, sub->cached_frame_cbs, &sub->cached_frame_cb_n);
     uint32_t pfb[MAX_PRES_FBS];
     int pn = 0;
     pres_take_list(pfb, &pn, sub->cached_pres_fb, &sub->cached_pres_n);
     sub->has_cached = 0;
+    sub->has_sync_cached = 0;
 
     enum sub_pres_rc prc = SUB_PRES_FAILED;
     if (has_buf) {
@@ -1219,18 +1289,20 @@ void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int dept
     s = surf_get(c, snap_sid);
     if (!s) {
         pres_discard_list(c, pfb, &pn);
+        frame_cb_delete_list(c, fcbs, &fcb_n);
         return;
     }
     int need_vsync = 0;
     sub_finish_pres_commit(c, s, has_buf, prc, pfb, &pn, &need_vsync);
-    if (fcb) {
-        if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
-        s->committed_frame_cb = fcb;
+    if (fcb_n > 0) {
+        frame_cb_append_list(c, s->committed_frame_cbs, &s->committed_frame_cb_n, fcbs, &fcb_n);
         need_vsync = 1;
     }
     if (need_vsync) {
         struct surf_host h;
         if (find_surf_host(c, s, &h) && h.nw && h.win && h.win->in_use) win_request_vsync_locked(h.win);
     }
-    commit_child_subsurfaces(c, cidx, s, depth + 1);
+    if (was_sync_cached) {
+        commit_child_subsurfaces(c, cidx, s, depth + 1);
+    }
 }

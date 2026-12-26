@@ -82,6 +82,7 @@ enum sub_pres_rc present_sub_buffer(struct wl_client *c, int cidx, struct wl_sur
 void sub_finish_pres_commit(struct wl_client *c, struct wl_surf *s, int has_buf, enum sub_pres_rc prc,
                             uint32_t *pfb, int *pn, int *need_pres_vsync);
 void commit_child_subsurfaces(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
+void flush_desync_child_caches(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
 void apply_sub_cached(struct wl_client *c, int cidx, struct wl_surf *s, int depth);
 
 /* wl_popup.c */

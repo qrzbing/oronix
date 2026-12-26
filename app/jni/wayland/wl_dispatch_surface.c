@@ -17,6 +17,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             }
             sub_mailbox_discard(c, sub, !c->dead);
             pres_discard_list(c, sub->cached_pres_fb, &sub->cached_pres_n);
+            frame_cb_delete_list(c, sub->cached_frame_cbs, &sub->cached_frame_cb_n);
             sub->surf_id = 0;
             sub->parent_id = 0;
             s->sub = NULL;
@@ -54,6 +55,8 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         cursor_on_surface_destroy(c, s);
         pres_discard_list(c, s->p_pres_fb, &s->p_pres_n);
         pres_discard_list(c, s->c_pres_fb, &s->c_pres_n);
+        frame_cb_delete_list(c, s->pending_frame_cbs, &s->pending_frame_cb_n);
+        frame_cb_delete_list(c, s->committed_frame_cbs, &s->committed_frame_cb_n);
         free(s->p_stack.ids);
         free(s->c_stack.ids);
         buf_unref(s->pending_buf);
@@ -91,7 +94,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         }
     } else if (op == 3) { /* frame(cb) */
         uint32_t cb = rd_u32(r);
-        if (r->ok) s->pending_frame_cb = cb;
+        if (r->ok && cb) frame_cb_push(c, s->pending_frame_cbs, &s->pending_frame_cb_n, cb);
     } else if (op == 4) { /* set_opaque_region(region?) */
         uint32_t rid = rd_u32(r);
         if (!r->ok) return;
@@ -151,10 +154,9 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 sub->has_cached_buf = 1;
                 s->pending_buf = NULL; s->pending_buf_id = 0; s->has_pending_buf = 0;
             }
-            if (s->pending_frame_cb) {
-                if (sub->cached_frame_cb) send_callback_done(c, sub->cached_frame_cb, now_ms());
-                sub->cached_frame_cb = s->pending_frame_cb;
-                s->pending_frame_cb = 0;
+            if (s->pending_frame_cb_n > 0) {
+                frame_cb_append_list(c, sub->cached_frame_cbs, &sub->cached_frame_cb_n,
+                                     s->pending_frame_cbs, &s->pending_frame_cb_n);
             }
             if (had_buf) {
                 if (pbuf == NULL) {
@@ -169,6 +171,7 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 pres_move_list(c, sub->cached_pres_fb, &sub->cached_pres_n, s->p_pres_fb, &s->p_pres_n);
             }
             sub->has_cached = 1;
+            sub->has_sync_cached = 1;
             return;
         }
 
@@ -455,10 +458,9 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 if (!s) return;
             }
             int need_vsync = (need_pres_vsync && s->c_pres_n > 0) ? 1 : 0;
-            if (s->pending_frame_cb) {
-                if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
-                s->committed_frame_cb = s->pending_frame_cb;
-                s->pending_frame_cb = 0;
+            if (s->pending_frame_cb_n > 0) {
+                frame_cb_append_list(c, s->committed_frame_cbs, &s->committed_frame_cb_n,
+                                     s->pending_frame_cbs, &s->pending_frame_cb_n);
                 need_vsync = 1;
             }
             if (need_vsync && w->nw) win_request_vsync_locked(w);
@@ -586,10 +588,9 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 if (!s) return;
             }
             int need_vsync = (need_pres_vsync && s->c_pres_n > 0) ? 1 : 0;
-            if (s->pending_frame_cb) {
-                if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
-                s->committed_frame_cb = s->pending_frame_cb;
-                s->pending_frame_cb = 0;
+            if (s->pending_frame_cb_n > 0) {
+                frame_cb_append_list(c, s->committed_frame_cbs, &s->committed_frame_cb_n,
+                                     s->pending_frame_cbs, &s->pending_frame_cb_n);
                 need_vsync = 1;
             }
             if (need_vsync && !p->done_sent && popup_host_nw(p) && g_wins[p->win_idx].in_use) {
@@ -634,10 +635,9 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
             s = surf_get(c, snap_sid);
             if (!s) return;
             int need_vsync = (need_pres_vsync && s->c_pres_n > 0) ? 1 : 0;
-            if (s->pending_frame_cb) {
-                if (s->committed_frame_cb) send_callback_done(c, s->committed_frame_cb, now_ms());
-                s->committed_frame_cb = s->pending_frame_cb;
-                s->pending_frame_cb = 0;
+            if (s->pending_frame_cb_n > 0) {
+                frame_cb_append_list(c, s->committed_frame_cbs, &s->committed_frame_cb_n,
+                                     s->pending_frame_cbs, &s->pending_frame_cb_n);
                 need_vsync = 1;
             }
             if (need_vsync) {
@@ -652,7 +652,13 @@ void dispatch_surface(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
         }
     } else if (op == 8) { /* set_buffer_scale */
         int32_t sc = rd_i32(r);
-        if (r->ok && sc > 0) { s->p_scale = sc; s->has_pending_scale = 1; }
+        if (!r->ok) return;
+        if (sc <= 0) {
+            send_error(c, oid, WL_SURFACE_ERROR_INVALID_SCALE, "invalid buffer scale");
+            return;
+        }
+        s->p_scale = sc;
+        s->has_pending_scale = 1;
     } else if (op == 10) { /* offset(x, y) (v5) */
         int32_t ox = rd_i32(r), oy = rd_i32(r);
         if (r->ok) { s->p_off_x = ox; s->p_off_y = oy; }
@@ -1227,8 +1233,14 @@ void dispatch_subcomp(int cidx, struct wl_client *c, uint32_t oid, struct wl_obj
                 struct wl_surf *s = surf_get(c, sub->surf_id);
                 int was = s ? sub_is_eff_sync(c, s) : 0;
                 sub->sync = 0;
-                if (s && was && !sub_is_eff_sync(c, s) && sub->has_cached) {
-                    apply_sub_cached(c, cidx, s, 0);
+                if (s && was && !sub_is_eff_sync(c, s)) {
+                    uint32_t snap_sid = s->id;
+                    if (sub->has_cached) {
+                        apply_sub_cached(c, cidx, s, 0);
+                        if (!c->in_use || c->dead) return;
+                        s = surf_get(c, snap_sid);
+                    }
+                    if (s) flush_desync_child_caches(c, cidx, s, 0);
                 }
             }
         }

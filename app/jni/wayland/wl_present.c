@@ -209,7 +209,7 @@ int present_shm_opaque_unlocked(struct wl_client *c, struct wlgpu_win **layer, A
     if (rc == -1) {
         LOGW("SIGBUS reading wl_shm buffer (%ux%u stride=%u offset=%u pool=%zu); disconnecting client",
              bw, bh, stride, offset, map_size);
-        if (c->in_use && !c->dead) send_error(c, 1, 3, "truncated shm pool");
+        send_shm_sigbus_error(c, b);
     }
     return rc;
 }

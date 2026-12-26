@@ -318,6 +318,67 @@ void send_callback_done(struct wl_client *c, uint32_t cb_id, uint32_t data) {
     send_delete_id(c, cb_id);
 }
 
+void frame_cb_push(struct wl_client *c, uint32_t *ids, int *n, uint32_t cb_id) {
+    if (!ids || !n || !cb_id) return;
+    if (*n < 0) *n = 0;
+    if (*n >= WL_MAX_FRAME_CBS) {
+        uint32_t oldest = ids[0];
+        memmove(&ids[0], &ids[1], (size_t)(WL_MAX_FRAME_CBS - 1) * sizeof(uint32_t));
+        *n = WL_MAX_FRAME_CBS - 1;
+        if (oldest && c && c->in_use && !c->dead) {
+            send_callback_done(c, oldest, now_ms());
+        }
+    }
+    ids[(*n)++] = cb_id;
+}
+
+void frame_cb_append_list(struct wl_client *c, uint32_t *dst, int *dst_n,
+                          uint32_t *src, int *src_n) {
+    if (!dst || !dst_n || !src || !src_n || *src_n <= 0) return;
+    if (dst == src) return;
+    int cnt = *src_n;
+    if (cnt > WL_MAX_FRAME_CBS) cnt = WL_MAX_FRAME_CBS;
+    *src_n = 0;
+    for (int i = 0; i < cnt; i++) {
+        if (src[i]) frame_cb_push(c, dst, dst_n, src[i]);
+    }
+}
+
+void frame_cb_take_list(uint32_t *out, int *out_n, uint32_t *src, int *src_n) {
+    if (!out || !out_n) return;
+    *out_n = 0;
+    if (!src || !src_n || *src_n <= 0) return;
+    int cnt = *src_n;
+    if (cnt > WL_MAX_FRAME_CBS) cnt = WL_MAX_FRAME_CBS;
+    for (int i = 0; i < cnt; i++) out[i] = src[i];
+    *out_n = cnt;
+    *src_n = 0;
+}
+
+void frame_cb_fire_list(struct wl_client *c, uint32_t *ids, int *n, uint32_t time_ms) {
+    if (!ids || !n) return;
+    int cnt = *n;
+    if (cnt <= 0) { *n = 0; return; }
+    if (cnt > WL_MAX_FRAME_CBS) cnt = WL_MAX_FRAME_CBS;
+    *n = 0;
+    if (!c || !c->in_use || c->dead) return;
+    for (int i = 0; i < cnt; i++) {
+        if (ids[i]) send_callback_done(c, ids[i], time_ms);
+    }
+}
+
+void frame_cb_delete_list(struct wl_client *c, uint32_t *ids, int *n) {
+    if (!ids || !n) return;
+    int cnt = *n;
+    if (cnt <= 0) { *n = 0; return; }
+    if (cnt > WL_MAX_FRAME_CBS) cnt = WL_MAX_FRAME_CBS;
+    *n = 0;
+    if (!c || !c->in_use || c->dead) return;
+    for (int i = 0; i < cnt; i++) {
+        if (ids[i]) send_delete_id(c, ids[i]);
+    }
+}
+
 void send_pres_discarded(struct wl_client *c, uint32_t fb_id) {
     if (!c || !c->in_use || c->dead || !fb_id) return;
     wl_send_raw(c, fb_id, 2, NULL, 0, -1); /* wp_presentation_feedback.discarded */
@@ -419,6 +480,24 @@ void send_error(struct wl_client *c, uint32_t obj, uint32_t code, const char *ms
     wl_send_raw(c, 1, 0, m.b, m.n, -1); /* wl_display.error */
     client_flush(c);
     c->dead = 1;
+}
+
+void send_shm_sigbus_error(struct wl_client *c, const struct shm_buf *b) {
+    if (!c || !c->in_use || c->dead) return;
+    uint32_t err_oid = 0;
+    uint32_t pool_oid = 0;
+    uint32_t shm_oid = 0;
+    if (c->objs) {
+        for (uint32_t i = 1; i < c->objs_hi; i++) {
+            uint8_t t = c->objs[i].type;
+            if (b && t == OBJ_BUFFER && c->objs[i].ptr == b) { err_oid = i; break; }
+            if (b && b->pool && !pool_oid && t == OBJ_SHM_POOL && c->objs[i].ptr == b->pool) pool_oid = i;
+            if (!shm_oid && t == OBJ_SHM) shm_oid = i;
+        }
+    }
+    if (!err_oid) err_oid = pool_oid ? pool_oid : shm_oid;
+    if (err_oid) send_error(c, err_oid, WL_SHM_ERROR_INVALID_FD, "truncated shm pool");
+    else send_error(c, 1, 3, "truncated shm pool");
 }
 
 /* --- Object table --- */
