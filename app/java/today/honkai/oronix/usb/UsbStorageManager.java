@@ -81,6 +81,8 @@ public final class UsbStorageManager {
     private static boolean receiverRegistered = false;
     private static boolean usbListenerRegistered = false;
     private static Context registeredCtx;
+    private static Object storageVolumeCallback;
+    private static Context storageVolumeCbCtx;
 
     private static final BroadcastReceiver MEDIA_RECEIVER = new BroadcastReceiver() {
         @Override
@@ -134,10 +136,11 @@ public final class UsbStorageManager {
                 if (vol == null) continue;
                 boolean removable = vol.isRemovable();
                 boolean primary = vol.isPrimary();
+                boolean emulated = vol.isEmulated();
                 String state = vol.getState();
                 boolean mounted = Environment.MEDIA_MOUNTED.equals(state)
                     || Environment.MEDIA_MOUNTED_READ_ONLY.equals(state);
-                if (!removable || primary || !mounted) continue;
+                if (!removable || primary || emulated || !mounted) continue;
 
                 String uuid;
                 String hostPath;
@@ -145,11 +148,7 @@ public final class UsbStorageManager {
                     File dir = vol.getDirectory();
                     if (dir == null) continue;
                     hostPath = dir.getPath();
-                    uuid = vol.getUuid();
-                    String prefix = UsbStorageLogic.HOST_STORAGE_ROOT + "/";
-                    if ((uuid == null || uuid.isEmpty()) && hostPath.startsWith(prefix)) {
-                        uuid = hostPath.substring(prefix.length());
-                    }
+                    uuid = UsbStorageLogic.resolveVolumeUuid(vol.getUuid(), hostPath);
                 } else {
                     uuid = vol.getUuid();
                     if (!UsbStorageLogic.isValidVolumeUuid(uuid)) continue;
@@ -218,7 +217,19 @@ public final class UsbStorageManager {
             active = true;
         }
         if (replaced != null) {
-            teardownTarget(replaced);
+            if (replaced.storageDir.equals(target.storageDir)) {
+                replaced.closed = true;
+                synchronized (replaced.dirLock) {
+                    /* Drain any in-flight sync on replaced without wiping target's symlinks. */
+                }
+                synchronized (target.dirLock) {
+                    if (!target.closed) {
+                        syncDirectory(target.storageDir, initial);
+                    }
+                }
+            } else {
+                teardownTarget(replaced);
+            }
         }
         MAIN.post(UsbStorageManager::syncActivationOnMain);
         return true;
@@ -298,6 +309,7 @@ public final class UsbStorageManager {
             return null;
         }
         active = false;
+        cachedLinks = Collections.emptyList();
         cancelFuture(pendingAttachFirst);
         cancelFuture(pendingAttachSecond);
         cancelFuture(pendingMediaFollowup);
@@ -423,6 +435,15 @@ public final class UsbStorageManager {
                         "registerReceiver failed: " + t.getClass().getSimpleName());
                 }
             }
+            if (Build.VERSION.SDK_INT >= 30 && storageVolumeCallback == null) {
+                try {
+                    Object cb = Api30VolumeCallbackHelper.register(ctx);
+                    if (cb != null) {
+                        storageVolumeCallback = cb;
+                        storageVolumeCbCtx = ctx;
+                    }
+                } catch (Throwable ignored) {}
+            }
             if (!usbListenerRegistered) {
                 usbListenerRegistered = true;
                 UsbBridgeClient.getInstance().addListener(ctx, USB_CLIENT_LISTENER);
@@ -438,9 +459,47 @@ public final class UsbStorageManager {
                     } catch (Throwable ignored) {}
                 }
             }
+            if (Build.VERSION.SDK_INT >= 30 && storageVolumeCallback != null) {
+                Object cb = storageVolumeCallback;
+                Context c = storageVolumeCbCtx;
+                storageVolumeCallback = null;
+                storageVolumeCbCtx = null;
+                try {
+                    Api30VolumeCallbackHelper.unregister(c, cb);
+                } catch (Throwable ignored) {}
+            }
             if (usbListenerRegistered) {
                 usbListenerRegistered = false;
                 UsbBridgeClient.getInstance().removeListener(USB_CLIENT_LISTENER);
+            }
+        }
+    }
+
+    /** Isolated API 30+ helper so API 29 ART verification never resolves StorageVolumeCallback. */
+    private static final class Api30VolumeCallbackHelper {
+        private static Object register(Context ctx) {
+            if (ctx == null || Build.VERSION.SDK_INT < 30) return null;
+            StorageManager sm = (StorageManager) ctx.getSystemService(Context.STORAGE_SERVICE);
+            if (sm == null) return null;
+            StorageManager.StorageVolumeCallback cb = new StorageManager.StorageVolumeCallback() {
+                @Override
+                public void onStateChanged(StorageVolume volume) {
+                    if (volume == null || volume.isPrimary() || volume.isEmulated()) return;
+                    scheduleImmediateAndFollowup();
+                }
+            };
+            sm.registerStorageVolumeCallback(Runnable::run, cb);
+            return cb;
+        }
+
+        private static void unregister(Context ctx, Object cbObj) {
+            if (ctx == null || Build.VERSION.SDK_INT < 30
+                    || !(cbObj instanceof StorageManager.StorageVolumeCallback)) {
+                return;
+            }
+            StorageManager sm = (StorageManager) ctx.getSystemService(Context.STORAGE_SERVICE);
+            if (sm != null) {
+                sm.unregisterStorageVolumeCallback((StorageManager.StorageVolumeCallback) cbObj);
             }
         }
     }
@@ -466,7 +525,9 @@ public final class UsbStorageManager {
             for (UsbStorageLogic.PlannedLink link : planned) {
                 if (link == null
                         || !UsbStorageLogic.isManagedLinkName(link.linkName)
-                        || !link.symlinkTarget.startsWith(targetPrefix)) {
+                        || !link.symlinkTarget.startsWith(targetPrefix)
+                        || !UsbStorageLogic.isValidVolumeUuid(
+                            link.symlinkTarget.substring(targetPrefix.length()))) {
                     continue;
                 }
                 expected.put(link.linkName, link.symlinkTarget);

@@ -642,15 +642,11 @@ public final class SessionManager {
                 sysBinds.add(new File(vusbDir, "udev-data").getPath() + ":/run/udev/data");
             }
         }
-        if (usbStorageOk && usbStorageDir != null) {
+        if (usbStorageOk && usbStorageDir != null && UsbStorageLogic.canAutoBindUsbStorage(userBinds)) {
             new File(inst.rootfsDir(), "mnt/usb").mkdirs();
             new File(inst.rootfsDir(), "mnt/.android-storage").mkdirs();
-            if (!UsbStorageLogic.hasGuestBind(userBinds, UsbStorageLogic.GUEST_STORAGE_BACKING_DIR)) {
-                sysBinds.add(UsbStorageLogic.HOST_STORAGE_ROOT + ":" + UsbStorageLogic.GUEST_STORAGE_BACKING_DIR);
-            }
-            if (!UsbStorageLogic.hasGuestBind(userBinds, UsbStorageLogic.GUEST_MOUNT_DIR)) {
-                sysBinds.add(usbStorageDir.getPath() + ":" + UsbStorageLogic.GUEST_MOUNT_DIR);
-            }
+            sysBinds.add(UsbStorageLogic.HOST_STORAGE_ROOT + ":" + UsbStorageLogic.GUEST_STORAGE_BACKING_DIR);
+            sysBinds.add(usbStorageDir.getPath() + ":" + UsbStorageLogic.GUEST_MOUNT_DIR);
         }
         return GuestConfigLogic.mergeBinds(sysBinds, userBinds);
     }
@@ -690,7 +686,9 @@ public final class SessionManager {
             new File(rootDir, "run/udev/data").mkdirs();
             gpAcquired = GamepadServer.acquire(ctx);
             gpRegistered = gpAcquired && GamepadServer.registerInstance(ctx, inst.id, vinputDir);
-            if (PrefsStore.isUsbBridgeEnabled(ctx)) {
+            String[] userBinds = inst.effectiveBinds(ctx);
+            boolean usbBridgeEnabled = PrefsStore.isUsbBridgeEnabled(ctx);
+            if (usbBridgeEnabled) {
                 File vusbRoot = vusbRootDir(ctx);
                 ensurePrivateRuntimeDir(vusbRoot);
                 vusbDir = new File(vusbRoot, runtimeId);
@@ -713,9 +711,10 @@ public final class SessionManager {
                 }
             }
             if (UsbStorageLogic.shouldBindUsbStorage(
-                    PrefsStore.isUsbBridgeEnabled(ctx),
+                    usbBridgeEnabled,
                     PrefsStore.isUsbStorageMountEnabled(ctx),
-                    UsbStorageManager.hasStoragePermission(ctx))) {
+                    UsbStorageManager.hasStoragePermission(ctx))
+                    && UsbStorageLogic.canAutoBindUsbStorage(userBinds)) {
                 File usbStorRoot = usbStorageRootDir(ctx);
                 ensurePrivateRuntimeDir(usbStorRoot);
                 usbStorageDir = new File(usbStorRoot, runtimeId);
@@ -727,7 +726,6 @@ public final class SessionManager {
                     usbStorageDir = null;
                 }
             }
-            String[] userBinds = inst.effectiveBinds(ctx);
             if (!hasRuntimeBind(userBinds)) {
                 File rtRoot = rtRootDir(ctx);
                 ensurePrivateRuntimeDir(rtRoot);

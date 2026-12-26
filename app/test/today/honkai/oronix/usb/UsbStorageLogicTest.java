@@ -73,6 +73,18 @@ public final class UsbStorageLogicTest {
         check(!UsbStorageLogic.isValidVolumeUuid("a\\b"), "backslash in UUID rejected");
         check(!UsbStorageLogic.isValidVolumeUuid("a b"), "space in UUID rejected");
         check(!UsbStorageLogic.isValidVolumeUuid("abc\0def"), "NUL in UUID rejected");
+
+        /* API 30+ UUID / hostPath reconciliation */
+        checkEq("DAF0-3652", UsbStorageLogic.resolveVolumeUuid(null, "/storage/DAF0-3652"),
+            "null uuid falls back to /storage segment");
+        checkEq("DAF0-3652", UsbStorageLogic.resolveVolumeUuid("", "/storage/DAF0-3652"),
+            "empty uuid falls back to /storage segment");
+        checkEq("daf0-3652", UsbStorageLogic.resolveVolumeUuid("DAF0-3652", "/storage/daf0-3652"),
+            "case mismatch adopts exact on-disk /storage segment");
+        checkEq("OTHER-UUID", UsbStorageLogic.resolveVolumeUuid("OTHER-UUID", "/storage/DAF0-3652"),
+            "non-matching uuid preserved so eligibility rejects mismatch");
+        checkEq("DAF0-3652", UsbStorageLogic.resolveVolumeUuid("DAF0-3652", "/storage/emulated/0"),
+            "multi-segment /storage path ignored");
     }
 
     private static void testVolumeEligibility() {
@@ -130,6 +142,12 @@ public final class UsbStorageLogicTest {
         check(!UsbStorageLogic.isManagedLinkName("a\0b"), "NUL rejected");
         check(!UsbStorageLogic.isManagedLinkName("a\nb"), "newline rejected");
         check(!UsbStorageLogic.isManagedLinkName("a b"), "whitespace rejected");
+        check(!UsbStorageLogic.isManagedLinkName("a\u00A0b"), "NBSP rejected");
+        check(!UsbStorageLogic.isManagedLinkName("a\u202Eb"), "BiDi RLO rejected");
+        check(!UsbStorageLogic.isManagedLinkName("a\u200Bb"), "ZWSP rejected");
+        check(!UsbStorageLogic.isManagedLinkName("a\uFEFFb"), "BOM rejected");
+        check(!UsbStorageLogic.isManagedLinkName("a\u2028b"), "line separator rejected");
+        check(!UsbStorageLogic.isManagedLinkName("a\uD800b"), "unpaired surrogate rejected");
         check(!UsbStorageLogic.isManagedLinkName("A".repeat(65)), ">64 chars rejected");
     }
 
@@ -169,10 +187,11 @@ public final class UsbStorageLogicTest {
             new UsbStorageLogic.VolumeRecord("AA01", "...leading/dot\\and\0ctrl\tname!!", "/storage/AA01", true, false, true),
             new UsbStorageLogic.VolumeRecord("AA02", "///...\\\\\\", "/storage/AA02", true, false, true),
             new UsbStorageLogic.VolumeRecord("AA03", "VeryLongDriveLabelNameExceedingFortyCharacters1234567890", "/storage/AA03", true, false, true),
-            new UsbStorageLogic.VolumeRecord("AA04", "工作 备份:2026", "/storage/AA04", true, false, true)
+            new UsbStorageLogic.VolumeRecord("AA04", "工作 备份:2026", "/storage/AA04", true, false, true),
+            new UsbStorageLogic.VolumeRecord("AA05", "San\u202EDisk\u200B\u00A0Pro\uD800" + "X".repeat(80), "/storage/AA05", true, false, true)
         );
         List<UsbStorageLogic.PlannedLink> planned = UsbStorageLogic.planLinks(recs);
-        checkEq(4, planned.size(), "4 sanitized volumes");
+        checkEq(5, planned.size(), "5 sanitized volumes");
 
         checkEq("leadingdotandctrlname", planned.get(0).linkName, "slashes/ctrl/leading dots stripped, unsafe collapsed");
         check(UsbStorageLogic.isManagedLinkName(planned.get(0).linkName), "sanitized name is managed");
@@ -183,6 +202,11 @@ public final class UsbStorageLogicTest {
         checkEq("VeryLongDriveLabelNameExceedingFortyChar", planned.get(2).linkName, "exact 40-char prefix");
 
         checkEq("工作_备份_2026", planned.get(3).linkName, "CJK + punctuation sanitized cleanly");
+
+        check(planned.get(4).displayLabel.length() <= UsbStorageLogic.MAX_UUID_LEN, "displayLabel capped to MAX_UUID_LEN");
+        check(planned.get(4).displayLabel.startsWith("SanDisk Pro"), "BiDi/ZWSP/surrogate stripped & NBSP normalized in displayLabel");
+        check(planned.get(4).linkName.startsWith("SanDisk_Pro"), "BiDi/ZWSP/surrogate stripped cleanly in linkName");
+        check(UsbStorageLogic.isManagedLinkName(planned.get(4).linkName), "BiDi-cleaned linkName is managed");
     }
 
     private static void testDeterministicSortAndCollisionDedup() {
@@ -214,6 +238,29 @@ public final class UsbStorageLogicTest {
         check(!sp.get(0).linkName.equals(sp.get(1).linkName), "same-prefix collision yields distinct linkNames");
         checkEq("Shared_ABCDEFGH", sp.get(0).linkName, "first gets short suffix");
         checkEq("ABCDEFGH-0002", sp.get(1).linkName, "second falls back to full unique UUID");
+
+        /* Adversarial label matching another volume's UUID + colliding same-prefix UUIDs: zero volumes dropped */
+        List<UsbStorageLogic.VolumeRecord> adversarial = Arrays.asList(
+            new UsbStorageLogic.VolumeRecord("AAAA-0001", "BBBB0002-0002", "/storage/AAAA-0001", true, false, true),
+            new UsbStorageLogic.VolumeRecord("BBBB0002-0001", "Shared", "/storage/BBBB0002-0001", true, false, true),
+            new UsbStorageLogic.VolumeRecord("BBBB0002-0002", "Shared", "/storage/BBBB0002-0002", true, false, true)
+        );
+        List<UsbStorageLogic.PlannedLink> adv = UsbStorageLogic.planLinks(adversarial);
+        checkEq(3, adv.size(), "adversarial label-vs-UUID collision drops zero volumes");
+        check(!adv.get(0).linkName.equalsIgnoreCase(adv.get(1).linkName)
+            && !adv.get(0).linkName.equalsIgnoreCase(adv.get(2).linkName)
+            && !adv.get(1).linkName.equalsIgnoreCase(adv.get(2).linkName),
+            "adversarial collision yields 3 distinct linkNames");
+
+        /* Two UUIDs differing only in ASCII case: neither is dropped */
+        List<UsbStorageLogic.VolumeRecord> caseDiff = Arrays.asList(
+            new UsbStorageLogic.VolumeRecord("abcd-1234", "", "/storage/abcd-1234", true, false, true),
+            new UsbStorageLogic.VolumeRecord("ABCD-1234", "", "/storage/ABCD-1234", true, false, true)
+        );
+        List<UsbStorageLogic.PlannedLink> cd = UsbStorageLogic.planLinks(caseDiff);
+        checkEq(2, cd.size(), "case-only distinct UUIDs both survive");
+        check(!cd.get(0).linkName.equalsIgnoreCase(cd.get(1).linkName),
+            "case-only distinct UUIDs get case-insensitively distinct linkNames");
     }
 
     private static void testMaxVolumesCap() {
@@ -236,9 +283,17 @@ public final class UsbStorageLogicTest {
             null
         };
         check(UsbStorageLogic.hasGuestBind(binds, "/mnt/usb"), "detects /mnt/usb override with trailing slash");
+        check(UsbStorageLogic.hasGuestBind(new String[]{ "/data/custom://mnt//usb//" }, "/mnt/usb"),
+            "detects /mnt/usb override with duplicate slashes");
         check(UsbStorageLogic.hasGuestBind(binds, "/mnt/sdcard"), "detects /mnt/sdcard");
         check(!UsbStorageLogic.hasGuestBind(binds, "/mnt/.android-storage"), "absent /mnt/.android-storage");
         check(!UsbStorageLogic.hasGuestBind(null, "/mnt/usb"), "null binds returns false");
+        check(!UsbStorageLogic.canAutoBindUsbStorage(binds), "canAutoBindUsbStorage false when /mnt/usb overridden");
+        check(!UsbStorageLogic.canAutoBindUsbStorage(new String[]{ "/tmp/foo:/mnt/.android-storage/" }),
+            "canAutoBindUsbStorage false when /mnt/.android-storage overridden");
+        check(UsbStorageLogic.canAutoBindUsbStorage(new String[]{ "/storage/emulated/0:/mnt/sdcard", "/tmp/a:/mnt/usb/sub", "/tmp/b:/mnt/usb2" }),
+            "canAutoBindUsbStorage true for non-conflicting binds");
+        check(UsbStorageLogic.canAutoBindUsbStorage(null), "canAutoBindUsbStorage true for null binds");
 
         checkEq("off (usb-bridge disabled)",
             UsbStorageLogic.formatDiagnosticsStatus(false, true, true, 2), "diag usb-bridge off");

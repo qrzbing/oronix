@@ -163,6 +163,26 @@ public final class UsbStorageLogic {
     }
 
     /**
+     * Reconciles Android's {@code StorageVolume.getUuid()} with its mounted {@code hostPath}
+     * (API 30+): if {@code hostPath} is a direct child of {@code "/storage/"}, uses the exact
+     * on-disk directory segment when {@code rawUuid} is null/empty or differs only in ASCII case,
+     * preserving exact case for Linux FUSE mountpoints while still rejecting path mismatches.
+     */
+    public static String resolveVolumeUuid(String rawUuid, String hostPath) {
+        String uuid = rawUuid != null ? rawUuid : "";
+        String prefix = HOST_STORAGE_ROOT + "/";
+        if (hostPath != null && hostPath.startsWith(prefix)) {
+            String dirSeg = hostPath.substring(prefix.length());
+            if (!dirSeg.isEmpty() && dirSeg.indexOf('/') < 0) {
+                if (uuid.isEmpty() || uuid.equalsIgnoreCase(dirSeg)) {
+                    return dirSeg;
+                }
+            }
+        }
+        return uuid;
+    }
+
+    /**
      * Validates that {@code name} is a safe, non-hidden single path segment suitable for a
      * managed symlink inside {@link #GUEST_MOUNT_DIR}.
      */
@@ -173,14 +193,36 @@ public final class UsbStorageLogic {
         if (".".equals(name) || "..".equals(name) || name.charAt(0) == '.') {
             return false;
         }
-        for (int i = 0; i < name.length(); i++) {
-            char c = name.charAt(i);
-            if (c == '/' || c == '\\' || c == '\0' || c < 0x20 || c == 0x7F
-                    || Character.isISOControl(c) || Character.isWhitespace(c)) {
+        int i = 0;
+        while (i < name.length()) {
+            char ch = name.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 >= name.length() || !Character.isLowSurrogate(name.charAt(i + 1))) {
+                    return false;
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                return false;
+            }
+            int cp = name.codePointAt(i);
+            i += Character.charCount(cp);
+            if (cp == '/' || cp == '\\' || cp == 0 || cp < 0x20 || cp == 0x7F
+                    || Character.isISOControl(cp) || Character.isWhitespace(cp)
+                    || Character.isSpaceChar(cp) || isDisallowedUnicodeType(cp)) {
                 return false;
             }
         }
         return true;
+    }
+
+    private static boolean isDisallowedUnicodeType(int cp) {
+        int type = Character.getType(cp);
+        return type == Character.CONTROL
+            || type == Character.FORMAT
+            || type == Character.SURROGATE
+            || type == Character.PRIVATE_USE
+            || type == Character.UNASSIGNED
+            || type == Character.LINE_SEPARATOR
+            || type == Character.PARAGRAPH_SEPARATOR;
     }
 
     /**
@@ -192,19 +234,31 @@ public final class UsbStorageLogic {
     }
 
     /**
+     * Returns true iff {@code userBinds} does not override either {@link #GUEST_MOUNT_DIR}
+     * ({@code /mnt/usb}) or {@link #GUEST_STORAGE_BACKING_DIR} ({@code /mnt/.android-storage}).
+     * Both binds are applied atomically as a pair so a user override on either path never leaks
+     * host {@code /storage} or points {@code /mnt/usb} symlinks at an unrelated user directory.
+     */
+    public static boolean canAutoBindUsbStorage(String[] userBinds) {
+        return !hasGuestBind(userBinds, GUEST_MOUNT_DIR)
+            && !hasGuestBind(userBinds, GUEST_STORAGE_BACKING_DIR);
+    }
+
+    /**
      * Returns true if {@code binds} already contains a bind targeting {@code targetGuestPath}
-     * (ignoring surrounding whitespace and trailing slashes).
+     * (ignoring surrounding whitespace, duplicate slashes, and trailing slashes).
      */
     public static boolean hasGuestBind(String[] binds, String targetGuestPath) {
         if (binds == null || binds.length == 0 || targetGuestPath == null || targetGuestPath.isEmpty()) {
             return false;
         }
-        String normTarget = stripTrailingSlash(targetGuestPath.trim());
+        String normTarget = normalizeGuestPath(targetGuestPath);
+        if (normTarget.isEmpty()) return false;
         for (String spec : binds) {
             if (spec == null || spec.isEmpty()) continue;
             int sep = spec.indexOf(':');
             if (sep <= 0 || sep >= spec.length() - 1) continue;
-            String guest = stripTrailingSlash(spec.substring(sep + 1).trim());
+            String guest = normalizeGuestPath(spec.substring(sep + 1));
             if (normTarget.equals(guest)) {
                 return true;
             }
@@ -273,7 +327,14 @@ public final class UsbStorageLogic {
         int n = capped.size();
         String[] baseNames = new String[n];
         String[] displayLabels = new String[n];
+        boolean[] fromLabel = new boolean[n];
         Map<String, Integer> baseCounts = new HashMap<>();
+        Map<String, Integer> uuidKeys = new HashMap<>();
+
+        for (int i = 0; i < n; i++) {
+            String uk = capped.get(i).uuid.toLowerCase(Locale.ROOT);
+            uuidKeys.put(uk, uuidKeys.getOrDefault(uk, 0) + 1);
+        }
 
         for (int i = 0; i < n; i++) {
             VolumeRecord v = capped.get(i);
@@ -282,9 +343,11 @@ public final class UsbStorageLogic {
             if (!sanitized.isEmpty() && isManagedLinkName(sanitized)) {
                 baseNames[i] = sanitized;
                 displayLabels[i] = cleanDisplay;
+                fromLabel[i] = true;
             } else {
                 baseNames[i] = v.uuid;
                 displayLabels[i] = v.uuid;
+                fromLabel[i] = false;
             }
             String key = baseNames[i].toLowerCase(Locale.ROOT);
             Integer cnt = baseCounts.get(key);
@@ -297,7 +360,13 @@ public final class UsbStorageLogic {
             VolumeRecord v = capped.get(i);
             String candidate = baseNames[i];
             String baseKey = candidate.toLowerCase(Locale.ROOT);
-            boolean collides = baseCounts.getOrDefault(baseKey, 0) > 1 || usedNames.contains(baseKey);
+            String ownUuidKey = v.uuid.toLowerCase(Locale.ROOT);
+            boolean stealsOtherUuid = fromLabel[i]
+                && uuidKeys.containsKey(baseKey)
+                && !baseKey.equals(ownUuidKey);
+            boolean collides = baseCounts.getOrDefault(baseKey, 0) > 1
+                || stealsOtherUuid
+                || usedNames.contains(baseKey);
             if (collides) {
                 candidate = buildDedupName(candidate, v.uuid);
                 String candKey = candidate.toLowerCase(Locale.ROOT);
@@ -308,10 +377,14 @@ public final class UsbStorageLogic {
             if (!isManagedLinkName(candidate)) {
                 candidate = v.uuid;
             }
-            if (!isManagedLinkName(candidate)) {
-                continue;
-            }
             String finalKey = candidate.toLowerCase(Locale.ROOT);
+            if (!isManagedLinkName(candidate) || usedNames.contains(finalKey)) {
+                candidate = disambiguateUnique(v.uuid, usedNames);
+                if (candidate == null) {
+                    continue;
+                }
+                finalKey = candidate.toLowerCase(Locale.ROOT);
+            }
             if (!usedNames.add(finalKey)) {
                 continue;
             }
@@ -321,6 +394,27 @@ public final class UsbStorageLogic {
         }
 
         return Collections.unmodifiableList(out);
+    }
+
+    private static String disambiguateUnique(String uuid, Set<String> usedNames) {
+        if (isManagedLinkName(uuid) && !usedNames.contains(uuid.toLowerCase(Locale.ROOT))) {
+            return uuid;
+        }
+        for (int seq = 2; seq <= MAX_VOLUMES + 4; seq++) {
+            String suffix = "_" + seq;
+            int maxPrefix = MAX_UUID_LEN - suffix.length();
+            if (maxPrefix <= 0) return null;
+            String prefix = truncateCodePoints(uuid, maxPrefix);
+            while (prefix.endsWith("_")) {
+                prefix = prefix.substring(0, prefix.length() - 1);
+            }
+            if (prefix.isEmpty() || prefix.charAt(0) == '.') continue;
+            String cand = prefix + suffix;
+            if (isManagedLinkName(cand) && !usedNames.contains(cand.toLowerCase(Locale.ROOT))) {
+                return cand;
+            }
+        }
+        return null;
     }
 
     static boolean isBlankOrGenericLabel(String raw) {
@@ -339,18 +433,37 @@ public final class UsbStorageLogic {
         boolean prevSpace = true;
         int i = 0;
         while (i < raw.length()) {
+            char ch = raw.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 >= raw.length() || !Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    i++;
+                    continue;
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                i++;
+                continue;
+            }
             int cp = raw.codePointAt(i);
             int cc = Character.charCount(cp);
             i += cc;
-            if (cp < 0x20 || cp == 0x7F || Character.isISOControl(cp)) {
+            int type = Character.getType(cp);
+            if (cp < 0x20 || cp == 0x7F || Character.isISOControl(cp)
+                    || type == Character.FORMAT
+                    || type == Character.SURROGATE
+                    || type == Character.PRIVATE_USE
+                    || type == Character.UNASSIGNED) {
                 continue;
             }
-            if (Character.isWhitespace(cp)) {
+            if (Character.isWhitespace(cp) || Character.isSpaceChar(cp)
+                    || type == Character.LINE_SEPARATOR
+                    || type == Character.PARAGRAPH_SEPARATOR) {
                 if (!prevSpace) {
+                    if (sb.length() + 1 > MAX_UUID_LEN) break;
                     sb.append(' ');
                     prevSpace = true;
                 }
             } else {
+                if (sb.length() + cc > MAX_UUID_LEN) break;
                 sb.appendCodePoint(cp);
                 prevSpace = false;
             }
@@ -368,11 +481,25 @@ public final class UsbStorageLogic {
         boolean prevUnderscore = false;
         int i = 0;
         while (i < raw.length()) {
+            char ch = raw.charAt(i);
+            if (Character.isHighSurrogate(ch)) {
+                if (i + 1 >= raw.length() || !Character.isLowSurrogate(raw.charAt(i + 1))) {
+                    i++;
+                    continue;
+                }
+            } else if (Character.isLowSurrogate(ch)) {
+                i++;
+                continue;
+            }
             int cp = raw.codePointAt(i);
             int cc = Character.charCount(cp);
             i += cc;
-            /* Strip slashes, backslashes, NUL, and control chars outright. */
-            if (cp == '/' || cp == '\\' || cp == 0 || cp < 0x20 || cp == 0x7F || Character.isISOControl(cp)) {
+            int type = Character.getType(cp);
+            /* Strip slashes, backslashes, NUL, control, BiDi/format, and surrogate chars outright. */
+            if (cp == '/' || cp == '\\' || cp == 0 || cp < 0x20 || cp == 0x7F
+                    || Character.isISOControl(cp)
+                    || type == Character.FORMAT
+                    || type == Character.SURROGATE) {
                 continue;
             }
             boolean safe = (cp >= 'A' && cp <= 'Z')
@@ -444,10 +571,26 @@ public final class UsbStorageLogic {
         return s.substring(0, i);
     }
 
-    private static String stripTrailingSlash(String path) {
-        if (path == null) return "";
-        int end = path.length();
-        while (end > 1 && path.charAt(end - 1) == '/') end--;
-        return path.substring(0, end);
+    private static String normalizeGuestPath(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        if (trimmed.isEmpty()) return "";
+        StringBuilder sb = new StringBuilder(trimmed.length());
+        boolean prevSlash = false;
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (c == '/') {
+                if (!prevSlash) {
+                    sb.append('/');
+                    prevSlash = true;
+                }
+            } else {
+                sb.append(c);
+                prevSlash = false;
+            }
+        }
+        int end = sb.length();
+        while (end > 1 && sb.charAt(end - 1) == '/') end--;
+        return sb.substring(0, end);
     }
 }

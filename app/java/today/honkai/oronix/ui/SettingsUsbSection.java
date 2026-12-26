@@ -173,7 +173,7 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
             subTv.setPadding(0, host.dpPx(6), 0, 0);
             card.addView(subTv);
 
-            LinearLayout btns = UiKit.buttonRow(act);
+            UiKit.FlowLayout btns = UiKit.flowRow(act, 8, 8);
             if (companionVerified) {
                 if (snap.state == UsbBridgeClient.CompanionState.DISABLED_IN_ORONIX) {
                     LinearLayout enableBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_enable), 0,
@@ -184,7 +184,7 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
                     LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_open_companion), 0,
                         p.surfaceMuted, p.textPrimary, p.surfacePressed);
                     openBtn.setOnClickListener(v -> openUsbBridgeCompanion(act));
-                    btns.addView(openBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+                    btns.addView(openBtn);
                 } else if (snap.state == UsbBridgeClient.CompanionState.COMPANION_POLICY_OFF) {
                     LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_open_companion), 0,
                         p.accentSoft, p.accentText, p.accentPressed);
@@ -195,7 +195,7 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
                         LinearLayout refreshBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_refresh), 0,
                             p.surfaceMuted, p.textSecondary, p.surfacePressed);
                         refreshBtn.setOnClickListener(v -> refreshAll(act));
-                        btns.addView(refreshBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+                        btns.addView(refreshBtn);
                     }
                 } else {
                     LinearLayout refreshBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_refresh), 0,
@@ -206,7 +206,7 @@ final class SettingsUsbSection implements SettingsSectionActivity.SectionControl
                     LinearLayout openBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_open_companion), 0,
                         p.surfaceMuted, p.textSecondary, p.surfacePressed);
                     openBtn.setOnClickListener(v -> openUsbBridgeCompanion(act));
-                    btns.addView(openBtn, UiKit.lpWrap(act, 8, 0, 0, 0));
+                    btns.addView(openBtn);
                 }
             } else {
                 LinearLayout getBtn = UiKit.tonalButton(act, I18n.t(S.setsec_usb_btn_get_companion), 0,
