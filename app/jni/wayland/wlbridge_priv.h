@@ -183,9 +183,13 @@ static inline int buf_format_is_opaque(const struct shm_buf *b) {
 static inline void win_log_first_frame_locked(struct wl_win *w, const struct shm_buf *b, int eff_opaque) {
     if (!w || !b || w->first_frame_logged) return;
     w->first_frame_logged = 1;
-    LOGI("win %d first frame: %s %ux%u fmt=%u opaque=%d",
-         w->win_id, b->is_dmabuf ? "dmabuf" : "wl_shm",
-         b->w, b->h, b->format, eff_opaque ? 1 : 0);
+    if (b->is_dmabuf) {
+        LOGI("win %d first frame: dmabuf %ux%u fmt=0x%x opaque=%d",
+             w->win_id, b->w, b->h, b->format, eff_opaque ? 1 : 0);
+    } else {
+        LOGI("win %d first frame: wl_shm %ux%u fmt=%u opaque=%d",
+             w->win_id, b->w, b->h, b->format, eff_opaque ? 1 : 0);
+    }
 }
 int add_pending_rel(int fd, int cidx, uint32_t buf_id, struct shm_buf *buf);
 int has_immediate_work_locked(void);

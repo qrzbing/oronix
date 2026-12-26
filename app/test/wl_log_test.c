@@ -362,7 +362,7 @@ static void test_send_error_and_first_frame_logging(void) {
 
     n = wl_log_snapshot(lines, WL_LOG_RING_CAP);
     char expect2[128];
-    snprintf(expect2, sizeof(expect2), "I/OronixWL: win %d first frame: dmabuf 640x480 fmt=%u opaque=0",
+    snprintf(expect2, sizeof(expect2), "I/OronixWL: win %d first frame: dmabuf 640x480 fmt=0x%x opaque=0",
              wid2, 0x34325241U);
     int ff2 = 0, total_ff = 0;
     for (int i = 0; i < n; i++) {
