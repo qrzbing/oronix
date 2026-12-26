@@ -16,7 +16,7 @@ public interface WaylandImeHost {
     View getImeTargetView();
     View getImeRootView();
     void sendSyntheticKey(int evdev, boolean shift);
-    boolean hasOpenPopups();
+    boolean hasModalPopup();
 
     /** Sends a plain evdev key without inheriting or consuming virtual rail modifiers. */
     default void sendPlainKey(int evdev, boolean shift) {

@@ -1370,11 +1370,11 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     public void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
-                                       boolean tapMoved, boolean tapWasPopupOpen, int tapDownImeSeq,
+                                       boolean tapMoved, boolean tapWasModalPopupOpen, int tapDownImeSeq,
                                        MotionEvent ev) {
         if (ev == null) return;
         maybeReshowImeAfterTap(popupId, tapDownX, tapDownY, tapDownTime,
-            tapMoved, tapWasPopupOpen, tapDownImeSeq, ev.getEventTime());
+            tapMoved, tapWasModalPopupOpen, tapDownImeSeq, ev.getEventTime());
     }
 
     /**
@@ -1384,14 +1384,14 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
      * ({@link #dispatchEditTap}) whose effect depends only on the configured auto-show threshold.
      */
     public void maybeReshowImeAfterTap(int popupId, float tapDownX, float tapDownY, long tapDownTime,
-                                       boolean tapMoved, boolean tapWasPopupOpen, int tapDownImeSeq,
+                                       boolean tapMoved, boolean tapWasModalPopupOpen, int tapDownImeSeq,
                                        long tapUpTime) {
         View target = targetView();
         if (provisionalWlBind && target != null) {
             target.removeCallbacks(provisionalValidateTask);
             target.postDelayed(provisionalValidateTask, TAP_SETTLE_MS);
         }
-        if (popupId != 0 || tapMoved || tapWasPopupOpen || target == null
+        if (popupId != 0 || tapMoved || tapWasModalPopupOpen || target == null
             || (tapUpTime - tapDownTime) >= longPressTimeoutMs) {
             return;
         }
@@ -1411,7 +1411,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         final float tx = tapDownX, ty = tapDownY;
         final int seq = tapDownImeSeq, tok = ++imeReshowToken;
         target.postDelayed(() -> {
-            if (tok != imeReshowToken || !isHostAlive() || !hasWindowFocus() || host.hasOpenPopups()) return;
+            if (tok != imeReshowToken || !isHostAlive() || !hasWindowFocus() || host.hasModalPopup()) return;
             if (ImePolicyLogic.isEditTap(isWaylandEditorSettled(), imeSeq != seq,
                     isTapNearImeCursor(tx, ty), canLocateImeCursor(), imePurpose == 13)) {
                 dispatchEditTap();

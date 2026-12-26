@@ -1120,6 +1120,13 @@ public final class WaylandServer {
 
     public static boolean dismissPopups(int winId) { return started && nativeDismissPopups(winId); }
 
+    /**
+     * Whether a grabbing (modal) popup such as a menu is open on {@code winId} (any window when
+     * {@code winId <= 0}). Ungrabbed popups (tooltips, GTK text-selection handles) do not count:
+     * they leave the window underneath interactive.
+     */
+    public static boolean hasGrabbedPopups(int winId) { return started && nativeHasGrabbedPopups(winId); }
+
     public static void imeUpdate(int winId, int delBefore, int delAfter,
                           byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor) {
         if (!started) return;
@@ -1364,6 +1371,7 @@ public final class WaylandServer {
         int kind, int timeMs, float x, float y, int arg);
     private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native boolean nativeDismissPopups(int winId);
+    private static native boolean nativeHasGrabbedPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);
     private static native void nativeSetWindowRefreshRate(int winId, float refreshHz);
     private static native void nativeRequestClose(int winId);

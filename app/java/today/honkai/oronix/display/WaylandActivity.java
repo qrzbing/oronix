@@ -484,7 +484,7 @@ public final class WaylandActivity extends Activity
     @Override public void sendPlainKey(int evdev, boolean shift) { input.sendPlainKey(evdev, shift); }
     @Override public void sendIsolatedChordNoConsume(int evdev, int chordMods) { input.sendIsolatedChord(evdev, chordMods, false); }
     @Override public void consumeVirtualModifiersAfterKey() { input.consumeVirtualModifiersAfterKey(); }
-    @Override public boolean hasOpenPopups() { return popups.hasPopups(); }
+    @Override public boolean hasModalPopup() { return popups.hasPopups() && WaylandServer.hasGrabbedPopups(getActiveWinId()); }
     @Override public int getImeGestureInsetLeft() { return viewport.getGestureInsetLeft(); }
     @Override public int getImeGestureInsetRight() { return viewport.getGestureInsetRight(); }
     @Override public int getImeOverlayBottomInset() {

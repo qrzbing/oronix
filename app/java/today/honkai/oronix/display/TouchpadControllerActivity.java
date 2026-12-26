@@ -129,7 +129,7 @@ public final class TouchpadControllerActivity extends Activity
     private String lastObservedHwKbdMode = ExternalDisplayLogic.DEFAULT_HW_KBD_MODE;
     private Object backCb;
     private long lastBackExitMs = 0L, tapDownTime = 0L;
-    private boolean tapWasPopupOpen = false;
+    private boolean tapWasModalPopupOpen = false;
     private int tapDownImeSeq = 0;
 
     private final WaylandServer.WindowListener winListener = new WaylandServer.WindowListener() {
@@ -260,12 +260,12 @@ public final class TouchpadControllerActivity extends Activity
             @Override public boolean isDockLayoutVisible() { return dockView != null && dockView.getVisibility() == View.VISIBLE; }
             @Override public boolean isMmbArmed() { return railLogic != null && railLogic.isMmbActive(); }
             @Override public boolean isGuestPointerLocked() { return mouseController != null && mouseController.isGuestPointerLocked(); }
-            @Override public boolean hasOpenPopups() { return TouchpadControllerActivity.this.hasOpenPopups(); }
+            @Override public boolean hasModalPopup() { return TouchpadControllerActivity.this.hasModalPopup(); }
             @Override public int getImeSeq() { return ime != null ? ime.getImeSeq() : 0; }
             @Override public boolean hasWindowFocus() { return TouchpadControllerActivity.this.hasWindowFocus(); }
             @Override public boolean isActivityAlive() { return isAlive(); }
             @Override public void onTrackpadFingerSessionStart(long timeMs) {
-                tapDownTime = timeMs; tapWasPopupOpen = hasOpenPopups(); tapDownImeSeq = ime.getImeSeq();
+                tapDownTime = timeMs; tapWasModalPopupOpen = hasModalPopup(); tapDownImeSeq = ime.getImeSeq();
             }
             @Override public void onStylusTapCompleted(float ex, float ey, long downMs, boolean moved, boolean wasPopup, int seq, long upMs) {
                 if (activeWinId > 0 && ime != null) ime.maybeReshowImeAfterTap(0, ex, ey, downMs, moved, wasPopup, seq, upMs);
@@ -286,7 +286,7 @@ public final class TouchpadControllerActivity extends Activity
         trackpadAdapter = new TrackpadSessionAdapter(new TrackpadSessionAdapter.Host() {
             @Override public int getActiveWinId() { return activeWinId; }
             @Override public void onSingleLeftTapAtCursor(float cx, float cy, long timeMs) {
-                ime.maybeReshowImeAfterTap(0, cx, cy, tapDownTime, false, tapWasPopupOpen, tapDownImeSeq, timeMs);
+                ime.maybeReshowImeAfterTap(0, cx, cy, tapDownTime, false, tapWasModalPopupOpen, tapDownImeSeq, timeMs);
             }
         }, railLogic);
 
@@ -661,7 +661,7 @@ public final class TouchpadControllerActivity extends Activity
         if (CapturedMouseController.isPhysicalMouseEvent(ev)) return mouseController.handleExternalFallbackTouch(ev);
         if (stylusController != null && stylusController.handleTouchEvent(ev)) return true;
         return trackpadAdapter.handleDirectTouchEvent(ev, activeWinId, railLogic.isMmbActive(), () -> {
-            tapDownTime = ev.getEventTime(); tapWasPopupOpen = hasOpenPopups(); tapDownImeSeq = ime.getImeSeq();
+            tapDownTime = ev.getEventTime(); tapWasModalPopupOpen = hasModalPopup(); tapDownImeSeq = ime.getImeSeq();
         });
     }
 
@@ -866,7 +866,8 @@ public final class TouchpadControllerActivity extends Activity
         if (ime != null && ime.dismissActionMenuIfOpen()) return;
         if (isStartMenuOpen()) { dismissStartMenu(); return; }
         if (dockMenu != null && dockMenu.isShowing()) { dismissDockMenu(); return; }
-        if (activeWinId > 0 && hasOpenPopups() && WaylandServer.dismissPopups(activeWinId)) return;
+        if (activeWinId > 0 && ExternalDisplayController.getInstance().hasProjectedPopups()
+                && WaylandServer.dismissPopups(activeWinId)) return;
         if (oledDimmed) { oledDimmed = false; applyOledDimState(); return; }
         long now = SystemClock.uptimeMillis();
         if (lastBackExitMs > 0L && (now - lastBackExitMs) <= DOUBLE_BACK_EXIT_MS) {
@@ -892,9 +893,10 @@ public final class TouchpadControllerActivity extends Activity
     @Override public void sendPlainKey(int evdev, boolean shift) { keyboard.sendPlainKey(evdev, shift); }
     @Override public void sendIsolatedChordNoConsume(int evdev, int chordMods) { keyboard.sendIsolatedChord(evdev, chordMods, false); }
     @Override public void consumeVirtualModifiersAfterKey() { keyboard.consumeVirtualModifiersAfterKey(); }
-    @Override public boolean hasOpenPopups() {
-        return ExternalDisplayController.getInstance().hasProjectedPopups()
-            || (dockMenu != null && dockMenu.isShowing());
+    @Override public boolean hasModalPopup() {
+        return (dockMenu != null && dockMenu.isShowing())
+            || (ExternalDisplayController.getInstance().hasProjectedPopups()
+                && WaylandServer.hasGrabbedPopups(activeWinId));
     }
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
     @Override public void onImeButtonStateChanged(ImePolicyLogic.FloatingBtnState btnState, boolean en, boolean ad) {

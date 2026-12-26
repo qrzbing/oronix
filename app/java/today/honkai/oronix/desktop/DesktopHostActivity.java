@@ -1172,7 +1172,9 @@ public final class DesktopHostActivity extends Activity implements
     @Override public void sendPlainKey(int evdev, boolean shift) { input.sendPlainKey(evdev, shift); }
     @Override public void sendIsolatedChordNoConsume(int evdev, int chordMods) { input.sendIsolatedChord(evdev, chordMods, false); }
     @Override public void consumeVirtualModifiersAfterKey() { input.consumeVirtualModifiersAfterKey(); }
-    @Override public boolean hasOpenPopups() { return sessionHost != null && sessionHost.hasOpenPopups(); }
+    @Override public boolean hasModalPopup() {
+        return sessionHost != null && sessionHost.hasOpenPopups() && WaylandServer.hasGrabbedPopups(0);
+    }
     @Override public int getImeGestureInsetLeft() { return gestureLeftPx; }
     @Override public int getImeGestureInsetRight() { return gestureRightPx; }
     @Override public int getImeOverlayBottomInset() { return imeBottomPx; }

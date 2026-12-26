@@ -24,7 +24,7 @@ final class WaylandPointerController {
         boolean hasWindowFocus();
         View getSurfaceView();
         WaylandImeController getImeController();
-        boolean hasOpenPopups();
+        boolean hasModalPopup();
         boolean isExternalCursorMode();
     }
 
@@ -56,7 +56,7 @@ final class WaylandPointerController {
     private int touchSlopSq = 400;
     private float tapDownX, tapDownY;
     private long tapDownTime;
-    private boolean tapMoved, tapWasPopupOpen;
+    private boolean tapMoved, tapWasModalPopupOpen;
     private int tapDownImeSeq = 0;
     private boolean nativeTouchActive = false, touchPopupGestureActive = false;
     private int touchPopupGestureId = 0;
@@ -84,7 +84,7 @@ final class WaylandPointerController {
                 WaylandImeController ime = host.getImeController();
                 if (ev != null && ime != null) {
                     ime.maybeReshowImeAfterTap(0, cx, cy, tapDownTime,
-                        false, tapWasPopupOpen, tapDownImeSeq, ev);
+                        false, tapWasModalPopupOpen, tapDownImeSeq, ev);
                 }
             }
         }, railLogic);
@@ -157,7 +157,7 @@ final class WaylandPointerController {
             @Override public void onStylusTapDown(int popupId, float x, float y, long timeMs) {
                 if (popupId == 0) {
                     tapDownX = x; tapDownY = y; tapDownTime = timeMs;
-                    tapMoved = false; tapWasPopupOpen = host.hasOpenPopups();
+                    tapMoved = false; tapWasModalPopupOpen = host.hasModalPopup();
                     WaylandImeController ime = host.getImeController();
                     if (ime != null) ime.onUserPointerPress();
                     tapDownImeSeq = ime != null ? ime.getImeSeq() : 0;
@@ -172,7 +172,7 @@ final class WaylandPointerController {
             @Override public void onStylusTapUp(int popupId, float x, float y, long timeMs, MotionEvent ev) {
                 WaylandImeController ime = host.getImeController();
                 if (ev != null && ime != null) ime.maybeReshowImeAfterTap(popupId, tapDownX, tapDownY, tapDownTime,
-                    tapMoved, tapWasPopupOpen, tapDownImeSeq, ev);
+                    tapMoved, tapWasModalPopupOpen, tapDownImeSeq, ev);
             }
         });
 
@@ -403,7 +403,7 @@ final class WaylandPointerController {
                 trackpadGestureActive = true;
                 if (softCursorSuppressedByOther) { softCursorSuppressedByOther = false; syncSoftCursor(true); }
                 if (popupId > 0 && !touchPopupGestureActive) { touchPopupGestureActive = true; touchPopupGestureId = popupId; }
-                tapDownTime = timeMs; tapWasPopupOpen = host.hasOpenPopups();
+                tapDownTime = timeMs; tapWasModalPopupOpen = host.hasModalPopup();
                 WaylandImeController ime = host.getImeController();
                 tapDownImeSeq = ime != null ? ime.getImeSeq() : 0;
                 TrackpadLogic tp = trackpadAdapter.getLogic();
@@ -439,7 +439,7 @@ final class WaylandPointerController {
             if (popupId == 0) {
                 tapDownX = x; tapDownY = y; tapDownTime = timeMs;
                 tapMoved = stylus.activeGuestTouchCount() > 1;
-                tapWasPopupOpen = host.hasOpenPopups();
+                tapWasModalPopupOpen = host.hasModalPopup();
                 WaylandImeController ime = host.getImeController();
                 if (ime != null && !tapMoved) ime.onUserPointerPress();
                 tapDownImeSeq = ime != null ? ime.getImeSeq() : 0;
@@ -523,7 +523,7 @@ final class WaylandPointerController {
                 endTouchPopupGesture();
                 WaylandImeController ime = host.getImeController();
                 if (ev != null && ime != null) ime.maybeReshowImeAfterTap(popupId, tapDownX, tapDownY, tapDownTime,
-                    tapMoved, tapWasPopupOpen, tapDownImeSeq, ev);
+                    tapMoved, tapWasModalPopupOpen, tapDownImeSeq, ev);
             }
             return;
         }
@@ -569,7 +569,7 @@ final class WaylandPointerController {
             trackpadAdapter.finishCanvasAction(TrackpadSessionAdapter.CHANNEL_TOUCH, false);
             WaylandImeController ime = host.getImeController();
             if (ev != null && ime != null) ime.maybeReshowImeAfterTap(popupId, tapDownX, tapDownY, tapDownTime,
-                tapMoved, tapWasPopupOpen, tapDownImeSeq, ev);
+                tapMoved, tapWasModalPopupOpen, tapDownImeSeq, ev);
         }
     }
 
