@@ -21,7 +21,7 @@ while [ $# -gt 0 ]; do
         -h|--help)
             cat <<'EOF'
 Usage: janux/test/run.sh [--suite <name>] [--bench [--json|--markdown]]
-Suites: fs, proc, sig, sysv, execmod, android, vinput, vusb, mount, all (default)
+Suites: fs, proc, sig, sysv, execmod, android, vinput, vusb, mount, robind, all (default)
 Env:    CC, JANUX_BIN, JANUX_SRC, BUILD_DIR, SUITE
 EOF
             exit 0
@@ -128,6 +128,8 @@ VINPUT_SRV_PID=""
 VUSB_DIR="$(mktemp -d /tmp/janux-vusb.XXXXXX)"
 VUSB_LONG_DIR=""
 VUSB_SRV_PID=""
+RO_BIND_HOST="$(mktemp -d /tmp/janux-robind.XXXXXX)"
+RO_BIND_RW_SUB="$(mktemp -d /tmp/janux-robind-rw.XXXXXX)"
 BIND_LINK="${BIND_HOST}-link"
 ln -s "$BIND_HOST" "$BIND_LINK"
 echo "hello-from-host" > "$BIND_HOST/hi.txt"
@@ -137,7 +139,7 @@ cleanup() {
     [ -n "$VINPUT_SRV_PID" ] && kill "$VINPUT_SRV_PID" 2>/dev/null || true
     [ -n "$VUSB_SRV_PID" ] && kill "$VUSB_SRV_PID" 2>/dev/null || true
     chmod -R u+w "$ROOT/nix" "$ROOT/tmp" 2>/dev/null || true
-    rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK" "$VINPUT_DIR" "$VUSB_DIR" ${VUSB_LONG_DIR:+"$VUSB_LONG_DIR"}
+    rm -rf "$ROOT" "$BIND_HOST" "$BIND_SUB" "$BIND_LINK" "$VINPUT_DIR" "$VUSB_DIR" ${VUSB_LONG_DIR:+"$VUSB_LONG_DIR"} "$RO_BIND_HOST" "$RO_BIND_RW_SUB"
 }
 trap cleanup EXIT
 
@@ -944,6 +946,126 @@ suite_mount() {
     chmod 700 "$ROOT/tmp/deny_overflow"
 }
 
+suite_robind() {
+    build_guest t_ro_bind "$SCRIPT_DIR/t_ro_bind.c"
+    cp "$BUILD_DIR/t_ro_bind" "$ROOT/usr/bin/t_ro_bind"
+
+    # Prepare host RO fixture and nested RW directory
+    rm -rf "$RO_BIND_HOST" "$RO_BIND_RW_SUB"
+    mkdir -p "$RO_BIND_HOST/subdir" "$RO_BIND_HOST/a/b/c/d" "$RO_BIND_HOST/rw" "$RO_BIND_RW_SUB"
+    printf 'ro-payload-12345\n' > "$RO_BIND_HOST/hello.txt"
+    printf 'nested-ro\n' > "$RO_BIND_HOST/subdir/nested.txt"
+    printf 'deep-ro\n' > "$RO_BIND_HOST/a/b/c/d/deep.txt"
+    printf 'EXEC' > "$RO_BIND_HOST/exec.bin"
+    truncate -s 4096 "$RO_BIND_HOST/exec.bin"
+    chmod 0755 "$RO_BIND_HOST/exec.bin"
+    ln -s "hello.txt" "$RO_BIND_HOST/link_to_hello"
+    ln -s "/tmp/ro_sym_target.txt" "$RO_BIND_HOST/link_to_rw"
+    ln -s "/tmp/ro_sym_created.txt" "$RO_BIND_HOST/link_to_rw_new"
+    ln -s "/run/test-ro/does_not_exist" "$RO_BIND_HOST/dangle_ro"
+    printf 'rw-initial\n' > "$RO_BIND_RW_SUB/rw_init.txt"
+    mkdir -p "$ROOT/run/test-ro/rw" "$ROOT/run/test-rw" "$ROOT/ro1"
+
+    local snap_before
+    snap_before="$(cd "$RO_BIND_HOST" && find . -mindepth 1 | sort)"
+    local mtime_before mode_before
+    mtime_before="$(stat -c '%Y' "$RO_BIND_HOST/hello.txt")"
+    mode_before="$(stat -c '%a' "$RO_BIND_HOST/hello.txt")"
+
+    # 1. Invalid trailing options after second colon MUST fail cleanly
+    local badopt rc
+    for badopt in \
+        "$RO_BIND_HOST:/run/test-ro:badopt" \
+        "$RO_BIND_HOST:/run/test-ro:" \
+        "$RO_BIND_HOST:/run/test-ro:RO" \
+        "$RO_BIND_HOST:/run/test-ro:ro:extra" \
+        "$RO_BIND_HOST:/:ro" \
+        "$RO_BIND_HOST::ro"; do
+        rc=0
+        "$JANUX_BIN" -b "$badopt" "$ROOT" /bin/t_ro_bind >/dev/null 2>&1 || rc=$?
+        [ "$rc" -ne 0 ] || { echo "FAIL: expected non-zero exit for -b '$badopt'" >&2; exit 1; }
+    done
+
+    # 2. Explicit :rw option works and is writable
+    assert_eq "EXPLICIT_RW_OK" \
+        "$("$JANUX_BIN" -b "$RO_BIND_RW_SUB:/run/test-rw:rw" "$ROOT" /bin/t_ro_bind --explicit-rw)" \
+        "explicit -b host:guest:rw"
+    assert_eq "rw-ok" "$(cat "$RO_BIND_RW_SUB/explicit_rw.txt")" "explicit :rw write visible on host"
+
+    # 3. Static mode (fake-root & no-fake-root) + nested writable bind + depth-1 RO bind (+ trailing slash)
+    assert_eq "RO_BIND_STATIC_OK" \
+        "$("$JANUX_BIN" \
+            -b "$RO_BIND_HOST:/run/test-ro/:ro" \
+            -b "$RO_BIND_RW_SUB:/run/test-ro/rw" \
+            -b "$RO_BIND_HOST:/ro1:ro" \
+            "$ROOT" /bin/t_ro_bind)" \
+        "static :ro bind + nested rw (fake-root)"
+    assert_eq "nested-rw-static" "$(cat "$RO_BIND_RW_SUB/from_nested_rw.txt")" "nested rw write visible on host (static)"
+
+    assert_eq "RO_BIND_STATIC_OK" \
+        "$("$JANUX_BIN" --no-fake-root \
+            -b "$RO_BIND_RW_SUB:/run/test-ro/rw:rw" \
+            -b "$RO_BIND_HOST:/run/test-ro:ro" \
+            -b "$RO_BIND_HOST:/ro1:ro" \
+            "$ROOT" /bin/t_ro_bind)" \
+        "static :ro bind + nested rw reversed arg order (no-fake-root)"
+
+    # 4. Dynamic mount namespace transition (unshare(CLONE_NEWNS)) preserves :ro and nested :rw
+    if [ "${JANUX_ENABLE_DYN_MOUNT:-1}" != "0" ] && LC_ALL=C grep -aq 'jx-idmap' "$JANUX_BIN"; then
+        assert_eq "RO_BIND_DYN_OK" \
+            "$("$JANUX_BIN" \
+                -b "$RO_BIND_HOST:/run/test-ro:ro" \
+                -b "$RO_BIND_RW_SUB:/run/test-ro/rw" \
+                -b "$RO_BIND_HOST:/ro1:ro" \
+                "$ROOT" /bin/t_ro_bind --dyn-ns)" \
+            "dynamic CLONE_NEWNS preserves CLI :ro bind (fake-root)"
+        assert_eq "nested-rw-dyn" "$(cat "$RO_BIND_RW_SUB/from_nested_rw.txt")" "nested rw write visible on host (dyn)"
+
+        assert_eq "RO_BIND_DYN_OK" \
+            "$("$JANUX_BIN" --no-fake-root \
+                -b "$RO_BIND_HOST:/run/test-ro:ro" \
+                -b "$RO_BIND_RW_SUB:/run/test-ro/rw:rw" \
+                -b "$RO_BIND_HOST:/ro1:ro" \
+                "$ROOT" /bin/t_ro_bind --dyn-ns)" \
+            "dynamic CLONE_NEWNS preserves CLI :ro bind (no-fake-root)"
+    fi
+
+    # 5. Compile-time JANUX_ENABLE_DYN_MOUNT=0 build still enforces static :ro binds cleanly
+    local nodynmnt_bin="$BUILD_DIR/janux_nodynmnt"
+    local src_dir; src_dir="$(dirname "$JANUX_SRC")"
+    local arch_flags=()
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+        arch_flags=(-mno-outline-atomics -mbranch-protection=none)
+    fi
+    if needs_build "$nodynmnt_bin" "$JANUX_SRC" "$src_dir"/include/*.h "$src_dir"/src/*.c; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DJANUX_ENABLE_DYN_MOUNT=0 -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE \
+            -I"$src_dir/include" "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker -o "$nodynmnt_bin" "$JANUX_SRC"
+    fi
+    if readelf -r "$nodynmnt_bin" | grep -qE 'R_(X86_64|AARCH64)_'; then
+        echo "FAIL: relocations in JANUX_ENABLE_DYN_MOUNT=0 build" >&2; exit 1
+    fi
+    if readelf -l "$nodynmnt_bin" | grep -q 'INTERP'; then
+        echo "FAIL: PT_INTERP in JANUX_ENABLE_DYN_MOUNT=0 build" >&2; exit 1
+    fi
+    assert_eq "RO_BIND_STATIC_OK" \
+        "$("$nodynmnt_bin" \
+            -b "$RO_BIND_HOST:/run/test-ro:ro" \
+            -b "$RO_BIND_RW_SUB:/run/test-ro/rw" \
+            -b "$RO_BIND_HOST:/ro1:ro" \
+            "$ROOT" /bin/t_ro_bind)" \
+        "JANUX_ENABLE_DYN_MOUNT=0 static :ro bind enforcement"
+
+    # 6. Verify host RO directory and files are completely untouched (contents, tree, mtime, mode)
+    assert_eq "ro-payload-12345" "$(cat "$RO_BIND_HOST/hello.txt")" "host hello.txt untouched"
+    assert_eq "nested-ro" "$(cat "$RO_BIND_HOST/subdir/nested.txt")" "host subdir/nested.txt untouched"
+    assert_eq "deep-ro" "$(cat "$RO_BIND_HOST/a/b/c/d/deep.txt")" "host deep.txt untouched"
+    assert_eq "$mtime_before" "$(stat -c '%Y' "$RO_BIND_HOST/hello.txt")" "host hello.txt mtime untouched"
+    assert_eq "$mode_before" "$(stat -c '%a' "$RO_BIND_HOST/hello.txt")" "host hello.txt mode untouched"
+    assert_eq "$snap_before" "$(cd "$RO_BIND_HOST" && find . -mindepth 1 | sort)" "host RO tree untouched"
+}
+
 run_suite() {
     local name="$1" t0 t1 dt
     if [ "$name" = "vinput" ] && { [ "${JANUX_ENABLE_VINPUT:-1}" = "0" ] || ! LC_ALL=C grep -aq 'oxvd:' "$JANUX_BIN"; }; then
@@ -969,7 +1091,7 @@ run_suite() {
     PASSED+=("$name")
 }
 
-ALL_SUITES=(fs proc sig sysv execmod android vinput vusb mount)
+ALL_SUITES=(fs proc sig sysv execmod android vinput vusb mount robind)
 PASSED=()
 SKIPPED=()
 
@@ -980,7 +1102,7 @@ if [ "$SUITE" = "all" ]; then
     done
 else
     case "$SUITE" in
-        fs|proc|sig|sysv|execmod|android|vinput|vusb|mount) run_suite "$SUITE" ;;
+        fs|proc|sig|sysv|execmod|android|vinput|vusb|mount|robind) run_suite "$SUITE" ;;
         *) echo "ERROR: unknown SUITE='$SUITE' (valid: all, ${ALL_SUITES[*]})" >&2; exit 2 ;;
     esac
 fi

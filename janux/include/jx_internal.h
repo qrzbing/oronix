@@ -5,6 +5,7 @@
 
 static int find_bind_by_guest(const char *vpath);
 static int strip_rootfs_prefix(const char *host, char *out, size_t out_sz);
+static const char *proc_strip_self_prefix(const char *p, int allow_tid);
 static long host_linkat_or_copy(const char *src, const char *dst, long flags);
 static void sigsys_handler(int sig, siginfo_t *info, void *ucontext);
 
@@ -14,7 +15,6 @@ static int dmnt_map_vpath(const char *vpath, size_t vlen, char *out, size_t out_
                           int *is_pass_out, uint32_t *flags_out);
 static int dmnt_strip_prefix(const char *host, char *out, size_t out_sz);
 static int dmnt_is_ro(const char *vpath, size_t vlen);
-static int dmnt_check_path_ro(const char *host, const char *vpath, size_t vlen, int check_create);
 static int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_out, size_t vpath_sz);
 static int dmnt_cwd_lookup(const char *host_actual, char *vpath_out, size_t vpath_sz);
 
@@ -43,9 +43,6 @@ static inline int dmnt_strip_prefix(const char *host, char *out, size_t out_sz) 
 }
 static inline int dmnt_is_ro(const char *vpath, size_t vlen) {
     (void)vpath; (void)vlen; return 0;
-}
-static inline int dmnt_check_path_ro(const char *host, const char *vpath, size_t vlen, int check_create) {
-    (void)host; (void)vpath; (void)vlen; (void)check_create; return 0;
 }
 static inline int dmnt_dfd_lookup(int fd, const char *host_actual, char *vpath_out, size_t vpath_sz) {
     (void)fd; (void)host_actual; (void)vpath_out; (void)vpath_sz; return 0;

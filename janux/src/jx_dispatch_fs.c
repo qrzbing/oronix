@@ -158,46 +158,54 @@ static long __attribute__((noinline)) handle_sock_unix(long nr, long fd, const s
     if (addr && addrlen > (long)sizeof(sa_family_t) && addr->sa_family == AF_UNIX) {
         const struct sockaddr_un *un = (const struct sockaddr_un *)addr;
         size_t path_cap = (size_t)addrlen - offsetof(struct sockaddr_un, sun_path);
-        if (path_cap > 0 && un->sun_path[0] == '/') {
-            char gpath[sizeof(un->sun_path) + 1];
-            size_t n = path_cap < sizeof(un->sun_path) ? path_cap : sizeof(un->sun_path);
-            memcpy(gpath, un->sun_path, n);
-            gpath[n] = '\0';
+        if (path_cap > 0 && un->sun_path[0] != '\0') {
+            int is_abs = (un->sun_path[0] == '/');
+            int check_ro = (nr == __NR_bind) &&
+                           (dyn_mnt_active() || __builtin_expect(g_has_ro_binds, 0));
+            if (is_abs || check_ro) {
+                char gpath[sizeof(un->sun_path) + 1];
+                size_t n = path_cap < sizeof(un->sun_path) ? path_cap : sizeof(un->sun_path);
+                memcpy(gpath, un->sun_path, n);
+                gpath[n] = '\0';
 
-            int rc = resolve_guest_path_slot(AT_FDCWD, gpath, 0, hpath, PATH_MAX_LEN, NULL, 0, sc);
-            if (rc < 0) return rc;
-            size_t hlen = c_strlen(hpath);
-            struct sockaddr_un nun;
-            memset(&nun, 0, sizeof(nun));
-            nun.sun_family = AF_UNIX;
+                int rc = resolve_guest_path_slot(AT_FDCWD, gpath, check_ro ? RP_CHECK_RO : 0,
+                                                 hpath, PATH_MAX_LEN, NULL, 0, sc);
+                if (rc < 0) return rc;
+                if (is_abs) {
+                    size_t hlen = c_strlen(hpath);
+                    struct sockaddr_un nun;
+                    memset(&nun, 0, sizeof(nun));
+                    nun.sun_family = AF_UNIX;
 
-            if (hlen < sizeof(un->sun_path)) {
-                memcpy(nun.sun_path, hpath, hlen + 1);
-                if (nr == __NR_connect) release_slot_now(slot_idx);
-                return sc3(nr, fd, (long)&nun, (long)(offsetof(struct sockaddr_un, sun_path) + hlen + 1));
-            }
-
-            /* Work around AF_UNIX sun_path[108] limit via /proc/self/fd/<parent_dfd>/<basename> */
-            size_t slash = hlen;
-            while (slash > 0 && hpath[slash - 1] != '/') slash--;
-            if (slash > 0 && slash < hlen) {
-                const char *base = hpath + slash;
-                size_t blen = hlen - slash;
-                hpath[slash - 1] = '\0';
-                int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)(slash == 1 ? "/" : hpath),
-                                   O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
-                if (dfd >= 0) {
-                    size_t pos = fmt_proc_fd(nun.sun_path, dfd);
-                    nun.sun_path[pos++] = '/';
-                    if (pos + blen < sizeof(nun.sun_path)) {
-                        memcpy(nun.sun_path + pos, base, blen + 1);
+                    if (hlen < sizeof(un->sun_path)) {
+                        memcpy(nun.sun_path, hpath, hlen + 1);
                         if (nr == __NR_connect) release_slot_now(slot_idx);
-                        long r = sc3(nr, fd, (long)&nun,
-                                     (long)(offsetof(struct sockaddr_un, sun_path) + pos + blen + 1));
-                        sc1(__NR_close, dfd);
-                        return r;
+                        return sc3(nr, fd, (long)&nun, (long)(offsetof(struct sockaddr_un, sun_path) + hlen + 1));
                     }
-                    sc1(__NR_close, dfd);
+
+                    /* Work around AF_UNIX sun_path[108] limit via /proc/self/fd/<parent_dfd>/<basename> */
+                    size_t slash = hlen;
+                    while (slash > 0 && hpath[slash - 1] != '/') slash--;
+                    if (slash > 0 && slash < hlen) {
+                        const char *base = hpath + slash;
+                        size_t blen = hlen - slash;
+                        hpath[slash - 1] = '\0';
+                        int dfd = (int)sc4(__NR_openat, AT_FDCWD, (long)(slash == 1 ? "/" : hpath),
+                                           O_PATH | O_DIRECTORY | O_CLOEXEC, 0);
+                        if (dfd >= 0) {
+                            size_t pos = fmt_proc_fd(nun.sun_path, dfd);
+                            nun.sun_path[pos++] = '/';
+                            if (pos + blen < sizeof(nun.sun_path)) {
+                                memcpy(nun.sun_path + pos, base, blen + 1);
+                                if (nr == __NR_connect) release_slot_now(slot_idx);
+                                long r = sc3(nr, fd, (long)&nun,
+                                             (long)(offsetof(struct sockaddr_un, sun_path) + pos + blen + 1));
+                                sc1(__NR_close, dfd);
+                                return r;
+                            }
+                            sc1(__NR_close, dfd);
+                        }
+                    }
                 }
             }
         }
@@ -230,13 +238,17 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
     int excl_creat = (flags & (O_CREAT | O_EXCL)) == (O_CREAT | O_EXCL);
     int follow = !(flags & O_NOFOLLOW) && !excl_creat;
     int want_write = !(flags & O_PATH) &&
-                     (((flags & O_ACCMODE) != O_RDONLY) || ((flags & (O_CREAT | O_TRUNC)) != 0));
-    int need_vp = vinput_is_enabled() || vusb_is_enabled() || dyn_on || vuser_on;
+                     (((flags & O_ACCMODE) != O_RDONLY) || ((flags & (O_CREAT | O_TRUNC | O_APPEND)) != 0));
+    int check_ro = want_write && (dyn_on || __builtin_expect(g_has_ro_binds, 0));
+    int need_vp = vinput_is_enabled() || vusb_is_enabled() || dyn_on || vuser_on ||
+                  __builtin_expect(check_ro, 0);
 
     if (follow && !(flags & O_PATH) && !__builtin_expect(ovl_on && want_write, 0)) {
         int op_dfd = AT_FDCWD;
         const char *op_path = NULL;
-        int fast = try_fast_prepare_leaf_op(path, p1, sc, &op_dfd, &op_path);
+        int fast = __builtin_expect(check_ro, 0)
+                 ? FAST_NONE
+                 : try_fast_prepare_leaf_op(path, p1, sc, &op_dfd, &op_path);
         if (fast != FAST_NONE) {
             ret = sc4(__NR_openat, op_dfd, (long)op_path, flags | O_NOFOLLOW, mode);
             if (fast == FAST_OPATH_ANCHOR) (void)sc1(__NR_close, op_dfd);
@@ -257,13 +269,13 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
             int ro_defer_symlink = 0;
             if (__builtin_expect(dyn_on || vuser_on, 0)) {
                 if (dmnt_try_open_resolved_special(p2, flags, &ret)) return ret;
-                if (dyn_on) {
-                    long ro = dmnt_check_open_ro(p1, p2, flags, leaf_pass ? 0 : 1);
-                    if (ro == -ELOOP) {
-                        ro_defer_symlink = 1;
-                    } else if (ro < 0) {
-                        return ro;
-                    }
+            }
+            if (__builtin_expect(check_ro, 0)) {
+                long ro = check_open_ro(p1, p2, flags, leaf_pass ? 0 : 1);
+                if (ro == -ELOOP) {
+                    ro_defer_symlink = 1;
+                } else if (ro < 0) {
+                    return ro;
                 }
             }
             if (!ro_defer_symlink) {
@@ -299,14 +311,14 @@ static long __attribute__((noinline)) handle_open_syscall(int dirfd, const char 
     int ovl_opened_fd = -1;
     if (__builtin_expect(dyn_on || vuser_on, 0)) {
         if (dmnt_try_open_resolved_special(p2, flags, &ret)) return ret;
-        if (dyn_on) {
-            long ro = dmnt_check_open_ro(p1, p2, flags, 0);
-            if (ro < 0) return ro;
-        }
-        if (__builtin_expect(ovl_on && want_write, 0)) {
-            long ov = ovl_prepare_open(p2, flags, mode, p1, PATH_MAX_LEN, &ovl_opened_fd);
-            if (ov < 0) return ov;
-        }
+    }
+    if (__builtin_expect(check_ro, 0)) {
+        long ro = check_open_ro(p1, p2, flags, 0);
+        if (ro < 0) return ro;
+    }
+    if (__builtin_expect(ovl_on && want_write, 0)) {
+        long ov = ovl_prepare_open(p2, flags, mode, p1, PATH_MAX_LEN, &ovl_opened_fd);
+        if (ov < 0) return ov;
     }
     if (ovl_opened_fd >= 0) {
         ret = ovl_opened_fd;
@@ -498,13 +510,14 @@ static long __attribute__((noinline)) handle_access_syscall(int dirfd, const cha
         }
     }
     int nofollow = (flags & AT_SYMLINK_NOFOLLOW) != 0;
-    int check_ro = (mode & W_OK) && dyn_mnt_active();
+    int check_ro = (mode & W_OK) && !(mode & ~(long)(R_OK | W_OK | X_OK)) &&
+                   (dyn_mnt_active() || __builtin_expect(g_has_ro_binds, 0));
     int rflags = (!nofollow ? RP_FOLLOW : 0) | RP_EXIST;
     int rc = resolve_guest_path_slot(dirfd, path, rflags, p1, PATH_MAX_LEN,
                                      check_ro ? p2 : NULL, check_ro ? PATH_MAX_LEN : 0, sc);
     if (rc < 0) return rc;
     if (__builtin_expect(check_ro, 0)) {
-        long ro = dmnt_check_access_w_ro(p1, p2, nofollow);
+        long ro = check_access_w_ro(p1, p2, nofollow);
         if (ro < 0) return ro;
     }
     /* Android Zygote seccomp blocks faccessat2 (439); always forward via faccessat */
@@ -528,6 +541,7 @@ static long __attribute__((noinline)) handle_chroot_syscall(const char *path, ch
             g_rootfs_len = 1;
             g_rootfs_canon = 1;
             g_nbinds = 0;
+            g_has_ro_binds = 0;
             g_max_bind_guest_len = 0;
             vinput_disable();
             vusb_disable();
@@ -702,6 +716,19 @@ static long __attribute__((noinline)) handle_ioctl_syscall(long fd, long req, lo
     return ret;
 }
 
+static int __attribute__((noinline)) fd_is_ro(int fd, char *p1, char *p2) {
+    if (fd < 0) return 0;
+    if (get_base_vpath(fd, p2, PATH_MAX_LEN, p1, PATH_MAX_LEN) < 0) return 0;
+    return vpath_is_ro(p2, c_strlen(p2));
+}
+
+static inline void patch_statfs_rdonly(void *buf) {
+    uint64_t fl = 0;
+    memcpy(&fl, (const char *)buf + offsetof(struct k_statfs, f_flags), sizeof(fl));
+    fl |= (uint64_t)(K_ST_RDONLY | K_ST_VALID);
+    memcpy((char *)buf + offsetof(struct k_statfs, f_flags), &fl, sizeof(fl));
+}
+
 #if JANUX_ENABLE_DYN_MOUNT
 static long __attribute__((noinline)) handle_ovl_link_syscall(
     int olddfd, const char *oldpath, int newdfd, const char *newpath,
@@ -716,6 +743,7 @@ static long __attribute__((noinline)) handle_ovl_link_syscall(
                                                    p2, PATH_MAX_LEN, os->p2, PATH_MAX_LEN, sc);
     if (r2 < 0) { scratch_release(sidx); return r2; }
 
+    int old_ro = vpath_or_procfd_is_ro(os->p1, c_strlen(os->p1));
     long ov = 1;
     if (sc) {
         memcpy(sc->vpath, os->p1, c_strlen(os->p1) + 1);
@@ -729,6 +757,12 @@ static long __attribute__((noinline)) handle_ovl_link_syscall(
     if (ov != 1) {
         if (ov == 0) { dir_cache_bump_epoch(); nix_cache_invalidate_path(p2); }
         return ov;
+    }
+    if (old_ro) {
+        struct stat st;
+        long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st,
+                      follow ? 0 : AT_SYMLINK_NOFOLLOW);
+        return sr < 0 ? sr : -EXDEV;
     }
     dir_cache_bump_epoch();
     long ret = host_linkat_or_copy(p1, p2, flags);
@@ -899,10 +933,17 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
             break;
         }
 #endif
-        int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int check_ro = dyn_mnt_active() || __builtin_expect(g_has_ro_binds, 0);
+        int r1 = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 0, p1, PATH_MAX_LEN,
+                                         check_ro ? p2 : NULL, check_ro ? PATH_MAX_LEN : 0, sc);
+        int old_ro = (r1 >= 0 && __builtin_expect(check_ro, 0)) ? vpath_or_procfd_is_ro(p2, c_strlen(p2)) : 0;
         int r2 = r1 < 0 ? r1 : resolve_guest_path_slot(AT_FDCWD, (const char *)a2, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
+        } else if (__builtin_expect(old_ro, 0)) {
+            struct stat st;
+            long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st, AT_SYMLINK_NOFOLLOW);
+            ret = sr < 0 ? sr : -EXDEV;
         } else {
             dir_cache_bump_epoch();
             ret = host_linkat_or_copy(p1, p2, 0);
@@ -919,10 +960,18 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         }
 #endif
         int follow = (a5 & AT_SYMLINK_FOLLOW) != 0;
-        int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, follow ? RP_FOLLOW : 0, p1, PATH_MAX_LEN, NULL, 0, sc);
+        int check_ro = dyn_mnt_active() || __builtin_expect(g_has_ro_binds, 0);
+        int r1 = resolve_guest_path_slot((int)a1, (const char *)a2, follow ? RP_FOLLOW : 0, p1, PATH_MAX_LEN,
+                                         check_ro ? p2 : NULL, check_ro ? PATH_MAX_LEN : 0, sc);
+        int old_ro = (r1 >= 0 && __builtin_expect(check_ro, 0)) ? vpath_or_procfd_is_ro(p2, c_strlen(p2)) : 0;
         int r2 = r1 < 0 ? r1 : resolve_guest_path_slot((int)a3, (const char *)a4, RP_CHECK_RO_CREATE, p2, PATH_MAX_LEN, NULL, 0, sc);
         if (r2 < 0) {
             ret = r2;
+        } else if (__builtin_expect(old_ro, 0)) {
+            struct stat st;
+            long sr = sc4(__NR_newfstatat, AT_FDCWD, (long)p1, (long)&st,
+                          follow ? 0 : AT_SYMLINK_NOFOLLOW);
+            ret = sr < 0 ? sr : -EXDEV;
         } else {
             dir_cache_bump_epoch();
             ret = host_linkat_or_copy(p1, p2, a5);
@@ -1135,7 +1184,12 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #endif
     case __NR_fchownat: {
         if ((a5 & AT_EMPTY_PATH) && a2 && ((const char *)a2)[0] == '\0') {
-            ret = g_fake_root ? 0 : sc5(__NR_fchownat, a1, a2, a3, a4, a5);
+            if (__builtin_expect((dyn_mnt_active() || g_has_ro_binds) && (int)a1 >= 0, 0) &&
+                fd_is_ro((int)a1, p1, p2)) {
+                ret = -EROFS;
+            } else {
+                ret = g_fake_root ? 0 : sc5(__NR_fchownat, a1, a2, a3, a4, a5);
+            }
         } else {
             int ovl_on = dyn_mnt_has_overlay();
             int follow = !(a5 & AT_SYMLINK_NOFOLLOW);
@@ -1150,7 +1204,12 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         break;
     }
     case __NR_fchown:
-        ret = g_fake_root ? 0 : sc3(__NR_fchown, a1, a2, a3);
+        if (__builtin_expect((dyn_mnt_active() || g_has_ro_binds) && (int)a1 >= 0, 0) &&
+            fd_is_ro((int)a1, p1, p2)) {
+            ret = -EROFS;
+        } else {
+            ret = g_fake_root ? 0 : sc3(__NR_fchown, a1, a2, a3);
+        }
         break;
     case __NR_truncate: {
         int ovl_on = dyn_mnt_has_overlay();
@@ -1201,7 +1260,12 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 #endif
     case __NR_utimensat: {
         if (!a2) {
-            ret = sc4(__NR_utimensat, a1, 0, a3, a4);
+            if (__builtin_expect((dyn_mnt_active() || g_has_ro_binds) && (int)a1 >= 0, 0) &&
+                fd_is_ro((int)a1, p1, p2)) {
+                ret = -EROFS;
+            } else {
+                ret = sc4(__NR_utimensat, a1, 0, a3, a4);
+            }
         } else {
             int ovl_on = dyn_mnt_has_overlay();
             int follow = !(a4 & AT_SYMLINK_NOFOLLOW);
@@ -1244,17 +1308,29 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
         break;
     }
     case __NR_statfs: {
-        int need_vp = vdev_has_sys_dev_char_filter();
-        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, 1, p1, PATH_MAX_LEN,
+        int check_ro = dyn_mnt_active() || __builtin_expect(g_has_ro_binds, 0);
+        int need_vp = vdev_has_sys_dev_char_filter() || check_ro;
+        int rc = resolve_guest_path_slot(AT_FDCWD, (const char *)a1, RP_FOLLOW, p1, PATH_MAX_LEN,
                                          need_vp ? p2 : NULL, need_vp ? PATH_MAX_LEN : 0, sc);
         ret = rc < 0 ? rc : sc2(__NR_statfs, (long)p1, a2);
-        if (ret == 0 && need_vp) vdev_patch_sysfs_statfs(p2, (void *)a2);
+        if (ret == 0 && a2) {
+            if (vdev_has_sys_dev_char_filter()) vdev_patch_sysfs_statfs(p2, (void *)a2);
+            if (__builtin_expect(check_ro, 0) && vpath_or_procfd_is_ro(p2, c_strlen(p2))) {
+                patch_statfs_rdonly((void *)a2);
+            }
+        }
         break;
     }
     case __NR_fstatfs:
         ret = sc2(__NR_fstatfs, a1, a2);
-        if (ret == 0 && vdev_has_sys_dev_char_filter()) {
-            vdev_patch_fd_statfs((int)a1, (void *)a2, p1, p2);
+        if (ret == 0 && a2) {
+            if (vdev_has_sys_dev_char_filter()) {
+                vdev_patch_fd_statfs((int)a1, (void *)a2, p1, p2);
+            }
+            if (__builtin_expect((dyn_mnt_active() || g_has_ro_binds) && (int)a1 >= 0, 0) &&
+                fd_is_ro((int)a1, p1, p2)) {
+                patch_statfs_rdonly((void *)a2);
+            }
         }
         break;
     case __NR_getxattr:
