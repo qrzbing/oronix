@@ -8,6 +8,17 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
 
 ### 中文
 
+#### 新增功能
+- 支持基于独立零网络权限伴生插件 `Oronix UsbBridge` 的原生 USB OTG 透传与实时热插拔
+  - 在 `janux` 新增按需激活的 `vusb` 子系统（`jx_vusb_proto.h` / `jx_vusb.c`），通过 `/dev/bus/usb/BBB/DDD` 虚拟字符设备（`189:*`）、`/sys/devices/virtual/usb` 规范软链布局与虚拟 sysfs `SYSFS_MAGIC` 补丁，经 `PtyBridge` `AF_UNIX` `SOCK_SEQPACKET` + `SCM_RIGHTS` 将 Android `UsbManager` 授权后的真实内核 `usbfs` 文件描述符零拷贝直通给容器内未修改的 `libusb` / `fastboot` / `adb` / `dfu-util` / `openocd` 等工具，`ioctl('U')` 走内核直通零 `SIGSYS` 开销（[`2b1ecd2`](https://github.com/Era-Nova/oronix/commit/2b1ecd2)、[`7f321b6`](https://github.com/Era-Nova/oronix/commit/7f321b6)）
+  - 新增零唤醒 `UsbBridgeClient`、符号链接安全 `UsbVfsManager`（与 `vinput` 共享 `/sys/dev/char` 与 `/run/udev/data` 互不覆盖）、`UsbServer` 与 **设置 → USB 设备（UsbBridge）** 管理页，并在组件中心（`UpdateHubStore` / `ComponentsActivity`）接入 `today.honkai.oronix.usbbridge` 同签名与 `PROTOCOL_VERSION` 离线检测，主包保持零新增权限与零新增 `.so`（[`1c06b3c`](https://github.com/Era-Nova/oronix/commit/1c06b3c)）
+  - 升级 `NETLINK_KOBJECT_UEVENT` 订阅为实时热插拔推送（`VUSB_OP_SUBSCRIBE_UEVENT` + `UsbServer` 非阻塞广播，授权瞬间发送 `ACTION=add` 触发 `libusb_hotplug_register_callback` 到达事件，断连经 `dup3` 静默回退避免 `poll`/`epoll` 空转），并在 `LinuxService` 前台通知新增 USB 状态与一键「断开 USB」（`ACTION_DISABLE_USB`）熔断开关（[`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe)、[`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862)）
+- 支持免重启热插拔的 `/mnt/usb` 可移动 USB 存储自动映射并优化 USB 设置页交互
+  - 新增纯 JVM `UsbStorageLogic` 与 `UsbStorageManager`（结合 `StorageManager`、API 30+ `StorageVolumeCallback` 与 `ACTION_MEDIA_*`），通过隐藏的 `/storage:/mnt/.android-storage` 底层挂载与 `/mnt/usb` 原子纯符号链接绕过 Android 11–16 `/storage` `0710` 不可列目录限制，仅映射经严格 UUID 校验的非主可移动卷，支持在 Dolphin 等文件管理器免重启热插拔读写并尊重用户自定义挂载覆盖（[`2f6cf40`](https://github.com/Era-Nova/oronix/commit/2f6cf40)、[`2f102ba`](https://github.com/Era-Nova/oronix/commit/2f102ba)、[`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862)）
+  - 重排 **设置 → USB 设备（UsbBridge）** 页面：顶部未启用态提供一键启用主按钮、将透传与存储开关卡片置前，实时展示已映射 `/mnt/usb/<卷名>` 并支持点击复制路径与一键跳转「全部文件访问权限」
+- 新增可选 SDL HID `libusb` 透传开关（适配 DualSense / Switch Pro 原生功能）
+  - 默认保持 `SDL_HINT_HIDAPI_LIBUSB=0` 以避免与 `GamepadServer` 虚拟手柄桥冲突；在 **设置 → USB 设备（UsbBridge）** 手动开启后通过 `<rtDir>/usb-sdl-hid` 标记对新启动应用生效，关闭 USB 桥接或触发通知栏一键断开时自动清理（[`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe)、[`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862)）
+
 #### 优化改进
 - 支持 `Era-Nova` 组织迁移并兼容旧 `qrzbing` 官方源
   - 将默认官方源、更新清单、Aquicast Web 客户端与预设目录切换至 `Era-Nova/*`（保留个人仓库 `qrzbing/nur-packages`），并在 `UpdateManifestLogic`、`CastWebLogic` 与 `TemplateLogic` 中同时保留旧 `qrzbing/*` 白名单以确保平滑过渡（[`9761c70`](https://github.com/Era-Nova/oronix/commit/9761c70)）
@@ -20,6 +31,17 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - 下线滚动 `prerelease` 标签，统一采用带版本号的 SemVer RC 标签（`vX.Y.Z-rcN`）向开发群组推送预发布；`.github/workflows/release.yml` 仅提取 `CHANGELOG.md` 一级概括项以避免 Telegram 截断（[`7729dbc`](https://github.com/Era-Nova/oronix/commit/7729dbc)、[`391982f`](https://github.com/Era-Nova/oronix/commit/391982f)）
 
 ### English
+
+#### Added
+- Add native USB OTG passthrough with live hotplug via the standalone zero-network `Oronix UsbBridge` companion APK
+  - Adds the opt-in `janux` `vusb` subsystem (`jx_vusb_proto.h` / `jx_vusb.c`) projecting virtual `/dev/bus/usb/BBB/DDD` char devices (`189:*`), canonical `/sys/devices/virtual/usb` sysfs layouts, and `SYSFS_MAGIC` `statfs`/`fstatfs` spoofing, brokering real Android `UsbManager` `usbfs` file descriptors over `PtyBridge` `AF_UNIX` `SOCK_SEQPACKET` + `SCM_RIGHTS` so unmodified Linux `libusb`, `fastboot`, `adb`, `dfu-util`, and `openocd` binaries run `ioctl('U')` natively in kernel with zero `SIGSYS` trap overhead ([`2b1ecd2`](https://github.com/Era-Nova/oronix/commit/2b1ecd2), [`7f321b6`](https://github.com/Era-Nova/oronix/commit/7f321b6))
+  - Adds zero-wake `UsbBridgeClient`, symlink-safe `UsbVfsManager` (cleanly sharing `/sys/dev/char` and `/run/udev/data` with `vinput`), `UsbServer`, and **Settings → USB Devices (UsbBridge)**, plus offline `today.honkai.oronix.usbbridge` signature & `PROTOCOL_VERSION` checks in `UpdateHubStore` / `ComponentsActivity` with zero new main-APK permissions or `.so` libraries ([`1c06b3c`](https://github.com/Era-Nova/oronix/commit/1c06b3c))
+  - Upgrades `NETLINK_KOBJECT_UEVENT` to live hotplug push (`VUSB_OP_SUBSCRIBE_UEVENT` + non-blocking `UsbServer` diff broadcasts, emitting `ACTION=add` on authorization so `libusb_hotplug_register_callback` fires `DEVICE_ARRIVED`, and `dup3` idle-socket fallback on disconnect to prevent `poll`/`epoll` busy-spin), paired with a `LinuxService` notification USB status indicator and 1-tap **Disconnect USB** (`ACTION_DISABLE_USB`) kill-switch ([`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe), [`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862))
+- Add zero-restart hot-plug `/mnt/usb` removable USB storage mapping and streamline USB settings UX
+  - Adds pure-JVM `UsbStorageLogic` and `UsbStorageManager` (`StorageManager`, API 30+ `StorageVolumeCallback`, and `ACTION_MEDIA_*`) projecting validated removable `/storage/<UUID>` volumes through hidden `/mnt/.android-storage` and atomic symlink-only `/mnt/usb` mounts — bypassing Android 11–16's `0710` `/storage` directory listing restriction for Dolphin and Linux file managers without restarting instances while honoring custom user bind overrides ([`2f6cf40`](https://github.com/Era-Nova/oronix/commit/2f6cf40), [`2f102ba`](https://github.com/Era-Nova/oronix/commit/2f102ba), [`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862))
+  - Reorders **Settings → USB Devices (UsbBridge)** with a direct 1-tap **Enable USB Bridge** primary action in the top card, switches placed upfront, live `/mnt/usb/<volume>` tap-to-copy rows, and a quick link to All Files Access when needed
+- Add opt-in SDL HID `libusb` passthrough toggle for DualSense / Switch Pro controllers
+  - Keeps `SDL_HINT_HIDAPI_LIBUSB=0` by default to prevent conflicts with `GamepadServer`; when explicitly enabled alongside USB Bridge, writes `<rtDir>/usb-sdl-hid` so newly launched apps receive `SDL_HINT_HIDAPI_LIBUSB=1`, and automatically clears the marker when USB Bridge is disabled or killed ([`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe), [`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862))
 
 #### Improved
 - Support `Era-Nova` organization migration with legacy `qrzbing` compatibility

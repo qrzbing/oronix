@@ -244,7 +244,18 @@ public final class SettingsSearchLogicTest {
             { "libusb", SettingsSearchLogic.TARGET_USB },
             { "烧录", SettingsSearchLogic.TARGET_USB },
             { "串口", SettingsSearchLogic.TARGET_USB },
-            { "otg", SettingsSearchLogic.TARGET_USB }
+            { "otg", SettingsSearchLogic.TARGET_USB },
+            { "/mnt/usb", SettingsSearchLogic.TARGET_USB },
+            { "U盘", SettingsSearchLogic.TARGET_USB },
+            { "移动硬盘", SettingsSearchLogic.TARGET_USB },
+            { "USB 存储", SettingsSearchLogic.TARGET_USB },
+            { "Dolphin", SettingsSearchLogic.TARGET_USB },
+            { "removable storage", SettingsSearchLogic.TARGET_USB },
+            { "DualSense", SettingsSearchLogic.TARGET_USB },
+            { "Switch Pro", SettingsSearchLogic.TARGET_USB },
+            { "SDL HID", SettingsSearchLogic.TARGET_USB },
+            { "hidapi", SettingsSearchLogic.TARGET_USB },
+            { "libusb HID", SettingsSearchLogic.TARGET_USB }
         };
 
         for (String tag : new String[]{ "zh-CN", "en" }) {

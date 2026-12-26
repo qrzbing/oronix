@@ -26,6 +26,7 @@ public final class GuestConfigLogic {
     public static final String WL_DMABUF_MARKER = "wl-dmabuf";
     public static final String WL_DMABUF_NOSYNC_MARKER = "wl-dmabuf-nosync";
     public static final String WL_DMABUF_HEAP_MARKER = "wl-dmabuf-heap";
+    public static final String USB_SDL_HID_MARKER = "usb-sdl-hid";
     public static final String HOST_GPU_MODE_AUTO = "auto";
     public static final String HOST_GPU_MODE_SYSTEM = "system";
     public static final String HOST_GPU_MODE_CUSTOM = "custom";

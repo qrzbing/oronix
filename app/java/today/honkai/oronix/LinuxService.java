@@ -21,6 +21,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Consumer;
+import today.honkai.oronix.core.AppLogStore;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.distro.AppCatalog;
 import today.honkai.oronix.distro.Instance;
@@ -35,6 +36,9 @@ import today.honkai.oronix.platform.TerminalSessionManager;
 import today.honkai.oronix.platform.WakeLockController;
 import today.honkai.oronix.portal.PortalBridge;
 import today.honkai.oronix.ui.SettingsSectionActivity;
+import today.honkai.oronix.usb.UsbBridgeClient;
+import today.honkai.oronix.usb.UsbServer;
+import today.honkai.oronix.usb.UsbStorageManager;
 
 /**
  * Thin Android foreground {@link Service} shell coordinating instance commands, worker serialization,
@@ -51,6 +55,7 @@ public final class LinuxService extends Service {
     private static final String ACTION_LAUNCH_APP = "today.honkai.oronix.LAUNCH_APP";
     private static final String ACTION_RESTORE_AUDIO = "today.honkai.oronix.RESTORE_AUDIO";
     private static final String ACTION_DISABLE_MIC = "today.honkai.oronix.DISABLE_MIC";
+    private static final String ACTION_DISABLE_USB = "today.honkai.oronix.DISABLE_USB";
     private static final String ACTION_CAST_START = "today.honkai.oronix.CAST_START";
     private static final String ACTION_CAST_STOP = "today.honkai.oronix.CAST_STOP";
     private static final int NOTIF_ID_CAST = 1003;
@@ -116,6 +121,7 @@ public final class LinuxService extends Service {
     private final AudioFocusController audioFocus = new AudioFocusController();
     private final Runnable castStatusListener = this::onCastStatusChanged;
     private final PulseServer.ActiveStreamsListener recordStreamsListener = this::onRecordStreamsChanged;
+    private final UsbServer.StatusListener usbStatusListener = this::onUsbStatusChanged;
     private ExecutorService worker;
     private volatile boolean destroyed;
     private int inFlightCommands;
@@ -234,6 +240,26 @@ public final class LinuxService extends Service {
             }
         });
         SessionManager.notifyStateChanged();
+    }
+
+    public static void syncUsbNotifState() {
+        LinuxService svc = instance;
+        if (svc != null && !svc.destroyed) {
+            svc.onUsbStatusChanged();
+        }
+    }
+
+    public static void disableUsbNow(Context ctx) {
+        Context app = ctx != null ? ctx.getApplicationContext() : instance;
+        if (app == null) return;
+        PrefsStore.setUsbBridgeEnabled(app, false);
+        UsbBridgeClient.getInstance().onConfigChanged(app);
+        UsbServer.disconnectAllSessions();
+        UsbStorageManager.disconnectAllSessions();
+        SessionManager.syncUsbSdlHidMarkerAll(app);
+        AppLogStore.append("", AppLogStore.CAT_EVENT, "UsbServer",
+            "USB Bridge disconnected via notification kill-switch");
+        syncUsbNotifState();
     }
 
     private static void dispatchAction(Context ctx, String action, String instanceId, boolean foreground) {
@@ -385,6 +411,7 @@ public final class LinuxService extends Service {
         super.onCreate();
         audioFocus.attach(this, ACTION_RESTORE_AUDIO);
         PulseServer.addActiveRecordStreamsListener(recordStreamsListener);
+        UsbServer.addStatusListener(usbStatusListener);
         syncMicPolicy(this);
         CastServer.addStatusListener(castStatusListener);
         worker = Executors.newSingleThreadExecutor(r -> {
@@ -451,9 +478,14 @@ public final class LinuxService extends Service {
     private boolean updateForegroundNotif(boolean forceStartForeground) {
         boolean wantMic = PrefsStore.isMicEffectivelyEnabled(this);
         boolean recording = wantMic && PulseServer.hasActiveRecordStreams();
+        boolean showUsb = PrefsStore.isUsbBridgeEnabled(this)
+            && SessionManager.runningCount() > 0
+            && UsbServer.activeInstanceCount() > 0;
+        int usbAuthCount = showUsb ? UsbServer.authorizedDeviceCount() : 0;
         boolean micOk = WakeLockController.updateForegroundNotification(
             this, SessionManager.snapshotRunningLabels(), ACTION_STOP_ALL,
-            ACTION_DISABLE_MIC, wantMic, recording, forceStartForeground);
+            ACTION_DISABLE_MIC, wantMic, recording,
+            ACTION_DISABLE_USB, showUsb, usbAuthCount, forceStartForeground);
         if (wantMic && !micOk) {
             micFgsDeferred = true;
             PulseServer.setMicConfig(false, AudioFocusLogic.micPresetNativeCode(PrefsStore.getMicPreset(this)));
@@ -469,6 +501,18 @@ public final class LinuxService extends Service {
                 }
             } catch (Throwable t) {
                 Log.w(TAG, "onRecordStreamsChanged notif update failed: " + t.getMessage());
+            }
+        });
+    }
+
+    private void onUsbStatusChanged() {
+        MAIN.post(() -> {
+            try {
+                if (instance == this && !destroyed && SessionManager.runningCount() > 0) {
+                    updateForegroundNotif(false);
+                }
+            } catch (Throwable t) {
+                Log.w(TAG, "onUsbStatusChanged notif update failed: " + t.getMessage());
             }
         });
     }
@@ -574,6 +618,12 @@ public final class LinuxService extends Service {
             maybeStopOrRefreshNotif();
             return START_NOT_STICKY;
         }
+        if (ACTION_DISABLE_USB.equals(action)) {
+            disableUsbNow(this);
+            Toast.makeText(this, I18n.t(S.svc_notif_usb_disabled_toast), Toast.LENGTH_SHORT).show();
+            maybeStopOrRefreshNotif();
+            return START_NOT_STICKY;
+        }
         if (ACTION_RESTORE_AUDIO.equals(action)) {
             audioFocus.onUserRestoreAudio();
             maybeStopOrRefreshNotif();
@@ -652,6 +702,7 @@ public final class LinuxService extends Service {
     @Override
     public void onDestroy() {
         PulseServer.removeActiveRecordStreamsListener(recordStreamsListener);
+        UsbServer.removeStatusListener(usbStatusListener);
         CastServer.removeStatusListener(castStatusListener);
         CastServer.stop();
         micFgsDeferred = false;

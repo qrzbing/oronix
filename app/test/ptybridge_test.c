@@ -30,6 +30,7 @@ void pty_test_set_pulse_port(int port);
 void pty_test_format_pulse_server(char out[32], char **binds, int nbinds);
 int pty_test_has_session_bus(char **binds, int nbinds);
 int pty_test_has_wl_dmabuf(char **binds, int nbinds);
+int pty_test_has_usb_sdl_hid(char **binds, int nbinds);
 void pty_test_read_xwayland_display(char out[16], char **binds, int nbinds);
 void pty_test_read_vk_icd(char out[1024], const char *rootfs);
 int pty_test_has_custom_vk_icd_marker(const char *rootfs);
@@ -42,6 +43,9 @@ char *const *pty_test_env_items(const struct child_env *e, size_t *out_len);
 void pty_test_env_free(struct child_env *e);
 char **pty_test_build_child_envp(const char *pulse_server, int has_bus,
                                  const char *xdisplay, const char *vk_icd);
+char **pty_test_build_child_envp_usb(const char *pulse_server, int has_bus,
+                                     const char *xdisplay, const char *vk_icd,
+                                     int has_sdl_hid_libusb);
 void pty_test_free_child_envp(char **envp);
 int pty_test_path_matches_one(const char *path, const char *prefix, int allow_colon, int cmdline);
 int pty_test_path_matches_pair(const char *path, const char *raw_root, const char *raw_rt, int cmdline);
@@ -55,6 +59,7 @@ int pty_test_accept_unix_client(int listen_fd, int cancel_read_fd);
 int pty_test_recv_unix_packet(int client_fd, uint8_t *buf, size_t len, int timeout_ms);
 int pty_test_send_unix_packet_with_fd(int client_fd, const uint8_t *buf, size_t len,
                                       int fd_to_send, int timeout_ms);
+int pty_test_send_unix_packet_nowait(int client_fd, const uint8_t *buf, size_t len);
 
 static int g_tests_passed;
 
@@ -355,6 +360,28 @@ static void test_runtime_dir_helpers(const char *tmp) {
     assert(pty_test_has_session_bus(binds_no_rt, 1) == 0);
     close(sfd);
     unlink(bus_path);
+
+    /* has_usb_sdl_hid: regular file only (rejects symlink, dir, absent, no rt bind) */
+    char sdl_hid[PATH_MAX], sdl_hid_target[PATH_MAX];
+    fmt_str(sdl_hid, sizeof(sdl_hid), rtdir, "/usb-sdl-hid");
+    fmt_str(sdl_hid_target, sizeof(sdl_hid_target), rtdir, "/usb-sdl-hid-target");
+    assert(pty_test_has_usb_sdl_hid(binds_with_rt, 2) == 0);
+    assert(pty_test_has_usb_sdl_hid(binds_no_rt, 1) == 0);
+
+    write_file_bytes(sdl_hid_target, "1\n", 2);
+    assert(symlink(sdl_hid_target, sdl_hid) == 0);
+    assert(pty_test_has_usb_sdl_hid(binds_with_rt, 2) == 0);
+    unlink(sdl_hid);
+    unlink(sdl_hid_target);
+
+    assert(mkdir(sdl_hid, 0700) == 0);
+    assert(pty_test_has_usb_sdl_hid(binds_with_rt, 2) == 0);
+    rmdir(sdl_hid);
+
+    write_file_bytes(sdl_hid, "1\n", 2);
+    assert(pty_test_has_usb_sdl_hid(binds_with_rt, 2) == 1);
+    assert(pty_test_has_usb_sdl_hid(binds_no_rt, 1) == 0);
+    unlink(sdl_hid);
 }
 
 /* ---- Test 3: path_matches_any() / prefix boundaries / symlinks ---- */
@@ -543,6 +570,26 @@ static void test_child_env_and_builder(void) {
     assert(strcmp(find_env_val(envp, "APPIMAGE_EXTRACT_AND_RUN", &cnt), "0") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "GTK_A11Y", &cnt), "atspi") == 0 && cnt == 1);
     assert(strcmp(find_env_val(envp, "NO_AT_BRIDGE", &cnt), "1") == 0 && cnt == 1);
+    pty_test_free_child_envp(envp);
+
+    /* Case E: usb-sdl-hid marker toggles SDL_HINT_HIDAPI_LIBUSB=1 vs 0 while preserving overwrite=0 */
+    char *clean_env[] = { "PATH=/usr/bin:/bin", NULL };
+    environ = clean_env;
+    envp = pty_test_build_child_envp_usb("", 0, "", "", 0);
+    assert(envp != NULL);
+    assert(strcmp(find_env_val(envp, "SDL_HINT_HIDAPI_LIBUSB", &cnt), "0") == 0 && cnt == 1);
+    pty_test_free_child_envp(envp);
+
+    envp = pty_test_build_child_envp_usb("", 0, "", "", 1);
+    assert(envp != NULL);
+    assert(strcmp(find_env_val(envp, "SDL_HINT_HIDAPI_LIBUSB", &cnt), "1") == 0 && cnt == 1);
+    pty_test_free_child_envp(envp);
+
+    char *preset_sdl_env[] = { "PATH=/usr/bin:/bin", "SDL_HINT_HIDAPI_LIBUSB=0", NULL };
+    environ = preset_sdl_env;
+    envp = pty_test_build_child_envp_usb("", 0, "", "", 1);
+    assert(envp != NULL);
+    assert(strcmp(find_env_val(envp, "SDL_HINT_HIDAPI_LIBUSB", &cnt), "0") == 0 && cnt == 1);
     pty_test_free_child_envp(envp);
 
     environ = saved_environ;
@@ -932,6 +979,52 @@ static void test_unix_seqpacket_helpers(const char *tmp) {
     assert(count_open_fds() == fds_start);
 }
 
+/* ---- Test 9: send_unix_packet_nowait() non-blocking EAGAIN + EPIPE without SIGPIPE ---- */
+static void test_send_unix_packet_nowait(void) {
+    int fds_start = count_open_fds();
+    int sv[2] = { -1, -1 };
+    assert(socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sv) == 0);
+
+    /* Invalid arguments */
+    const uint8_t sample[] = "add@/devices/virtual/usb/1-2";
+    assert(pty_test_send_unix_packet_nowait(-1, sample, sizeof(sample)) == -EINVAL);
+    assert(pty_test_send_unix_packet_nowait(sv[0], NULL, sizeof(sample)) == -EINVAL);
+    assert(pty_test_send_unix_packet_nowait(sv[0], sample, 0) == -EINVAL);
+
+    /* Normal datagram delivery */
+    assert(pty_test_send_unix_packet_nowait(sv[0], sample, sizeof(sample)) == (int)sizeof(sample));
+    uint8_t rbuf[64] = {0};
+    ssize_t rn = recv(sv[1], rbuf, sizeof(rbuf), MSG_DONTWAIT);
+    assert(rn == (ssize_t)sizeof(sample) && memcmp(rbuf, sample, sizeof(sample)) == 0);
+
+    /* Saturate socket buffer with unread packets: must return -EAGAIN/-EWOULDBLOCK immediately */
+    int small_buf = 4096;
+    (void)setsockopt(sv[0], SOL_SOCKET, SO_SNDBUF, &small_buf, sizeof(small_buf));
+    (void)setsockopt(sv[1], SOL_SOCKET, SO_RCVBUF, &small_buf, sizeof(small_buf));
+    uint8_t chunk[1024];
+    memset(chunk, 'U', sizeof(chunk));
+    int hit_eagain = 0;
+    int64_t t0 = monotonic_ms();
+    for (int i = 0; i < 4096; i++) {
+        int r = pty_test_send_unix_packet_nowait(sv[0], chunk, sizeof(chunk));
+        if (r == -EAGAIN || r == -EWOULDBLOCK) {
+            hit_eagain = 1;
+            break;
+        }
+        assert(r == (int)sizeof(chunk));
+    }
+    int64_t dt = monotonic_ms() - t0;
+    assert(hit_eagain == 1 && dt < 1000);
+
+    /* Peer close returns -EPIPE / -ECONNRESET cleanly without raising SIGPIPE */
+    close(sv[1]);
+    int perr = pty_test_send_unix_packet_nowait(sv[0], sample, sizeof(sample));
+    assert(perr == -EPIPE || perr == -ECONNRESET);
+
+    close(sv[0]);
+    assert(count_open_fds() == fds_start);
+}
+
 int main(void) {
     char tmpl[] = "/tmp/oronix_ptybridge_test_XXXXXX";
     char *tmp = mkdtemp(tmpl);
@@ -969,6 +1062,10 @@ int main(void) {
     test_unix_seqpacket_helpers(tmp);
     g_tests_passed++;
     printf("  PASS: test_unix_seqpacket_helpers\n");
+
+    test_send_unix_packet_nowait();
+    g_tests_passed++;
+    printf("  PASS: test_send_unix_packet_nowait\n");
 
     /* Best-effort cleanup of temp dirs */
     char cmd[PATH_MAX + 32];

@@ -131,10 +131,12 @@ Aquicast（实验性多窗与 VR 浏览器串流，详见 [桌面、外接投屏
 
 ### 音频、USB 透传与桌面 Portal
 
-- **USB 设备透传（`UsbBridge`，默认关闭）**：
-  - 默认关闭（零后台线程、不唤醒伴侣、不挂载 `/dev/bus/usb`）；需安装同一签名密钥构建的独立 `Oronix UsbBridge` 伴侣 APK，开启后需重启已运行实例生效。
-  - 仅经 Android 系统 `UsbManager` 弹窗显式授权的设备可被打开；启用期间，随该开关启动的实例内进程可访问已授权设备（在 `--no-sandbox` 浏览器访问不可信网页时，请勿长期保持敏感硬件密钥类 USB 设备处于授权状态）。
-  - 面向用户态 `usbdevfs`（`/dev/bus/usb`、`libusb`、`fastboot`、`dfu-util`、`openocd` 及用户态驱动工具）；免 Root 的 Android `UsbManager` 不创建内核态 `/dev/ttyUSB*`、`/dev/ttyACM*` 或块设备节点。
+- **USB 设备透传（`UsbBridge`，默认关闭）与可移动 USB 存储（`/mnt/usb`）**：
+  - 默认关闭（零后台线程、不唤醒伴侣、不挂载 `/dev/bus/usb` 或 `/mnt/usb`）；原始 USB 透传需安装同一签名密钥构建的独立 `Oronix UsbBridge` 伴侣 APK，开启后需重启已运行实例生效。
+  - 仅经 Android 系统 `UsbManager` 弹窗显式授权的设备可被打开；启用期间，随该开关启动的实例内进程可访问已授权设备（在 `--no-sandbox` 浏览器访问不可信网页时，请勿长期保持敏感硬件密钥类 USB 设备处于授权状态）。当运行中的实例启用 USB 桥接时，`LinuxService` 前台通知会展示当前 USB 状态并提供一键「断开 USB」熔断开关（`ACTION_DISABLE_USB`），点击后立即关闭 USB 桥接、广播 `remove` uevent、清空 `/dev/bus/usb` 与 sysfs 投影、关闭订阅连接并移除 `/mnt/usb/*` 符号链接。
+  - 面向用户态 `usbdevfs`（`/dev/bus/usb`、`libusb`、`libudev`/`libusb_hotplug` 实时 `NETLINK_KOBJECT_UEVENT` 热插拔、`fastboot`、`dfu-util`、`openocd` 及用户态串口/驱动工具）；免 Root 的 Android `UsbManager` 不创建内核态 `/dev/ttyUSB*`、`/dev/ttyACM*` 或原始块设备（`/dev/sd*`）。
+  - **SDL 通过 `libusb` 访问 HID（`SDL_HINT_HIDAPI_LIBUSB`）**：默认保持 `"0"`（关闭），避免 SDL2/SDL3 应用与 `GamepadServer` 虚拟手柄桥冲突；若需在模拟器/游戏中使用 DualSense / Switch Pro 原生 USB HID（如陀螺仪与专属震动），可在 **设置 → USB 设备（UsbBridge）→ 允许 SDL 通过 libusb 访问 HID** 中按需开启（经 `<rtDir>/usb-sdl-hid` 标记对新启动应用立即生效）。
+  - 针对 U 盘与移动硬盘，启用 USB 桥接后默认开启的 **自动映射可移动 USB 存储（`/mnt/usb`）** 配合 Android **全部文件访问权限** 会对系统已挂载的非主可移动卷执行严格的 `/storage/<UUID>` 校验（拒绝 `emulated`/`self`/`enc_emulated`/`persist` 与路径穿越），并通过隐藏的 `/mnt/.android-storage` 与纯符号链接原子同步将卷热映射到 `/mnt/usb`（插拔无需重启实例，且尊重用户自定义的 `/mnt/usb` 绑定覆盖）。请注意，「全部文件访问权限」作用域较广，若在 `--no-sandbox` Linux 浏览器中访问不可信网页请勿授予该权限。
 
 - **PulseAudio 音频桥**：
   - 支持 PCM 播放与**默认关闭的可选麦克风采集**（`oronix-source`，不支持 AC3/DTS 直通）。

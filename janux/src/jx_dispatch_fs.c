@@ -1298,9 +1298,16 @@ static inline int dispatch_fs_syscall(long nr, long a1, long a2, long a3, long a
 
     /* --- Sockets & Ioctl --- */
     case __NR_socket:
+        if (vusb_is_enabled() && a1 == K_AF_NETLINK && a3 == K_NETLINK_KOBJECT_UEVENT &&
+            ((int)(a2 & 0xFFL) == SOCK_DGRAM || (int)(a2 & 0xFFL) == SOCK_RAW)) {
+            release_slot_now(slot_idx);
+            ret = vdev_open_uevent_socket(a2);
+            break;
+        }
         ret = sc3(__NR_socket, a1, a2, a3);
         if (vdev_uevent_enabled() && (ret == -EACCES || ret == -EPERM) &&
             a1 == K_AF_NETLINK && a3 == K_NETLINK_KOBJECT_UEVENT) {
+            release_slot_now(slot_idx);
             ret = vdev_open_uevent_socket(a2);
         }
         break;

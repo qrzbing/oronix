@@ -23,6 +23,7 @@ public final class PtyBridge {
     public static native int recvUnixPacket(int clientFd, byte[] buf, int off, int len, int timeoutMs);
     public static native int sendUnixPacketWithFd(int clientFd, byte[] buf, int off, int len,
                                                   int fdToSend, int timeoutMs);
+    public static native int sendUnixPacketNoWait(int clientFd, byte[] buf, int off, int len);
     public static native void killGroup(int pid, boolean reap);
     public static native int killInstanceProcesses(String rootfsPath, String runtimeDir);
     public static native int waitPid(int pid);

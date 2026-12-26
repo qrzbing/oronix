@@ -292,6 +292,16 @@ static int send_unix_packet_with_fd(int client_fd, const uint8_t *buf, size_t le
     return (int)n;
 }
 
+static int send_unix_packet_nowait(int client_fd, const uint8_t *buf, size_t len) {
+    if (client_fd < 0 || !buf || len == 0 || len > (size_t)INT_MAX) return -EINVAL;
+    ssize_t n;
+    do {
+        n = send(client_fd, buf, len, MSG_DONTWAIT | MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    if (n < 0) return -errno;
+    return (int)n;
+}
+
 #ifndef PTYBRIDGE_HOST_TEST
 static int copy_binds(JNIEnv *env, jobjectArray jBinds, char *binds[MAX_BINDS]) {
     int nbinds = 0;
@@ -363,6 +373,15 @@ static int has_wl_dmabuf(char *binds[MAX_BINDS], int nbinds) {
     size_t hlen = 0;
     if (!find_runtime_dir(binds, nbinds, path, &hlen)) return 0;
     memcpy(path + hlen, "/wl-dmabuf", 11);
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
+}
+
+static int has_usb_sdl_hid(char *binds[MAX_BINDS], int nbinds) {
+    char path[4096];
+    size_t hlen = 0;
+    if (!find_runtime_dir(binds, nbinds, path, &hlen)) return 0;
+    memcpy(path + hlen, "/usb-sdl-hid", 13);
     struct stat st;
     return lstat(path, &st) == 0 && S_ISREG(st.st_mode);
 }
@@ -529,7 +548,8 @@ static int child_env_set(struct child_env *e, const char *key, const char *val, 
 
 /* Build child envp in parent BEFORE fork() so post-fork child never touches heap locks (setenv/malloc UB). */
 static char **build_child_envp(const char *pulse_server, int has_bus,
-                               const char *xdisplay, const char *vk_icd) {
+                               const char *xdisplay, const char *vk_icd,
+                               int has_sdl_hid_libusb) {
     struct child_env e = { NULL, 0, 0 };
     if (child_env_ensure(&e, 32) != 0) return NULL;
     e.items[0] = NULL;
@@ -548,7 +568,7 @@ static char **build_child_envp(const char *pulse_server, int has_bus,
     if (child_env_set(&e, "XDG_RUNTIME_DIR", "/run/user/0", 1) != 0) goto oom;
     if (child_env_set(&e, "WAYLAND_DISPLAY", "wayland-0", 1) != 0) goto oom;
     if (child_env_set(&e, "SDL_JOYSTICK_DISABLE_UDEV", "1", 0) != 0) goto oom;
-    if (child_env_set(&e, "SDL_HINT_HIDAPI_LIBUSB", "0", 0) != 0) goto oom;
+    if (child_env_set(&e, "SDL_HINT_HIDAPI_LIBUSB", has_sdl_hid_libusb ? "1" : "0", 0) != 0) goto oom;
     if (child_env_set(&e, "APPIMAGE_EXTRACT_AND_RUN", "1", 0) != 0) goto oom;
     if (pulse_server && pulse_server[0] != '\0') {
         if (child_env_set(&e, "PULSE_SERVER", pulse_server, 1) != 0) goto oom;
@@ -761,7 +781,8 @@ Java_today_honkai_oronix_PtyBridge_spawn(JNIEnv *env, jclass cls,
     read_xwayland_display(xdisplay, binds, nbinds);
     char vk_icd[1024];
     resolve_spawn_vk_icd(vk_icd, rootfs, binds, nbinds);
-    char **child_envp = build_child_envp(pulse_srv, has_bus, xdisplay, vk_icd);
+    int has_sdl_hid = has_usb_sdl_hid(binds, nbinds);
+    char **child_envp = build_child_envp(pulse_srv, has_bus, xdisplay, vk_icd, has_sdl_hid);
     if (!child_envp) {
         close(master);
         free_binds(binds, nbinds);
@@ -837,7 +858,8 @@ Java_today_honkai_oronix_PtyBridge_spawnPipe(JNIEnv *env, jclass cls,
     read_xwayland_display(xdisplay, binds, nbinds);
     char vk_icd[1024];
     resolve_spawn_vk_icd(vk_icd, rootfs, binds, nbinds);
-    char **child_envp = build_child_envp(pulse_srv, has_bus, xdisplay, vk_icd);
+    int has_sdl_hid = has_usb_sdl_hid(binds, nbinds);
+    char **child_envp = build_child_envp(pulse_srv, has_bus, xdisplay, vk_icd, has_sdl_hid);
     if (!child_envp) {
         close(pfd[0]);
         close(pfd[1]);
@@ -1065,6 +1087,34 @@ Java_today_honkai_oronix_PtyBridge_sendUnixPacketWithFd(JNIEnv *env, jclass cls,
     }
 
     int r = send_unix_packet_with_fd((int)clientFd, src, (size_t)len, (int)fdToSend, (int)timeoutMs);
+    free(heap_buf);
+    return (jint)r;
+}
+
+JNIEXPORT jint JNICALL
+Java_today_honkai_oronix_PtyBridge_sendUnixPacketNoWait(JNIEnv *env, jclass cls, jint clientFd,
+                                                        jbyteArray jbuf, jint off, jint len) {
+    (void)cls;
+    if (clientFd < 0 || !jbuf || off < 0 || len <= 0 || len > UNIX_PKT_MAX_JNI_LEN) return -EINVAL;
+    jsize blen = (*env)->GetArrayLength(env, jbuf);
+    if (off > blen || len > blen - off) return -EINVAL;
+
+    uint8_t stack_buf[4096];
+    uint8_t *heap_buf = NULL;
+    uint8_t *src = stack_buf;
+    if ((size_t)len > sizeof(stack_buf)) {
+        heap_buf = malloc((size_t)len);
+        if (!heap_buf) return -ENOMEM;
+        src = heap_buf;
+    }
+
+    (*env)->GetByteArrayRegion(env, jbuf, off, len, (jbyte *)src);
+    if ((*env)->ExceptionCheck(env)) {
+        free(heap_buf);
+        return -EINVAL;
+    }
+
+    int r = send_unix_packet_nowait((int)clientFd, src, (size_t)len);
     free(heap_buf);
     return (jint)r;
 }
@@ -1396,6 +1446,10 @@ int pty_test_has_wl_dmabuf(char **binds, int nbinds) {
     return has_wl_dmabuf(binds, nbinds);
 }
 
+int pty_test_has_usb_sdl_hid(char **binds, int nbinds) {
+    return has_usb_sdl_hid(binds, nbinds);
+}
+
 void pty_test_read_xwayland_display(char out[16], char **binds, int nbinds) {
     read_xwayland_display(out, binds, nbinds);
 }
@@ -1454,7 +1508,13 @@ void pty_test_env_free(struct child_env *e) {
 
 char **pty_test_build_child_envp(const char *pulse_server, int has_bus,
                                  const char *xdisplay, const char *vk_icd) {
-    return build_child_envp(pulse_server, has_bus, xdisplay, vk_icd);
+    return build_child_envp(pulse_server, has_bus, xdisplay, vk_icd, 0);
+}
+
+char **pty_test_build_child_envp_usb(const char *pulse_server, int has_bus,
+                                     const char *xdisplay, const char *vk_icd,
+                                     int has_sdl_hid_libusb) {
+    return build_child_envp(pulse_server, has_bus, xdisplay, vk_icd, has_sdl_hid_libusb);
 }
 
 void pty_test_free_child_envp(char **envp) {
@@ -1508,5 +1568,9 @@ int pty_test_recv_unix_packet(int client_fd, uint8_t *buf, size_t len, int timeo
 int pty_test_send_unix_packet_with_fd(int client_fd, const uint8_t *buf, size_t len,
                                       int fd_to_send, int timeout_ms) {
     return send_unix_packet_with_fd(client_fd, buf, len, fd_to_send, timeout_ms);
+}
+
+int pty_test_send_unix_packet_nowait(int client_fd, const uint8_t *buf, size_t len) {
+    return send_unix_packet_nowait(client_fd, buf, len);
 }
 #endif /* !PTYBRIDGE_HOST_TEST */

@@ -26,6 +26,8 @@
 #define VUSB_OP_LIST            2U
 #define VUSB_OP_REQ_PERM        3U
 #define VUSB_OP_STATUS          4U
+#define VUSB_OP_SUBSCRIBE_UEVENT 5U /* keep SEQPACKET socket open for kernel uevent datagrams */
+#define VUSB_MAX_UEVENT_LEN      4096U
 
 #define VUSB_RESP_F_HAS_FD      (1U << 0)
 

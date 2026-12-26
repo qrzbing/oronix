@@ -551,7 +551,7 @@ run_vusb_mode() {
     done
     [ -f "$VUSB_DIR/ready" ] || { echo "FAIL: vusb mock server not ready ($mode)" >&2; exit 1; }
 
-    local vout uout
+    local vout uout ulive ufb_rej ufb_noctl
     vout="$("$JANUX_BIN" "$@" \
         -b "$VUSB_DIR/dev:/dev/bus/usb" \
         -b "$VUSB_DIR/sys-dev-usb:/sys/devices/virtual/usb" \
@@ -559,11 +559,20 @@ run_vusb_mode() {
         -b "$VUSB_DIR/sys-dev-char:/sys/dev/char" \
         "$ROOT" /bin/t_vusb)"
     uout="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-only)"
+    ulive="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-live)"
+    : > "$VUSB_DIR/reject_uevent"
+    ufb_rej="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-fallback)"
+    rm -f "$VUSB_DIR/reject_uevent"
     kill "$VUSB_SRV_PID" 2>/dev/null || true
     wait "$VUSB_SRV_PID" 2>/dev/null || true
     VUSB_SRV_PID=""
+    rm -f "$VUSB_DIR/ctl"
+    ufb_noctl="$("$BUILD_DIR/uevent_eacces_wrap" "$JANUX_BIN" "$@" -b "$VUSB_DIR/dev:/dev/bus/usb" "$ROOT" /bin/t_vusb --uevent-fallback)"
     assert_eq "VUSB_ALL_OK" "$vout" "vusb full suite ($mode)"
     assert_eq "VUSB_UEVENT_OK" "$uout" "vusb uevent fallback without vinput ($mode)"
+    assert_eq "VUSB_UEVENT_LIVE_OK" "$ulive" "vusb live hotplug uevent push ($mode)"
+    assert_eq "VUSB_UEVENT_FALLBACK_OK" "$ufb_rej" "vusb uevent idle fallback on server reject ($mode)"
+    assert_eq "VUSB_UEVENT_FALLBACK_OK" "$ufb_noctl" "vusb uevent idle fallback when ctl absent ($mode)"
 }
 
 suite_vusb() {
