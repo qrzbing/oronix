@@ -442,6 +442,10 @@ public final class WaylandKeyboardController {
         if (!ImePolicyLogic.shouldInterceptKeyPreIme(
                 isVirtualKeyboard, sysKey, isGamepadSource, imeComposing,
                 hasCtrlAltMeta, isShiftSpace, forcePreImeKey, trackedPreImeDown)) {
+            if (action == KeyEvent.ACTION_DOWN && !isVirtualKeyboard && !sysKey && !isGamepadSource
+                    && !hasCtrlAltMeta && host.isImeTextEditor() && ev.isPrintingKey()) {
+                host.onPhysicalTypingKeyToIme();
+            }
             return false;
         }
 

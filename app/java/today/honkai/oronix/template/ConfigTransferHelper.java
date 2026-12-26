@@ -180,6 +180,7 @@ public final class ConfigTransferHelper {
         d.imeFloatingBtnMode = PrefsStore.getImeFloatingBtnMode(app);
         d.imeFloatingBtnTapAction = PrefsStore.getImeFloatingBtnTapAction(app);
         d.imeFloatingBtnLongPressAction = PrefsStore.getImeFloatingBtnLongPressAction(app);
+        d.imeSwitchToast = PrefsStore.isImeSwitchToastEnabled(app);
         d.fileDialogMode = PrefsStore.getFileDialogMode(app);
         d.castCodec = PrefsStore.getCastCodec(app);
         d.castResCap = PrefsStore.getCastResCap(app);
@@ -1020,6 +1021,7 @@ public final class ConfigTransferHelper {
             }
             if (d.imeFloatingBtnTapAction != null) PrefsStore.setImeFloatingBtnTapAction(app, d.imeFloatingBtnTapAction);
             if (d.imeFloatingBtnLongPressAction != null) PrefsStore.setImeFloatingBtnLongPressAction(app, d.imeFloatingBtnLongPressAction);
+            if (d.imeSwitchToast != null) PrefsStore.setImeSwitchToastEnabled(app, d.imeSwitchToast);
             if (d.fileDialogMode != null) PrefsStore.setFileDialogMode(app, d.fileDialogMode);
             if (d.castCodec != null) PrefsStore.setCastCodec(app, d.castCodec);
             if (d.castResCap != null) PrefsStore.setCastResCap(app, d.castResCap);

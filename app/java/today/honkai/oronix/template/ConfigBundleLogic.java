@@ -243,6 +243,7 @@ public final class ConfigBundleLogic {
         public String imeFloatingBtnMode;
         public String imeFloatingBtnTapAction;
         public String imeFloatingBtnLongPressAction;
+        public Boolean imeSwitchToast;
         public String localHwKbdImeWindow; /* legacy backup read compatibility */
         public String fileDialogMode;
         public String castCodec;
@@ -279,6 +280,7 @@ public final class ConfigBundleLogic {
                 && extHwKbdMode == null && localHwKbdMode == null
                 && hwKbdAutoShow == null && imeFloatingBtnMode == null
                 && imeFloatingBtnTapAction == null && imeFloatingBtnLongPressAction == null
+                && imeSwitchToast == null
                 && localHwKbdImeWindow == null
                 && fileDialogMode == null
                 && castCodec == null && castResCap == null && touchMode == null
@@ -618,6 +620,7 @@ public final class ConfigBundleLogic {
         if (d.imeFloatingBtnMode != null) w.fieldStr("imeFloatingBtnMode", ImePolicyLogic.normalizeFloatingBtnMode(d.imeFloatingBtnMode));
         if (d.imeFloatingBtnTapAction != null) w.fieldStr("imeFloatingBtnTapAction", ImePolicyLogic.normalizeFloatingBtnTapAction(d.imeFloatingBtnTapAction));
         if (d.imeFloatingBtnLongPressAction != null) w.fieldStr("imeFloatingBtnLongPressAction", ImePolicyLogic.normalizeFloatingBtnLongPressAction(d.imeFloatingBtnLongPressAction));
+        if (d.imeSwitchToast != null) w.fieldBool("imeSwitchToast", d.imeSwitchToast);
         if (d.localHwKbdImeWindow != null) w.fieldStr("localHwKbdImeWindow", ImePolicyLogic.normalizeHwKbdImeWindowMode(d.localHwKbdImeWindow));
         if (d.fileDialogMode != null) w.fieldStr("fileDialogMode", ExternalDisplayLogic.normalizeFileDialogMode(d.fileDialogMode));
         if (d.castCodec != null) w.fieldStr("castCodec", CastProtocolLogic.normalizeCodecPref(d.castCodec));
@@ -1187,6 +1190,7 @@ public final class ConfigBundleLogic {
             else if ("imeFloatingBtnMode".equals(k) && js.peekNonWs() == '"') d.imeFloatingBtnMode = ImePolicyLogic.normalizeFloatingBtnMode(js.readString());
             else if ("imeFloatingBtnTapAction".equals(k) && js.peekNonWs() == '"') d.imeFloatingBtnTapAction = ImePolicyLogic.normalizeFloatingBtnTapAction(js.readString());
             else if ("imeFloatingBtnLongPressAction".equals(k) && js.peekNonWs() == '"') d.imeFloatingBtnLongPressAction = ImePolicyLogic.normalizeFloatingBtnLongPressAction(js.readString());
+            else if ("imeSwitchToast".equals(k)) d.imeSwitchToast = readNullableBool(js);
             else if ("localHwKbdImeWindow".equals(k) && js.peekNonWs() == '"') d.localHwKbdImeWindow = ImePolicyLogic.normalizeHwKbdImeWindowMode(js.readString());
             else if ("fileDialogMode".equals(k) && js.peekNonWs() == '"') d.fileDialogMode = ExternalDisplayLogic.normalizeFileDialogMode(js.readString());
             else if ("castCodec".equals(k) && js.peekNonWs() == '"') d.castCodec = CastProtocolLogic.normalizeCodecPref(js.readString());

@@ -97,7 +97,11 @@ final class WaylandPointerController {
             @Override public boolean isHostAlive() { return host.isHostAlive(); }
             @Override public boolean isExternalCursorMode() { return host.isExternalCursorMode(); }
             @Override public void onHardwarePointerActivity(long t) { suppressSoftCursorAndTrackpad(t); }
-            @Override public void onMouseActionStarted() { trackpadAdapter.beginCanvasAction(TrackpadSessionAdapter.CHANNEL_MOUSE); }
+            @Override public void onMouseActionStarted() {
+                WaylandImeController ime = host.getImeController();
+                if (ime != null) ime.onUserPointerPress();
+                trackpadAdapter.beginCanvasAction(TrackpadSessionAdapter.CHANNEL_MOUSE);
+            }
             @Override public void onMouseActionEnded(boolean c) { trackpadAdapter.finishCanvasAction(TrackpadSessionAdapter.CHANNEL_MOUSE, c); }
             @Override public void onCaptureUiStateChanged() { updateRailPointerCaptureState(); }
         });
@@ -155,6 +159,7 @@ final class WaylandPointerController {
                     tapDownX = x; tapDownY = y; tapDownTime = timeMs;
                     tapMoved = false; tapWasPopupOpen = host.hasOpenPopups();
                     WaylandImeController ime = host.getImeController();
+                    if (ime != null) ime.onUserPointerPress();
                     tapDownImeSeq = ime != null ? ime.getImeSeq() : 0;
                 }
             }
@@ -436,6 +441,7 @@ final class WaylandPointerController {
                 tapMoved = stylus.activeGuestTouchCount() > 1;
                 tapWasPopupOpen = host.hasOpenPopups();
                 WaylandImeController ime = host.getImeController();
+                if (ime != null && !tapMoved) ime.onUserPointerPress();
                 tapDownImeSeq = ime != null ? ime.getImeSeq() : 0;
             }
             if (WaylandServer.hasTouch(wid)) {

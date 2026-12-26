@@ -926,6 +926,20 @@ public final class ImePolicyLogic {
     }
 
     /**
+     * Returns true when a printable physical-keyboard key entering a bound Android IME
+     * should proactively request the IME window because the user enabled the host auto-show
+     * compatibility workaround (e.g. for Xime) and the IME window is currently hidden.
+     * Never triggers when L1 is UNBOUND (DIRECT / PIN_DIRECT) or when the workaround is off.
+     */
+    public static boolean shouldAutoShowOnHwTyping(boolean hwKeyboardActive,
+                                                   EffectiveImeConfig cfg,
+                                                   BindingState binding,
+                                                   boolean imeInsetsVisible) {
+        if (!hwKeyboardActive || cfg == null || binding == null) return false;
+        return cfg.hwKbdAutoShow && binding.isBound() && !imeInsetsVisible;
+    }
+
+    /**
      * Computes the exact view-coordinate tap-near-IME-cursor bounding box used by
      * {@link #isTapNearImeCursor}, allowing the visual IME debug overlay to render the real hit zone.
      */

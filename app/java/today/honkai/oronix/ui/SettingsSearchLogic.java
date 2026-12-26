@@ -412,6 +412,10 @@ public final class SettingsSearchLogic {
             TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_dismiss),
             I18n.t(S.setsec_ime_dismiss_latch_title),
             "ime dismiss latch auto reset restore bridge direct passthrough 锁存 保持直通 切框恢复 手动切换"));
+        entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_switch_toast_title),
+            I18n.t(S.setsec_ime_sec_feedback),
+            "ime switch toast notification indicator current input method 切换输入法 提示 通知"));
 
         /* Debug Overlay sub-settings */
         String grpHud = I18n.t(S.main_set_hud);

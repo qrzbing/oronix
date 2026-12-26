@@ -1,16 +1,21 @@
 package today.honkai.oronix.input;
 
 import android.content.Context;
+import android.content.pm.PackageManager;
 import android.os.Build;
+import android.provider.Settings;
 import android.view.View;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
+import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
+import java.util.List;
 import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.core.PrefsStore;
 
 /**
- * Thin Android API 29-35 platform adapter for IME visibility and session restarts.
+ * Thin Android API 29-35 platform adapter for IME visibility, session restarts, and
+ * active Android IME label/ID lookup.
  * Keeps API 30+ on a single WindowInsetsController channel (avoiding IMM/InsetsController
  * desync) and isolates API 29 InputMethodManager fallbacks in one place.
  * In Debug builds, respects {@link PrefsStore#getDebugImeApiSim(Context)} so low-API IME
@@ -63,5 +68,51 @@ final class ImePlatformAdapter {
             if (rw != null) return rw.isVisible(WindowInsets.Type.ime());
         }
         return fallback;
+    }
+
+    static String resolveCurrentImeId(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (Build.VERSION.SDK_INT >= 34 && imm != null) {
+                InputMethodInfo cur = imm.getCurrentInputMethodInfo();
+                if (cur != null && cur.getId() != null) return cur.getId();
+            }
+            String id = Settings.Secure.getString(
+                ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+            return id != null ? id : "";
+        } catch (Throwable ignored) {
+            return "";
+        }
+    }
+
+    static String resolveCurrentImeLabel(Context ctx) {
+        if (ctx == null) return "";
+        try {
+            InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+            PackageManager pm = ctx.getPackageManager();
+            if (imm == null || pm == null) return "";
+            if (Build.VERSION.SDK_INT >= 34) {
+                InputMethodInfo cur = imm.getCurrentInputMethodInfo();
+                if (cur != null) {
+                    CharSequence lbl = cur.loadLabel(pm);
+                    if (lbl != null && lbl.length() > 0) return lbl.toString().trim();
+                }
+            }
+            String curId = Settings.Secure.getString(
+                ctx.getContentResolver(), Settings.Secure.DEFAULT_INPUT_METHOD);
+            if (curId != null && !curId.isEmpty()) {
+                List<InputMethodInfo> list = imm.getEnabledInputMethodList();
+                if (list != null) {
+                    for (InputMethodInfo imi : list) {
+                        if (imi != null && curId.equals(imi.getId())) {
+                            CharSequence lbl = imi.loadLabel(pm);
+                            if (lbl != null && lbl.length() > 0) return lbl.toString().trim();
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "";
     }
 }

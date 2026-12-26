@@ -184,6 +184,7 @@ public final class ConfigBundleLogicTest {
         d.imeFloatingBtnMode = "always";
         d.imeFloatingBtnTapAction = "toggle_bridge";
         d.imeFloatingBtnLongPressAction = "ime_picker";
+        d.imeSwitchToast = true;
         d.localHwKbdImeWindow = "auto";
         d.fileDialogMode = "android_saf";
         d.castCodec = "hevc";
@@ -275,7 +276,8 @@ public final class ConfigBundleLogicTest {
             && "left".equals(pd.extDockPos) && "direct".equals(pd.extHwKbdMode)
             && "direct".equals(pd.localHwKbdMode) && Boolean.TRUE.equals(pd.hwKbdAutoShow)
             && "always".equals(pd.imeFloatingBtnMode) && "toggle_bridge".equals(pd.imeFloatingBtnTapAction)
-            && "ime_picker".equals(pd.imeFloatingBtnLongPressAction) && "auto".equals(pd.localHwKbdImeWindow)
+            && "ime_picker".equals(pd.imeFloatingBtnLongPressAction) && Boolean.TRUE.equals(pd.imeSwitchToast)
+            && "auto".equals(pd.localHwKbdImeWindow)
             && "android_saf".equals(pd.fileDialogMode)
             && "hevc".equals(pd.castCodec) && "4k".equals(pd.castResCap)
             && "trackpad".equals(pd.touchMode) && Math.abs(pd.trackpadSensitivity - 1.75f) < 0.01f

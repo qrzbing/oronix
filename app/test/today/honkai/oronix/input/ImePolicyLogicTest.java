@@ -964,6 +964,23 @@ public final class ImePolicyLogicTest {
         check(ImePolicyLogic.nextOverrideOnImeInsetsHidden(ImePolicyLogic.UserOverride.PIN_BRIDGE, true, true)
             == ImePolicyLogic.UserOverride.PIN_BRIDGE, "insets hidden preserves PIN_BRIDGE");
 
+        /* Xime compatibility workaround: proactive show on hwKbd typing when bound & hidden */
+        check(ImePolicyLogic.shouldAutoShowOnHwTyping(
+                true, cfgAndroidAutoShow, ImePolicyLogic.BindingState.BOUND_WAYLAND, false),
+            "hwKbdAutoShow + bound + hidden wakes IME on physical typing");
+        check(!ImePolicyLogic.shouldAutoShowOnHwTyping(
+                true, cfgAndroidAutoShow, ImePolicyLogic.BindingState.BOUND_WAYLAND, true),
+            "already visible IME does not re-request show on typing");
+        check(!ImePolicyLogic.shouldAutoShowOnHwTyping(
+                true, cfgAndroidAutoShow, ImePolicyLogic.BindingState.UNBOUND, false),
+            "UNBOUND (PIN_DIRECT / direct) never wakes IME on typing");
+        check(!ImePolicyLogic.shouldAutoShowOnHwTyping(
+                true, cfgAndroidPassive, ImePolicyLogic.BindingState.BOUND_WAYLAND, false),
+            "hwKbdAutoShow=false never proactively wakes IME on typing");
+        check(!ImePolicyLogic.shouldAutoShowOnHwTyping(
+                false, cfgAndroidAutoShow, ImePolicyLogic.BindingState.BOUND_WAYLAND, false),
+            "touch-only never triggers hwKbd typing auto-show");
+
         /* 16. Debug overlay RectBox & ImeDebugSnapshot formatting */
         ImePolicyLogic.RectBox curBox = ImePolicyLogic.computeMappedCursorBox(100, 200, 2, 30, 10f, 20f, 1.5f, 1.5f, 2f);
         check(curBox != null && curBox.left == 160f && curBox.top == 320f && curBox.right == 163f && curBox.bottom == 365f,

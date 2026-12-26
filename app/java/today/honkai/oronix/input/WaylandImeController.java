@@ -1,7 +1,10 @@
 package today.honkai.oronix.input;
 
 import android.app.Activity;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.res.Configuration;
 import android.graphics.Matrix;
 import android.graphics.Rect;
@@ -16,8 +19,12 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import android.widget.Toast;
 import today.honkai.oronix.BuildFlags;
+import today.honkai.oronix.I18n;
+import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
+import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.x11.X11ImeBridge;
 
 /**
@@ -55,7 +62,14 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private ImePolicyLogic.SoftUiIntent currentSoftUi = ImePolicyLogic.SoftUiIntent.HIDE;
     private boolean imeInsetsVisible;
     private boolean bindingDirty;
+    private boolean imeInputActive;
     private long lastPinShowMs;
+
+    /* System Android IME change observer & optional switch toast */
+    private BroadcastReceiver imeChangedReceiver;
+    private boolean imeChangedRegistered;
+    private String lastKnownImeId = "";
+    private Toast activeSwitchToast;
 
     /* Deferred restart (virtual modifier composing interception) & cursor anchor reporting */
     private boolean imeDeferredRestartPending;
@@ -195,9 +209,14 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             cancelDeferredRestartInput();
             cursorMonitorActive = false;
             hasLastCursorAnchor = false;
+            imeInputActive = false;
             activeIc = null;
             emitDebugSnapshotIfActive();
         }
+    }
+
+    @Override public void onInputConnectionActivity() {
+        imeInputActive = true;
     }
 
     public void onVirtualModifiersCleared() {
@@ -249,7 +268,79 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     private void restartInputNow(View target) {
         cancelDeferredRestartInput();
+        imeInputActive = false;
         ImePlatformAdapter.restartInput(getImm(), target);
+    }
+
+    private void showSwitchToast(String msg) {
+        Activity act = host.getHostActivity();
+        if (act == null || !isHostAlive() || msg == null || msg.isEmpty()) return;
+        if (activeSwitchToast != null) {
+            try { activeSwitchToast.cancel(); } catch (Throwable ignored) {}
+        }
+        activeSwitchToast = Toast.makeText(act, msg, Toast.LENGTH_SHORT);
+        activeSwitchToast.show();
+    }
+
+    private void maybeToastModeSwitch(ImePolicyLogic.ImeLevel level) {
+        Activity act = host.getHostActivity();
+        if (act == null || !PrefsStore.isImeSwitchToastEnabled(act)) return;
+        String imeName = ImePlatformAdapter.resolveCurrentImeLabel(act);
+        String msg;
+        if (level == ImePolicyLogic.ImeLevel.DIRECT) {
+            msg = I18n.t(S.wayland_ime_toast_mode_direct);
+        } else if (level == ImePolicyLogic.ImeLevel.SHOW) {
+            msg = !imeName.isEmpty()
+                ? I18n.t(S.wayland_ime_toast_mode_show_named, imeName)
+                : I18n.t(S.wayland_ime_toast_mode_show);
+        } else {
+            msg = !imeName.isEmpty()
+                ? I18n.t(S.wayland_ime_toast_mode_bridge_named, imeName)
+                : I18n.t(S.wayland_ime_toast_mode_bridge);
+        }
+        showSwitchToast(msg);
+    }
+
+    @SuppressWarnings("UnspecifiedRegisterReceiverFlag")
+    private void registerImeChangedReceiver() {
+        Activity act = host.getHostActivity();
+        if (act == null || imeChangedRegistered) return;
+        lastKnownImeId = ImePlatformAdapter.resolveCurrentImeId(act);
+        if (imeChangedReceiver == null) {
+            imeChangedReceiver = new BroadcastReceiver() {
+                @Override public void onReceive(Context context, Intent intent) {
+                    if (!isHostAlive() || !imeChangedRegistered) return;
+                    Activity a = host.getHostActivity();
+                    if (a == null) return;
+                    String newId = ImePlatformAdapter.resolveCurrentImeId(a);
+                    if (newId.isEmpty() || newId.equals(lastKnownImeId)) return;
+                    lastKnownImeId = newId;
+                    if (!PrefsStore.isImeSwitchToastEnabled(a)) return;
+                    String label = ImePlatformAdapter.resolveCurrentImeLabel(a);
+                    if (!label.isEmpty()) {
+                        showSwitchToast(I18n.t(S.wayland_ime_toast_switched_ime, label));
+                    }
+                }
+            };
+        }
+        try {
+            IntentFilter f = new IntentFilter(Intent.ACTION_INPUT_METHOD_CHANGED);
+            if (Build.VERSION.SDK_INT >= 33) {
+                act.registerReceiver(imeChangedReceiver, f, Context.RECEIVER_EXPORTED);
+            } else {
+                act.registerReceiver(imeChangedReceiver, f);
+            }
+            imeChangedRegistered = true;
+        } catch (Throwable ignored) {}
+    }
+
+    private void unregisterImeChangedReceiver() {
+        if (!imeChangedRegistered) return;
+        imeChangedRegistered = false;
+        Activity act = host.getHostActivity();
+        if (act != null && imeChangedReceiver != null) {
+            try { act.unregisterReceiver(imeChangedReceiver); } catch (Throwable ignored) {}
+        }
     }
 
     private boolean isHardKeyboardActive(Configuration cfg) {
@@ -409,6 +500,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     public void onResume() {
         hwKbdObserver.register();
         hwKbdObserver.refreshCache();
+        registerImeChangedReceiver();
         syncHardwareKeyboardPolicy(hostConfig());
     }
 
@@ -429,6 +521,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     public void onPause() {
         actionMenu.dismiss();
+        unregisterImeChangedReceiver();
         hwKbdObserver.unregister();
         imeReshowToken++;
         cancelDeferredRestartInput();
@@ -440,11 +533,70 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     public void onDestroy() {
         actionMenu.dismiss();
+        unregisterImeChangedReceiver();
+        if (activeSwitchToast != null) {
+            try { activeSwitchToast.cancel(); } catch (Throwable ignored) {}
+            activeSwitchToast = null;
+        }
         hwKbdObserver.unregister();
         imeReshowToken++;
         cancelPendingImeDisable();
         cancelDeferredRestartInput();
+        imeInputActive = false;
         userOverride = ImePolicyLogic.UserOverride.AUTO;
+    }
+
+    /**
+     * Called right before forwarding a primary pointer/touch/stylus press to Linux.
+     * Commits & clears any active Wayland underlined preedit at the OLD caret offset and
+     * resets Android IME composing/candidate state (including internal-buffer IMEs like Xime)
+     * so candidates are never carried over to the newly clicked line or offset.
+     */
+    public void onUserPointerPress() {
+        if (!isHostAlive() || !wlEnabled
+                || currentBinding != ImePolicyLogic.BindingState.BOUND_WAYLAND) {
+            return;
+        }
+        View target = targetView();
+        if (target == null || target.getWindowToken() == null) return;
+        boolean hadComposing = activeIc != null && activeIc.hasComposing();
+        if (!hadComposing && !imeInputActive) return;
+        if (hadComposing) {
+            activeIc.finishComposingText();
+        }
+        imeInputActive = false;
+        restartInputNow(target);
+        emitDebugSnapshotIfActive();
+    }
+
+    /**
+     * Called when a printable physical-keyboard key passes through onKeyPreIme() to the
+     * bound Android IME. Marks active IME input (so clicking away clears internal candidates)
+     * and, when the host auto-show compatibility workaround (e.g. Xime) is enabled while the
+     * IME window is hidden, proactively requests the IME window so typing is never invisible.
+     */
+    public void onPhysicalTypingKeyToIme() {
+        if (!isHostAlive() || !currentBinding.isBound()) return;
+        imeInputActive = true;
+        Configuration cfg = hostConfig();
+        boolean hwKbd = isHardKeyboardActive(cfg);
+        ImePolicyLogic.EffectiveImeConfig effCfg = resolveEffectiveConfig();
+        boolean curVis = ImePlatformAdapter.isImeInsetsVisible(rootView(), imeInsetsVisible);
+        imeInsetsVisible = curVis;
+        if (!ImePolicyLogic.shouldAutoShowOnHwTyping(hwKbd, effCfg, currentBinding, curVis)) {
+            return;
+        }
+        if (userOverride == ImePolicyLogic.UserOverride.PIN_BRIDGE
+                && currentAutoLevel == ImePolicyLogic.ImeLevel.SHOW) {
+            userOverride = ImePolicyLogic.UserOverride.AUTO;
+            reconcile(cfg, true, false, false);
+        } else {
+            View targetV = targetView();
+            if (hasWindowFocus() && targetV != null && targetV.getWindowToken() != null) {
+                if (!targetV.hasFocus()) targetV.requestFocus();
+                ImePlatformAdapter.showSoftIme(getImm(), targetV);
+            }
+        }
     }
 
     public void onActiveWindowChanged(int newWinId, int cachedState, int cachedHint,
@@ -546,6 +698,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         boolean curVis = ImePlatformAdapter.isImeInsetsVisible(rootView(), imeInsetsVisible);
         imeInsetsVisible = curVis;
 
+        ImePolicyLogic.ImeLevel prevEffLevel = currentEffectiveLevel;
         ImePolicyLogic.UserOverride next = ImePolicyLogic.nextOverrideOnAction(
             userOverride, action, target, hwKbd, effCfg, curVis);
         ImePolicyLogic.ImeDecision nextDec = ImePolicyLogic.evaluate(
@@ -559,6 +712,11 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         boolean forceHide = action == ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI
             && curVis && nextDec.softUi != ImePolicyLogic.SoftUiIntent.SHOW;
         reconcile(cfg, forceShow, forceHide, true);
+        if (action == ImePolicyLogic.ImeAction.TOGGLE_BRIDGE
+                || action == ImePolicyLogic.ImeAction.RESET_AUTO
+                || (action == ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI && currentEffectiveLevel != prevEffLevel)) {
+            maybeToastModeSwitch(currentEffectiveLevel);
+        }
     }
 
     private void reconcile(Configuration cfg, boolean forceShowIfShow,
@@ -686,25 +844,31 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     }
 
     public void onImeSurrounding(byte[] utf8, int cursorByte, int anchorByte, int cause) {
+        boolean prevHadSurr = surr.hasSurrounding();
+        int prevCur = surr.getCursor();
+        int prevAnc = surr.getAnchor();
         surr.updateFromUtf8(utf8, cursorByte, anchorByte);
+        boolean selectionChanged = prevHadSurr
+            && (surr.getCursor() != prevCur || surr.getAnchor() != prevAnc);
         View target = targetView();
         if (wlSuppressAuto && wlEnabled) {
             wlSuppressAuto = false;
             bindingDirty = true;
             reconcile(hostConfig(), false, false, false);
         }
-        if (cause == 1 && wlEnabled && currentBinding == ImePolicyLogic.BindingState.BOUND_WAYLAND && target != null) {
-            imeSeq++;
+        if ((cause == 1 || selectionChanged) && wlEnabled
+                && currentBinding == ImePolicyLogic.BindingState.BOUND_WAYLAND && target != null) {
+            if (cause == 1) imeSeq++;
             InputMethodManager imm = getImm();
             if (imm == null) return;
-            if (activeIc != null && activeIc.hasSuppressedComposing()) {
+            if (cause == 1 && activeIc != null && activeIc.hasSuppressedComposing()) {
                 if (host.getActiveVirtualModMask() != 0 || activeIc.isInBatchEdit()) {
                     return;
                 }
                 activeIc.clearSuppressedComposing();
                 restartInputNow(target);
-            } else if (activeIc != null && activeIc.hasComposing()) {
-                activeIc.resetLocal();
+            } else if (cause == 1 && activeIc != null && activeIc.hasComposing()) {
+                activeIc.clearPreeditOnly();
                 restartInputNow(target);
             } else {
                 imm.updateSelection(target, surr.getCursor(), surr.getAnchor(), -1, -1);

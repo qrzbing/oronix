@@ -147,6 +147,10 @@ public final class WaylandInputController {
             WaylandImeController ime = host.getImeController();
             return ime != null && ime.isImeComposing();
         }
+        @Override public void onPhysicalTypingKeyToIme() {
+            WaylandImeController ime = host.getImeController();
+            if (ime != null) ime.onPhysicalTypingKeyToIme();
+        }
         @Override public void commitImeKeyChars(String text) {
             WaylandImeController ime = host.getImeController();
             if (ime != null) ime.commitKeyChars(text);

@@ -333,7 +333,15 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                 host.render();
             });
 
-        /* 7. Reset IME settings */
+        /* 7. Feedback (optional IME switch toast) */
+        form.section(I18n.t(S.setsec_ime_sec_feedback), card -> card.toggle(
+            I18n.t(S.setsec_ime_switch_toast_title), I18n.t(S.setsec_ime_switch_toast_sub),
+            PrefsStore.isImeSwitchToastEnabled(act), on -> {
+                PrefsStore.setImeSwitchToastEnabled(act, on);
+                host.render();
+            }));
+
+        /* 8. Reset IME settings */
         form.section(I18n.t(S.setsec_kbd_sec_reset), card -> card
             .action(I18n.t(S.setsec_ime_reset_title), I18n.t(S.setsec_ime_reset_sub), true, () -> {
                 if (PrefsStore.isImeSettingsDefault(act)) {
