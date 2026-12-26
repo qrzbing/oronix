@@ -319,6 +319,49 @@ public final class ImePolicyLogicTest {
             check(actual == expected, "preIme truth table mask=" + mask);
         }
 
+        /* 8b. Soft keyboard dismissed by the user vs. hidden for another reason */
+        {
+            ImePolicyLogic.EffectiveImeConfig onFocus = new ImePolicyLogic.EffectiveImeConfig(
+                "resize", ImePolicyLogic.AUTO_SHOW_FOCUS, ExternalDisplayLogic.HW_KBD_ANDROID_IME, true,
+                ImePolicyLogic.DEFAULT_FLOATING_BTN_MODE, ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY);
+            ImePolicyLogic.EffectiveImeConfig onTap = new ImePolicyLogic.EffectiveImeConfig(
+                "resize", ImePolicyLogic.AUTO_SHOW_TAP, ExternalDisplayLogic.HW_KBD_ANDROID_IME, true,
+                ImePolicyLogic.DEFAULT_FLOATING_BTN_MODE, ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY);
+            ImePolicyLogic.GuestTarget act = ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE;
+            ImePolicyLogic.UserOverride AUTO = ImePolicyLogic.UserOverride.AUTO;
+            ImePolicyLogic.UserOverride BRIDGE = ImePolicyLogic.UserOverride.PIN_BRIDGE;
+            ImePolicyLogic.UserOverride SHOW = ImePolicyLogic.UserOverride.PIN_SHOW;
+            check(ImePolicyLogic.isUserSoftUiDismissal(true, ImePolicyLogic.SoftUiIntent.SHOW),
+                "dismissal: focused window + wanted SHOW is the user's doing");
+            check(!ImePolicyLogic.isUserSoftUiDismissal(false, ImePolicyLogic.SoftUiIntent.SHOW),
+                "dismissal: a focus loss hides the IME by itself");
+            check(!ImePolicyLogic.isUserSoftUiDismissal(true, ImePolicyLogic.SoftUiIntent.PASSIVE)
+                && !ImePolicyLogic.isUserSoftUiDismissal(true, ImePolicyLogic.SoftUiIntent.HIDE),
+                "dismissal: our own hide is not a user dismissal");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(AUTO, act, false, onFocus, true) == BRIDGE,
+                "dismissal: touch + focus threshold latches the keyboard down");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(SHOW, act, false, onFocus, true) == BRIDGE,
+                "dismissal: releasing PIN_SHOW must not fall back into auto SHOW");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(AUTO, act, false, onFocus, false) == AUTO,
+                "hidden by focus loss: no latch, keyboard returns with focus");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(SHOW, act, false, onTap, true) == AUTO,
+                "dismissal: tap threshold just releases PIN_SHOW");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(AUTO, act, true, onFocus, true) == AUTO,
+                "dismissal: hardware keyboard candidate bar hiding carries no intent");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(ImePolicyLogic.UserOverride.PIN_DIRECT, act, false, onFocus, true)
+                    == ImePolicyLogic.UserOverride.PIN_DIRECT,
+                "dismissal: explicit PIN_DIRECT untouched");
+            /* The latch is released by evidence at least as strong as the dismissal. */
+            check(ImePolicyLogic.nextOverrideOnTextInputEnable(BRIDGE, onFocus.dismissPolicy, true, false) == AUTO,
+                "dismissal latch: a fresh editor focus releases it");
+            check(ImePolicyLogic.nextOverrideOnTextInputEnable(BRIDGE, onFocus.dismissPolicy, false, false) == BRIDGE,
+                "dismissal latch: a re-enable of the same editor does not");
+            check(ImePolicyLogic.nextOverrideOnEditTap(BRIDGE, act, false, onFocus, false) == AUTO,
+                "dismissal latch: an edit tap releases it");
+            check(ImePolicyLogic.evaluate(act, false, onFocus, BRIDGE, false).softUi == ImePolicyLogic.SoftUiIntent.PASSIVE,
+                "dismissal latch: bound, keyboard stays down");
+        }
+
         /* 9. Virtual-modifier soft-IME single-char shortcut resolution */
         int CTRL = ModifierRailLogic.MOD_CTRL;
         int SHIFT = ModifierRailLogic.MOD_SHIFT;

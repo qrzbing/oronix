@@ -1245,6 +1245,38 @@ public final class ImePolicyLogic {
     }
 
     /**
+     * The soft keyboard disappearing is a <em>user dismissal</em> (Back key, the IME's own hide
+     * button) only when nothing else explains it: the host window still holds focus (a focus
+     * loss hides the IME by itself) and the FSM still wanted it shown (so the hide was not ours).
+     */
+    public static boolean isUserSoftUiDismissal(boolean windowFocused, SoftUiIntent wantedSoftUi) {
+        return windowFocused && wantedSoftUi == SoftUiIntent.SHOW;
+    }
+
+    /**
+     * Override transition when the soft keyboard has gone away. On top of
+     * {@link #nextOverrideOnImeInsetsHidden} (which releases {@code PIN_SHOW}), a touch-screen
+     * user dismissal that would otherwise fall back to an auto level of {@code SHOW} is recorded
+     * as {@code PIN_BRIDGE}: the editor stays bound but the keyboard stays down until evidence
+     * at least as strong as the dismissal arrives (a fresh editor focus, an edit tap, a host
+     * trigger, or a window change). Android window focus bouncing (notification shade, dialogs)
+     * is not such evidence. With a hardware keyboard the "soft UI" is a candidate bar that IMEs
+     * hide on their own, so its disappearance says nothing about the user's intent.
+     */
+    public static UserOverride nextOverrideOnSoftUiHidden(UserOverride current,
+                                                          GuestTarget target,
+                                                          boolean hwKeyboardActive,
+                                                          EffectiveImeConfig cfg,
+                                                          boolean userDismissed) {
+        UserOverride next = nextOverrideOnImeInsetsHidden(current, hwKeyboardActive, true);
+        if (userDismissed && !hwKeyboardActive && next == UserOverride.AUTO
+                && computeAutoLevel(target, false, cfg) == ImeLevel.SHOW) {
+            return UserOverride.PIN_BRIDGE;
+        }
+        return next;
+    }
+
+    /**
      * Returns true when a printable physical-keyboard key entering a bound Android IME
      * should proactively request the IME window because the user enabled the host auto-show
      * compatibility workaround (e.g. for Xime) and the IME window is currently hidden.

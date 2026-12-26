@@ -629,10 +629,12 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         }
         if (wasVis && !imeVis) {
             boolean hwKbd = isHardKeyboardActive(hostConfig());
-            ImePolicyLogic.UserOverride next = ImePolicyLogic.nextOverrideOnImeInsetsHidden(
-                userOverride, hwKbd, true);
+            boolean userDismissed = ImePolicyLogic.isUserSoftUiDismissal(hasWindowFocus(), currentSoftUi);
+            ImePolicyLogic.UserOverride next = ImePolicyLogic.nextOverrideOnSoftUiHidden(
+                userOverride, computeGuestTarget(), hwKbd, resolveEffectiveConfig(), userDismissed);
             if (next != userOverride) {
                 userOverride = next;
+                recordDebugEvent(userDismissed ? "uiDismissed" : "uiHidden");
                 reconcile(hostConfig(), false, false, false);
                 return;
             }
