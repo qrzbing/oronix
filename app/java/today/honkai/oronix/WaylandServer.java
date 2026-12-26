@@ -143,6 +143,7 @@ public final class WaylandServer {
     private static volatile int dispScale120 = 120;
     private static volatile float targetRefreshHz = 60f;
     private static volatile boolean started = false;
+    private static volatile long startGeneration = 0L;
     private static volatile int lastGpuFlags = -1;
     private static int refCount = 0;
     private static volatile String lastSocketPath;
@@ -184,6 +185,7 @@ public final class WaylandServer {
 
     static float targetRefreshHz() { return targetRefreshHz; }
     public static boolean isRunning() { return started; }
+    public static long startGeneration() { return startGeneration; }
     public static String socketPath() { return lastSocketPath; }
 
     private static boolean isUnixSocketPresent(File f) {
@@ -402,6 +404,7 @@ public final class WaylandServer {
         boolean ok;
         synchronized (WaylandServer.class) {
             if (refCount <= 0 || lastSocketPath == null) return false;
+            LinuxService.onBeforeWaylandRestart();
             stopInternal();
             ok = startInternal(ctx, lastSocketPath);
             AppLogStore.append("", AppLogStore.CAT_EVENT, "wayland",
@@ -428,6 +431,7 @@ public final class WaylandServer {
                 : "Wayland socket missing on host; restarting Wayland compositor";
             Log.w(TAG, reason + " (" + lastSocketPath + ")");
             AppLogStore.append(instId != null ? instId : "", AppLogStore.CAT_EVENT, "wayland", reason);
+            LinuxService.onBeforeWaylandRestart();
             stopInternal();
             ok = startInternal(ctx, lastSocketPath);
             AppLogStore.append(instId != null ? instId : "", AppLogStore.CAT_EVENT, "wayland",
@@ -501,7 +505,12 @@ public final class WaylandServer {
         } finally {
             if (!ok) nativeSetAllowDataControl(false);
         }
-        started = ok;
+        if (ok) {
+            startGeneration++;
+            started = true;
+        } else {
+            started = false;
+        }
         if (started) {
             lastGpuFlags = nativeGpuStatus();
             nativeSetTabletCursorMode(

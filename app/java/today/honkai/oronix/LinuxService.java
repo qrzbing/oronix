@@ -159,6 +159,7 @@ public final class LinuxService extends Service {
     static void notifyStateChanged() { SessionManager.notifyStateChanged(); }
     public static void cancelLaunch(int token) { AppProcessRunner.stopApp(token); }
     public static boolean stopApp(int token) { return AppProcessRunner.stopApp(token); }
+    static void onBeforeWaylandRestart() { if (instance != null) SessionManager.onBeforeWaylandRestart(); }
     static void onWaylandRestarted() { if (instance != null) SessionManager.onWaylandRestarted(); }
 
     public static void syncAudioFocusPolicy() {

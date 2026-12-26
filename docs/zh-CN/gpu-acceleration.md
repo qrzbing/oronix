@@ -5,8 +5,10 @@
 Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制，按需为不同 GPU 提供可选的 **Vulkan** 与 **OpenGL 4.6 / GLES 3.2（Zink）** 硬件加速：
 
 - **高通 Adreno 6xx / 7xx / 8xx（稳定）**：双侧 Mesa **Turnip**（`/dev/kgsl-3d0`），支持 UBWC 压缩与异步 `sync_fd` 同步栅栏。
-- **ARM Mali v6–v14（实验性，覆盖联发科天玑 8300–9500、小米玄戒 O1、Tensor G1–G4、Exynos）** 与 **华为麒麟 990 / Mali-G76 Bifrost v7（`panvk/kirin990`，实验性）**：客体侧 **`PanVK-kbase`**（`/dev/mali0` + `/dev/dma_heap/system`），宿主侧支持 **PanVK-kbase** 或 Android **系统 Vulkan Mode 2A**（`libvulkan.so` + `VK_EXT_image_drm_format_modifier`，`DRM_FORMAT_MOD_LINEAR`；麒麟 990 HarmonyOS 4.2 / EMUI kbase 11.38 使用专属 `panvk/kirin990` 频道并搭配宿主系统 Vulkan）。
-- **暂不支持的 GPU（自动 `wl_shm` 软渲染）**：小米玄戒 O3（Mali-G2 v15）、旧版 Midgard/Utgard Mali、PowerVR（Pixel 10）、华为 Maleoon 与三星 Xclipse 自动保持 `wl_shm` 软件渲染（Oronix 会主动拦截不兼容的 PanVK 推荐以防误装黑屏）。
+- **ARM Mali v6–v14 与华为麒麟 990（实验性）**：客体侧 **`PanVK-kbase`**（`/dev/mali0` + `/dev/dma_heap/system`），宿主侧默认优先 Android **系统 Vulkan Mode 2A**（自动模式），也支持备选宿主 **PanVK-kbase**。
+- **暂不支持的 GPU（自动 `wl_shm` 软渲染）**：由设备规则主动拦截不兼容推荐，避免误装黑屏或闪退。
+
+> 完整的自动生成 **GPU / SoC 兼容性矩阵、频道选型指南、不支持列表与已知驱动故障**，请参阅唯一真相源 [`Era-Nova/oronix-gpu/docs/COMPATIBILITY_zh.md`](https://github.com/Era-Nova/oronix-gpu/blob/main/docs/COMPATIBILITY_zh.md)（与 Oronix 签名目录 Catalog v2 及离线 `rules-seed.json` 直接同源）。
 
 ---
 
@@ -55,10 +57,9 @@ Oronix 在约 1.4 MB 的主 APK 内不打包任何第三方 GPU 驱动二进制�
 - **一致的 Vulkan ICD 环境**：当宿主 `dmabuf` 就绪（`/run/user/0/wl-dmabuf` 存在）时，Oronix 会在登录 Shell 与图形应用启动间保持 `VK_DRIVER_FILES` 与 `VK_ICD_FILENAMES` 同步，且**仅**在用户显式设置自定义 `vkIcd` 时才写入无门控的 `/etc/vulkan/icd.d/00-oronix-*.json`、`/etc/environment` 与 `/etc/ssh/sshd_config.d/90-oronix.conf`（对托管驱动会自动清理残留，杜绝无宿主 GPU 时硬件 ICD 泄漏导致软渲染异常）。若宿主 GPU 不可用，托管驱动自动解除钉死并平滑退回 `llvmpipe`/`lavapipe`，同时 X11 启动路径自动追加 `lvp_icd.aarch64.json` 兜底（兼容无 DRI3 的 `xwayland-satellite -glamor none`）。如需强制指定本地自定义 ICD JSON（含无 `wl-dmabuf` 下的无头 Vulkan 计算），可在 **设置 → 渲染与兼容选项 → Vulkan ICD JSON**（或对应 **实例设置（`⚙`）**）中配置。
 - **硬件加速未生效时的快速排查**：
   - **性能浮窗显示 `wl_shm`**：检查宿主后端（Turnip / PanVK / 系统 Vulkan）与客体驱动是否均已生效、熔断器是否未触发，并确认未设置 `ORONIX_DISABLE_ZINK_SHIM=1`（在具备 `janux` 自动恢复前的旧版本中，VS Code 需在 `settings.json` 添加 `"dart.env": { "LD_PRELOAD": "/run/user/0/libzinkkopper.so" }` 才能覆盖 CodeLens / F5 启动）。在 Mali 设备上需确保应用沙盒可打开 `/dev/mali0` 与 `/dev/dma_heap/system`。
-  - **应用在 Vulkan / Zink 下渲染异常或闪退**：检查宿主与客体是否使用同一款本机推荐变体（例如 Adreno 710/720 需在宿主与客体**双侧**均安装 `710-720-Test` 而非 `Standard`），或在该实例内临时关闭 Zink 排查。
-  - **Mali PanVK 在 Linux `>= 6.0` 下触发 `vkAcquireNextImageKHR: ErrorOutOfHostMemory` 或长时掉帧**：上游未打补丁的 `panvk-kbase`（`v26.3.1` / 未合入 PR #66 的 `v27.0.0`）在 `kbase_cpu_sync_wait_one` 中存在每帧 `sync_file` FD 泄漏。建议宿主模式保持「自动」或「系统 Vulkan」（优先使用原厂 `SysVk`），在实例内运行 `oronix-doctor` 核查当前客体 `libvulkan_panfrost.so` 是否受影响，并在 **设置 → GPU 驱动** 中将客体 PanVK 升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）。
-  - **Mali PanVK CSF 致命错误（`exception 0xc1` / `0x88`、`VK_ERROR_DEVICE_LOST` / `zink: DEVICE LOST!`）**：属于上游 `panvk-kbase` 尚未完全解决的已知问题（如 `zenithblue-oss/panvk-kbase-android#73`，在 `panvk-kbase-v26.3.1` 上可见，且不保证在 `v27.0.0-oronix.1` / Mesa 27 中彻底消除），可能在 OpenGL/Zink 负载下触发 Mali CSF 队列异常。仍建议在 **设置 → GPU 驱动** 中升级至 `panvk-kbase-v27.0.0-oronix.1`（或更新版本）以获得 Mesa 27 与 PR #66 修复；对受影响的 OpenGL 应用，可在 **实例设置（`⚙`）** 中关闭 Zink，或在对应应用的**环境变量**覆盖中设置 `LIBGL_ALWAYS_SOFTWARE=1`、`MESA_LOADER_DRIVER_OVERRIDE=swrast` 与 `GALLIUM_DRIVER=llvmpipe`。
-  - **暂不支持的 GPU**：玄戒 O3（Mali-G2 v15）、PowerVR、Maleoon 与 Xclipse 默认保持 `wl_shm` 软渲染属于预期行为。
+  - **应用在 Vulkan / Zink 下渲染异常或闪退**：检查宿主与客体是否使用 **设置 → GPU 驱动** 推荐的同一频道，或在该实例内临时关闭 Zink 排查。
+  - **特定驱动已知故障与修复版本（如 Mali CSF `0x88` / `0xc1`、PanVK `sync_file` FD 泄漏等）**：统一维护在 [`Era-Nova/oronix-gpu/docs/COMPATIBILITY_zh.md`](https://github.com/Era-Nova/oronix-gpu/blob/main/docs/COMPATIBILITY_zh.md#4-%E5%B7%B2%E7%9F%A5%E9%A9%B1%E5%8A%A8%E6%95%85%E9%9A%9C%E4%B8%8E%E8%AF%8A%E6%96%AD%E8%A7%84%E5%88%99rulesfaultsjson)（源自 `rules/faults.json` 与在线目录 `catalog/v2/index.json`）。
+  - **暂不支持的 GPU**：默认保持 `wl_shm` 软渲染属于预期行为（完整清单见 [`COMPATIBILITY_zh.md`](https://github.com/Era-Nova/oronix-gpu/blob/main/docs/COMPATIBILITY_zh.md#3-%E6%9A%82%E4%B8%8D%E6%94%AF%E6%8C%81%E7%9A%84-gpu%E8%87%AA%E5%8A%A8%E5%9B%9E%E9%80%80-wl_shm-%E8%BD%AF%E6%B8%B2%E6%9F%93)）。
 
 ---
 

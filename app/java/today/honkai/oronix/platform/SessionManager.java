@@ -958,11 +958,34 @@ public final class SessionManager {
         if (sess.waylandAcquired) WaylandServer.release();
     }
 
+    /**
+     * Marks active {@code xwayland-satellite} processes as intentionally stopped before
+     * {@link WaylandServer} tears down client sockets during a compositor restart, preventing
+     * benign {@code BrokenPipe} ({@code code=101}) exits from logging false-alarm warnings or
+     * incrementing crash backoff.
+     *
+     * <p>Lock order: invoked under {@code WaylandServer.class}; acquires {@code SESSIONS} briefly
+     * (snapshot only, released before iterating), then {@code XwaylandSupervisor.lock} ->
+     * {@code ReliabilityMonitor.USER_KILL_LOCK}. None of those locks ever acquire
+     * {@code WaylandServer.class}.
+     */
+    public static void onBeforeWaylandRestart() {
+        List<InstanceSession> sessions;
+        synchronized (SESSIONS) {
+            sessions = new ArrayList<>(SESSIONS.values());
+        }
+        for (InstanceSession sess : sessions) {
+            if (sess.closed || !sess.waylandAcquired || sess.xwayland == null) continue;
+            sess.xwayland.markUserStoppedBeforeWaylandRestart();
+        }
+    }
+
     public static void onWaylandRestarted() {
         List<InstanceSession> sessions;
         synchronized (SESSIONS) {
             sessions = new ArrayList<>(SESSIONS.values());
         }
+        long waylandGen = WaylandServer.startGeneration();
         boolean gpuAvail = WaylandServer.isGpuAvailable();
         boolean needsGuestSync = gpuAvail && WaylandServer.needsGuestPresentSync();
         boolean hasDmaheapImport = gpuAvail && WaylandServer.hasDmaheapImport();
@@ -976,7 +999,7 @@ public final class SessionManager {
                 syncVgbmWrapper(sess.rtDir, sess.waylandAcquired);
             }
             if (!sess.waylandAcquired || sess.xwayland == null) continue;
-            sess.xwayland.markUserStoppedForRestart();
+            sess.xwayland.markUserStoppedForRestart(waylandGen);
             toRespawn.add(sess);
         }
         if (toRespawn.isEmpty()) {
@@ -987,7 +1010,7 @@ public final class SessionManager {
             for (InstanceSession sess : toRespawn) {
                 if (sess.closed) continue;
                 try {
-                    sess.xwayland.respawnAfterWaylandRestart(1500);
+                    sess.xwayland.respawnAfterWaylandRestart(1500, waylandGen);
                 } catch (Throwable e) {
                     Log.w(TAG, "Failed to respawn Xwayland after Wayland restart for " + sess.id, e);
                     AppLogStore.append(sess.id, AppLogStore.CAT_EVENT, "xwayland",
