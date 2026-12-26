@@ -150,7 +150,8 @@ public final class WaylandHudController {
         Activity act = host.getHostActivity();
         if (!resumed || act == null || act.isFinishing() || act.isDestroyed()) return;
         if (imeStateView != null && imeStateView.getVisibility() == View.VISIBLE) {
-            imeStateView.setText(snap != null ? snap.formatHudText() : "IME NONE");
+            int imeMask = PrefsStore.getDebugImeHudMask(act);
+            imeStateView.setText(snap != null ? snap.formatHudText(imeMask) : "IME NONE");
         }
         if (imeOverlayView != null && imeOverlayView.getVisibility() == View.VISIBLE) {
             imeOverlayView.setSnapshot(snap);
@@ -165,7 +166,8 @@ public final class WaylandHudController {
         }
         int wid = host.getHudWinId();
         boolean wantRender = PrefsStore.isHudEnabled(act) && wid > 0;
-        boolean wantImeHud = BuildFlags.DEBUG && PrefsStore.isDebugImeHudEnabled(act);
+        int imeMask = BuildFlags.DEBUG ? PrefsStore.getDebugImeHudMask(act) : 0;
+        boolean wantImeHud = imeMask != 0;
         boolean wantImeOverlay = BuildFlags.DEBUG && PrefsStore.isDebugImeOverlayEnabled(act);
         boolean wantCapsule = wantRender || wantImeHud;
 
@@ -214,7 +216,7 @@ public final class WaylandHudController {
             ImePolicyLogic.ImeDebugSnapshot snap = host.queryImeDebugSnapshot();
             if (snap != null) lastImeSnapshot = snap;
             if (imeStateView != null && wantImeHud) {
-                imeStateView.setText(lastImeSnapshot != null ? lastImeSnapshot.formatHudText() : "IME NONE");
+                imeStateView.setText(lastImeSnapshot != null ? lastImeSnapshot.formatHudText(imeMask) : "IME NONE");
             }
             if (imeOverlayView != null && wantImeOverlay) {
                 imeOverlayView.setSnapshot(lastImeSnapshot);

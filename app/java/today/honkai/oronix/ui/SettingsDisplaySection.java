@@ -538,6 +538,42 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                     host.render();
                 })
             .toggle(
+                I18n.t(S.setsec_hud_ime_android_title), I18n.t(S.setsec_hud_ime_android_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeAndroidEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeAndroidEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_buffer_title), I18n.t(S.setsec_hud_ime_buffer_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeBufferEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeBufferEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_events_title), I18n.t(S.setsec_hud_ime_events_sub),
+                BuildFlags.DEBUG && PrefsStore.isDebugImeEventsEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
+                    PrefsStore.setDebugImeEventsEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
                 I18n.t(S.setsec_hud_ime_overlay_title), I18n.t(S.setsec_hud_ime_overlay_sub),
                 BuildFlags.DEBUG && PrefsStore.isDebugImeOverlayEnabled(act), on -> {
                     if (!BuildFlags.DEBUG) {

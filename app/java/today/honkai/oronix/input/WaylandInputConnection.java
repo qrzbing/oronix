@@ -299,12 +299,32 @@ final class WaylandInputConnection extends BaseInputConnection {
         return composing.length();
     }
 
+    String composingText() {
+        return composing;
+    }
+
+    boolean hasSentPreedit() {
+        return sentPreedit;
+    }
+
     boolean hasSuppressedComposing() {
         return !suppressedComposing.isEmpty();
     }
 
+    int suppressedComposingLength() {
+        return suppressedComposing.length();
+    }
+
     boolean isInBatchEdit() {
         return batchDepth > 0;
+    }
+
+    int batchDepth() {
+        return batchDepth;
+    }
+
+    boolean hasPendingRestartAfterBatch() {
+        return pendingRestartAfterBatch;
     }
 
     void markPendingRestartAfterBatch() {

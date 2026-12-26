@@ -76,7 +76,14 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private BroadcastReceiver imeChangedReceiver;
     private boolean imeChangedRegistered;
     private String lastKnownImeId = "";
+    private String cachedImeLabelWithSubtype = "";
     private Toast activeSwitchToast;
+
+    /* Debug-only IME telemetry (zero overhead when BuildFlags.DEBUG == false) */
+    private int lastEditorInputType;
+    private int lastEditorImeOptions;
+    private String[] debugEventRing;
+    private int debugEventCount;
 
     /* Deferred restart (virtual modifier composing interception) & cursor anchor reporting */
     private boolean imeDeferredRestartPending;
@@ -211,6 +218,27 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         return true;
     }
 
+    private void recordDebugEvent(String ev) {
+        if (!BuildFlags.DEBUG || ev == null || ev.isEmpty() || !host.isImeDebugActive()) return;
+        if (debugEventRing == null) debugEventRing = new String[3];
+        debugEventRing[debugEventCount % 3] = ev;
+        debugEventCount++;
+    }
+
+    private String formatDebugEventTrail() {
+        if (!BuildFlags.DEBUG || debugEventRing == null || debugEventCount == 0) return "";
+        int n = Math.min(3, debugEventCount);
+        int start = debugEventCount >= 3 ? (debugEventCount % 3) : 0;
+        StringBuilder sb = new StringBuilder(64);
+        for (int i = 0; i < n; i++) {
+            String item = debugEventRing[(start + i) % 3];
+            if (item == null || item.isEmpty()) continue;
+            if (sb.length() > 0) sb.append(" -> ");
+            sb.append(item);
+        }
+        return sb.toString();
+    }
+
     @Override public void onConnectionClosed(WaylandInputConnection conn) {
         if (activeIc == conn) {
             cancelDeferredRestartInput();
@@ -218,6 +246,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             hasLastCursorAnchor = false;
             imeInputActive = false;
             activeIc = null;
+            recordDebugEvent("icClosed");
             maybeReleaseDeferredGuestFocus();
             emitDebugSnapshotIfActive();
         }
@@ -225,6 +254,9 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     @Override public void onInputConnectionActivity() {
         imeInputActive = true;
+        if (BuildFlags.DEBUG && host.isImeDebugActive()) {
+            emitDebugSnapshotIfActive();
+        }
     }
 
     public void onVirtualModifiersCleared() {
@@ -281,6 +313,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         boolean preserve = ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(
             resumed, currentBinding.isBound(), curVis, isImmActiveOnTarget());
         guestFocusPreservedWhileUnfocused = preserve;
+        if (preserve) {
+            recordDebugEvent("keepFoc");
+            emitDebugSnapshotIfActive();
+        }
         return preserve;
     }
 
@@ -315,6 +351,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private void restartInputNow(View target) {
         cancelDeferredRestartInput();
         imeInputActive = false;
+        recordDebugEvent("restartInput");
         ImePlatformAdapter.restartInput(getImm(), target);
     }
 
@@ -352,12 +389,20 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         Activity act = host.getHostActivity();
         if (act == null || imeChangedRegistered) return;
         lastKnownImeId = ImePlatformAdapter.resolveCurrentImeId(act);
+        if (BuildFlags.DEBUG) {
+            cachedImeLabelWithSubtype = ImePlatformAdapter.resolveCurrentImeWithSubtype(act);
+        }
         if (imeChangedReceiver == null) {
             imeChangedReceiver = new BroadcastReceiver() {
                 @Override public void onReceive(Context context, Intent intent) {
                     if (!isHostAlive() || !imeChangedRegistered) return;
                     Activity a = host.getHostActivity();
                     if (a == null) return;
+                    if (BuildFlags.DEBUG) {
+                        cachedImeLabelWithSubtype = ImePlatformAdapter.resolveCurrentImeWithSubtype(a);
+                        recordDebugEvent("imeChanged");
+                        emitDebugSnapshotIfActive();
+                    }
                     String newId = ImePlatformAdapter.resolveCurrentImeId(a);
                     if (newId.isEmpty() || newId.equals(lastKnownImeId)) return;
                     lastKnownImeId = newId;
@@ -450,6 +495,11 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             || (!isWl && WaylandInputConnection.TextRouter.hasX11BridgeSocket(winId()));
         WaylandInputConnection.configureEditorInfo(
             outAttrs, isWl, isX11, imeHint, imePurpose, surr);
+        if (BuildFlags.DEBUG && outAttrs != null) {
+            lastEditorInputType = outAttrs.inputType;
+            lastEditorImeOptions = outAttrs.imeOptions;
+            recordDebugEvent("icOpen");
+        }
         activeIc = new WaylandInputConnection(target, this, surr);
         emitDebugSnapshotIfActive();
         return activeIc;
@@ -573,6 +623,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             pendingPlatformSync = false;
             pendingPlatformHide = false;
             bindingDirty = false;
+            recordDebugEvent("focusGainSync(prov)");
             View targetV = targetView();
             if (targetV != null && !targetV.hasFocus()) {
                 targetV.requestFocus();
@@ -881,6 +932,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                 /* Unbinding: hide soft UI and restartInput WITHOUT resetLocal() so closeConnection()
                  * flushes/clears any active Wayland preedit cleanly and detaches the IME session. */
                 if (prevSoftUi != ImePolicyLogic.SoftUiIntent.HIDE || effForceHide || imeInsetsVisible) {
+                    recordDebugEvent("hideSoftIme(UNB)");
                     ImePlatformAdapter.hideSoftIme(imm, targetV);
                 }
                 if (bindingChanged || activeIc != null) {
@@ -900,14 +952,17 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
                     if (targetV != null && targetV.getWindowToken() != null
                             && (forceShowIfShow || prevSoftUi != ImePolicyLogic.SoftUiIntent.SHOW || !imeInsetsVisible)) {
                         if (!targetV.hasFocus()) targetV.requestFocus();
+                        recordDebugEvent("showSoftIme");
                         ImePlatformAdapter.showSoftIme(imm, targetV);
                     }
                 } else if (dec.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE) {
                     if ((prevSoftUi == ImePolicyLogic.SoftUiIntent.SHOW || effForceHide) && imeInsetsVisible) {
+                        recordDebugEvent("hideSoftIme(PASS)");
                         ImePlatformAdapter.hideSoftIme(imm, targetV);
                     }
                 } else {
                     if (prevSoftUi != ImePolicyLogic.SoftUiIntent.HIDE || effForceHide || imeInsetsVisible) {
+                        recordDebugEvent("hideSoftIme(HIDE)");
                         ImePlatformAdapter.hideSoftIme(imm, targetV);
                     }
                 }
@@ -934,8 +989,10 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             hadWaylandEditorBeforeFocusLoss = true;
             savedImeHint = imeHint;
             savedImePurpose = imePurpose;
+            recordDebugEvent("commitDis(mem)");
         } else {
             hadWaylandEditorBeforeFocusLoss = false;
+            recordDebugEvent("commitDis");
         }
         provisionalWlBind = false;
         boolean withinManualGrace = userOverride == ImePolicyLogic.UserOverride.PIN_SHOW
@@ -969,6 +1026,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         boolean wasProvisional = provisionalWlBind;
         provisionalWlBind = false;
         hadWaylandEditorBeforeFocusLoss = false;
+        recordDebugEvent(wasProvisional ? "wlEn(ok)" : "wlEn");
         boolean fromDebounce = wlDisablePending;
         cancelPendingImeDisable();
 
@@ -1120,6 +1178,42 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
         }
         int compLen = activeIc != null ? activeIc.composingLength() : 0;
         int effApi = ImePlatformAdapter.effectiveApiLevel(host.getHostActivity());
+        int flags = 0;
+        if (hasWindowFocus()) flags |= ImePolicyLogic.DBG_FLAG_WIN_FOCUS;
+        if (targetV != null && targetV.hasFocus()) flags |= ImePolicyLogic.DBG_FLAG_VIEW_FOCUS;
+        if (activeIc != null) flags |= ImePolicyLogic.DBG_FLAG_IC_OPEN;
+        InputMethodManager imm = getImm();
+        if (isImmActiveOnTarget()) flags |= ImePolicyLogic.DBG_FLAG_IMM_ACTIVE;
+        if (imm != null) {
+            try {
+                if (imm.isAcceptingText()) flags |= ImePolicyLogic.DBG_FLAG_IMM_ACCEPTING;
+                if (imm.isFullscreenMode()) flags |= ImePolicyLogic.DBG_FLAG_IMM_FULLSCREEN;
+            } catch (Throwable ignored) {}
+        }
+        if (imeInputActive) flags |= ImePolicyLogic.DBG_FLAG_IME_INPUT_ACTIVE;
+        if (wlDisablePending) flags |= ImePolicyLogic.DBG_FLAG_WL_DIS_PENDING;
+        if (bindingDirty) flags |= ImePolicyLogic.DBG_FLAG_BINDING_DIRTY;
+        if (pendingPlatformSync) flags |= ImePolicyLogic.DBG_FLAG_PEND_SYNC;
+        if (pendingPlatformHide) flags |= ImePolicyLogic.DBG_FLAG_PEND_HIDE;
+        if (guestFocusPreservedWhileUnfocused) flags |= ImePolicyLogic.DBG_FLAG_KEEP_FOCUS;
+        if (hadWaylandEditorBeforeFocusLoss) flags |= ImePolicyLogic.DBG_FLAG_MEM_EDITOR;
+        if (provisionalWlBind) flags |= ImePolicyLogic.DBG_FLAG_PROVISIONAL;
+        if (activeIc != null && activeIc.hasSentPreedit()) flags |= ImePolicyLogic.DBG_FLAG_SENT_PREEDIT;
+        if (imeDeferredRestartPending) flags |= ImePolicyLogic.DBG_FLAG_DEF_RESTART;
+        if (activeIc != null && activeIc.hasPendingRestartAfterBatch()) flags |= ImePolicyLogic.DBG_FLAG_PEND_BATCH_RST;
+
+        if (cachedImeLabelWithSubtype.isEmpty()) {
+            cachedImeLabelWithSubtype = ImePlatformAdapter.resolveCurrentImeWithSubtype(host.getHostActivity());
+        }
+        int imeBottomPx = ImePlatformAdapter.getImeInsetsBottomPx(rootView());
+        String eiSummary = activeIc != null
+            ? ImePolicyLogic.formatEditorInfoSummary(lastEditorInputType, lastEditorImeOptions)
+            : "";
+        String compPrev = activeIc != null
+            ? ImePolicyLogic.sanitizeDebugPreview(activeIc.composingText(), 16)
+            : "";
+        int supLen = activeIc != null ? activeIc.suppressedComposingLength() : 0;
+        int batchD = activeIc != null ? activeIc.batchDepth() : 0;
         return new ImePolicyLogic.ImeDebugSnapshot(
             winId(), target, currentAutoLevel, currentEffectiveLevel,
             userOverride, currentBinding, currentSoftUi,
@@ -1127,7 +1221,11 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             surr.length(), surr.getCursor(), surr.getAnchor(),
             cursorMonitorActive, hasImeCursor && wlEnabled,
             imeCurX, imeCurY, imeCurW, imeCurH,
-            anchor, curBox, tapZone, effApi);
+            anchor, curBox, tapZone, effApi,
+            flags, imeSeq, imeHint, imePurpose,
+            imeBottomPx, cachedImeLabelWithSubtype, eiSummary,
+            compPrev, supLen, batchD, getActiveVirtualModMask(),
+            formatDebugEventTrail());
     }
 
     private void emitCursorAnchorInfo(boolean force) {

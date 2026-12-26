@@ -219,6 +219,94 @@ public final class ImePolicyLogic {
     }
 
     /** Pure-JVM diagnostic snapshot rendered by the Debug HUD and IME visual overlay. */
+    /** Modular debug HUD section bitmask (BuildFlags.DEBUG only). */
+    public static final int DEBUG_IME_MOD_FSM     = 1 << 0;
+    public static final int DEBUG_IME_MOD_ANDROID = 1 << 1;
+    public static final int DEBUG_IME_MOD_BUFFER  = 1 << 2;
+    public static final int DEBUG_IME_MOD_EVENTS  = 1 << 3;
+    public static final int DEBUG_IME_MOD_ALL     =
+        DEBUG_IME_MOD_FSM | DEBUG_IME_MOD_ANDROID | DEBUG_IME_MOD_BUFFER | DEBUG_IME_MOD_EVENTS;
+
+    /** Compact bitmask of internal IME controller & Android IMM state flags. */
+    public static final int DBG_FLAG_WIN_FOCUS        = 1 << 0;
+    public static final int DBG_FLAG_VIEW_FOCUS       = 1 << 1;
+    public static final int DBG_FLAG_IC_OPEN          = 1 << 2;
+    public static final int DBG_FLAG_IMM_ACTIVE       = 1 << 3;
+    public static final int DBG_FLAG_IMM_ACCEPTING    = 1 << 4;
+    public static final int DBG_FLAG_IMM_FULLSCREEN   = 1 << 5;
+    public static final int DBG_FLAG_IME_INPUT_ACTIVE = 1 << 6;
+    public static final int DBG_FLAG_WL_DIS_PENDING   = 1 << 7;
+    public static final int DBG_FLAG_BINDING_DIRTY    = 1 << 8;
+    public static final int DBG_FLAG_PEND_SYNC        = 1 << 9;
+    public static final int DBG_FLAG_PEND_HIDE        = 1 << 10;
+    public static final int DBG_FLAG_KEEP_FOCUS       = 1 << 11;
+    public static final int DBG_FLAG_MEM_EDITOR       = 1 << 12;
+    public static final int DBG_FLAG_PROVISIONAL      = 1 << 13;
+    public static final int DBG_FLAG_SENT_PREEDIT     = 1 << 14;
+    public static final int DBG_FLAG_DEF_RESTART      = 1 << 15;
+    public static final int DBG_FLAG_PEND_BATCH_RST   = 1 << 16;
+
+    public static String formatEditorInfoSummary(int inputType, int imeOptions) {
+        int cls = inputType & 0x0000000F;
+        int var = inputType & 0x00000FF0;
+        String t;
+        if (inputType == 0) {
+            t = "NULL";
+        } else if (cls == 2) {
+            t = (var == 0x10) ? "NUM_PWD" : "NUM";
+        } else if (cls == 3) {
+            t = "PHONE";
+        } else if (cls == 1) {
+            if (var == 0x80) t = "PWD";
+            else if (var == 0x10) t = "URI";
+            else if (var == 0x20) t = "EMAIL";
+            else if ((inputType & 0x00080000) != 0) t = "TEXT_NOSUG";
+            else if ((inputType & 0x00020000) != 0) t = "TEXT_ML";
+            else t = "TEXT";
+        } else {
+            t = "T0x" + Integer.toHexString(inputType);
+        }
+        int action = imeOptions & 0x000000FF;
+        String opt;
+        if ((imeOptions & 0x80000000) != 0) {
+            opt = "ASCII";
+        } else if (action == 2) {
+            opt = "GO";
+        } else if (action == 1) {
+            opt = "NONE";
+        } else {
+            opt = "A" + action;
+        }
+        return t + "/" + opt;
+    }
+
+    public static String sanitizeDebugPreview(String raw, int maxChars) {
+        if (raw == null || raw.isEmpty() || maxChars <= 0) return "";
+        StringBuilder sb = new StringBuilder(Math.min(raw.length(), maxChars + 1));
+        int n = 0;
+        for (int i = 0; i < raw.length() && n < maxChars; i++) {
+            char c = raw.charAt(i);
+            if (c == '\n') sb.append("\\n");
+            else if (c == '\r') sb.append("\\r");
+            else if (c == '\t') sb.append("\\t");
+            else if (c < 0x20) sb.append('?');
+            else sb.append(c);
+            n++;
+        }
+        if (raw.length() > maxChars) sb.append("..");
+        return sb.toString();
+    }
+
+    public static String formatVirtualModMask(int mask) {
+        if ((mask & ModifierRailLogic.MOD_MASK) == 0) return "";
+        StringBuilder sb = new StringBuilder(4);
+        if ((mask & ModifierRailLogic.MOD_CTRL) != 0) sb.append('C');
+        if ((mask & ModifierRailLogic.MOD_ALT) != 0) sb.append('A');
+        if ((mask & ModifierRailLogic.MOD_SHIFT) != 0) sb.append('S');
+        if ((mask & ModifierRailLogic.MOD_SUPER) != 0) sb.append('M');
+        return sb.toString();
+    }
+
     public static final class ImeDebugSnapshot {
         public final int winId;
         public final GuestTarget target;
@@ -244,6 +332,18 @@ public final class ImePolicyLogic {
         public final RectBox mappedCursorBox;
         public final RectBox tapZone;
         public final int effectiveApiLevel;
+        public final int internalFlags;
+        public final int imeSeq;
+        public final int imeHint;
+        public final int imePurpose;
+        public final int imeInsetsBottomPx;
+        public final String imeLabel;
+        public final String editorInfoSummary;
+        public final String composingPreview;
+        public final int suppressedComposingLen;
+        public final int batchDepth;
+        public final int virtualModMask;
+        public final String recentEvents;
 
         public ImeDebugSnapshot(int winId, GuestTarget target,
                                 ImeLevel autoLevel, ImeLevel effectiveLevel,
@@ -256,6 +356,28 @@ public final class ImePolicyLogic {
                                 int rawCurX, int rawCurY, int rawCurW, int rawCurH,
                                 CursorAnchorRect mappedAnchor, RectBox mappedCursorBox,
                                 RectBox tapZone, int effectiveApiLevel) {
+            this(winId, target, autoLevel, effectiveLevel, override, binding, softUi,
+                hwKeyboardActive, config, insetsVisible, composingLen,
+                surrLen, surrCursor, surrAnchor, cursorMonitorActive, hasCursor,
+                rawCurX, rawCurY, rawCurW, rawCurH, mappedAnchor, mappedCursorBox,
+                tapZone, effectiveApiLevel, 0, 0, 0, 0, 0, "", "", "", 0, 0, 0, "");
+        }
+
+        public ImeDebugSnapshot(int winId, GuestTarget target,
+                                ImeLevel autoLevel, ImeLevel effectiveLevel,
+                                UserOverride override,
+                                BindingState binding, SoftUiIntent softUi,
+                                boolean hwKeyboardActive, EffectiveImeConfig config,
+                                boolean insetsVisible, int composingLen,
+                                int surrLen, int surrCursor, int surrAnchor,
+                                boolean cursorMonitorActive, boolean hasCursor,
+                                int rawCurX, int rawCurY, int rawCurW, int rawCurH,
+                                CursorAnchorRect mappedAnchor, RectBox mappedCursorBox,
+                                RectBox tapZone, int effectiveApiLevel,
+                                int internalFlags, int imeSeq, int imeHint, int imePurpose,
+                                int imeInsetsBottomPx, String imeLabel, String editorInfoSummary,
+                                String composingPreview, int suppressedComposingLen,
+                                int batchDepth, int virtualModMask, String recentEvents) {
             this.winId = winId;
             this.target = target != null ? target : GuestTarget.NONE;
             this.autoLevel = autoLevel != null ? autoLevel : ImeLevel.DIRECT;
@@ -280,48 +402,127 @@ public final class ImePolicyLogic {
             this.mappedCursorBox = mappedCursorBox;
             this.tapZone = tapZone;
             this.effectiveApiLevel = effectiveApiLevel;
+            this.internalFlags = internalFlags;
+            this.imeSeq = imeSeq;
+            this.imeHint = imeHint;
+            this.imePurpose = imePurpose;
+            this.imeInsetsBottomPx = Math.max(0, imeInsetsBottomPx);
+            this.imeLabel = imeLabel != null ? imeLabel : "";
+            this.editorInfoSummary = editorInfoSummary != null ? editorInfoSummary : "";
+            this.composingPreview = composingPreview != null ? composingPreview : "";
+            this.suppressedComposingLen = Math.max(0, suppressedComposingLen);
+            this.batchDepth = Math.max(0, batchDepth);
+            this.virtualModMask = virtualModMask;
+            this.recentEvents = recentEvents != null ? recentEvents : "";
         }
 
+        private boolean hasFlag(int bit) { return (internalFlags & bit) != 0; }
+
         public String formatHudText() {
-            StringBuilder sb = new StringBuilder(180);
-            sb.append("IME ").append(shortTarget(target));
-            if (winId > 0) sb.append(" #").append(winId);
-            sb.append(" · HW:").append(hwKeyboardActive ? "Y" : "N");
-            if (config != null) {
-                sb.append('(')
-                  .append(config.isAndroidImeHwKbd() ? "ime" : "dir")
-                  .append(config.hwKbdAutoShow ? "/autoShow" : "/pass")
-                  .append("/btn:").append(config.floatingBtnMode)
-                  .append('/').append(IME_DISMISS_LATCH.equals(config.dismissPolicy) ? "latch" : "reset")
-                  .append(')');
-            }
-            sb.append('\n');
-            sb.append("LVL:").append(effectiveLevel.name())
-              .append("(auto=").append(autoLevel.name())
-              .append(",ovr=").append(override.name()).append(')')
-              .append(" · L1:").append(shortBinding(binding))
-              .append(" · L2:").append(softUi.name())
-              .append("(ins=").append(insetsVisible ? '1' : '0').append(')');
-            if (effectiveApiLevel > 0) {
-                sb.append(" · API:").append(effectiveApiLevel);
-            }
-            sb.append('\n');
-            if (hasCursor) {
-                sb.append("CUR:(").append(rawCurX).append(',').append(rawCurY)
-                  .append(' ').append(rawCurW).append('x').append(rawCurH).append(')');
-                if (mappedAnchor != null) {
-                    sb.append(mappedAnchor.visible ? " VIS" : " OFF");
+            return formatHudText(DEBUG_IME_MOD_FSM | DEBUG_IME_MOD_BUFFER);
+        }
+
+        public String formatHudText(int moduleMask) {
+            int mask = moduleMask & DEBUG_IME_MOD_ALL;
+            if (mask == 0) return "";
+            StringBuilder sb = new StringBuilder(256);
+
+            if ((mask & DEBUG_IME_MOD_FSM) != 0) {
+                sb.append("IME ").append(shortTarget(target));
+                if (winId > 0) sb.append(" #").append(winId);
+                sb.append(" · HW:").append(hwKeyboardActive ? "Y" : "N");
+                if (config != null) {
+                    sb.append('(')
+                      .append(config.isAndroidImeHwKbd() ? "ime" : "dir")
+                      .append(config.hwKbdAutoShow ? "/autoShow" : "/pass")
+                      .append("/btn:").append(config.floatingBtnMode)
+                      .append('/').append(IME_DISMISS_LATCH.equals(config.dismissPolicy) ? "latch" : "reset")
+                      .append(')');
                 }
-            } else {
-                sb.append("CUR:none");
+                if (imeSeq > 0 || imeHint != 0 || imePurpose != 0) {
+                    sb.append(" · seq=").append(imeSeq)
+                      .append(" ct=").append(imeHint).append('/').append(imePurpose);
+                }
+                sb.append('\n');
+                sb.append("LVL:").append(effectiveLevel.name())
+                  .append("(auto=").append(autoLevel.name())
+                  .append(",ovr=").append(override.name()).append(')')
+                  .append(" · L1:").append(shortBinding(binding))
+                  .append(" · L2:").append(softUi.name())
+                  .append("(ins=").append(insetsVisible ? '1' : '0').append(')');
+                if (effectiveApiLevel > 0) {
+                    sb.append(" · API:").append(effectiveApiLevel);
+                }
+                appendTransitionFlags(sb);
             }
-            sb.append(" · MON:").append(cursorMonitorActive ? '1' : '0')
-              .append(" · PRE:").append(composingLen)
-              .append(" · SURR:").append(surrLen);
-            if (surrLen > 0) {
-                sb.append('(').append(surrCursor).append(':').append(surrAnchor).append(')');
+
+            if ((mask & DEBUG_IME_MOD_ANDROID) != 0) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append("AND: ").append(!imeLabel.isEmpty() ? imeLabel : "?")
+                  .append(" · imeH=").append(imeInsetsBottomPx).append("px")
+                  .append(" · EI:").append(!editorInfoSummary.isEmpty() ? editorInfoSummary : "-");
+                sb.append('\n');
+                sb.append("SES: WF=").append(hasFlag(DBG_FLAG_WIN_FOCUS) ? '1' : '0')
+                  .append(" VF=").append(hasFlag(DBG_FLAG_VIEW_FOCUS) ? '1' : '0')
+                  .append(" IC=").append(hasFlag(DBG_FLAG_IC_OPEN) ? '1' : '0')
+                  .append(" IMM=").append(hasFlag(DBG_FLAG_IMM_ACTIVE) ? '1' : '0')
+                  .append(" ACC=").append(hasFlag(DBG_FLAG_IMM_ACCEPTING) ? '1' : '0')
+                  .append(" FS=").append(hasFlag(DBG_FLAG_IMM_FULLSCREEN) ? '1' : '0')
+                  .append(" ACT=").append(hasFlag(DBG_FLAG_IME_INPUT_ACTIVE) ? '1' : '0');
             }
+
+            if ((mask & DEBUG_IME_MOD_BUFFER) != 0) {
+                if (sb.length() > 0) sb.append('\n');
+                if (hasCursor) {
+                    sb.append("CUR:(").append(rawCurX).append(',').append(rawCurY)
+                      .append(' ').append(rawCurW).append('x').append(rawCurH).append(')');
+                    if (mappedAnchor != null) {
+                        sb.append(mappedAnchor.visible ? " VIS" : " OFF");
+                    }
+                } else {
+                    sb.append("CUR:none");
+                }
+                sb.append(" · MON:").append(cursorMonitorActive ? '1' : '0')
+                  .append(" · PRE:").append(composingLen);
+                if (!composingPreview.isEmpty()) {
+                    sb.append('"').append(composingPreview).append('"');
+                }
+                if (hasFlag(DBG_FLAG_SENT_PREEDIT)) sb.append("(S)");
+                sb.append(" · SURR:").append(surrLen);
+                if (surrLen > 0) {
+                    sb.append('(').append(surrCursor).append(':').append(surrAnchor).append(')');
+                }
+                String vm = formatVirtualModMask(virtualModMask);
+                if (!vm.isEmpty()) sb.append(" · vMod:").append(vm);
+                if (suppressedComposingLen > 0) sb.append(" · sup:").append(suppressedComposingLen);
+                if (hasFlag(DBG_FLAG_DEF_RESTART)) sb.append(" · defRst");
+                if (batchDepth > 0) sb.append(" · batch:").append(batchDepth);
+                if (hasFlag(DBG_FLAG_PEND_BATCH_RST)) sb.append(" · bRst");
+            }
+
+            if ((mask & DEBUG_IME_MOD_EVENTS) != 0) {
+                if (sb.length() > 0) sb.append('\n');
+                sb.append("EVT: ").append(!recentEvents.isEmpty() ? recentEvents : "-");
+            }
+
             return sb.toString();
+        }
+
+        private void appendTransitionFlags(StringBuilder sb) {
+            int transMask = DBG_FLAG_WL_DIS_PENDING | DBG_FLAG_BINDING_DIRTY
+                | DBG_FLAG_PEND_SYNC | DBG_FLAG_PEND_HIDE
+                | DBG_FLAG_KEEP_FOCUS | DBG_FLAG_MEM_EDITOR | DBG_FLAG_PROVISIONAL;
+            if ((internalFlags & transMask) == 0) return;
+            sb.append(" [");
+            boolean first = true;
+            if (hasFlag(DBG_FLAG_WL_DIS_PENDING)) { sb.append("disPend"); first = false; }
+            if (hasFlag(DBG_FLAG_BINDING_DIRTY)) { if (!first) sb.append(' '); sb.append("dirty"); first = false; }
+            if (hasFlag(DBG_FLAG_PEND_SYNC)) { if (!first) sb.append(' '); sb.append("pSync"); first = false; }
+            if (hasFlag(DBG_FLAG_PEND_HIDE)) { if (!first) sb.append(' '); sb.append("pHide"); first = false; }
+            if (hasFlag(DBG_FLAG_KEEP_FOCUS)) { if (!first) sb.append(' '); sb.append("keepFoc"); first = false; }
+            if (hasFlag(DBG_FLAG_MEM_EDITOR)) { if (!first) sb.append(' '); sb.append("memEd"); first = false; }
+            if (hasFlag(DBG_FLAG_PROVISIONAL)) { if (!first) sb.append(' '); sb.append("prov"); }
+            sb.append(']');
         }
 
         public String formatOverlayBadge() {

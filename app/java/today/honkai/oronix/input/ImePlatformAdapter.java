@@ -9,6 +9,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.inputmethod.InputMethodInfo;
 import android.view.inputmethod.InputMethodManager;
+import android.view.inputmethod.InputMethodSubtype;
 import java.util.List;
 import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.core.PrefsStore;
@@ -68,6 +69,33 @@ final class ImePlatformAdapter {
             if (rw != null) return rw.isVisible(WindowInsets.Type.ime());
         }
         return fallback;
+    }
+
+    static int getImeInsetsBottomPx(View root) {
+        if (Build.VERSION.SDK_INT >= 30 && root != null) {
+            WindowInsets rw = root.getRootWindowInsets();
+            if (rw != null) return Math.max(0, rw.getInsets(WindowInsets.Type.ime()).bottom);
+        }
+        return 0;
+    }
+
+    static String resolveCurrentImeWithSubtype(Context ctx) {
+        String label = resolveCurrentImeLabel(ctx);
+        if (ctx == null) return label;
+        try {
+            InputMethodManager imm = (InputMethodManager) ctx.getSystemService(Context.INPUT_METHOD_SERVICE);
+            if (imm != null) {
+                InputMethodSubtype sub = imm.getCurrentInputMethodSubtype();
+                if (sub != null) {
+                    String tag = sub.getLanguageTag();
+                    if (tag == null || tag.isEmpty()) tag = sub.getMode();
+                    if (tag != null && !tag.isEmpty()) {
+                        return !label.isEmpty() ? (label + "(" + tag + ")") : tag;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return label;
     }
 
     static String resolveCurrentImeId(Context ctx) {

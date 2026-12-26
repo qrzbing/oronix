@@ -74,6 +74,9 @@ public final class PrefsStore {
     static final String KEY_HUD_ENABLED = "wayland_hud_enabled";
     static final String KEY_HUD_POSITION = "wayland_hud_position";
     static final String KEY_DEBUG_IME_HUD = "wayland_debug_ime_hud";
+    static final String KEY_DEBUG_IME_ANDROID = "wayland_debug_ime_android";
+    static final String KEY_DEBUG_IME_BUFFER = "wayland_debug_ime_buffer";
+    static final String KEY_DEBUG_IME_EVENTS = "wayland_debug_ime_events";
     static final String KEY_DEBUG_IME_OVERLAY = "wayland_debug_ime_overlay";
     static final String KEY_DEBUG_IME_API_SIM = "wayland_debug_ime_api_sim";
 
@@ -567,7 +570,7 @@ public final class PrefsStore {
     public static String debugOverlaySummary(Context ctx) {
         StringBuilder sb = new StringBuilder();
         if (isHudEnabled(ctx)) sb.append(I18n.t(S.setsec_hud_short_render));
-        if (isDebugImeHudEnabled(ctx)) {
+        if (getDebugImeHudMask(ctx) != 0) {
             if (sb.length() > 0) sb.append(" · ");
             sb.append(I18n.t(S.setsec_hud_short_ime));
         }
@@ -605,16 +608,48 @@ public final class PrefsStore {
         if (!BuildFlags.DEBUG) return;
         prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_HUD, enabled).apply();
     }
-    public static boolean isDebugImeOverlayEnabled(Context ctx) { return BuildFlags.DEBUG && prefs(ctx).getBoolean(KEY_DEBUG_IME_OVERLAY, false); }
+    public static boolean isDebugImeAndroidEnabled(Context ctx) {
+        return BuildFlags.DEBUG && prefs(ctx).getBoolean(KEY_DEBUG_IME_ANDROID, false);
+    }
+    public static void setDebugImeAndroidEnabled(Context ctx, boolean enabled) {
+        if (!BuildFlags.DEBUG) return;
+        prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_ANDROID, enabled).apply();
+    }
+    public static boolean isDebugImeBufferEnabled(Context ctx) {
+        return BuildFlags.DEBUG && prefs(ctx).getBoolean(KEY_DEBUG_IME_BUFFER, false);
+    }
+    public static void setDebugImeBufferEnabled(Context ctx, boolean enabled) {
+        if (!BuildFlags.DEBUG) return;
+        prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_BUFFER, enabled).apply();
+    }
+    public static boolean isDebugImeEventsEnabled(Context ctx) {
+        return BuildFlags.DEBUG && prefs(ctx).getBoolean(KEY_DEBUG_IME_EVENTS, false);
+    }
+    public static void setDebugImeEventsEnabled(Context ctx, boolean enabled) {
+        if (!BuildFlags.DEBUG) return;
+        prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_EVENTS, enabled).apply();
+    }
+    public static int getDebugImeHudMask(Context ctx) {
+        if (!BuildFlags.DEBUG) return 0;
+        int m = 0;
+        if (prefs(ctx).getBoolean(KEY_DEBUG_IME_HUD, false)) m |= ImePolicyLogic.DEBUG_IME_MOD_FSM;
+        if (prefs(ctx).getBoolean(KEY_DEBUG_IME_ANDROID, false)) m |= ImePolicyLogic.DEBUG_IME_MOD_ANDROID;
+        if (prefs(ctx).getBoolean(KEY_DEBUG_IME_BUFFER, false)) m |= ImePolicyLogic.DEBUG_IME_MOD_BUFFER;
+        if (prefs(ctx).getBoolean(KEY_DEBUG_IME_EVENTS, false)) m |= ImePolicyLogic.DEBUG_IME_MOD_EVENTS;
+        return m;
+    }
+    public static boolean isDebugImeOverlayEnabled(Context ctx) {
+        return BuildFlags.DEBUG && prefs(ctx).getBoolean(KEY_DEBUG_IME_OVERLAY, false);
+    }
     public static void setDebugImeOverlayEnabled(Context ctx, boolean enabled) {
         if (!BuildFlags.DEBUG) return;
         prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_OVERLAY, enabled).apply();
     }
     public static boolean isAnyDebugOverlayEnabled(Context ctx) {
-        return isHudEnabled(ctx) || isDebugImeHudEnabled(ctx) || isDebugImeOverlayEnabled(ctx);
+        return isHudEnabled(ctx) || getDebugImeHudMask(ctx) != 0 || isDebugImeOverlayEnabled(ctx);
     }
     public static boolean isAnyImeDebugEnabled(Context ctx) {
-        return BuildFlags.DEBUG && (isDebugImeHudEnabled(ctx) || isDebugImeOverlayEnabled(ctx));
+        return BuildFlags.DEBUG && (getDebugImeHudMask(ctx) != 0 || isDebugImeOverlayEnabled(ctx));
     }
     public static int getDebugImeApiSim(Context ctx) {
         if (!BuildFlags.DEBUG) return ImePolicyLogic.DEBUG_IME_API_NATIVE;

@@ -1050,9 +1050,50 @@ public final class ImePolicyLogicTest {
         String hudTxt = snap.formatHudText();
         check(hudTxt.contains("IME WL_ACT #7")
             && hudTxt.contains("LVL:DIRECT(auto=BRIDGE,ovr=PIN_DIRECT)")
-            && hudTxt.contains("L1:OFF") && hudTxt.contains("API:29")
-            && hudTxt.contains("CUR:(100,200 2x30) VIS")
-            && hudTxt.contains("MON:1"), "ImeDebugSnapshot formatHudText");
+            && hudTxt.contains("CUR:(100,200 2x30)")
+            && hudTxt.contains("API:29"), "default ImeDebugSnapshot formatHudText");
+
+        /* Modular IME debug HUD bitmasks & helpers */
+        check("URI/GO".equals(ImePolicyLogic.formatEditorInfoSummary(0x11, 2)), "EditorInfo URI/GO");
+        check("PWD/NONE".equals(ImePolicyLogic.formatEditorInfoSummary(0x81, 1)), "EditorInfo PWD/NONE");
+        check("TEXT_NOSUG/ASCII".equals(ImePolicyLogic.formatEditorInfoSummary(0x80001, 0x80000001)),
+            "EditorInfo TEXT_NOSUG/ASCII");
+        check("ab\\ncd..".equals(ImePolicyLogic.sanitizeDebugPreview("ab\ncdef", 5)), "sanitizeDebugPreview");
+        check("CAM".equals(ImePolicyLogic.formatVirtualModMask(
+            ModifierRailLogic.MOD_CTRL | ModifierRailLogic.MOD_ALT | ModifierRailLogic.MOD_SUPER)),
+            "formatVirtualModMask");
+
+        int dbgFlags = ImePolicyLogic.DBG_FLAG_WIN_FOCUS | ImePolicyLogic.DBG_FLAG_IC_OPEN
+            | ImePolicyLogic.DBG_FLAG_IMM_ACTIVE | ImePolicyLogic.DBG_FLAG_MEM_EDITOR
+            | ImePolicyLogic.DBG_FLAG_PROVISIONAL | ImePolicyLogic.DBG_FLAG_SENT_PREEDIT
+            | ImePolicyLogic.DBG_FLAG_DEF_RESTART;
+        ImePolicyLogic.ImeDebugSnapshot fullSnap = new ImePolicyLogic.ImeDebugSnapshot(
+            3, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+            ImePolicyLogic.ImeLevel.SHOW, ImePolicyLogic.ImeLevel.SHOW,
+            ImePolicyLogic.UserOverride.AUTO,
+            ImePolicyLogic.BindingState.BOUND_WAYLAND, ImePolicyLogic.SoftUiIntent.SHOW,
+            false, cfgAndroidPassive, true, 3, 12, 6, 6, true, true,
+            412, 188, 2, 36, r1, curBox, tapBox, 35,
+            dbgFlags, 14, 0, 5, 764, "Fcitx5(zh_CN)", "URI/GO",
+            "nih", 2, 1, ModifierRailLogic.MOD_CTRL, "focusGainSync(prov) -> wlEn(ok)");
+        String onlyFsm = fullSnap.formatHudText(ImePolicyLogic.DEBUG_IME_MOD_FSM);
+        check(onlyFsm.contains("seq=14 ct=0/5") && onlyFsm.contains("[memEd prov]")
+            && !onlyFsm.contains("AND:") && !onlyFsm.contains("CUR:") && !onlyFsm.contains("EVT:"),
+            "FSM-only debug mask isolates FSM + transition flags");
+        String onlyAnd = fullSnap.formatHudText(ImePolicyLogic.DEBUG_IME_MOD_ANDROID);
+        check(onlyAnd.contains("AND: Fcitx5(zh_CN) · imeH=764px · EI:URI/GO")
+            && onlyAnd.contains("SES: WF=1 VF=0 IC=1 IMM=1 ACC=0 FS=0 ACT=0")
+            && !onlyAnd.contains("IME ") && !onlyAnd.contains("CUR:"),
+            "Android-only debug mask isolates IME/IMM/EditorInfo");
+        String onlyBuf = fullSnap.formatHudText(ImePolicyLogic.DEBUG_IME_MOD_BUFFER);
+        check(onlyBuf.contains("PRE:3\"nih\"(S)") && onlyBuf.contains("vMod:C")
+            && onlyBuf.contains("sup:2") && onlyBuf.contains("defRst") && onlyBuf.contains("batch:1")
+            && !onlyBuf.contains("AND:") && !onlyBuf.contains("EVT:"),
+            "Buffer-only debug mask isolates cursor/preedit/vMod/batch");
+        String onlyEvt = fullSnap.formatHudText(ImePolicyLogic.DEBUG_IME_MOD_EVENTS);
+        check("EVT: focusGainSync(prov) -> wlEn(ok)".equals(onlyEvt),
+            "Events-only debug mask isolates event trail");
+        check("".equals(fullSnap.formatHudText(0)), "zero debug mask yields empty string");
         check(ImePolicyLogic.normalizeDebugImeApiSim(0) == 0
             && ImePolicyLogic.normalizeDebugImeApiSim(29) == 29
             && ImePolicyLogic.normalizeDebugImeApiSim(30) == 30
