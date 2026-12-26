@@ -821,13 +821,24 @@ public final class ImePolicyLogic {
         return false;
     }
 
+    /**
+     * Legacy {@code manual} and {@code auto} both kept an on-screen IME button while a hardware
+     * keyboard was attached ({@code auto} for X11 / non-text-input windows, which have no other
+     * on-screen way to summon the IME window), so both migrate to {@link #FLOATING_BTN_ALWAYS};
+     * {@link #FLOATING_BTN_AUTO} would hide the button whenever a hardware keyboard is present.
+     */
     public static String migrateLegacyFloatingBtnMode(boolean hasNewKey, String newVal,
                                                       boolean hasLegacyKey, String legacyWinMode) {
         if (hasNewKey) return normalizeFloatingBtnMode(newVal);
-        if (hasLegacyKey && HW_KBD_IME_WIN_MANUAL.equals(normalizeHwKbdImeWindowMode(legacyWinMode))) {
+        if (hasLegacyKey && legacyWinModeKeptButton(normalizeHwKbdImeWindowMode(legacyWinMode))) {
             return FLOATING_BTN_ALWAYS;
         }
         return DEFAULT_FLOATING_BTN_MODE;
+    }
+
+    private static boolean legacyWinModeKeptButton(String normalizedLegacyWinMode) {
+        return HW_KBD_IME_WIN_MANUAL.equals(normalizedLegacyWinMode)
+            || HW_KBD_IME_WIN_AUTO.equals(normalizedLegacyWinMode);
     }
 
     /** Lossless per-app migration from legacy hwKbdImeWindowMode override. */
@@ -844,7 +855,7 @@ public final class ImePolicyLogic {
         String norm = normalizeFloatingBtnModeOverride(explicitOverride);
         if (!norm.isEmpty()) return norm;
         String leg = normalizeHwKbdImeWindowModeOverride(legacyWinOverride);
-        if (HW_KBD_IME_WIN_MANUAL.equals(leg)) return FLOATING_BTN_ALWAYS;
+        if (legacyWinModeKeptButton(leg)) return FLOATING_BTN_ALWAYS;
         return "";
     }
 

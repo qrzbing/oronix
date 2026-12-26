@@ -725,7 +725,8 @@ public final class ImePolicyLogicTest {
             "migrateLegacyHwKbdAutoShow");
         check("auto".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, "off"))
             && "always".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, "manual"))
-            && "auto".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, "auto"))
+            && "always".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, "auto"))
+            && "auto".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", false, "auto"))
             && "never".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(true, "never", true, "manual")),
             "migrateLegacyFloatingBtnMode");
         check("on".equals(ImePolicyLogic.migrateLegacyAppHwKbdAutoShow("", "auto"))
@@ -735,7 +736,8 @@ public final class ImePolicyLogicTest {
             && "on".equals(ImePolicyLogic.migrateLegacyAppHwKbdAutoShow("on", "off")),
             "migrateLegacyAppHwKbdAutoShow");
         check("always".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("", "manual"))
-            && "".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("", "auto"))
+            && "always".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("", "auto"))
+            && "".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("", "off"))
             && "never".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("never", "manual")),
             "migrateLegacyAppFloatingBtnMode");
 
