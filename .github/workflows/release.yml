@@ -266,6 +266,10 @@ jobs:
           fi
 
           if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" \
+              --title "Oronix ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
             gh release upload "$TAG" \
               "$RELEASE_APK" "$RELEASE_SHA" \
               "$DEBUG_APK" "$DEBUG_SHA" \
@@ -280,5 +284,5 @@ jobs:
               "$KB_DEBUG_APK" "$KB_DEBUG_SHA" \
               --title "Oronix ${TAG}" \
               --notes-file "$NOTES_FILE" \
-              "${EXTRA_FLAGS[@]}"
+              ${EXTRA_FLAGS[@]+"${EXTRA_FLAGS[@]}"}
           fi

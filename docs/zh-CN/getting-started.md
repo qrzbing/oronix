@@ -9,10 +9,10 @@ Oronix 让你无需 Termux、`proot` 或虚拟机，就能在未 Root 的 Androi
 ## 系统要求与下载
 
 - **支持设备**：Android 10 及以上（`minSdk=29`，`targetSdk=35`），原生 **`arm64-v8a`** 架构（软件与硬件加速 Linux 窗口均基于 Android `ASurfaceControl` 呈现；暂不支持 `x86_64` 设备及基于 ARM 转译层的 `x86_64` 模拟器）。
-- **获取安装包**：预构建 APK 发布于 [GitHub Releases](https://github.com/qrzbing/oronix/releases)，包含正式标签版本与滚动 `prerelease` 构建：
+- **获取安装包**：预构建 APK 发布于 [GitHub Releases](https://github.com/Era-Nova/oronix/releases)，包含正式版本（`vX.Y.Z`）与 RC 预发布版本（`vX.Y.Z-rcN`）：
   - **`oronix-v*.apk`（正式版，约 1.4 MB）**：精简、已剥离调试符号的正式版，适合日常使用。安装包内不附带任何第三方 GPU 驱动，且主包零无障碍权限。
   - **`oronix-v*-debug.apk`**：同签名版本，保留未剥离的原生调试符号，便于排查崩溃与提交问题反馈（可直接覆盖安装在正式版之上，不丢失数据）。
-  - **`oronix-keybridge-v*.apk` *（可选，Release 约 50 KB）* 及 `-debug.apk`**：与主包同密钥签名的独立零权限（无 `INTERNET`）无障碍伴生插件，用于在平板外接实体键盘时抢回被系统拦截的 `Super/Win`、`Alt+Tab`、`Alt+F4` 等快捷键——详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)。（滚动预发布同步提供 `oronix-prerelease*.apk` 与 `oronix-keybridge-prerelease*.apk`。）
+  - **`oronix-keybridge-v*.apk` *（可选，Release 约 42 KB）* 及 `-debug.apk`**：与主包同密钥签名的独立零权限（无 `INTERNET`）无障碍伴生插件，用于在平板外接实体键盘时抢回被系统拦截的 `Super/Win`、`Alt+Tab`、`Alt+F4` 等快捷键——详见 [键盘、输入法与 KeyBridge](./keyboard-and-ime.md)。
 - **应用语言**：Oronix 内置**英文**与**简体中文**。随时可在 **设置 → 应用语言** 中切换（`English`、`简体中文` 或 `跟随系统`）——此设置仅更改 Android 应用界面，不会影响 Linux 容器内的语言环境（`LANG`）。欢迎社区贡献更多语言翻译，详见 [app/i18n/README.md](../../app/i18n/README.md)。
 
 ---

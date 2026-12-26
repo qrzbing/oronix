@@ -122,6 +122,16 @@ All 7 static gates in `./tools/check-arch.sh` run as part of `make test-java` an
   - When a navigation row already shows a self-explanatory right-hand summary value, omit its subtitle (`null`) or keep it to a single concise line; place multi-line technical explanations and security warnings inside the dedicated subpage (`SECTION_COMPAT`, `SECTION_PERMISSIONS`, etc.).
 - **Intuitive domain boundaries (no hidden cross-domain sub-settings)**: Keep **On-Screen Keyboard** (`SECTION_IME_MODE`) strictly for soft-keyboard layout; keep local physical keyboard input mode, shortcuts, key remapping, and KeyBridge together under **Hardware Keyboard & Shortcuts** (`SECTION_KEYBINDINGS`); group low-frequency rendering/sandbox/clipboard toggles under **Rendering & Compatibility** (`SECTION_COMPAT`) and host/kernel/PID diagnostics inside **About** (`SECTION_ABOUT`).
 - **Flow-wrapping chips & actionable badges**: Multi-chip and hero button rows must use `UiKit.flowRow()` (`UiKit.FlowLayout`) paired with `ChipLinearLayout` (never rigid single-row horizontal `LinearLayout`s that ellipsize status pills). Keep card watermarks low-alpha (e.g., `0.16f`) so foreground text remains legible in light and dark themes, and make actionable status chips (`UiKit.clickableGpuChip` / `UiKit.clickableMetaChip`) route directly to their fix/management screen.
+- **RC Pre-release ("打预发布") & Formal Release ("发正式版") workflow** (rolling `prerelease` tag is retired; all pre-releases use SemVer RC tags `vX.Y.Z-rcN`):
+  - **RC Pre-release (`vX.Y.Z-rcN`)**:
+    1. Target the **next** version (`vX.Y.Z-rc1`, `vX.Y.Z-rc2`, ...; never suffix an already-released version like `v0.5.9-1` because SemVer sorts `0.5.9-1 < 0.5.9`).
+    2. Strictly increment `android:versionCode` (+1 on every RC and +1 again on the final release so users upgrade in place `v0.5.9 → rc1 → rc2 → v0.5.10`), and set `android:versionName="X.Y.Z-rcN"` in `app/AndroidManifest.xml` (plus `keybridge/AndroidManifest.xml` while still present), `MirrorLogic.DEFAULT_USER_AGENT`, and `OronixActivity.FALLBACK_VERSION`.
+    3. Do **not** add an RC section to `CHANGELOG.md` (`release.yml` automatically builds grouped `feat`/`fix` notes from commits since the previous tag) and do **not** update `updates-v1.json`.
+    4. Run tests, commit `chore: bump version to X.Y.Z-rcN`, tag `vX.Y.Z-rcN`, and push branch + tag → `release.yml` marks the GitHub Release as `--prerelease` and `oronix-tg-webhook` automatically delivers it to the **Telegram dev group** (`#oronix #prerelease` + Debug APK, leaving the formal channel untouched).
+  - **Formal Release (`vX.Y.Z`)**:
+    1. Strictly increment `android:versionCode` (+1 above the last RC or stable release) and set `versionName="X.Y.Z"` across the same 4 files.
+    2. Add a concise 2-level bilingual section (`## vX.Y.Z (YYYY-MM-DD)`) to `CHANGELOG.md` using `- 概括内容` / `  - 细节`.
+    3. Commit, tag `vX.Y.Z`, and push → GitHub Release (`Latest`) + Telegram formal channel (`#oronix #release` + Release APK) & dev group (`#oronix #debug` + Debug APK), then publish the updated entry to `Era-Nova/oronix-packages/catalog/updates-v1.json`.
 - **Concise 2-level `CHANGELOG.md` convention** (mandatory on every `v*` release):
   - Write each release item in a strict 2-level bullet hierarchy:
     ```markdown
@@ -202,7 +212,7 @@ make apk BUILD_TYPE=debug
 - **Do** keep UI work off the main thread (`AsyncActionRunner.runAsync` / `runWithProgress`) for logcat, `/proc`, `ApplicationExitInfo`, EGL probes, file I/O, and Nix commands.
 - **Do** extract testable pure-JVM logic into `*Logic` classes and register them in `tools/check-arch.sh` and `Makefile`.
 - **Do** keep `SettingsSearchLogic` (+ `SettingsSearchLogicTest`), EN/`zh-CN` i18n keys, and affected EN/`docs/zh-CN/` navigation paths in sync whenever adding, renaming, or moving settings (following the `UI, Settings Information Architecture & Doc-Sync Rules` above).
-- **Do** write `CHANGELOG.md` entries in concise 2-level format (`- 概括内容` / `  - 细节`) so GitHub Releases and Telegram publish only top-level summaries without truncation.
+- **Do** write `CHANGELOG.md` entries in concise 2-level format (`- 概括内容` / `  - 细节`) so GitHub Releases and Telegram publish only top-level summaries without truncation, and use SemVer RC tags (`vX.Y.Z-rcN` with strictly monotonic `versionCode`) for pre-releases ("打预发布").
 - **Do** run `make i18n && make test-jni && make test-java && ./tools/check-arch.sh` (and `make test-janux` when touching `janux/`) before committing.
 - **Don't** add Gradle files, AndroidX dependencies, `AlertDialog`/`Spinner`, wildcard `today.honkai.oronix.*` imports, or bundled third-party GPU `.so` drivers.
 - **Don't** bypass `SharedNixStore.NIX_LOCK` or hold Wayland `g_lock` across blocking/GPU/Binder operations.

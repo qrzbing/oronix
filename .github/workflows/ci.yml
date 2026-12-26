@@ -1,4 +1,4 @@
-name: CI & Pre-release
+name: CI
 
 on:
   push:
@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build:
@@ -75,8 +75,6 @@ jobs:
               make keybridge-apk BUILD_TYPE=debug
             "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-keybridge.apk
             cp build/oronix-keybridge.apk build/artifacts/oronix-keybridge-debug.apk
-
-            echo "signed_release=true" >> "$GITHUB_OUTPUT"
           else
             echo "Release signing secrets unavailable; building debug APKs with debug keystore."
             make apk BUILD_TYPE=debug
@@ -86,7 +84,6 @@ jobs:
             make keybridge-apk BUILD_TYPE=debug
             "$BUILD_TOOLS/apksigner" verify --print-certs build/oronix-keybridge.apk
             cp build/oronix-keybridge.apk build/artifacts/oronix-keybridge-debug.apk
-            echo "signed_release=false" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Clean up temporary keystore
@@ -99,72 +96,6 @@ jobs:
           name: oronix-apk-${{ github.sha }}
           path: build/artifacts/*.apk
           retention-days: 14
-
-      - name: Publish rolling pre-release
-        if: (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master') && github.event_name != 'pull_request' && steps.build_apk.outputs.signed_release == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          TAG="prerelease"
-          SHORT_SHA="${GITHUB_SHA::7}"
-          VER="$(sed -n 's/.*android:versionName="\([^"]*\)".*/\1/p' app/AndroidManifest.xml | head -n 1)"
-          RELEASE_APK="build/oronix-prerelease.apk"
-          RELEASE_SHA="build/oronix-prerelease.apk.sha256"
-          DEBUG_APK="build/oronix-prerelease-debug.apk"
-          DEBUG_SHA="build/oronix-prerelease-debug.apk.sha256"
-          KB_RELEASE_APK="build/oronix-keybridge-prerelease.apk"
-          KB_RELEASE_SHA="build/oronix-keybridge-prerelease.apk.sha256"
-          KB_DEBUG_APK="build/oronix-keybridge-prerelease-debug.apk"
-          KB_DEBUG_SHA="build/oronix-keybridge-prerelease-debug.apk.sha256"
-
-          cp build/artifacts/oronix-release.apk "$RELEASE_APK"
-          cp build/artifacts/oronix-debug.apk "$DEBUG_APK"
-          cp build/artifacts/oronix-keybridge-release.apk "$KB_RELEASE_APK"
-          cp build/artifacts/oronix-keybridge-debug.apk "$KB_DEBUG_APK"
-          (cd build && sha256sum "$(basename "$RELEASE_APK")" > "$(basename "$RELEASE_SHA")")
-          (cd build && sha256sum "$(basename "$DEBUG_APK")" > "$(basename "$DEBUG_SHA")")
-          (cd build && sha256sum "$(basename "$KB_RELEASE_APK")" > "$(basename "$KB_RELEASE_SHA")")
-          (cd build && sha256sum "$(basename "$KB_DEBUG_APK")" > "$(basename "$KB_DEBUG_SHA")")
-
-          git tag -f "$TAG" "$GITHUB_SHA"
-          git push -f origin "refs/tags/$TAG"
-
-          NOTES=$(cat <<EOF
-          Rolling pre-release build from \`${GITHUB_REF_NAME}\` @ \`${SHORT_SHA}\` (manifest \`${VER}\`).
-
-          All APKs (Oronix main & optional zero-network KeyBridge companion, release and debug) are signed with the same release key; supports in-place upgrades to and from tagged releases.
-          Use \`oronix-prerelease-debug.apk\` (unstripped native symbols & debug DEX) for crash logs or bug reports.
-
-          \`\`\`
-          $(cat "$RELEASE_SHA")
-          $(cat "$DEBUG_SHA")
-          $(cat "$KB_RELEASE_SHA")
-          $(cat "$KB_DEBUG_SHA")
-          \`\`\`
-          EOF
-          )
-
-          if gh release view "$TAG" >/dev/null 2>&1; then
-            gh release edit "$TAG" \
-              --title "Pre-release (${SHORT_SHA})" \
-              --notes "$NOTES" \
-              --prerelease
-            gh release upload "$TAG" \
-              "$RELEASE_APK" "$RELEASE_SHA" \
-              "$DEBUG_APK" "$DEBUG_SHA" \
-              "$KB_RELEASE_APK" "$KB_RELEASE_SHA" \
-              "$KB_DEBUG_APK" "$KB_DEBUG_SHA" \
-              --clobber
-          else
-            gh release create "$TAG" \
-              "$RELEASE_APK" "$RELEASE_SHA" \
-              "$DEBUG_APK" "$DEBUG_SHA" \
-              "$KB_RELEASE_APK" "$KB_RELEASE_SHA" \
-              "$KB_DEBUG_APK" "$KB_DEBUG_SHA" \
-              --title "Pre-release (${SHORT_SHA})" \
-              --notes "$NOTES" \
-              --prerelease
-          fi
 
   test-janux-arm64:
     runs-on: ubuntu-24.04-arm

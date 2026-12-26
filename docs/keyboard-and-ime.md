@@ -116,7 +116,7 @@ On non-rooted Android, only an `AccessibilityService` (`FLAG_REQUEST_FILTER_KEY_
 
 ### Installation & Setup
 
-1. **Install matching-signature APKs**: Open **Oronix → Settings → Components & Extensions** (also linked directly from **Settings → Hardware Keyboard & Shortcuts**) to download, SHA-256-verify, and same-signer-verify `oronix-keybridge` in one tap once published in `updates-v1.json` — or manually install `oronix-keybridge-v*.apk` (`oronix-keybridge-prerelease.apk` for rolling pre-releases, with `-debug.apk` variants also published) from the **same** GitHub Release, or build both locally with the same keystore via `make apk keybridge-apk` (see [Building from Source](./building.md)). Mismatched signatures are rejected automatically.
+1. **Install matching-signature APKs**: Open **Oronix → Settings → Components & Extensions** (also linked directly from **Settings → Hardware Keyboard & Shortcuts**) to download, SHA-256-verify, and same-signer-verify `oronix-keybridge` in one tap once published in `updates-v1.json` — or manually install `oronix-keybridge-v*.apk` (with `-debug.apk` variants also published) from [GitHub Releases](https://github.com/Era-Nova/oronix-keyboard/releases), or build both locally with the same keystore via `make apk keybridge-apk` (see [Building from Source](./building.md)). Mismatched signatures are rejected automatically.
 2. **Allow Restricted Settings (Android 13–15 sideloads)**:
    - Open Android **Settings → Apps → Oronix KeyBridge** → tap the top-right **⋮** menu → **Allow restricted settings**.
 3. **Enable Accessibility Service**:

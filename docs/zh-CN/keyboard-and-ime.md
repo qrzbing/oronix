@@ -116,7 +116,7 @@ Oronix 同时覆盖触屏软键盘（Gboard、搜狗、百度、三星等）、U
 
 ### 安装与开启步骤
 
-1. **安装同源同签名 APK**：打开 **Oronix → 设置 → 扩展与组件**（也可从 **设置 → 实体键盘与快捷键** 的快捷入口直达），清单发布后即可一键下载并通过 SHA-256 与同签名校验直接安装/升级 `oronix-keybridge`；也可手动从**同一版本** GitHub Release 下载安装 `oronix-keybridge-v*.apk`（滚动预发布为 `oronix-keybridge-prerelease.apk`，同页也提供 `-debug.apk`；或自行源码编译时用同一密钥执行 `make apk keybridge-apk`，详见 [从源码构建](./building.md)）。签名不一致会被安全校验拒绝。
+1. **安装同源同签名 APK**：打开 **Oronix → 设置 → 扩展与组件**（也可从 **设置 → 实体键盘与快捷键** 的快捷入口直达），清单发布后即可一键下载并通过 SHA-256 与同签名校验直接安装/升级 `oronix-keybridge`；也可手动从 [GitHub Releases](https://github.com/Era-Nova/oronix-keyboard/releases) 下载安装 `oronix-keybridge-v*.apk`（同页也提供 `-debug.apk`；或自行源码编译时用同一密钥执行 `make apk keybridge-apk`，详见 [从源码构建](./building.md)）。签名不一致会被安全校验拒绝。
 2. **解锁 Android 13–15「受限设置」**（侧载安装必需）：
    - 进入系统 **设置 → 应用 → Oronix KeyBridge** → 点击右上角 **⋮** → 选择 **允许受限制的设置**。
 3. **开启无障碍服务**：

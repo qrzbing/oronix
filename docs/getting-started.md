@@ -9,10 +9,10 @@ Oronix lets you run unmodified Linux CLI and GUI applications (Wayland and rootl
 ## Requirements & Downloads
 
 - **Supported devices**: Android 10+ (`minSdk=29`, `targetSdk=35`), native **`arm64-v8a`** (uses Android `ASurfaceControl` for software and hardware-accelerated Linux window presentation; `x86_64` devices and ARM-translated `x86_64` emulators are not supported).
-- **Downloads**: Prebuilt APKs are published on [GitHub Releases](https://github.com/qrzbing/oronix/releases), including both tagged releases and rolling `prerelease` builds:
+- **Downloads**: Prebuilt APKs are published on [GitHub Releases](https://github.com/Era-Nova/oronix/releases), including stable releases (`vX.Y.Z`) and tagged RC pre-releases (`vX.Y.Z-rcN`):
   - **`oronix-v*.apk` (`release`, ~1.4 MB)**: Compact, stripped production build for daily use. Ships with zero bundled third-party GPU drivers and zero Accessibility permissions.
   - **`oronix-v*-debug.apk`**: Same-signature build containing unstripped native symbols for crash investigation and bug reports (can be installed directly over a release build without losing data).
-  - **`oronix-keybridge-v*.apk` *(Optional, ~50 KB release)* & `-debug.apk`**: Separate, zero-permission (zero `INTERNET`) Accessibility companion APK signed with the same release key for reclaiming OEM-hijacked physical keyboard shortcuts (`Super/Win`, `Alt+Tab`, `Alt+F4`, etc.) on tablets — see [Keyboard, IME, Shortcuts & KeyBridge](./keyboard-and-ime.md). (Rolling pre-releases publish matching `oronix-prerelease*.apk` and `oronix-keybridge-prerelease*.apk` assets.)
+  - **`oronix-keybridge-v*.apk` *(Optional, ~42 KB release)* & `-debug.apk`**: Separate, zero-permission (zero `INTERNET`) Accessibility companion APK signed with the same release key for reclaiming OEM-hijacked physical keyboard shortcuts (`Super/Win`, `Alt+Tab`, `Alt+F4`, etc.) on tablets — see [Keyboard, IME, Shortcuts & KeyBridge](./keyboard-and-ime.md).
 - **App language**: Oronix ships with **English** and **Simplified Chinese**. Switch anytime under **Settings → App Language** (`English`, `Simplified Chinese`, or `Follow System`) — this changes only the Android UI and leaves your guest Linux locale (`LANG`) untouched. Community translations are welcome; see [app/i18n/README.md](../app/i18n/README.md).
 
 ---
