@@ -721,6 +721,29 @@ public final class PrefsStore {
         prefs(ctx).edit().putString(
             KEY_IME_FLOATING_BTN_LONG_PRESS, ImePolicyLogic.normalizeFloatingBtnLongPressAction(action)).apply();
     }
+    public static boolean isImeSettingsDefault(Context ctx) {
+        return ImePolicyLogic.IME_MODE_RESIZE.equals(getImeMode(ctx))
+            && isImeAutoPopupEnabled(ctx)
+            && EXT_HW_KBD_ANDROID_IME.equals(getLocalHwKbdMode(ctx))
+            && !isHwKbdAutoShowImeEnabled(ctx)
+            && ImePolicyLogic.DEFAULT_FLOATING_BTN_MODE.equals(getImeFloatingBtnMode(ctx))
+            && ImePolicyLogic.DEFAULT_FLOATING_BTN_TAP_ACTION.equals(getImeFloatingBtnTapAction(ctx))
+            && ImePolicyLogic.DEFAULT_FLOATING_BTN_LONG_PRESS_ACTION.equals(getImeFloatingBtnLongPressAction(ctx))
+            && ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY.equals(getImeDismissPolicy(ctx));
+    }
+    public static void resetImeSettings(Context ctx) {
+        prefs(ctx).edit()
+            .remove(KEY_IME_MODE)
+            .remove(KEY_IME_AUTO_POPUP)
+            .remove(KEY_LOCAL_HW_KBD_MODE)
+            .remove(KEY_LOCAL_HW_KBD_IME_WINDOW)
+            .remove(KEY_HW_KBD_AUTO_SHOW)
+            .remove(KEY_IME_FLOATING_BTN_MODE)
+            .remove(KEY_IME_FLOATING_BTN_TAP)
+            .remove(KEY_IME_FLOATING_BTN_LONG_PRESS)
+            .remove(KEY_IME_DISMISS_POLICY)
+            .apply();
+    }
     public static String getFileDialogMode(Context ctx) {
         if (ctx == null) return ExternalDisplayLogic.DEFAULT_FILE_DIALOG_MODE;
         SharedPreferences sp = prefs(ctx);

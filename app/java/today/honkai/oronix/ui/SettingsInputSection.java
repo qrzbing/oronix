@@ -238,7 +238,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             ImePolicyLogic.FLOATING_BTN_NEVER
         };
         String[] btnModeLabels = {
-            I18n.t(S.setsec_ime_btn_auto_short),
+            I18n.t(S.setsec_ime_btn_auto_opt),
             I18n.t(S.setsec_ime_btn_always_short),
             I18n.t(S.setsec_ime_btn_never_short)
         };
@@ -250,7 +250,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             ImePolicyLogic.ACTION_NONE
         };
         String[] tapActLabels = {
-            I18n.t(S.setsec_ime_act_soft_short),
+            I18n.t(S.setsec_ime_act_soft_def),
             I18n.t(S.setsec_ime_act_bridge_short),
             I18n.t(S.setsec_ime_act_picker_short),
             I18n.t(S.setsec_ime_act_menu_short),
@@ -264,7 +264,7 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
             ImePolicyLogic.ACTION_NONE
         };
         String[] longActLabels = {
-            I18n.t(S.setsec_ime_act_menu_short),
+            I18n.t(S.setsec_ime_act_menu_def),
             I18n.t(S.setsec_ime_act_picker_short),
             I18n.t(S.setsec_ime_act_bridge_short),
             I18n.t(S.setsec_ime_act_soft_short),
@@ -332,6 +332,24 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
                 WaylandServer.refreshDisplaySettings();
                 host.render();
             });
+
+        /* 7. Reset IME settings */
+        form.section(I18n.t(S.setsec_kbd_sec_reset), card -> card
+            .action(I18n.t(S.setsec_ime_reset_title), I18n.t(S.setsec_ime_reset_sub), true, () -> {
+                if (PrefsStore.isImeSettingsDefault(act)) {
+                    Toast.makeText(act, I18n.t(S.setsec_ime_already_default), Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                UiKit.styledConfirmDialog(act, p,
+                    I18n.t(S.setsec_ime_reset_confirm_title),
+                    I18n.t(S.setsec_ime_reset_confirm_msg),
+                    I18n.t(S.common_reset), true, () -> {
+                        PrefsStore.resetImeSettings(act);
+                        WaylandServer.refreshDisplaySettings();
+                        Toast.makeText(act, I18n.t(S.setsec_ime_reset_done), Toast.LENGTH_SHORT).show();
+                        host.render();
+                    });
+            }));
 
         form.footer(I18n.t(S.setsec_ime_footer));
     }
