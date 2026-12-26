@@ -212,7 +212,8 @@ static void check_ro_and_nested_rw(int is_dyn) {
     TEST_ASSERT_ERRNO(fchown(ro_fd, 0, 0), EROFS);
     TEST_ASSERT_ERRNO(fsetxattr(ro_fd, "user.jx", "v", 1, 0), EROFS);
     TEST_ASSERT_ERRNO(fremovexattr(ro_fd, "user.jx"), EROFS);
-    TEST_ASSERT_ERRNO(utimensat(ro_fd, NULL, ts, 0), EROFS);
+    TEST_ASSERT_ERRNO(futimens(ro_fd, ts), EROFS);
+    TEST_ASSERT_ERRNO(syscall(SYS_utimensat, ro_fd, (const char *)NULL, ts, 0), EROFS);
     TEST_ASSERT_ERRNO(fchownat(ro_fd, "", 0, 0, AT_EMPTY_PATH), EROFS);
 
     char pfd_path[128], pdir_path[256];
@@ -282,7 +283,7 @@ static void check_ro_and_nested_rw(int is_dyn) {
         if (cfd < 0) _exit(92);
         if (write(p_ready[1], &cfd, sizeof(cfd)) != (ssize_t)sizeof(cfd)) _exit(93);
         char c = 0;
-        (void)read(p_done[0], &c, 1);
+        if (read(p_done[0], &c, 1) < 0) _exit(94);
         close(cfd);
         _exit(0);
     }
