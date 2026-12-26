@@ -37,6 +37,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.GamepadServer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
@@ -490,9 +491,9 @@ public final class WaylandActivity extends Activity
     @Override public String getHwKbdMode() { return WaylandServer.windowHwKbdMode(this, winId, ""); }
     @Override public String getHwKbdImeWindowMode() { return WaylandServer.windowHwKbdImeWindowMode(this, winId); }
     @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, winId); }
-    @Override public boolean isImeDebugActive() { return PrefsStore.isAnyImeDebugEnabled(this); }
+    @Override public boolean isImeDebugActive() { return BuildFlags.DEBUG && PrefsStore.isAnyImeDebugEnabled(this); }
     @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
-        hud.updateImeDebugSnapshot(snapshot);
+        if (BuildFlags.DEBUG) hud.updateImeDebugSnapshot(snapshot);
     }
     @Override public int getActiveVirtualModMask() { return input != null ? input.getActiveVirtualModMask() : 0; }
 

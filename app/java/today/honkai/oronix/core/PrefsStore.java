@@ -10,6 +10,7 @@ import java.util.Map;
 import org.json.JSONArray;
 import org.json.JSONObject;
 import today.honkai.oronix.GamepadServer;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.S;
@@ -580,15 +581,21 @@ public final class PrefsStore {
 
     public static boolean isHudEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_HUD_ENABLED, false); }
     public static void setHudEnabled(Context ctx, boolean enabled) { prefs(ctx).edit().putBoolean(KEY_HUD_ENABLED, enabled).apply(); }
-    public static boolean isDebugImeHudEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_DEBUG_IME_HUD, false); }
-    public static void setDebugImeHudEnabled(Context ctx, boolean enabled) { prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_HUD, enabled).apply(); }
-    public static boolean isDebugImeOverlayEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_DEBUG_IME_OVERLAY, false); }
-    public static void setDebugImeOverlayEnabled(Context ctx, boolean enabled) { prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_OVERLAY, enabled).apply(); }
+    public static boolean isDebugImeHudEnabled(Context ctx) { return BuildFlags.DEBUG && prefs(ctx).getBoolean(KEY_DEBUG_IME_HUD, false); }
+    public static void setDebugImeHudEnabled(Context ctx, boolean enabled) {
+        if (!BuildFlags.DEBUG) return;
+        prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_HUD, enabled).apply();
+    }
+    public static boolean isDebugImeOverlayEnabled(Context ctx) { return BuildFlags.DEBUG && prefs(ctx).getBoolean(KEY_DEBUG_IME_OVERLAY, false); }
+    public static void setDebugImeOverlayEnabled(Context ctx, boolean enabled) {
+        if (!BuildFlags.DEBUG) return;
+        prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_OVERLAY, enabled).apply();
+    }
     public static boolean isAnyDebugOverlayEnabled(Context ctx) {
         return isHudEnabled(ctx) || isDebugImeHudEnabled(ctx) || isDebugImeOverlayEnabled(ctx);
     }
     public static boolean isAnyImeDebugEnabled(Context ctx) {
-        return isDebugImeHudEnabled(ctx) || isDebugImeOverlayEnabled(ctx);
+        return BuildFlags.DEBUG && (isDebugImeHudEnabled(ctx) || isDebugImeOverlayEnabled(ctx));
     }
     public static String getHudPosition(Context ctx) {
         return HudLogic.normalizePosition(prefs(ctx).getString(KEY_HUD_POSITION, HudLogic.POS_TOP_END));

@@ -13,6 +13,7 @@ import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
 import android.widget.TextView;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.input.ImePolicyLogic;
 
@@ -86,7 +87,7 @@ public final class WaylandHudController {
             @Override public int getCutoutLeft() { return act.viewport.getRawCutoutLeft(); }
             @Override public int getCutoutRight() { return act.viewport.getRawCutoutRight(); }
             @Override public ImePolicyLogic.ImeDebugSnapshot queryImeDebugSnapshot() {
-                return act.ime != null ? act.ime.buildDebugSnapshot() : null;
+                return (BuildFlags.DEBUG && act.ime != null) ? act.ime.buildDebugSnapshot() : null;
             }
         });
     }
@@ -144,6 +145,7 @@ public final class WaylandHudController {
     }
 
     public void updateImeDebugSnapshot(ImePolicyLogic.ImeDebugSnapshot snap) {
+        if (!BuildFlags.DEBUG) return;
         lastImeSnapshot = snap;
         Activity act = host.getHostActivity();
         if (!resumed || act == null || act.isFinishing() || act.isDestroyed()) return;
@@ -163,8 +165,8 @@ public final class WaylandHudController {
         }
         int wid = host.getHudWinId();
         boolean wantRender = PrefsStore.isHudEnabled(act) && wid > 0;
-        boolean wantImeHud = PrefsStore.isDebugImeHudEnabled(act);
-        boolean wantImeOverlay = PrefsStore.isDebugImeOverlayEnabled(act);
+        boolean wantImeHud = BuildFlags.DEBUG && PrefsStore.isDebugImeHudEnabled(act);
+        boolean wantImeOverlay = BuildFlags.DEBUG && PrefsStore.isDebugImeOverlayEnabled(act);
         boolean wantCapsule = wantRender || wantImeHud;
 
         if (!wantRender) {
@@ -173,7 +175,7 @@ public final class WaylandHudController {
         if (!wantCapsule && capsule != null && capsule.getVisibility() != View.GONE) {
             capsule.setVisibility(View.GONE);
         }
-        if (!wantImeOverlay && imeOverlayView != null && imeOverlayView.getVisibility() != View.GONE) {
+        if (BuildFlags.DEBUG && !wantImeOverlay && imeOverlayView != null && imeOverlayView.getVisibility() != View.GONE) {
             imeOverlayView.setVisibility(View.GONE);
         }
         if (!wantCapsule && !wantImeOverlay) {
@@ -185,7 +187,7 @@ public final class WaylandHudController {
         }
         if (host.getHudRoot() == null) return;
 
-        if (wantImeOverlay) {
+        if (BuildFlags.DEBUG && wantImeOverlay) {
             ensureImeOverlayView();
             if (imeOverlayView != null && imeOverlayView.getVisibility() != View.VISIBLE) {
                 imeOverlayView.setVisibility(View.VISIBLE);
@@ -194,8 +196,10 @@ public final class WaylandHudController {
         if (wantCapsule) {
             ensureCapsuleViews();
             if (renderRow != null) renderRow.setVisibility(wantRender ? View.VISIBLE : View.GONE);
-            if (dividerView != null) dividerView.setVisibility((wantRender && wantImeHud) ? View.VISIBLE : View.GONE);
-            if (imeStateView != null) imeStateView.setVisibility(wantImeHud ? View.VISIBLE : View.GONE);
+            if (BuildFlags.DEBUG) {
+                if (dividerView != null) dividerView.setVisibility((wantRender && wantImeHud) ? View.VISIBLE : View.GONE);
+                if (imeStateView != null) imeStateView.setVisibility(wantImeHud ? View.VISIBLE : View.GONE);
+            }
             updateCapsuleCorners(wantImeHud);
             updateInsets();
             if (capsule != null) {
@@ -206,7 +210,7 @@ public final class WaylandHudController {
             }
         }
 
-        if (wantImeHud || wantImeOverlay) {
+        if (BuildFlags.DEBUG && (wantImeHud || wantImeOverlay)) {
             ImePolicyLogic.ImeDebugSnapshot snap = host.queryImeDebugSnapshot();
             if (snap != null) lastImeSnapshot = snap;
             if (imeStateView != null && wantImeHud) {
@@ -257,6 +261,7 @@ public final class WaylandHudController {
     }
 
     private void ensureImeOverlayView() {
+        if (!BuildFlags.DEBUG) return;
         FrameLayout root = host.getHudRoot();
         Activity act = host.getHostActivity();
         if (imeOverlayView != null || root == null || act == null) return;
@@ -320,26 +325,30 @@ public final class WaylandHudController {
         cap.addView(rRow, new LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        View div = new View(act);
-        div.setBackgroundColor(0x28FFFFFF);
-        div.setVisibility(View.GONE);
-        LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, host.dp(1)));
-        divLp.topMargin = host.dp(3);
-        divLp.bottomMargin = host.dp(3);
-        cap.addView(div, divLp);
+        View div = null;
+        TextView imeTv = null;
+        if (BuildFlags.DEBUG) {
+            div = new View(act);
+            div.setBackgroundColor(0x28FFFFFF);
+            div.setVisibility(View.GONE);
+            LinearLayout.LayoutParams divLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, host.dp(1)));
+            divLp.topMargin = host.dp(3);
+            divLp.bottomMargin = host.dp(3);
+            cap.addView(div, divLp);
 
-        TextView imeTv = new TextView(act);
-        imeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
-        imeTv.setTypeface(Typeface.MONOSPACE);
-        imeTv.setTextColor(0xFF93C5FD);
-        imeTv.setIncludeFontPadding(false);
-        imeTv.setLineSpacing(host.dp(1), 1f);
-        imeTv.setClickable(false);
-        imeTv.setFocusable(false);
-        imeTv.setVisibility(View.GONE);
-        cap.addView(imeTv, new LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            imeTv = new TextView(act);
+            imeTv.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f);
+            imeTv.setTypeface(Typeface.MONOSPACE);
+            imeTv.setTextColor(0xFF93C5FD);
+            imeTv.setIncludeFontPadding(false);
+            imeTv.setLineSpacing(host.dp(1), 1f);
+            imeTv.setClickable(false);
+            imeTv.setFocusable(false);
+            imeTv.setVisibility(View.GONE);
+            cap.addView(imeTv, new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        }
 
         FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT,

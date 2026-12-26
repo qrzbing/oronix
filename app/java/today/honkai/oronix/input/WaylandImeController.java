@@ -16,6 +16,7 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.widget.FrameLayout;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.x11.X11ImeBridge;
 
@@ -651,17 +652,19 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
 
     /** Forces a fresh debug snapshot emission (e.g. immediately after enabling Debug HUD/Overlay). */
     public void refreshDebugSnapshot() {
+        if (!BuildFlags.DEBUG) return;
         emitDebugSnapshotIfActive();
     }
 
     public ImePolicyLogic.ImeDebugSnapshot buildDebugSnapshot() {
+        if (!BuildFlags.DEBUG) return null;
         Configuration cfg = hostConfig();
         return buildDebugSnapshotInternal(
             computeGuestTarget(), isHardKeyboardActive(cfg), resolveEffectiveConfig());
     }
 
     private void emitDebugSnapshotIfActive() {
-        if (!host.isImeDebugActive() || !isHostAlive()) return;
+        if (!BuildFlags.DEBUG || !host.isImeDebugActive() || !isHostAlive()) return;
         Configuration cfg = hostConfig();
         emitDebugSnapshotIfActive(
             computeGuestTarget(), isHardKeyboardActive(cfg), resolveEffectiveConfig());
@@ -670,7 +673,7 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
     private void emitDebugSnapshotIfActive(ImePolicyLogic.GuestTarget target,
                                            boolean hwKbd,
                                            ImePolicyLogic.EffectiveImeConfig effCfg) {
-        if (!host.isImeDebugActive() || !isHostAlive()) return;
+        if (!BuildFlags.DEBUG || !host.isImeDebugActive() || !isHostAlive()) return;
         host.onImeDebugSnapshotChanged(buildDebugSnapshotInternal(target, hwKbd, effCfg));
     }
 

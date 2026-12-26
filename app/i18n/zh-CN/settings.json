@@ -488,6 +488,7 @@
   "setsec.gamepad_test_btn": "测试震动",
   "setsec.gamepad_test_failed": "%s 不支持震动测试",
   "setsec.gamepad_test_ok": "已向 %s 发送震动测试",
+  "setsec.hud_debug_only_toast": "此调试功能仅在 Debug 构建版本中可用",
   "setsec.hud_enable_sub": "完全穿透触摸的轻量悬浮胶囊，显示当前渲染路径（Turnip / PanVK / Vulkan dmabuf / wl_shm）与帧率",
   "setsec.hud_enable_title": "渲染路径与帧率 (GPU / FPS)",
   "setsec.hud_footer": "所有调试模块默认关闭且零运行时开销（不创建视图、不启动定时器、不写入合成器计数）。浮层自动避让挖孔区域并完全穿透触摸与鼠标输入。绿点 = 异步 GPU dmabuf；黄点 = sync/poll 回退；灰蓝点 = wl_shm。",

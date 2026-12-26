@@ -59,6 +59,7 @@ import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.GamepadServer;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
@@ -166,7 +167,7 @@ public final class DesktopHostActivity extends Activity implements
         @Override public int getCutoutLeft() { return safeLeftPx; }
         @Override public int getCutoutRight() { return safeRightPx; }
         @Override public ImePolicyLogic.ImeDebugSnapshot queryImeDebugSnapshot() {
-            return ime.buildDebugSnapshot();
+            return BuildFlags.DEBUG ? ime.buildDebugSnapshot() : null;
         }
     });
     private DesktopSessionHost sessionHost;
@@ -1169,9 +1170,9 @@ public final class DesktopHostActivity extends Activity implements
             : WaylandServer.windowHwKbdImeWindowMode(this, getImeWinId());
     }
     @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, getImeWinId()); }
-    @Override public boolean isImeDebugActive() { return PrefsStore.isAnyImeDebugEnabled(this); }
+    @Override public boolean isImeDebugActive() { return BuildFlags.DEBUG && PrefsStore.isAnyImeDebugEnabled(this); }
     @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
-        hud.updateImeDebugSnapshot(snapshot);
+        if (BuildFlags.DEBUG) hud.updateImeDebugSnapshot(snapshot);
     }
     @Override public boolean getImeCursorTransform(float[] outOffsetScale) {
         int wid = getImeWinId();

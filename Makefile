@@ -533,14 +533,20 @@ apk: android-bins
 	@rm -rf build/pkg/lib build/classes build/dex build/gen build/i18n-assets build/res.zip build/base.apk build/aligned.apk build/aapt-rules.pro build/mapping.txt
 	@mkdir -p build/classes build/dex build/gen build/i18n-assets build/pkg/lib/arm64-v8a
 	"$(JAVA_HOME)/bin/java" tools/I18nCompiler.java app/i18n build/gen build/i18n-assets
+	@mkdir -p build/gen/today/honkai/oronix && \
+		printf 'package today.honkai.oronix;\npublic final class BuildFlags {\n    public static final boolean DEBUG = %s;\n    private BuildFlags() {}\n}\n' \
+		"$(if $(filter debug,$(BUILD_TYPE)),true,false)" > build/gen/today/honkai/oronix/BuildFlags.java
 	cp build/jni/arm64-v8a/*.so build/pkg/lib/arm64-v8a/
 	"$(BUILD_TOOLS)/aapt2" compile --dir app/res -o build/res.zip
 	"$(BUILD_TOOLS)/aapt2" link -o build/base.apk -I "$(ANDROID_JAR)" \
 		--manifest app/AndroidManifest.xml -A app/assets -A build/i18n-assets --java build/gen --proguard build/aapt-rules.pro build/res.zip
 	PATH="$(JAVA_HOME)/bin:$$PATH" javac --release 11 -Xlint:deprecation \
 		-classpath "$(ANDROID_JAR)" -d build/classes \
-		$$(find app/java -name '*.java' | sort) build/gen/today/honkai/oronix/R.java build/gen/today/honkai/oronix/S.java
-	@rm -f build/classes/today/honkai/oronix/S.class
+		$$(find app/java -name '*.java' | sort) \
+		build/gen/today/honkai/oronix/R.java \
+		build/gen/today/honkai/oronix/S.java \
+		build/gen/today/honkai/oronix/BuildFlags.java
+	@rm -f build/classes/today/honkai/oronix/S.class build/classes/today/honkai/oronix/BuildFlags.class
 ifeq ($(USE_R8),1)
 	"$(if $(JAVA_HOME),$(JAVA_HOME)/bin/java,java)" -Xmx2G -cp "$(D8_JAR)" com.android.tools.r8.R8 \
 		$(D8_MODE_FLAGS) --min-api 29 --lib "$(ANDROID_JAR)" \

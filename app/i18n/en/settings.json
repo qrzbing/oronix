@@ -488,6 +488,7 @@
   "setsec.gamepad_test_btn": "Test Rumble",
   "setsec.gamepad_test_failed": "Rumble not supported on %s",
   "setsec.gamepad_test_ok": "Tested rumble on %s",
+  "setsec.hud_debug_only_toast": "This debug module requires a Debug build of Oronix",
   "setsec.hud_enable_sub": "Touch-passthrough capsule showing active renderer (Turnip / PanVK / Vulkan dmabuf / wl_shm) and FPS",
   "setsec.hud_enable_title": "Render Path & FPS",
   "setsec.hud_footer": "All debug modules are disabled by default with zero runtime overhead (no overlay views, timers, or compositor counters). Overlays automatically avoid cutouts and never block touch or mouse input. Green dot = async GPU dmabuf; amber = sync/poll fallback; slate = wl_shm.",

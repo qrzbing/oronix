@@ -15,6 +15,7 @@ import android.widget.TextView;
 import android.widget.Toast;
 import java.util.Arrays;
 import java.util.List;
+import today.honkai.oronix.BuildFlags;
 import today.honkai.oronix.I18n;
 import today.honkai.oronix.LinuxService;
 import today.honkai.oronix.R;
@@ -440,14 +441,24 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 })
             .toggle(
                 I18n.t(S.setsec_hud_ime_state_title), I18n.t(S.setsec_hud_ime_state_sub),
-                PrefsStore.isDebugImeHudEnabled(act), on -> {
+                BuildFlags.DEBUG && PrefsStore.isDebugImeHudEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
                     PrefsStore.setDebugImeHudEnabled(act, on);
                     WaylandServer.refreshDisplaySettings();
                     host.render();
                 })
             .toggle(
                 I18n.t(S.setsec_hud_ime_overlay_title), I18n.t(S.setsec_hud_ime_overlay_sub),
-                PrefsStore.isDebugImeOverlayEnabled(act), on -> {
+                BuildFlags.DEBUG && PrefsStore.isDebugImeOverlayEnabled(act), on -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        host.render();
+                        return;
+                    }
                     PrefsStore.setDebugImeOverlayEnabled(act, on);
                     WaylandServer.refreshDisplaySettings();
                     host.render();
