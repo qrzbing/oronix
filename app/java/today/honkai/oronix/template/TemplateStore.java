@@ -635,6 +635,14 @@ public final class TemplateStore {
         dst.orientation = ViewportLayoutLogic.normalizeOrientation(src.orientation);
         dst.imeMode = ImePolicyLogic.normalizeImeModeOverride(src.imeMode);
         dst.disableAutoIme = src.disableAutoIme;
+        dst.imeAutoPopup = ImePolicyLogic.normalizeAutoShowOverride(src.imeAutoPopup);
+        if (dst.imeAutoPopup.isEmpty() && dst.disableAutoIme) {
+            dst.imeAutoPopup = ImePolicyLogic.AUTO_SHOW_TAP;
+        }
+        dst.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(src.hwKbdMode);
+        dst.hwKbdAutoShow = ImePolicyLogic.normalizeAutoPopupOverride(src.hwKbdAutoShow);
+        dst.floatingBtnMode = ImePolicyLogic.normalizeFloatingBtnModeOverride(src.floatingBtnMode);
+        dst.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicyOverride(src.imeDismissPolicy);
         dst.backMode = ViewportLayoutLogic.normalizeBackModeOverride(src.backMode);
         dst.windowSize = ViewportLayoutLogic.normalizeWindowSize(src.windowSize);
         dst.recipe = DesktopEntryLogic.normalizeRecipeOverride(src.recipe);

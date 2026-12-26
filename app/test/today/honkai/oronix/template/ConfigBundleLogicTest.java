@@ -180,6 +180,11 @@ public final class ConfigBundleLogicTest {
         d.extDockPos = "left";
         d.extHwKbdMode = "direct";
         d.localHwKbdMode = "direct";
+        d.hwKbdAutoShow = true;
+        d.imeFloatingBtnMode = "always";
+        d.imeFloatingBtnTapAction = "toggle_bridge";
+        d.imeFloatingBtnLongPressAction = "ime_picker";
+        d.imeSwitchToast = true;
         d.localHwKbdImeWindow = "auto";
         d.fileDialogMode = "android_saf";
         d.castCodec = "hevc";
@@ -269,7 +274,10 @@ public final class ConfigBundleLogicTest {
             && Boolean.TRUE.equals(pd.extAutoProject) && "1080p_fit".equals(pd.extResolution)
             && Boolean.TRUE.equals(pd.extOledDim) && Boolean.TRUE.equals(pd.extModBarRight)
             && "left".equals(pd.extDockPos) && "direct".equals(pd.extHwKbdMode)
-            && "direct".equals(pd.localHwKbdMode) && "auto".equals(pd.localHwKbdImeWindow)
+            && "direct".equals(pd.localHwKbdMode) && Boolean.TRUE.equals(pd.hwKbdAutoShow)
+            && "always".equals(pd.imeFloatingBtnMode) && "toggle_bridge".equals(pd.imeFloatingBtnTapAction)
+            && "ime_picker".equals(pd.imeFloatingBtnLongPressAction) && Boolean.TRUE.equals(pd.imeSwitchToast)
+            && "auto".equals(pd.localHwKbdImeWindow)
             && "android_saf".equals(pd.fileDialogMode)
             && "hevc".equals(pd.castCodec) && "4k".equals(pd.castResCap)
             && "trackpad".equals(pd.touchMode) && Math.abs(pd.trackpadSensitivity - 1.75f) < 0.01f
@@ -284,6 +292,33 @@ public final class ConfigBundleLogicTest {
             && Boolean.TRUE.equals(pd.extTabletLeftHanded) && Boolean.FALSE.equals(pd.extTabletHideDock)
             && Boolean.TRUE.equals(pd.keepCpuAwake),
             "all displayAndInput settings round-tripped");
+
+        /* External-display "Follow Global" (empty override) must survive a backup round-trip. */
+        d.extHwKbdMode = "";
+        ConfigBundleLogic.ConfigBundle pFollow = ConfigBundleLogic.parseJson(ConfigBundleLogic.serialize(b), false);
+        check("".equals(pFollow.globalSettings.displayAndInput.extHwKbdMode),
+            "extHwKbdMode follow-global override round-trips as empty");
+        d.extHwKbdMode = "android_ime";
+        pFollow = ConfigBundleLogic.parseJson(ConfigBundleLogic.serialize(b), false);
+        check("android_ime".equals(pFollow.globalSettings.displayAndInput.extHwKbdMode),
+            "extHwKbdMode explicit android_ime override round-trips");
+        d.extHwKbdMode = "direct";
+
+        /* Touch auto-show threshold round-trips; a legacy boolean bundle migrates (true -> focus, false -> tap). */
+        d.imeAutoShow = "manual";
+        pFollow = ConfigBundleLogic.parseJson(ConfigBundleLogic.serialize(b), false);
+        check("manual".equals(pFollow.globalSettings.displayAndInput.imeAutoShow),
+            "imeAutoShow threshold round-trips");
+        String autoShowJson = ConfigBundleLogic.serialize(b);
+        check(autoShowJson.contains("\"imeAutoShow\": \"manual\""), "backup JSON writes imeAutoShow as a string");
+        ConfigBundleLogic.ConfigBundle pLegacyOff = ConfigBundleLogic.parseJson(
+            autoShowJson.replace("\"imeAutoShow\": \"manual\"", "\"imeAutoPopup\": false"), false);
+        ConfigBundleLogic.ConfigBundle pLegacyOn = ConfigBundleLogic.parseJson(
+            autoShowJson.replace("\"imeAutoShow\": \"manual\"", "\"imeAutoPopup\": true"), false);
+        check("tap".equals(pLegacyOff.globalSettings.displayAndInput.imeAutoShow)
+            && "focus".equals(pLegacyOn.globalSettings.displayAndInput.imeAutoShow),
+            "legacy boolean imeAutoPopup migrates to the auto-show threshold");
+        d.imeAutoShow = null;
 
         ConfigBundleLogic.NetworkAndMirrorsSettings pn = p.globalSettings.networkAndMirrors;
         check("corp-mirror".equals(pn.mirror) && Boolean.FALSE.equals(pn.syncMirrors)

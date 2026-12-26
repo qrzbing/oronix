@@ -251,7 +251,7 @@ public final class SettingsSearchLogic {
         entries.add(new Entry(
             TARGET_IME_MODE, secInput, I18n.t(S.main_set_ime_mode),
             I18n.t(S.main_set_ime_mode_sub),
-            "ime soft keyboard on-screen virtual resize overlay layout 软键盘 屏幕键盘 输入法 压缩窗口 悬浮覆盖"));
+            "ime soft keyboard on-screen virtual resize overlay layout physical hardware direct latch dismiss auto popup candidate 软键盘 屏幕键盘 输入法 压缩窗口 悬浮覆盖 实体键盘 直通 锁存 候选条 自动弹出"));
         entries.add(new Entry(
             TARGET_BACK_MODE, secInput, I18n.t(S.main_set_back_mode),
             I18n.t(S.main_set_back_mode_sub),
@@ -274,10 +274,6 @@ public final class SettingsSearchLogic {
             TARGET_USB, secComponents, I18n.t(S.main_set_usb),
             I18n.t(S.setsec_usb_sub),
             "usb usbbridge libusb fastboot adb dfu dfu-util openocd stlink jtag esp32 esptool flasher serial otg termux-usb oronix-usb /dev/bus/usb /mnt/usb flash drive external ssd dolphin dualsense switch pro sdl hid hidapi libusb hid 烧录 刷机 串口 外设 透传 调试器 u盘 移动硬盘 usb存储 可移动存储 文件管理器 体感 陀螺仪"));
-        entries.add(new Entry(
-            TARGET_HUD, secComponents, I18n.t(S.main_set_hud),
-            I18n.t(S.main_set_hud_sub),
-            "hud fps frame rate performance overlay gpu path dmabuf shm 性能 浮窗 帧率 监控"));
         entries.add(new Entry(
             TARGET_COMPAT, secComponents, I18n.t(S.main_set_compat_render),
             I18n.t(S.main_set_compat_render_sub),
@@ -350,6 +346,10 @@ public final class SettingsSearchLogic {
             I18n.t(api31Plus ? S.main_set_phantom_sub : S.rel_page_sub),
             "phantom process limit 32 child process sigkill 137 adb developer options oom lmkd wakelock diagnostics report 子进程 幽灵进程 限制 后台防杀 32 进程 崩溃 诊断 报告 唤醒锁"));
         entries.add(new Entry(
+            TARGET_HUD, secServiceAbout, I18n.t(S.main_set_hud),
+            I18n.t(S.main_set_hud_sub),
+            "debug hud fps frame rate performance overlay gpu path dmabuf shm ime state cursor bounds inspector api 29 30 32 simulate 调试 调试与浮窗 调试浮窗 性能 浮窗 帧率 监控 输入法 光标 框 模拟低版本"));
+        entries.add(new Entry(
             TARGET_LOGS, secServiceAbout, I18n.t(S.main_set_all_logs),
             I18n.t(S.main_set_all_logs_short),
             "logs logcat wayland event app output export debug 日志 事件 输出 调试"));
@@ -394,16 +394,47 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_input_gesture_sec),
             "three finger 3-finger mmb middle button drag gesture 三指 中键 拖动 手势"));
 
-        /* Hardware Keyboard & Shortcuts sub-settings */
-        String grpKbd = I18n.t(S.main_set_keybindings);
+        /* Input Method (IME) sub-settings */
+        String grpIme = I18n.t(S.main_set_ime_mode);
         entries.add(new Entry(
-            TARGET_KEYBINDINGS, grpKbd, I18n.t(S.setsec_ime_sec_hw_kbd),
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_hw_kbd),
             I18n.t(S.setsec_ime_hw_kbd_direct_title),
             "physical hardware keyboard local direct passthrough android ime bridge xr desktop 本机 实体键盘 物理键盘 直通 输入法桥接"));
         entries.add(new Entry(
-            TARGET_KEYBINDINGS, grpKbd, I18n.t(S.setsec_ime_sec_hw_win),
-            I18n.t(S.setsec_ime_hw_win_auto_title),
-            "hardware physical keyboard ime window candidate bar floating button xime gboard toggle ime 实体键盘 候选条 候选项 输入法窗口 悬浮键盘 唤起 输入法"));
+            TARGET_IME_MODE, grpIme, I18n.t(S.distro_ime_pan),
+            I18n.t(S.setsec_ime_sec_layout),
+            "pan follow caret cursor shift view keyboard covers text menu closes resize overlay 平移 跟随光标 上移 键盘挡住 菜单消失 悬浮覆盖"));
+        entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_auto_popup),
+            I18n.t(S.setsec_ime_auto_show_focus_title) + " \u00b7 " + I18n.t(S.setsec_ime_auto_show_tap_title)
+                + " \u00b7 " + I18n.t(S.setsec_ime_auto_show_manual_title),
+            "soft keyboard auto show popup touch focus tap manual threshold 软键盘 自动弹出 触屏 焦点 点击 手动 时机"));
+        entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_hw_auto_show_title),
+            I18n.t(S.setsec_ime_sec_compat),
+            "hardware physical keyboard ime window candidate bar xime gboard auto show 实体键盘 候选条 候选项 输入法窗口 自动请求"));
+        entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_floating_btn),
+            I18n.t(S.setsec_ime_btn_tap_title) + " \u00b7 " + I18n.t(S.setsec_ime_btn_long_title),
+            "floating button tap long press action menu ime picker switch keyboard 悬浮按钮 悬浮键盘 点按 长按 菜单 切换输入法"));
+        entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_dismiss),
+            I18n.t(S.setsec_ime_dismiss_latch_title),
+            "ime dismiss latch auto reset restore bridge direct passthrough 锁存 保持直通 切框恢复 手动切换"));
+        entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_switch_toast_title),
+            I18n.t(S.setsec_ime_sec_feedback),
+            "ime switch toast notification indicator current input method 切换输入法 提示 通知"));
+
+        /* Debug Overlay sub-settings */
+        String grpHud = I18n.t(S.main_set_hud);
+        entries.add(new Entry(
+            TARGET_HUD, grpHud, I18n.t(S.setsec_hud_ime_state_title),
+            I18n.t(S.setsec_hud_ime_overlay_title),
+            "debug overlay ime state inspector cursor rect bounds highlight translucent logcat trace log 调试浮窗 输入法状态 光标框 可视化 半透明 日志 状态机"));
+
+        /* Hardware Keyboard & Shortcuts sub-settings */
+        String grpKbd = I18n.t(S.main_set_keybindings);
         entries.add(new Entry(
             TARGET_KEYBINDINGS, grpKbd, I18n.t(S.setsec_kbd_sec_remap),
             I18n.t(S.setsec_kbd_remap_caps_sub),

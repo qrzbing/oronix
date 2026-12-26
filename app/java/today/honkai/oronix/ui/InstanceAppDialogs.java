@@ -41,7 +41,27 @@ final class InstanceAppDialogs {
     };
 
     private static final String[] IME_MODE_KEYS = {
-        "", ImePolicyLogic.IME_MODE_RESIZE, ImePolicyLogic.IME_MODE_OVERLAY
+        "", ImePolicyLogic.IME_MODE_RESIZE, ImePolicyLogic.IME_MODE_OVERLAY, ImePolicyLogic.IME_MODE_PAN
+    };
+
+    private static final String[] AUTO_POPUP_KEYS = {
+        "", ImePolicyLogic.AUTO_POPUP_ON, ImePolicyLogic.AUTO_POPUP_OFF
+    };
+
+    private static final String[] AUTO_SHOW_KEYS = {
+        "", ImePolicyLogic.AUTO_SHOW_FOCUS, ImePolicyLogic.AUTO_SHOW_TAP, ImePolicyLogic.AUTO_SHOW_MANUAL
+    };
+
+    private static final String[] HW_KBD_MODE_KEYS = {
+        "", PrefsStore.EXT_HW_KBD_ANDROID_IME, PrefsStore.EXT_HW_KBD_DIRECT
+    };
+
+    private static final String[] FLOATING_BTN_MODE_KEYS = {
+        "", ImePolicyLogic.FLOATING_BTN_AUTO, ImePolicyLogic.FLOATING_BTN_ALWAYS, ImePolicyLogic.FLOATING_BTN_NEVER
+    };
+
+    private static final String[] IME_DISMISS_KEYS = {
+        "", ImePolicyLogic.IME_DISMISS_LATCH, ImePolicyLogic.IME_DISMISS_AUTO_RESET
     };
 
     private InstanceAppDialogs() {}
@@ -150,22 +170,72 @@ final class InstanceAppDialogs {
 
         ChoiceField<String> imeModeField = null;
         ChoiceField<String> autoImeField = null;
+        ChoiceField<String> hwKbdModeField = null;
+        ChoiceField<String> hwKbdAutoShowField = null;
+        ChoiceField<String> floatingBtnField = null;
+        ChoiceField<String> imeDismissField = null;
         ChoiceField<String> backModeField = null;
         if (!app.terminal) {
             String[] imeLabels = {
                 I18n.t(S.inst_ime_opt_follow, PrefsStore.imeModeLabel(PrefsStore.getImeMode(act))),
                 I18n.t(S.inst_ime_opt_resize),
-                I18n.t(S.inst_ime_opt_overlay)
+                I18n.t(S.inst_ime_opt_overlay),
+                I18n.t(S.inst_ime_opt_pan)
             };
             imeModeField = singleChoiceField(act, p, I18n.t(S.inst_app_ime_layout),
                 IME_MODE_KEYS, imeLabels, cur.imeMode);
             box.addView(imeModeField.root, UiKit.lpMatchWrap(act, 12, 0));
 
-            String[] autoKeys = { "on", "off" };
-            String[] autoLabels = { I18n.t(S.inst_auto_ime_on), I18n.t(S.inst_auto_ime_off) };
+            String globalAutoLabel = PrefsStore.imeAutoShowLabel(PrefsStore.getImeAutoShow(act));
+            String curAutoOv = ImePolicyLogic.normalizeAutoShowOverride(cur.imeAutoPopup);
+            if (curAutoOv.isEmpty() && cur.disableAutoIme) curAutoOv = ImePolicyLogic.AUTO_SHOW_TAP;
+            String[] autoLabels = {
+                I18n.t(S.inst_ime_opt_follow, globalAutoLabel),
+                I18n.t(S.setsec_ime_auto_show_focus_short),
+                I18n.t(S.setsec_ime_auto_show_tap_short),
+                I18n.t(S.setsec_ime_auto_show_manual_short)
+            };
             autoImeField = singleChoiceField(act, p, I18n.t(S.inst_app_auto_ime),
-                autoKeys, autoLabels, cur.disableAutoIme ? "off" : "on");
+                AUTO_SHOW_KEYS, autoLabels, curAutoOv);
             box.addView(autoImeField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+            String[] hwKbdLabels = {
+                I18n.t(S.inst_ime_opt_follow, PrefsStore.hwKbdModeLabel(PrefsStore.getLocalHwKbdMode(act))),
+                I18n.t(S.setsec_ime_hw_kbd_android_short),
+                I18n.t(S.setsec_ime_hw_kbd_direct_short)
+            };
+            hwKbdModeField = singleChoiceField(act, p, I18n.t(S.inst_app_hw_kbd_mode),
+                HW_KBD_MODE_KEYS, hwKbdLabels, cur.hwKbdMode);
+            box.addView(hwKbdModeField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+            String globalHwAutoLabel = I18n.t(PrefsStore.isHwKbdAutoShowImeEnabled(act) ? S.common_enabled : S.common_disabled);
+            String[] hwAutoLabels = {
+                I18n.t(S.inst_ime_opt_follow, globalHwAutoLabel),
+                I18n.t(S.common_enabled),
+                I18n.t(S.common_disabled)
+            };
+            hwKbdAutoShowField = singleChoiceField(act, p, I18n.t(S.inst_app_hw_kbd_auto_show),
+                AUTO_POPUP_KEYS, hwAutoLabels, cur.hwKbdAutoShow);
+            box.addView(hwKbdAutoShowField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+            String[] btnLabels = {
+                I18n.t(S.inst_ime_opt_follow, PrefsStore.imeFloatingBtnModeLabel(PrefsStore.getImeFloatingBtnMode(act))),
+                I18n.t(S.setsec_ime_btn_auto_short),
+                I18n.t(S.setsec_ime_btn_always_short),
+                I18n.t(S.setsec_ime_btn_never_short)
+            };
+            floatingBtnField = singleChoiceField(act, p, I18n.t(S.inst_app_floating_ime_btn),
+                FLOATING_BTN_MODE_KEYS, btnLabels, cur.floatingBtnMode);
+            box.addView(floatingBtnField.root, UiKit.lpMatchWrap(act, 12, 0));
+
+            String[] dismissLabels = {
+                I18n.t(S.inst_ime_opt_follow, PrefsStore.imeDismissPolicyLabel(PrefsStore.getImeDismissPolicy(act))),
+                I18n.t(S.setsec_ime_dismiss_latch_short),
+                I18n.t(S.setsec_ime_dismiss_reset_short)
+            };
+            imeDismissField = singleChoiceField(act, p, I18n.t(S.inst_app_ime_dismiss),
+                IME_DISMISS_KEYS, dismissLabels, cur.imeDismissPolicy);
+            box.addView(imeDismissField.root, UiKit.lpMatchWrap(act, 12, 0));
 
             String[] backLabels = {
                 I18n.t(S.inst_ime_opt_follow, PrefsStore.backModeLabel(PrefsStore.getBackMode(act))),
@@ -208,6 +278,10 @@ final class InstanceAppDialogs {
         ChoiceField<String> finalRecipe = recipeField;
         ChoiceField<String> finalImeMode = imeModeField;
         ChoiceField<String> finalAutoIme = autoImeField;
+        ChoiceField<String> finalHwKbdMode = hwKbdModeField;
+        ChoiceField<String> finalHwKbdAutoShow = hwKbdAutoShowField;
+        ChoiceField<String> finalFloatingBtn = floatingBtnField;
+        ChoiceField<String> finalImeDismiss = imeDismissField;
         ChoiceField<String> finalBackMode = backModeField;
 
         UiKit.StyledDialog sd = UiKit.styledDialog(act, p, app.name, sv);
@@ -241,7 +315,16 @@ final class InstanceAppDialogs {
             if (finalRecipe != null) base.recipe = finalRecipe.get();
             base.orientation = orientField.get();
             if (finalImeMode != null) base.imeMode = finalImeMode.get();
-            if (finalAutoIme != null) base.disableAutoIme = "off".equals(finalAutoIme.get());
+            if (finalAutoIme != null) {
+                base.imeAutoPopup = finalAutoIme.get();
+                /* Legacy flag kept in sync for older readers: any non-focus threshold. */
+                base.disableAutoIme = !base.imeAutoPopup.isEmpty()
+                    && !ImePolicyLogic.AUTO_SHOW_FOCUS.equals(base.imeAutoPopup);
+            }
+            if (finalHwKbdMode != null) base.hwKbdMode = finalHwKbdMode.get();
+            if (finalHwKbdAutoShow != null) base.hwKbdAutoShow = finalHwKbdAutoShow.get();
+            if (finalFloatingBtn != null) base.floatingBtnMode = finalFloatingBtn.get();
+            if (finalImeDismiss != null) base.imeDismissPolicy = finalImeDismiss.get();
             if (finalBackMode != null) base.backMode = finalBackMode.get();
             base.extraArgs = argsField.getTrimmed();
             base.extraEnv = envField.getText();

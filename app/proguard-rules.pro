@@ -42,6 +42,7 @@
     static void onWmFocusedWinChanged(int);
     static void onWmWinAction(int, int);
     static void onWmHostAction(int, int);
+    static void onWindowWmRequest(int, int, int, int);
 }
 
 # app/jni/audio/pabridge.c (libpabridge.so)

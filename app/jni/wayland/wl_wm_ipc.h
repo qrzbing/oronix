@@ -29,6 +29,7 @@ void wl_wm_ipc_stop(void);
 /* Lock-free state queries. */
 int  wl_wm_ipc_is_connected(void);
 int  wl_wm_ipc_wants_vsync(void);
+int  wl_wm_ipc_get_hit_rect(uint32_t win_id, struct orwm_hit_rect *out);
 
 /* C-side hit-rect input fast-path (returns 1 if routed directly to Wayland in C, 0 if sent to WM). */
 int  wl_wm_ipc_dispatch_touch(uint32_t action, uint32_t time_ms, uint32_t active_id,

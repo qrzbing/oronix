@@ -47,6 +47,13 @@ public final class ImePolicyLogicTest {
             && "resize".equals(ImePolicyLogic.resolveImeMode("overlay", "resize"))
             && "overlay".equals(ImePolicyLogic.resolveImeMode("overlay", ""))
             && "resize".equals(ImePolicyLogic.resolveImeMode("resize", "")), "resolveImeMode");
+        check("pan".equals(ImePolicyLogic.normalizeImeMode("pan"))
+            && "pan".equals(ImePolicyLogic.normalizeImeModeOverride("pan"))
+            && "pan".equals(ImePolicyLogic.resolveImeMode("resize", "pan"))
+            && "pan".equals(ImePolicyLogic.resolveImeMode("pan", ""))
+            && "overlay".equals(ImePolicyLogic.resolveImeMode("pan", "overlay")), "pan layout mode normalize/resolve");
+        check(ImePolicyLogic.isImeOverlay("pan") && ImePolicyLogic.isImePan("pan")
+            && !ImePolicyLogic.isImePan("overlay") && !ImePolicyLogic.isImePan("resize"), "pan is a non-resizing layout");
         check(ImePolicyLogic.isImeOverlay("overlay") && !ImePolicyLogic.isImeOverlay("resize") && !ImePolicyLogic.isImeOverlay(""),
             "isImeOverlay");
 
@@ -266,33 +273,43 @@ public final class ImePolicyLogicTest {
             "touch-only android_ime clears manual override");
 
         /* 8. Pre-IME key interception guard */
-        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, true, false, false, false),
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, false, true, false, false, false),
             "preIme: Ctrl/Alt/Meta shortcut intercepted");
-        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, true, false, false),
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, false, false, true, false, false),
             "preIme: Shift+Space intercepted");
-        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, false, true, false),
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, false, false, false, true, false),
             "preIme: forcePreImeKey seam intercepted");
-        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, false, false, false),
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, false, false, false, false, false),
             "preIme: bare Shift / normal typing passes to IME");
-        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, true, true, false, false, false),
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, true, true, false, false, false),
             "preIme: active CJK composing blocks new Ctrl/Alt/Meta intercept");
-        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, true, false, true, false, false),
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, true, false, true, false, false),
             "preIme: active CJK composing blocks new Shift+Space intercept");
-        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, true, false, false, true, false),
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, true, false, false, true, false),
             "preIme: active CJK composing blocks new forcePreImeKey intercept");
-        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, false, false, true),
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, false, false, false, false, true),
             "preIme: tracked DOWN pairs repeat/UP even after releasing modifiers");
-        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, true, false, false, false, true),
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, true, false, false, false, true),
             "preIme: tracked DOWN still pairs UP even if composing became active");
-        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, false, true, true, true, true),
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, true, false, false, false, true, true, true, true),
             "preIme: virtual keyboard never intercepted");
-        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, true, false, false, true, true, true, true),
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, false, true, false, false, true, true, true, true),
             "preIme: system keys never intercepted");
-        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, true, false, true, true, true, true),
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(true, false, false, true, false, true, true, true, true),
             "preIme: gamepad/joystick source never intercepted");
 
-        /* Exhaustive 8-bit truth table (256 combinations) */
-        for (int mask = 0; mask < 256; mask++) {
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, false, false, false, false, false),
+            "preIme: unbound (DIRECT) plain typing bypasses the IME");
+        check(ImePolicyLogic.shouldInterceptKeyPreIme(false, false, false, false, true, false, false, false, false),
+            "preIme: unbound bypasses the IME even if a stale composing flag is set");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, true, false, false, false, false, false, false, false),
+            "preIme: unbound still leaves the soft keyboard's own keys alone");
+        check(!ImePolicyLogic.shouldInterceptKeyPreIme(false, false, true, false, false, false, false, false, false),
+            "preIme: unbound still leaves system keys alone");
+
+        /* Exhaustive 9-bit truth table (512 combinations) */
+        for (int mask = 0; mask < 512; mask++) {
+            boolean imeBound = (mask & 256) != 0;
             boolean isVirtual = (mask & 1) != 0;
             boolean isSystem = (mask & 2) != 0;
             boolean isGamepad = (mask & 4) != 0;
@@ -302,12 +319,81 @@ public final class ImePolicyLogicTest {
             boolean forcePreIme = (mask & 64) != 0;
             boolean trackedDown = (mask & 128) != 0;
             boolean expected = !(isVirtual || isSystem || isGamepad)
-                && (trackedDown || (!imeComposing && (hasCtrlAltMeta || isShiftSpace || forcePreIme)));
+                && (!imeBound || trackedDown || (!imeComposing && (hasCtrlAltMeta || isShiftSpace || forcePreIme)));
             boolean actual = ImePolicyLogic.shouldInterceptKeyPreIme(
-                isVirtual, isSystem, isGamepad, imeComposing,
+                imeBound, isVirtual, isSystem, isGamepad, imeComposing,
                 hasCtrlAltMeta, isShiftSpace, forcePreIme, trackedDown);
             check(actual == expected, "preIme truth table mask=" + mask);
         }
+
+        /* 8b. Soft keyboard dismissed by the user vs. hidden for another reason */
+        {
+            ImePolicyLogic.EffectiveImeConfig onFocus = new ImePolicyLogic.EffectiveImeConfig(
+                "resize", ImePolicyLogic.AUTO_SHOW_FOCUS, ExternalDisplayLogic.HW_KBD_ANDROID_IME, true,
+                ImePolicyLogic.DEFAULT_FLOATING_BTN_MODE, ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY);
+            ImePolicyLogic.EffectiveImeConfig onTap = new ImePolicyLogic.EffectiveImeConfig(
+                "resize", ImePolicyLogic.AUTO_SHOW_TAP, ExternalDisplayLogic.HW_KBD_ANDROID_IME, true,
+                ImePolicyLogic.DEFAULT_FLOATING_BTN_MODE, ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY);
+            ImePolicyLogic.GuestTarget act = ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE;
+            ImePolicyLogic.UserOverride AUTO = ImePolicyLogic.UserOverride.AUTO;
+            ImePolicyLogic.UserOverride BRIDGE = ImePolicyLogic.UserOverride.PIN_BRIDGE;
+            ImePolicyLogic.UserOverride SHOW = ImePolicyLogic.UserOverride.PIN_SHOW;
+            check(ImePolicyLogic.isUserSoftUiDismissal(true, ImePolicyLogic.SoftUiIntent.SHOW),
+                "dismissal: focused window + wanted SHOW is the user's doing");
+            check(!ImePolicyLogic.isUserSoftUiDismissal(false, ImePolicyLogic.SoftUiIntent.SHOW),
+                "dismissal: a focus loss hides the IME by itself");
+            check(!ImePolicyLogic.isUserSoftUiDismissal(true, ImePolicyLogic.SoftUiIntent.PASSIVE)
+                && !ImePolicyLogic.isUserSoftUiDismissal(true, ImePolicyLogic.SoftUiIntent.HIDE),
+                "dismissal: our own hide is not a user dismissal");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(AUTO, act, false, onFocus, true) == BRIDGE,
+                "dismissal: touch + focus threshold latches the keyboard down");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(SHOW, act, false, onFocus, true) == BRIDGE,
+                "dismissal: releasing PIN_SHOW must not fall back into auto SHOW");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(AUTO, act, false, onFocus, false) == AUTO,
+                "hidden by focus loss: no latch, keyboard returns with focus");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(SHOW, act, false, onTap, true) == AUTO,
+                "dismissal: tap threshold just releases PIN_SHOW");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(AUTO, act, true, onFocus, true) == AUTO,
+                "dismissal: hardware keyboard candidate bar hiding carries no intent");
+            check(ImePolicyLogic.nextOverrideOnSoftUiHidden(ImePolicyLogic.UserOverride.PIN_DIRECT, act, false, onFocus, true)
+                    == ImePolicyLogic.UserOverride.PIN_DIRECT,
+                "dismissal: explicit PIN_DIRECT untouched");
+            /* The latch is released by evidence at least as strong as the dismissal. */
+            check(ImePolicyLogic.nextOverrideOnTextInputEnable(BRIDGE, onFocus.dismissPolicy, true, false) == AUTO,
+                "dismissal latch: a fresh editor focus releases it");
+            check(ImePolicyLogic.nextOverrideOnTextInputEnable(BRIDGE, onFocus.dismissPolicy, false, false) == BRIDGE,
+                "dismissal latch: a re-enable of the same editor does not");
+            check(ImePolicyLogic.nextOverrideOnEditTap(BRIDGE, act, false, onFocus, false) == AUTO,
+                "dismissal latch: an edit tap releases it");
+            check(ImePolicyLogic.evaluate(act, false, onFocus, BRIDGE, false).softUi == ImePolicyLogic.SoftUiIntent.PASSIVE,
+                "dismissal latch: bound, keyboard stays down");
+        }
+
+        /* 8c. Resize-layout keyboard bounce & layout hint */
+        check(ImePolicyLogic.isResizeLayoutBounce(false, false, true, false, 57L),
+            "bounce: disable-hide then re-show 57 ms later without a touch");
+        check(!ImePolicyLogic.isResizeLayoutBounce(true, false, true, false, 57L),
+            "bounce: overlay layout never resizes, so never bounces");
+        check(!ImePolicyLogic.isResizeLayoutBounce(false, true, true, false, 57L),
+            "bounce: hardware keyboard has no resizing soft keyboard");
+        check(!ImePolicyLogic.isResizeLayoutBounce(false, false, false, false, 57L),
+            "bounce: editor re-enabled but keyboard not re-shown");
+        check(!ImePolicyLogic.isResizeLayoutBounce(false, false, true, true, 57L),
+            "bounce: the user tapped the editor again themselves");
+        check(!ImePolicyLogic.isResizeLayoutBounce(false, false, true, false, ImePolicyLogic.RESIZE_BOUNCE_WINDOW_MS + 1L),
+            "bounce: too late to be a reaction to the resize");
+        check(!ImePolicyLogic.shouldShowLayoutHint(false, false, false, true, 1),
+            "hint: one bounce may be a coincidence");
+        check(ImePolicyLogic.shouldShowLayoutHint(false, false, false, true, 2),
+            "hint: offered on the second bounce");
+        check(!ImePolicyLogic.shouldShowLayoutHint(true, false, false, true, 5),
+            "hint: muted for this session");
+        check(!ImePolicyLogic.shouldShowLayoutHint(false, true, false, true, 5),
+            "hint: shown at most once per app per session");
+        check(!ImePolicyLogic.shouldShowLayoutHint(false, false, true, true, 5),
+            "hint: never stacked");
+        check(!ImePolicyLogic.shouldShowLayoutHint(false, false, false, false, 5),
+            "hint: no app to apply the override to");
 
         /* 9. Virtual-modifier soft-IME single-char shortcut resolution */
         int CTRL = ModifierRailLogic.MOD_CTRL;
@@ -626,6 +712,592 @@ public final class ImePolicyLogicTest {
         check(directPass == ImePolicyLogic.SoftImeAction.PASS, "vmod=0 commitText uses PASS singleton");
         ImePolicyLogic.SoftImeAction directComp = ImePolicyLogic.evaluateCommitShortcut("c", "", true, CTRL);
         check(directComp == ImePolicyLogic.SoftImeAction.PASS, "prior composing commitText uses PASS singleton");
+
+        /* 12. CursorAnchorInfo mode flags & coordinate mapping */
+        check(!ImePolicyLogic.shouldEmitImmediateCursorUpdate(0)
+            && !ImePolicyLogic.shouldMonitorCursorUpdates(0), "mode=0 disables immediate & monitor");
+        check(ImePolicyLogic.shouldEmitImmediateCursorUpdate(ImePolicyLogic.CURSOR_UPDATE_IMMEDIATE)
+            && !ImePolicyLogic.shouldMonitorCursorUpdates(ImePolicyLogic.CURSOR_UPDATE_IMMEDIATE),
+            "IMMEDIATE only");
+        check(!ImePolicyLogic.shouldEmitImmediateCursorUpdate(ImePolicyLogic.CURSOR_UPDATE_MONITOR)
+            && ImePolicyLogic.shouldMonitorCursorUpdates(ImePolicyLogic.CURSOR_UPDATE_MONITOR),
+            "MONITOR only");
+        int bothModes = ImePolicyLogic.CURSOR_UPDATE_IMMEDIATE | ImePolicyLogic.CURSOR_UPDATE_MONITOR;
+        check(ImePolicyLogic.shouldEmitImmediateCursorUpdate(bothModes)
+            && ImePolicyLogic.shouldMonitorCursorUpdates(bothModes), "IMMEDIATE | MONITOR");
+
+        check(ImePolicyLogic.computeCursorAnchorRect(10, 20, 0, 0, 0f, 0f, 1f, 1f, 1080, 2400, 2f) == null,
+            "zero-size cursor rect rejected");
+        check(ImePolicyLogic.computeCursorAnchorRect(10, 20, 2, 24, 0f, 0f, 0f, 1f, 1080, 2400, 2f) == null,
+            "zero scaleX rejected");
+        check(ImePolicyLogic.computeCursorAnchorRect(10, 20, 2, 24, Float.NaN, 0f, 1f, 1f, 1080, 2400, 2f) == null,
+            "NaN offset rejected");
+        ImePolicyLogic.CursorAnchorRect r1 = ImePolicyLogic.computeCursorAnchorRect(
+            120, 300, 2, 40, 0f, 0f, 1f, 1f, 1080, 2400, 2f);
+        check(r1 != null && r1.visible && r1.x == 120f && r1.top == 300f && r1.bottom == 340f
+            && r1.baseline > r1.top && r1.baseline < r1.bottom,
+            "rootless cursor rect mapped 1:1");
+        ImePolicyLogic.CursorAnchorRect rDesk = ImePolicyLogic.computeCursorAnchorRect(
+            50, 80, 2, 30, 400f, 120f, 1.5f, 1.5f, 2560, 1600, 2f);
+        check(rDesk != null && rDesk.visible && rDesk.x == 475f && rDesk.top == 240f && rDesk.bottom == 285f,
+            "desktop window offset + scale applied");
+        ImePolicyLogic.CursorAnchorRect rZeroH = ImePolicyLogic.computeCursorAnchorRect(
+            100, 200, 12, 0, 0f, 0f, 1f, 1f, 1080, 2400, 2f);
+        check(rZeroH != null && rZeroH.visible && rZeroH.bottom > rZeroH.top,
+            "width-only cursor rect uses fallback height");
+        ImePolicyLogic.CursorAnchorRect rOff = ImePolicyLogic.computeCursorAnchorRect(
+            100, 200, 2, 30, -500f, 0f, 1f, 1f, 1080, 2400, 2f);
+        check(rOff != null && !rOff.visible, "off-screen desktop window marked invisible");
+
+        /* 13. Unified Global/Display/Per-App config normalizers & resolvers */
+        check("".equals(ImePolicyLogic.normalizeHwKbdModeOverride(null))
+            && "".equals(ImePolicyLogic.normalizeHwKbdModeOverride("bogus"))
+            && "direct".equals(ImePolicyLogic.normalizeHwKbdModeOverride(" DIRECT "))
+            && "android_ime".equals(ImePolicyLogic.normalizeHwKbdModeOverride("android_ime")),
+            "normalizeHwKbdModeOverride");
+        check("direct".equals(ImePolicyLogic.resolveHwKbdMode("android_ime", "direct", ""))
+            && "android_ime".equals(ImePolicyLogic.resolveHwKbdMode("direct", "direct", "android_ime"))
+            && "android_ime".equals(ImePolicyLogic.resolveHwKbdMode("android_ime", "", "")),
+            "resolveHwKbdMode precedence: app > display > global");
+        check("".equals(ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(""))
+            && "off".equals(ImePolicyLogic.normalizeHwKbdImeWindowModeOverride("passive"))
+            && "manual".equals(ImePolicyLogic.normalizeHwKbdImeWindowModeOverride("manual"))
+            && "auto".equals(ImePolicyLogic.normalizeHwKbdImeWindowModeOverride("AUTO")),
+            "normalizeHwKbdImeWindowModeOverride");
+        check("manual".equals(ImePolicyLogic.resolveHwKbdImeWindowMode("off", "manual"))
+            && "off".equals(ImePolicyLogic.resolveHwKbdImeWindowMode("off", "")),
+            "resolveHwKbdImeWindowMode");
+        check("latch".equals(ImePolicyLogic.normalizeDismissPolicy(null))
+            && "latch".equals(ImePolicyLogic.normalizeDismissPolicy("bogus"))
+            && "auto_reset".equals(ImePolicyLogic.normalizeDismissPolicy(" AUTO_RESET ")),
+            "normalizeDismissPolicy defaults to latch");
+        check("auto_reset".equals(ImePolicyLogic.resolveDismissPolicy("latch", "auto_reset"))
+            && "latch".equals(ImePolicyLogic.resolveDismissPolicy("latch", "")),
+            "resolveDismissPolicy");
+        /* Touch auto-show threshold: focus < tap < manual */
+        check("focus".equals(ImePolicyLogic.normalizeAutoShow(null))
+            && "focus".equals(ImePolicyLogic.normalizeAutoShow("bogus"))
+            && "tap".equals(ImePolicyLogic.normalizeAutoShow(" TAP "))
+            && "manual".equals(ImePolicyLogic.normalizeAutoShow("manual")),
+            "normalizeAutoShow defaults to focus");
+        check("".equals(ImePolicyLogic.normalizeAutoShowOverride(null))
+            && "".equals(ImePolicyLogic.normalizeAutoShowOverride("bogus"))
+            && "focus".equals(ImePolicyLogic.normalizeAutoShowOverride("on"))
+            && "tap".equals(ImePolicyLogic.normalizeAutoShowOverride("off"))
+            && "manual".equals(ImePolicyLogic.normalizeAutoShowOverride("Manual")),
+            "normalizeAutoShowOverride migrates legacy on/off to focus/tap");
+        check("focus".equals(ImePolicyLogic.resolveAutoShow("focus", "", false))
+            && "tap".equals(ImePolicyLogic.resolveAutoShow("focus", "", true))
+            && "focus".equals(ImePolicyLogic.resolveAutoShow("manual", "on", true))
+            && "manual".equals(ImePolicyLogic.resolveAutoShow("focus", "manual", false))
+            && "tap".equals(ImePolicyLogic.resolveAutoShow("tap", "", false)),
+            "resolveAutoShow handles explicit override and legacy disableAutoIme");
+        check("focus".equals(ImePolicyLogic.migrateLegacyAutoShow(false, "", false, true))
+            && "focus".equals(ImePolicyLogic.migrateLegacyAutoShow(false, "", true, true))
+            && "tap".equals(ImePolicyLogic.migrateLegacyAutoShow(false, "", true, false))
+            && "manual".equals(ImePolicyLogic.migrateLegacyAutoShow(true, "manual", true, true)),
+            "migrateLegacyAutoShow maps the legacy boolean to focus/tap");
+
+        ImePolicyLogic.EffectiveImeConfig asFocus = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "focus", "android_ime", false, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig asTap = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "tap", "android_ime", false, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig asManual = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "manual", "android_ime", false, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig asHwAutoShow = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "focus", "android_ime", true, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig asHwDirect = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", "focus", "direct", true, "auto", "latch");
+        ImePolicyLogic.GuestTarget tActive = ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE;
+        check(new ImePolicyLogic.EffectiveImeConfig("resize", true, "android_ime", false, "auto", "latch").showsOnFocus()
+            && !new ImePolicyLogic.EffectiveImeConfig("resize", false, "android_ime", false, "auto", "latch").showsOnEditTap(),
+            "boolean shorthand maps true -> focus and false -> manual");
+        check(ImePolicyLogic.computeAutoLevel(tActive, false, asFocus) == ImePolicyLogic.ImeLevel.SHOW
+            && ImePolicyLogic.computeAutoLevel(tActive, false, asTap) == ImePolicyLogic.ImeLevel.DIRECT
+            && ImePolicyLogic.computeAutoLevel(tActive, false, asManual) == ImePolicyLogic.ImeLevel.DIRECT,
+            "only the focus threshold shows the soft keyboard on focus alone");
+        check(ImePolicyLogic.evaluate(tActive, false, asTap, ImePolicyLogic.UserOverride.AUTO, false).floatingBtn
+                == ImePolicyLogic.FloatingBtnState.HIDDEN
+            && ImePolicyLogic.evaluate(tActive, false, asManual, ImePolicyLogic.UserOverride.AUTO, false).floatingBtn
+                == ImePolicyLogic.FloatingBtnState.DIRECT,
+            "smart floating button appears on touch only when taps cannot summon the keyboard");
+
+        check(!ImePolicyLogic.isEditTap(false, true, true, true, true)
+            && ImePolicyLogic.isEditTap(true, true, false, true, false)
+            && ImePolicyLogic.isEditTap(true, false, true, true, false)
+            && ImePolicyLogic.isEditTap(true, false, false, true, true)
+            && ImePolicyLogic.isEditTap(true, false, false, false, false)
+            && !ImePolicyLogic.isEditTap(true, false, false, true, false),
+            "isEditTap needs an active editor plus client response, caret proximity, or no way to locate the caret");
+
+        ImePolicyLogic.UserOverride ovAuto = ImePolicyLogic.UserOverride.AUTO;
+        ImePolicyLogic.UserOverride ovBridge = ImePolicyLogic.UserOverride.PIN_BRIDGE;
+        ImePolicyLogic.UserOverride ovDirect = ImePolicyLogic.UserOverride.PIN_DIRECT;
+        ImePolicyLogic.UserOverride ovShow = ImePolicyLogic.UserOverride.PIN_SHOW;
+        check(ImePolicyLogic.nextOverrideOnEditTap(ovAuto, tActive, false, asTap, false) == ovShow,
+            "tap threshold: edit tap pins SHOW for this editor session");
+        check(ImePolicyLogic.evaluate(tActive, false, asTap, ovShow, false).softUi == ImePolicyLogic.SoftUiIntent.SHOW
+            && ImePolicyLogic.evaluate(tActive, false, asTap, ovShow, false).binding == ImePolicyLogic.BindingState.BOUND_WAYLAND
+            && ImePolicyLogic.nextOverrideOnImeInsetsHidden(ovShow, false, true) == ovAuto
+            && ImePolicyLogic.evaluate(tActive, false, asTap, ovAuto, false).binding == ImePolicyLogic.BindingState.UNBOUND,
+            "tap threshold: dismissing the keyboard returns to DIRECT until the next edit tap");
+        check(ImePolicyLogic.shouldShowOnEditTap(ovBridge, tActive, false, asFocus, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovBridge, tActive, false, asFocus, false) == ovAuto
+            && ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, false, asFocus, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovAuto, tActive, false, asFocus, false) == ovAuto,
+            "focus threshold: edit tap re-shows a dismissed keyboard by dropping the dismissal latch");
+        check(!ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, false, asManual, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovAuto, tActive, false, asManual, false) == ovAuto,
+            "manual threshold: edit taps never show the keyboard");
+        check(!ImePolicyLogic.shouldShowOnEditTap(ovDirect, tActive, false, asFocus, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovDirect, tActive, false, asTap, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovDirect, tActive, false, asTap, false) == ovDirect,
+            "edit tap never overrides an explicit PIN_DIRECT latch");
+        check(!ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, false, asTap, true),
+            "edit tap is a no-op while the IME window is already visible");
+        check(!ImePolicyLogic.shouldShowOnEditTap(ovAuto, ImePolicyLogic.GuestTarget.WL_TEXT_IDLE, false, asTap, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, ImePolicyLogic.GuestTarget.WL_TEXT_SUPPRESSED, false, asTap, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, ImePolicyLogic.GuestTarget.WL_NO_PROTOCOL, false, asTap, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, ImePolicyLogic.GuestTarget.NONE, false, asTap, false),
+            "edit tap requires an active protocol editor");
+        check(ImePolicyLogic.shouldShowOnEditTap(ovBridge, tActive, true, asHwAutoShow, false)
+            && ImePolicyLogic.nextOverrideOnEditTap(ovBridge, tActive, true, asHwAutoShow, false) == ovAuto
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, true, asFocus, false)
+            && !ImePolicyLogic.shouldShowOnEditTap(ovAuto, tActive, true, asHwDirect, false),
+            "hardware keyboard: edit tap shows the IME window only with android_ime + auto-show");
+        check(ImePolicyLogic.resolveHwKbdAutoShow(false, "on")
+            && !ImePolicyLogic.resolveHwKbdAutoShow(true, "off")
+            && ImePolicyLogic.resolveHwKbdAutoShow(true, ""),
+            "resolveHwKbdAutoShow");
+        check("auto".equals(ImePolicyLogic.normalizeFloatingBtnMode(null))
+            && "always".equals(ImePolicyLogic.normalizeFloatingBtnMode(" ALWAYS "))
+            && "never".equals(ImePolicyLogic.normalizeFloatingBtnMode("never"))
+            && "auto".equals(ImePolicyLogic.normalizeFloatingBtnMode("bogus")),
+            "normalizeFloatingBtnMode");
+        check("always".equals(ImePolicyLogic.resolveFloatingBtnMode("auto", "always"))
+            && "never".equals(ImePolicyLogic.resolveFloatingBtnMode("never", "")),
+            "resolveFloatingBtnMode");
+        check("toggle_soft_ui".equals(ImePolicyLogic.normalizeFloatingBtnTapAction(null))
+            && "toggle_bridge".equals(ImePolicyLogic.normalizeFloatingBtnTapAction("TOGGLE_BRIDGE"))
+            && "ime_picker".equals(ImePolicyLogic.normalizeFloatingBtnTapAction("ime_picker"))
+            && "action_menu".equals(ImePolicyLogic.normalizeFloatingBtnTapAction("action_menu"))
+            && "none".equals(ImePolicyLogic.normalizeFloatingBtnTapAction("none"))
+            && "toggle_soft_ui".equals(ImePolicyLogic.normalizeFloatingBtnTapAction("bogus")),
+            "normalizeFloatingBtnTapAction");
+        check("action_menu".equals(ImePolicyLogic.normalizeFloatingBtnLongPressAction(null))
+            && "ime_picker".equals(ImePolicyLogic.normalizeFloatingBtnLongPressAction("ime_picker"))
+            && "none".equals(ImePolicyLogic.normalizeFloatingBtnLongPressAction("none"))
+            && "action_menu".equals(ImePolicyLogic.normalizeFloatingBtnLongPressAction("bad")),
+            "normalizeFloatingBtnLongPressAction");
+        /* Lossless legacy migration from 3-way hwKbdImeWindowMode (off/manual/auto) */
+        check(!ImePolicyLogic.migrateLegacyHwKbdAutoShow(false, false, true, "off")
+            && !ImePolicyLogic.migrateLegacyHwKbdAutoShow(false, false, true, "manual")
+            && ImePolicyLogic.migrateLegacyHwKbdAutoShow(false, false, true, "auto")
+            && !ImePolicyLogic.migrateLegacyHwKbdAutoShow(true, false, true, "auto"),
+            "migrateLegacyHwKbdAutoShow");
+        check("auto".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, "off"))
+            && "always".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, "manual"))
+            && "always".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", true, "auto"))
+            && "auto".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(false, "", false, "auto"))
+            && "never".equals(ImePolicyLogic.migrateLegacyFloatingBtnMode(true, "never", true, "manual")),
+            "migrateLegacyFloatingBtnMode");
+        check("on".equals(ImePolicyLogic.migrateLegacyAppHwKbdAutoShow("", "auto"))
+            && "off".equals(ImePolicyLogic.migrateLegacyAppHwKbdAutoShow("", "manual"))
+            && "off".equals(ImePolicyLogic.migrateLegacyAppHwKbdAutoShow("", "off"))
+            && "".equals(ImePolicyLogic.migrateLegacyAppHwKbdAutoShow("", ""))
+            && "on".equals(ImePolicyLogic.migrateLegacyAppHwKbdAutoShow("on", "off")),
+            "migrateLegacyAppHwKbdAutoShow");
+        check("always".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("", "manual"))
+            && "always".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("", "auto"))
+            && "".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("", "off"))
+            && "never".equals(ImePolicyLogic.migrateLegacyAppFloatingBtnMode("never", "manual")),
+            "migrateLegacyAppFloatingBtnMode");
+
+        /* 14. Orthogonal GuestTarget classification & 3-level lattice evaluate() invariants */
+        check(ImePolicyLogic.classifyGuestTarget(false, true, false, true, true, true, true) == ImePolicyLogic.GuestTarget.NONE,
+            "no window -> NONE");
+        check(ImePolicyLogic.classifyGuestTarget(true, true, false, true, false, false, false) == ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+            "wl enabled -> WL_TEXT_ACTIVE");
+        check(ImePolicyLogic.classifyGuestTarget(true, true, true, true, false, false, false) == ImePolicyLogic.GuestTarget.WL_TEXT_SUPPRESSED,
+            "wl enabled + suppressAuto -> WL_TEXT_SUPPRESSED");
+        check(ImePolicyLogic.classifyGuestTarget(true, false, false, true, false, false, false) == ImePolicyLogic.GuestTarget.WL_TEXT_IDLE,
+            "wl client with text_input disabled -> WL_TEXT_IDLE");
+        check(ImePolicyLogic.classifyGuestTarget(true, false, false, false, true, true, false) == ImePolicyLogic.GuestTarget.X11_XTEST,
+            "x11 with socket -> X11_XTEST");
+        check(ImePolicyLogic.classifyGuestTarget(true, false, false, false, true, true, true) == ImePolicyLogic.GuestTarget.X11_EXT_XIM,
+            "x11 with ext xim focus -> X11_EXT_XIM");
+        check(ImePolicyLogic.classifyGuestTarget(true, false, false, false, false, false, false) == ImePolicyLogic.GuestTarget.WL_NO_PROTOCOL,
+            "wayland without text_input -> WL_NO_PROTOCOL");
+
+        ImePolicyLogic.EffectiveImeConfig cfgAndroidPassive = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", true, "android_ime", false, "auto", "latch");
+        ImePolicyLogic.EffectiveImeConfig cfgAndroidAlwaysBtn = new ImePolicyLogic.EffectiveImeConfig(
+            "overlay", true, "android_ime", false, "always", "latch");
+        ImePolicyLogic.EffectiveImeConfig cfgAndroidAutoShow = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", true, "android_ime", true, "auto", "auto_reset");
+        ImePolicyLogic.EffectiveImeConfig cfgDirectAlwaysBtn = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", true, "direct", false, "always", "latch");
+        ImePolicyLogic.EffectiveImeConfig cfgDirectNeverBtn = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", true, "direct", false, "never", "auto_reset");
+        ImePolicyLogic.EffectiveImeConfig cfgNoTouchAuto = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", false, "android_ime", true, "auto", "latch");
+
+        /* Exhaustive lattice invariants across ALL targets x hwKbd x configs x overrides x insets */
+        ImePolicyLogic.EffectiveImeConfig[] allCfgs = {
+            cfgAndroidPassive, cfgAndroidAlwaysBtn, cfgAndroidAutoShow,
+            cfgDirectAlwaysBtn, cfgDirectNeverBtn, cfgNoTouchAuto
+        };
+        for (ImePolicyLogic.GuestTarget gt : ImePolicyLogic.GuestTarget.values()) {
+            for (boolean hw : new boolean[]{ false, true }) {
+                for (ImePolicyLogic.EffectiveImeConfig c : allCfgs) {
+                    for (ImePolicyLogic.UserOverride ov : ImePolicyLogic.UserOverride.values()) {
+                        for (boolean vis : new boolean[]{ false, true }) {
+                            ImePolicyLogic.ImeDecision dec = ImePolicyLogic.evaluate(gt, hw, c, ov, vis);
+                            if (dec.effectiveLevel == ImePolicyLogic.ImeLevel.DIRECT) {
+                                check(dec.binding == ImePolicyLogic.BindingState.UNBOUND
+                                        && dec.softUi == ImePolicyLogic.SoftUiIntent.HIDE,
+                                    "invariant DIRECT => UNBOUND + HIDE");
+                            }
+                            if (gt != ImePolicyLogic.GuestTarget.NONE) {
+                                if (dec.effectiveLevel == ImePolicyLogic.ImeLevel.BRIDGE) {
+                                    check(dec.binding.isBound() && dec.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE,
+                                        "invariant BRIDGE => BOUND + PASSIVE");
+                                }
+                                if (dec.effectiveLevel == ImePolicyLogic.ImeLevel.SHOW) {
+                                    check(dec.binding.isBound() && dec.softUi == ImePolicyLogic.SoftUiIntent.SHOW,
+                                        "invariant SHOW => BOUND + SHOW");
+                                }
+                                if (ov == ImePolicyLogic.UserOverride.PIN_DIRECT) {
+                                    check(dec.effectiveLevel == ImePolicyLogic.ImeLevel.DIRECT,
+                                        "invariant PIN_DIRECT => DIRECT");
+                                }
+                                if (ov == ImePolicyLogic.UserOverride.PIN_BRIDGE) {
+                                    check(dec.effectiveLevel == ImePolicyLogic.ImeLevel.BRIDGE,
+                                        "invariant PIN_BRIDGE => BRIDGE");
+                                }
+                                if (ov == ImePolicyLogic.UserOverride.PIN_SHOW) {
+                                    check(dec.effectiveLevel == ImePolicyLogic.ImeLevel.SHOW,
+                                        "invariant PIN_SHOW => SHOW");
+                                }
+                                if (ImePolicyLogic.FLOATING_BTN_ALWAYS.equals(c.floatingBtnMode)) {
+                                    check(dec.floatingBtn != ImePolicyLogic.FloatingBtnState.HIDDEN,
+                                        "floatingBtnMode=always shows button regardless of direct/android_ime");
+                                }
+                                if (ImePolicyLogic.FLOATING_BTN_NEVER.equals(c.floatingBtnMode)) {
+                                    check(dec.floatingBtn == ImePolicyLogic.FloatingBtnState.HIDDEN,
+                                        "floatingBtnMode=never hides button");
+                                }
+                            } else {
+                                check(dec.floatingBtn == ImePolicyLogic.FloatingBtnState.HIDDEN,
+                                    "NONE target always hides floating button");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /* Specific key scenarios */
+        ImePolicyLogic.ImeDecision dHwPass = ImePolicyLogic.evaluate(
+            ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO, false);
+        check(dHwPass.effectiveLevel == ImePolicyLogic.ImeLevel.BRIDGE
+            && dHwPass.binding == ImePolicyLogic.BindingState.BOUND_WAYLAND
+            && dHwPass.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE
+            && dHwPass.floatingBtn == ImePolicyLogic.FloatingBtnState.HIDDEN,
+            "hwKbd android_ime + passive + btn=auto -> BRIDGE + HIDDEN");
+
+        ImePolicyLogic.ImeDecision dHwDirectAlways = ImePolicyLogic.evaluate(
+            ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgDirectAlwaysBtn, ImePolicyLogic.UserOverride.AUTO, false);
+        check(dHwDirectAlways.effectiveLevel == ImePolicyLogic.ImeLevel.DIRECT
+            && dHwDirectAlways.floatingBtn == ImePolicyLogic.FloatingBtnState.DIRECT,
+            "hwKbd direct + btn=always shows floating button in DIRECT state (orthogonal!)");
+
+        ImePolicyLogic.ImeDecision dHwDirectBridge = ImePolicyLogic.evaluate(
+            ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgDirectAlwaysBtn, ImePolicyLogic.UserOverride.PIN_BRIDGE, false);
+        check(dHwDirectBridge.effectiveLevel == ImePolicyLogic.ImeLevel.BRIDGE
+            && dHwDirectBridge.binding == ImePolicyLogic.BindingState.BOUND_WAYLAND
+            && dHwDirectBridge.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE
+            && dHwDirectBridge.floatingBtn == ImePolicyLogic.FloatingBtnState.BRIDGE,
+            "hwKbd direct + PIN_BRIDGE -> BOUND_WAYLAND + PASSIVE + BRIDGE btn (no unwanted soft keyboard!)");
+
+        /* Touch screen collapses autoLevel to {DIRECT, SHOW} */
+        check(ImePolicyLogic.computeAutoLevel(ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, false, cfgNoTouchAuto)
+            == ImePolicyLogic.ImeLevel.DIRECT, "touch autoPopup=false -> autoLevel DIRECT");
+        check(ImePolicyLogic.computeAutoLevel(ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, false, cfgAndroidPassive)
+            == ImePolicyLogic.ImeLevel.SHOW, "touch autoPopup=true -> autoLevel SHOW");
+
+        /* 15. Pure trigger-agnostic ImeAction transitions */
+        /* TOGGLE_BRIDGE in hwKbd android_ime passive: AUTO(BRIDGE) <-> PIN_DIRECT(DIRECT) */
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.AUTO, ImePolicyLogic.ImeAction.TOGGLE_BRIDGE,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidPassive, false)
+            == ImePolicyLogic.UserOverride.PIN_DIRECT,
+            "TOGGLE_BRIDGE in bound PASSIVE -> PIN_DIRECT");
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.PIN_DIRECT, ImePolicyLogic.ImeAction.TOGGLE_BRIDGE,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidPassive, false)
+            == ImePolicyLogic.UserOverride.AUTO,
+            "TOGGLE_BRIDGE in PIN_DIRECT -> AUTO (BRIDGE)");
+
+        /* TOGGLE_BRIDGE in hwKbd direct: AUTO(DIRECT) <-> PIN_BRIDGE(BRIDGE, NOT SHOW!) */
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.AUTO, ImePolicyLogic.ImeAction.TOGGLE_BRIDGE,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgDirectAlwaysBtn, false)
+            == ImePolicyLogic.UserOverride.PIN_BRIDGE,
+            "TOGGLE_BRIDGE in hwKbd direct -> PIN_BRIDGE (no soft keyboard popup)");
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.PIN_BRIDGE, ImePolicyLogic.ImeAction.TOGGLE_BRIDGE,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgDirectAlwaysBtn, false)
+            == ImePolicyLogic.UserOverride.AUTO,
+            "TOGGLE_BRIDGE in PIN_BRIDGE -> AUTO (DIRECT)");
+
+        /* TOGGLE_SOFT_UI in hwKbd android_ime passive: AUTO(BRIDGE) -> PIN_SHOW(SHOW) -> AUTO(BRIDGE) */
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.AUTO, ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidAlwaysBtn, false)
+            == ImePolicyLogic.UserOverride.PIN_SHOW,
+            "TOGGLE_SOFT_UI in BRIDGE -> PIN_SHOW");
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.PIN_SHOW, ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidAlwaysBtn, true)
+            == ImePolicyLogic.UserOverride.AUTO,
+            "TOGGLE_SOFT_UI dismissal from PIN_SHOW returns to AUTO (BRIDGE), preserving hwKbd IME!");
+
+        /* TOGGLE_SOFT_UI in hwKbd autoShow (auto=SHOW): dismissing hides soft UI via PIN_BRIDGE, keeping L1 bound */
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.AUTO, ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidAutoShow, true)
+            == ImePolicyLogic.UserOverride.PIN_BRIDGE,
+            "TOGGLE_SOFT_UI hide when autoLevel=SHOW -> PIN_BRIDGE");
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.PIN_BRIDGE, ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidAutoShow, false)
+            == ImePolicyLogic.UserOverride.AUTO,
+            "TOGGLE_SOFT_UI show from PIN_BRIDGE when autoLevel=SHOW -> AUTO");
+
+        /* Touch screen: TOGGLE_BRIDGE and TOGGLE_SOFT_UI collapse to 0 <-> 2 on WL_NO_PROTOCOL */
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.AUTO, ImePolicyLogic.ImeAction.TOGGLE_BRIDGE,
+                ImePolicyLogic.GuestTarget.WL_NO_PROTOCOL, false, cfgAndroidPassive, false)
+            == ImePolicyLogic.UserOverride.PIN_SHOW,
+            "touch TOGGLE_BRIDGE on WL_NO_PROTOCOL -> PIN_SHOW");
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.AUTO, ImePolicyLogic.ImeAction.TOGGLE_SOFT_UI,
+                ImePolicyLogic.GuestTarget.WL_NO_PROTOCOL, false, cfgAndroidPassive, false)
+            == ImePolicyLogic.UserOverride.PIN_SHOW,
+            "touch TOGGLE_SOFT_UI on WL_NO_PROTOCOL -> PIN_SHOW");
+
+        /* Non-FSM actions leave override untouched; RESET_AUTO always clears */
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.PIN_BRIDGE, ImePolicyLogic.ImeAction.SHOW_IME_PICKER,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgDirectAlwaysBtn, false)
+            == ImePolicyLogic.UserOverride.PIN_BRIDGE,
+            "SHOW_IME_PICKER preserves override");
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.PIN_DIRECT, ImePolicyLogic.ImeAction.SHOW_ACTION_MENU,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidPassive, false)
+            == ImePolicyLogic.UserOverride.PIN_DIRECT,
+            "SHOW_ACTION_MENU preserves override");
+        check(ImePolicyLogic.nextOverrideOnAction(
+                ImePolicyLogic.UserOverride.PIN_DIRECT, ImePolicyLogic.ImeAction.RESET_AUTO,
+                ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidPassive, false)
+            == ImePolicyLogic.UserOverride.AUTO,
+            "RESET_AUTO clears override");
+
+        /* Symmetric latch vs auto_reset for BOTH PIN_DIRECT and PIN_BRIDGE on hwKbd */
+        check(ImePolicyLogic.nextOverrideOnWindowChanged(ImePolicyLogic.UserOverride.PIN_DIRECT, "latch", true)
+            == ImePolicyLogic.UserOverride.PIN_DIRECT, "latch keeps PIN_DIRECT across windows");
+        check(ImePolicyLogic.nextOverrideOnWindowChanged(ImePolicyLogic.UserOverride.PIN_DIRECT, "auto_reset", true)
+            == ImePolicyLogic.UserOverride.AUTO, "auto_reset clears PIN_DIRECT on window change");
+        check(ImePolicyLogic.nextOverrideOnWindowChanged(ImePolicyLogic.UserOverride.PIN_BRIDGE, "latch", true)
+            == ImePolicyLogic.UserOverride.PIN_BRIDGE, "latch keeps hwKbd PIN_BRIDGE across windows");
+        check(ImePolicyLogic.nextOverrideOnWindowChanged(ImePolicyLogic.UserOverride.PIN_BRIDGE, "auto_reset", true)
+            == ImePolicyLogic.UserOverride.AUTO, "auto_reset clears hwKbd PIN_BRIDGE on window change");
+        check(ImePolicyLogic.nextOverrideOnWindowChanged(ImePolicyLogic.UserOverride.PIN_BRIDGE, "latch", false)
+            == ImePolicyLogic.UserOverride.AUTO, "touch PIN_BRIDGE always clears on window change");
+        check(ImePolicyLogic.nextOverrideOnTextInputEnable(ImePolicyLogic.UserOverride.PIN_DIRECT, "latch", true, true)
+            == ImePolicyLogic.UserOverride.PIN_DIRECT, "latch keeps PIN_DIRECT on new text input");
+        check(ImePolicyLogic.nextOverrideOnTextInputEnable(ImePolicyLogic.UserOverride.PIN_DIRECT, "auto_reset", true, true)
+            == ImePolicyLogic.UserOverride.AUTO, "auto_reset clears PIN_DIRECT on fresh text input");
+        check(ImePolicyLogic.nextOverrideOnTextInputEnable(ImePolicyLogic.UserOverride.PIN_BRIDGE, "latch", true, true)
+            == ImePolicyLogic.UserOverride.PIN_BRIDGE, "latch keeps hwKbd PIN_BRIDGE on new text input");
+        check(ImePolicyLogic.nextOverrideOnTextInputEnable(ImePolicyLogic.UserOverride.PIN_BRIDGE, "auto_reset", true, true)
+            == ImePolicyLogic.UserOverride.AUTO, "auto_reset clears hwKbd PIN_BRIDGE on fresh text input");
+        check(ImePolicyLogic.nextOverrideOnTextInputEnable(ImePolicyLogic.UserOverride.PIN_DIRECT, "auto_reset", false, true)
+            == ImePolicyLogic.UserOverride.PIN_DIRECT, "auto_reset ignores debounced re-enable");
+        /* Detaching physical keyboard always clears PIN_DIRECT and PIN_BRIDGE */
+        check(ImePolicyLogic.nextOverrideOnHwKeyboardChanged(ImePolicyLogic.UserOverride.PIN_DIRECT, true, false)
+            == ImePolicyLogic.UserOverride.AUTO, "unplugging hwKbd clears PIN_DIRECT");
+        check(ImePolicyLogic.nextOverrideOnHwKeyboardChanged(ImePolicyLogic.UserOverride.PIN_BRIDGE, true, false)
+            == ImePolicyLogic.UserOverride.AUTO, "unplugging hwKbd clears PIN_BRIDGE");
+        check(ImePolicyLogic.nextOverrideOnHwKeyboardChanged(ImePolicyLogic.UserOverride.PIN_SHOW, false, true)
+            == ImePolicyLogic.UserOverride.AUTO, "plugging hwKbd clears touch PIN_SHOW");
+        /* Candidate bar hide (insets hidden) clears PIN_SHOW but NEVER kills PIN_BRIDGE */
+        check(ImePolicyLogic.nextOverrideOnImeInsetsHidden(ImePolicyLogic.UserOverride.PIN_SHOW, true, true)
+            == ImePolicyLogic.UserOverride.AUTO, "insets hidden clears PIN_SHOW");
+        check(ImePolicyLogic.nextOverrideOnImeInsetsHidden(ImePolicyLogic.UserOverride.PIN_BRIDGE, true, true)
+            == ImePolicyLogic.UserOverride.PIN_BRIDGE, "insets hidden preserves PIN_BRIDGE");
+
+        /* Xime compatibility workaround: proactive show on hwKbd typing when bound & hidden */
+        check(ImePolicyLogic.shouldAutoShowOnHwTyping(
+                true, cfgAndroidAutoShow, ImePolicyLogic.BindingState.BOUND_WAYLAND, false),
+            "hwKbdAutoShow + bound + hidden wakes IME on physical typing");
+        check(!ImePolicyLogic.shouldAutoShowOnHwTyping(
+                true, cfgAndroidAutoShow, ImePolicyLogic.BindingState.BOUND_WAYLAND, true),
+            "already visible IME does not re-request show on typing");
+        check(!ImePolicyLogic.shouldAutoShowOnHwTyping(
+                true, cfgAndroidAutoShow, ImePolicyLogic.BindingState.UNBOUND, false),
+            "UNBOUND (PIN_DIRECT / direct) never wakes IME on typing");
+        check(!ImePolicyLogic.shouldAutoShowOnHwTyping(
+                true, cfgAndroidPassive, ImePolicyLogic.BindingState.BOUND_WAYLAND, false),
+            "hwKbdAutoShow=false never proactively wakes IME on typing");
+        check(!ImePolicyLogic.shouldAutoShowOnHwTyping(
+                false, cfgAndroidAutoShow, ImePolicyLogic.BindingState.BOUND_WAYLAND, false),
+            "touch-only never triggers hwKbd typing auto-show");
+
+        /* Transient IME dialog focus loss & unfocused platform-IME mutation guard */
+        check(ImePolicyLogic.canMutatePlatformIme(true),
+            "focused window can mutate platform IME");
+        check(!ImePolicyLogic.canMutatePlatformIme(false),
+            "unfocused window must never mutate platform IME (prevents killing Fcitx5/Gboard dialogs)");
+        check(ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, true, true, true),
+            "resumed + bound + visible IME dialog preserves Wayland focus");
+        check(ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, true, false, true),
+            "resumed + bound + immActive (e.g. hwKbd IME picker) preserves Wayland focus");
+        check(ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, true, true, false),
+            "resumed + bound + visible IME insets preserves Wayland focus");
+        check(!ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(false, true, true, true),
+            "paused Activity never preserves Wayland focus");
+        check(!ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, false, true, true),
+            "unbound IME session never preserves Wayland focus");
+        check(!ImePolicyLogic.shouldPreserveGuestFocusOnWindowFocusLost(true, true, false, false),
+            "inactive hidden IME session releases Wayland focus");
+        check(ImePolicyLogic.shouldReleaseDeferredGuestFocus(true, false, false),
+            "deferred Wayland focus releases once Android deactivates IMM client while unfocused");
+        check(!ImePolicyLogic.shouldReleaseDeferredGuestFocus(true, false, true),
+            "IME switch (MSG_UNBIND keeps immActive=true) preserves deferred Wayland focus");
+        check(!ImePolicyLogic.shouldReleaseDeferredGuestFocus(true, true, false),
+            "regained window focus never releases deferred Wayland focus");
+        check(!ImePolicyLogic.shouldReleaseDeferredGuestFocus(false, false, false),
+            "non-preserved focus does not double-release");
+
+        /* Split-screen / freeform synchronous provisional Wayland rebind on window focus gain */
+        check(ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "resumed touch host with pre-focus-loss editor provisionally rebinds synchronously");
+        check(ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, true, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "resumed hwKbd android_ime host with pre-focus-loss editor provisionally rebinds");
+        check(ImePolicyLogic.shouldRevokeProvisionalBind(true, false)
+            && !ImePolicyLogic.shouldRevokeProvisionalBind(true, true)
+            && !ImePolicyLogic.shouldRevokeProvisionalBind(false, false)
+            && !ImePolicyLogic.shouldRevokeProvisionalBind(false, true),
+            "provisional rebind is revoked only when the client has no enabled text input");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, true, cfgDirectAlwaysBtn, ImePolicyLogic.UserOverride.AUTO),
+            "hwKbd direct mode does not provisionally rebind");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, false, cfgNoTouchAuto, ImePolicyLogic.UserOverride.AUTO),
+            "touch autoPopup=false does not provisionally rebind");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, false, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.PIN_DIRECT),
+            "PIN_DIRECT override blocks provisional rebind");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                false, true, false, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "paused Activity never provisionally rebinds");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, false, false, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "window without prior editor never provisionally rebinds");
+        check(!ImePolicyLogic.shouldProvisionalRebindOnFocusGain(
+                true, true, true, false, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO),
+            "already-enabled wlEnabled skips provisional rebind");
+
+        /* Hidden-IME horizontal navigation key opt-in bypass (prevents invisible IME ghost-swallowing Left/Right) */
+        check(ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, true, true, false, false),
+            "opt-in + API 30+ hidden IME + not composing bypasses nav key to Linux");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(false, true, true, false, false),
+            "opt-in disabled never bypasses nav keys");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, true, true, true, false),
+            "visible IME candidate bar keeps nav keys for candidate selection");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, true, true, false, true),
+            "active preedit composing keeps nav keys for IME");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, true, false, false, false),
+            "API 29 without exact IME visibility does not force nav bypass");
+        check(!ImePolicyLogic.shouldBypassHiddenImeForNavKey(true, false, true, false, false),
+            "non-nav keys never trigger hidden-IME nav bypass");
+
+        /* 16. Debug overlay RectBox & ImeDebugSnapshot formatting */
+        ImePolicyLogic.RectBox curBox = ImePolicyLogic.computeMappedCursorBox(100, 200, 2, 30, 10f, 20f, 1.5f, 1.5f, 2f);
+        check(curBox != null && curBox.left == 160f && curBox.top == 320f && curBox.right == 163f && curBox.bottom == 365f,
+            "computeMappedCursorBox");
+        ImePolicyLogic.RectBox tapBox = ImePolicyLogic.computeTapNearCursorBox(160f, 320f, 3f, 45f, 2f);
+        check(tapBox.left == -40f && tapBox.top == 272f && tapBox.right == 160f + 3f + 1920f && tapBox.bottom == 413f,
+            "computeTapNearCursorBox narrow caret");
+        ImePolicyLogic.ImeDebugSnapshot snap = new ImePolicyLogic.ImeDebugSnapshot(
+            7, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+            ImePolicyLogic.ImeLevel.BRIDGE, ImePolicyLogic.ImeLevel.DIRECT,
+            ImePolicyLogic.UserOverride.PIN_DIRECT,
+            ImePolicyLogic.BindingState.UNBOUND, ImePolicyLogic.SoftUiIntent.HIDE,
+            true, cfgAndroidPassive, false, 0, 10, 4, 4, true, true,
+            100, 200, 2, 30, r1, curBox, tapBox, 29);
+        String hudTxt = snap.formatHudText();
+        check(hudTxt.contains("IME WL_ACT #7")
+            && hudTxt.contains("LVL:DIRECT(auto=BRIDGE,ovr=PIN_DIRECT)")
+            && hudTxt.contains("CUR:(100,200 2x30)")
+            && hudTxt.contains("API:29"), "default ImeDebugSnapshot formatHudText");
+
+        /* Modular IME debug HUD bitmasks & helpers */
+        check("URI/GO".equals(ImePolicyLogic.formatEditorInfoSummary(0x11, 2)), "EditorInfo URI/GO");
+        check("PWD/NONE".equals(ImePolicyLogic.formatEditorInfoSummary(0x81, 1)), "EditorInfo PWD/NONE");
+        check("TEXT_NOSUG/ASCII".equals(ImePolicyLogic.formatEditorInfoSummary(0x80001, 0x80000001)),
+            "EditorInfo TEXT_NOSUG/ASCII");
+        check("ab\\ncd..".equals(ImePolicyLogic.sanitizeDebugPreview("ab\ncdef", 5)), "sanitizeDebugPreview");
+        check("CAM".equals(ImePolicyLogic.formatVirtualModMask(
+            ModifierRailLogic.MOD_CTRL | ModifierRailLogic.MOD_ALT | ModifierRailLogic.MOD_SUPER)),
+            "formatVirtualModMask");
+
+        int dbgFlags = ImePolicyLogic.DBG_FLAG_WIN_FOCUS | ImePolicyLogic.DBG_FLAG_IC_OPEN
+            | ImePolicyLogic.DBG_FLAG_IMM_ACTIVE | ImePolicyLogic.DBG_FLAG_MEM_EDITOR
+            | ImePolicyLogic.DBG_FLAG_PROVISIONAL | ImePolicyLogic.DBG_FLAG_SENT_PREEDIT
+            | ImePolicyLogic.DBG_FLAG_DEF_RESTART;
+        ImePolicyLogic.ImeDebugSnapshot fullSnap = new ImePolicyLogic.ImeDebugSnapshot(
+            3, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+            ImePolicyLogic.ImeLevel.SHOW, ImePolicyLogic.ImeLevel.SHOW,
+            ImePolicyLogic.UserOverride.AUTO,
+            ImePolicyLogic.BindingState.BOUND_WAYLAND, ImePolicyLogic.SoftUiIntent.SHOW,
+            false, cfgAndroidPassive, true, 3, 12, 6, 6, true, true,
+            412, 188, 2, 36, r1, curBox, tapBox, 35,
+            dbgFlags, 14, 0, 5, 764, "Fcitx5(zh_CN)", "URI/GO",
+            "nih", 2, 1, ModifierRailLogic.MOD_CTRL, "focusGainSync(prov) -> wlEn(ok)");
+        String onlyFsm = fullSnap.formatHudText(ImePolicyLogic.DEBUG_IME_MOD_FSM);
+        check(onlyFsm.contains("seq=14 ct=0/5") && onlyFsm.contains("[memEd prov]")
+            && !onlyFsm.contains("AND:") && !onlyFsm.contains("CUR:") && !onlyFsm.contains("EVT:"),
+            "FSM-only debug mask isolates FSM + transition flags");
+        String onlyAnd = fullSnap.formatHudText(ImePolicyLogic.DEBUG_IME_MOD_ANDROID);
+        check(onlyAnd.contains("AND: Fcitx5(zh_CN) · imeH=764px · EI:URI/GO")
+            && onlyAnd.contains("SES: WF=1 VF=0 IC=1 IMM=1 ACC=0 FS=0 ACT=0")
+            && !onlyAnd.contains("IME ") && !onlyAnd.contains("CUR:"),
+            "Android-only debug mask isolates IME/IMM/EditorInfo");
+        String onlyBuf = fullSnap.formatHudText(ImePolicyLogic.DEBUG_IME_MOD_BUFFER);
+        check(onlyBuf.contains("PRE:3\"nih\"(S)") && onlyBuf.contains("vMod:C")
+            && onlyBuf.contains("sup:2") && onlyBuf.contains("defRst") && onlyBuf.contains("batch:1")
+            && !onlyBuf.contains("AND:") && !onlyBuf.contains("EVT:"),
+            "Buffer-only debug mask isolates cursor/preedit/vMod/batch");
+        String onlyEvt = fullSnap.formatHudText(ImePolicyLogic.DEBUG_IME_MOD_EVENTS);
+        check("EVT: focusGainSync(prov) -> wlEn(ok)".equals(onlyEvt),
+            "Events-only debug mask isolates event trail");
+        check("".equals(fullSnap.formatHudText(0)), "zero debug mask yields empty string");
+        check(ImePolicyLogic.normalizeDebugImeApiSim(0) == 0
+            && ImePolicyLogic.normalizeDebugImeApiSim(29) == 29
+            && ImePolicyLogic.normalizeDebugImeApiSim(30) == 30
+            && ImePolicyLogic.normalizeDebugImeApiSim(32) == 32
+            && ImePolicyLogic.normalizeDebugImeApiSim(31) == 0
+            && ImePolicyLogic.normalizeDebugImeApiSim(-1) == 0,
+            "normalizeDebugImeApiSim");
+        check(snap.formatOverlayBadge().contains("WL_ACT")
+            && snap.formatOverlayBadge().contains("LVL:DIRECT")
+            && snap.formatOverlayBadge().contains("PIN_DIRECT"),
+            "ImeDebugSnapshot formatOverlayBadge");
 
         System.out.println("ImePolicyLogicTest: " + passed + " checks passed");
     }

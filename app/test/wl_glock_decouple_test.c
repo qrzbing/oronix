@@ -437,8 +437,12 @@ int main(void) {
 
     /* nativeDismissPopups detaches popup outside g_lock */
     detach_before = g_cnt_detach;
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasGrabbedPopups(&g_mock_env, g_cls, wid) == JNI_TRUE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasGrabbedPopups(&g_mock_env, g_cls, 0) == JNI_TRUE);
     assert(Java_today_honkai_oronix_WaylandServer_nativeDismissPopups(&g_mock_env, g_cls, wid) == JNI_TRUE);
     assert(pop->done_sent == 1);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasGrabbedPopups(&g_mock_env, g_cls, wid) == JNI_FALSE);
+    assert(Java_today_honkai_oronix_WaylandServer_nativeHasGrabbedPopups(&g_mock_env, g_cls, 0) == JNI_FALSE);
     assert(g_cnt_detach > detach_before);
 
     /* 6. add_pending_rel overflow (128 full) unlocks g_lock around poll + close */

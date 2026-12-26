@@ -645,8 +645,34 @@ public final class WaylandServer {
         return WaylandWindowRegistry.isWindowImeOverlay(ctx, winId);
     }
 
-    public static boolean isWindowAutoImeDisabled(int winId) {
-        return WaylandWindowRegistry.isWindowAutoImeDisabled(winId);
+    public static String windowAppIdentity(int winId) { return WaylandWindowRegistry.windowAppIdentity(winId); }
+    public static String windowAppLabel(int winId) { return WaylandWindowRegistry.windowAppLabel(winId); }
+    public static boolean setWindowAppImeMode(Context ctx, int winId, String mode) {
+        return WaylandWindowRegistry.setWindowAppImeMode(ctx, winId, mode);
+    }
+
+    public static String windowImeLayoutMode(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowImeLayoutMode(ctx, winId);
+    }
+
+    public static String windowImeAutoShow(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowImeAutoShow(ctx, winId);
+    }
+
+    public static String windowHwKbdMode(Context ctx, int winId, String displayOverride) {
+        return WaylandWindowRegistry.windowHwKbdMode(ctx, winId, displayOverride);
+    }
+
+    public static boolean windowHwKbdAutoShow(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowHwKbdAutoShow(ctx, winId);
+    }
+
+    public static String windowFloatingBtnMode(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowFloatingBtnMode(ctx, winId);
+    }
+
+    public static String windowImeDismissPolicy(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowImeDismissPolicy(ctx, winId);
     }
 
     public static String windowBackMode(Context ctx, int winId) {
@@ -825,6 +851,11 @@ public final class WaylandServer {
 
     public static boolean wmIpcWantsVsync() {
         return started && nativeWmIpcWantsVsync();
+    }
+
+    public static boolean wmIpcGetWindowTransform(int winId, float[] outOffsetScale) {
+        return started && winId > 0 && outOffsetScale != null && outOffsetScale.length >= 4
+            && nativeWmIpcGetWindowTransform(winId, outOffsetScale);
     }
 
     public static void wmIpcSendOutput(int canvasW, int canvasH, int densityDpi, int refreshMhz,
@@ -1095,6 +1126,13 @@ public final class WaylandServer {
 
     public static boolean dismissPopups(int winId) { return started && nativeDismissPopups(winId); }
 
+    /**
+     * Whether a grabbing (modal) popup such as a menu is open on {@code winId} (any window when
+     * {@code winId <= 0}). Ungrabbed popups (tooltips, GTK text-selection handles) do not count:
+     * they leave the window underneath interactive.
+     */
+    public static boolean hasGrabbedPopups(int winId) { return started && nativeHasGrabbedPopups(winId); }
+
     public static void imeUpdate(int winId, int delBefore, int delAfter,
                           byte[] commitUtf8, byte[] preeditUtf8, int preeditCursor) {
         if (!started) return;
@@ -1319,6 +1357,7 @@ public final class WaylandServer {
     private static native void nativeWmIpcStop();
     private static native boolean nativeWmIpcIsConnected();
     private static native boolean nativeWmIpcWantsVsync();
+    private static native boolean nativeWmIpcGetWindowTransform(int winId, float[] outOffsetScale);
     private static native void nativeWmIpcSendOutput(
         int canvasW, int canvasH, int densityDpi, int refreshMhz,
         int safeL, int safeT, int safeR, int safeB, int imeBottom, int flags);
@@ -1338,6 +1377,7 @@ public final class WaylandServer {
         int kind, int timeMs, float x, float y, int arg);
     private static native void nativeUpdateDisplayInfo(int w, int h, int mmW, int mmH, int scale120, int refreshMhz);
     private static native boolean nativeDismissPopups(int winId);
+    private static native boolean nativeHasGrabbedPopups(int winId);
     private static native void nativeSetFocus(int winId, boolean focused);
     private static native void nativeSetWindowRefreshRate(int winId, float refreshHz);
     private static native void nativeRequestClose(int winId);

@@ -35,7 +35,8 @@ final class TouchpadTopBarView extends DimWakeContainer {
         void onTabletPillClicked();
         void onTabletPillLongClicked();
         void onDimButtonClicked();
-        void onKbdButtonClicked();
+        void onKbdButtonClicked(View anchor);
+        void onKbdButtonLongClicked(View anchor);
         void onExitButtonClicked();
     }
 
@@ -170,7 +171,11 @@ final class TouchpadTopBarView extends DimWakeContainer {
         row.addView(dimBtn, dblp);
 
         kbdBtn = buildIconButton(ctx, R.drawable.ic_keyboard, I18n.t(S.wayland_ime_show));
-        kbdBtn.setOnClickListener(v -> host.onKbdButtonClicked());
+        kbdBtn.setOnClickListener(v -> host.onKbdButtonClicked(v));
+        kbdBtn.setOnLongClickListener(v -> {
+            host.onKbdButtonLongClicked(v);
+            return true;
+        });
         LinearLayout.LayoutParams kblp = new LinearLayout.LayoutParams(dp(ctx, 34), dp(ctx, 34));
         kblp.setMarginEnd(dp(ctx, 4));
         row.addView(kbdBtn, kblp);

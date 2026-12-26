@@ -4,6 +4,8 @@
 
 Oronix（包名 `today.honkai.oronix`，`arm64-v8a`，`minSdk=29`，`targetSdk=35`）使用纯 Java 11 与 C 编写并采用**免 Gradle** 构建（正式版 APK 约 1.4 MB，零 AndroidX 依赖，不内置任何第三方 GPU 驱动）。它将进程内 Linux 系统调用运行时引擎（`janux`）与面向 Wayland/X11、GPU 硬件加速、音频、输入及桌面 Portal 的 Android 原生桥接层有机结合。
 
+> 专题架构规范：[GPU 硬件加速](./gpu-acceleration.md) · [桌面与投屏](./desktop-and-casting.md) · [IME Bridge 架构设计与状态机规范](./ime-architecture.md) · [安全边界与限制](./security-and-limitations.md)
+
 ---
 
 ## 整体架构概览
