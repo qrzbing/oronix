@@ -663,6 +663,170 @@ public final class ImePolicyLogicTest {
             100, 200, 2, 30, -500f, 0f, 1f, 1f, 1080, 2400, 2f);
         check(rOff != null && !rOff.visible, "off-screen desktop window marked invisible");
 
+        /* 13. Unified Global/Display/Per-App config normalizers & resolvers */
+        check("".equals(ImePolicyLogic.normalizeHwKbdModeOverride(null))
+            && "".equals(ImePolicyLogic.normalizeHwKbdModeOverride("bogus"))
+            && "direct".equals(ImePolicyLogic.normalizeHwKbdModeOverride(" DIRECT "))
+            && "android_ime".equals(ImePolicyLogic.normalizeHwKbdModeOverride("android_ime")),
+            "normalizeHwKbdModeOverride");
+        check("direct".equals(ImePolicyLogic.resolveHwKbdMode("android_ime", "direct", ""))
+            && "android_ime".equals(ImePolicyLogic.resolveHwKbdMode("direct", "direct", "android_ime"))
+            && "android_ime".equals(ImePolicyLogic.resolveHwKbdMode("android_ime", "", "")),
+            "resolveHwKbdMode precedence: app > display > global");
+        check("".equals(ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(""))
+            && "off".equals(ImePolicyLogic.normalizeHwKbdImeWindowModeOverride("passive"))
+            && "manual".equals(ImePolicyLogic.normalizeHwKbdImeWindowModeOverride("manual"))
+            && "auto".equals(ImePolicyLogic.normalizeHwKbdImeWindowModeOverride("AUTO")),
+            "normalizeHwKbdImeWindowModeOverride");
+        check("manual".equals(ImePolicyLogic.resolveHwKbdImeWindowMode("off", "manual"))
+            && "off".equals(ImePolicyLogic.resolveHwKbdImeWindowMode("off", "")),
+            "resolveHwKbdImeWindowMode");
+        check("latch".equals(ImePolicyLogic.normalizeDismissPolicy(null))
+            && "latch".equals(ImePolicyLogic.normalizeDismissPolicy("bogus"))
+            && "auto_reset".equals(ImePolicyLogic.normalizeDismissPolicy(" AUTO_RESET ")),
+            "normalizeDismissPolicy defaults to latch");
+        check("auto_reset".equals(ImePolicyLogic.resolveDismissPolicy("latch", "auto_reset"))
+            && "latch".equals(ImePolicyLogic.resolveDismissPolicy("latch", "")),
+            "resolveDismissPolicy");
+        check(ImePolicyLogic.resolveAutoPopup(true, "", false)
+            && !ImePolicyLogic.resolveAutoPopup(true, "", true)
+            && ImePolicyLogic.resolveAutoPopup(false, "on", true)
+            && !ImePolicyLogic.resolveAutoPopup(true, "off", false),
+            "resolveAutoPopup handles explicit override and legacy disableAutoIme");
+
+        /* 14. Orthogonal GuestTarget classification & evaluate() FSM invariants */
+        check(ImePolicyLogic.classifyGuestTarget(false, true, false, true, true, true, true) == ImePolicyLogic.GuestTarget.NONE,
+            "no window -> NONE");
+        check(ImePolicyLogic.classifyGuestTarget(true, true, false, true, false, false, false) == ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+            "wl enabled -> WL_TEXT_ACTIVE");
+        check(ImePolicyLogic.classifyGuestTarget(true, true, true, true, false, false, false) == ImePolicyLogic.GuestTarget.WL_TEXT_SUPPRESSED,
+            "wl enabled + suppressAuto -> WL_TEXT_SUPPRESSED");
+        check(ImePolicyLogic.classifyGuestTarget(true, false, false, true, false, false, false) == ImePolicyLogic.GuestTarget.WL_TEXT_IDLE,
+            "wl client with text_input disabled -> WL_TEXT_IDLE");
+        check(ImePolicyLogic.classifyGuestTarget(true, false, false, false, true, true, false) == ImePolicyLogic.GuestTarget.X11_XTEST,
+            "x11 with socket -> X11_XTEST");
+        check(ImePolicyLogic.classifyGuestTarget(true, false, false, false, true, true, true) == ImePolicyLogic.GuestTarget.X11_EXT_XIM,
+            "x11 with ext xim focus -> X11_EXT_XIM");
+        check(ImePolicyLogic.classifyGuestTarget(true, false, false, false, false, false, false) == ImePolicyLogic.GuestTarget.WL_NO_PROTOCOL,
+            "wayland without text_input -> WL_NO_PROTOCOL");
+
+        ImePolicyLogic.EffectiveImeConfig cfgAndroidPassive = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", true, "android_ime", "off", "latch");
+        ImePolicyLogic.EffectiveImeConfig cfgAndroidManual = new ImePolicyLogic.EffectiveImeConfig(
+            "overlay", true, "android_ime", "manual", "latch");
+        ImePolicyLogic.EffectiveImeConfig cfgAndroidAuto = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", true, "android_ime", "auto", "auto_reset");
+        ImePolicyLogic.EffectiveImeConfig cfgDirect = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", true, "direct", "off", "latch");
+        ImePolicyLogic.EffectiveImeConfig cfgNoAuto = new ImePolicyLogic.EffectiveImeConfig(
+            "resize", false, "android_ime", "auto", "latch");
+
+        /* Invariant 1: UNBOUND => HIDE; FORCE_OFF => UNBOUND + HIDE across ALL targets & configs */
+        ImePolicyLogic.EffectiveImeConfig[] allCfgs = {
+            cfgAndroidPassive, cfgAndroidManual, cfgAndroidAuto, cfgDirect, cfgNoAuto
+        };
+        for (ImePolicyLogic.GuestTarget gt : ImePolicyLogic.GuestTarget.values()) {
+            for (boolean hw : new boolean[]{ false, true }) {
+                for (ImePolicyLogic.EffectiveImeConfig c : allCfgs) {
+                    for (ImePolicyLogic.UserOverride ov : ImePolicyLogic.UserOverride.values()) {
+                        for (boolean vis : new boolean[]{ false, true }) {
+                            ImePolicyLogic.ImeDecision dec = ImePolicyLogic.evaluate(gt, hw, c, ov, vis);
+                            if (!dec.binding.isBound()) {
+                                check(dec.softUi == ImePolicyLogic.SoftUiIntent.HIDE,
+                                    "invariant UNBOUND => HIDE");
+                            }
+                            if (ov == ImePolicyLogic.UserOverride.FORCE_OFF) {
+                                check(dec.binding == ImePolicyLogic.BindingState.UNBOUND
+                                        && dec.softUi == ImePolicyLogic.SoftUiIntent.HIDE,
+                                    "invariant FORCE_OFF => UNBOUND + HIDE");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        /* Specific key scenarios */
+        ImePolicyLogic.ImeDecision dHwPass = ImePolicyLogic.evaluate(
+            ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO, false);
+        check(dHwPass.binding == ImePolicyLogic.BindingState.BOUND_WAYLAND
+            && dHwPass.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE
+            && dHwPass.floatingBtn == ImePolicyLogic.FloatingBtnState.HIDDEN,
+            "hwKbd android_ime + passive -> BOUND_WAYLAND + PASSIVE + HIDDEN");
+
+        ImePolicyLogic.ImeDecision dHwX11 = ImePolicyLogic.evaluate(
+            ImePolicyLogic.GuestTarget.X11_XTEST, true, cfgAndroidPassive, ImePolicyLogic.UserOverride.AUTO, false);
+        check(dHwX11.binding == ImePolicyLogic.BindingState.BOUND_X11_XTEST
+            && dHwX11.softUi == ImePolicyLogic.SoftUiIntent.PASSIVE,
+            "hwKbd android_ime + X11_XTEST -> BOUND_X11_XTEST + PASSIVE");
+
+        ImePolicyLogic.ImeDecision dHwDirect = ImePolicyLogic.evaluate(
+            ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgDirect, ImePolicyLogic.UserOverride.AUTO, false);
+        check(dHwDirect.binding == ImePolicyLogic.BindingState.UNBOUND
+            && dHwDirect.softUi == ImePolicyLogic.SoftUiIntent.HIDE,
+            "hwKbd direct -> UNBOUND + HIDE");
+
+        ImePolicyLogic.ImeDecision dHwDirectOn = ImePolicyLogic.evaluate(
+            ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, true, cfgDirect, ImePolicyLogic.UserOverride.FORCE_ON, false);
+        check(dHwDirectOn.binding == ImePolicyLogic.BindingState.BOUND_WAYLAND
+            && dHwDirectOn.softUi == ImePolicyLogic.SoftUiIntent.SHOW,
+            "hwKbd direct + FORCE_ON -> BOUND_WAYLAND + SHOW");
+
+        /* 15. UserOverride state transitions */
+        /* Ctrl+Alt+K in hwKbd android_ime + passive toggles AUTO <-> FORCE_OFF (true unbind!) */
+        check(ImePolicyLogic.nextOverrideOnToggle(
+                ImePolicyLogic.UserOverride.AUTO, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+                true, cfgAndroidPassive, false, false) == ImePolicyLogic.UserOverride.FORCE_OFF,
+            "Ctrl+Alt+K in bound PASSIVE -> FORCE_OFF");
+        check(ImePolicyLogic.nextOverrideOnToggle(
+                ImePolicyLogic.UserOverride.FORCE_OFF, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+                true, cfgAndroidPassive, false, false) == ImePolicyLogic.UserOverride.AUTO,
+            "Ctrl+Alt+K in FORCE_OFF (bound in AUTO) -> AUTO");
+        /* Floating button in hwKbd android_ime + manual summons soft keyboard (FORCE_ON), second tap -> FORCE_OFF */
+        check(ImePolicyLogic.nextOverrideOnToggle(
+                ImePolicyLogic.UserOverride.AUTO, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+                true, cfgAndroidManual, false, true) == ImePolicyLogic.UserOverride.FORCE_ON,
+            "floating btn in PASSIVE -> FORCE_ON");
+        check(ImePolicyLogic.nextOverrideOnToggle(
+                ImePolicyLogic.UserOverride.FORCE_ON, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE,
+                true, cfgAndroidManual, true, true) == ImePolicyLogic.UserOverride.FORCE_OFF,
+            "floating btn in FORCE_ON -> FORCE_OFF");
+        /* Latch vs auto_reset on window change and fresh text_input enable */
+        check(ImePolicyLogic.nextOverrideOnWindowChanged(ImePolicyLogic.UserOverride.FORCE_OFF, "latch")
+            == ImePolicyLogic.UserOverride.FORCE_OFF, "latch keeps FORCE_OFF across windows");
+        check(ImePolicyLogic.nextOverrideOnWindowChanged(ImePolicyLogic.UserOverride.FORCE_OFF, "auto_reset")
+            == ImePolicyLogic.UserOverride.AUTO, "auto_reset clears FORCE_OFF on window change");
+        check(ImePolicyLogic.nextOverrideOnTextInputEnable(ImePolicyLogic.UserOverride.FORCE_OFF, "latch", true)
+            == ImePolicyLogic.UserOverride.FORCE_OFF, "latch keeps FORCE_OFF on new text input");
+        check(ImePolicyLogic.nextOverrideOnTextInputEnable(ImePolicyLogic.UserOverride.FORCE_OFF, "auto_reset", true)
+            == ImePolicyLogic.UserOverride.AUTO, "auto_reset clears FORCE_OFF on fresh text input");
+        check(ImePolicyLogic.nextOverrideOnTextInputEnable(ImePolicyLogic.UserOverride.FORCE_OFF, "auto_reset", false)
+            == ImePolicyLogic.UserOverride.FORCE_OFF, "auto_reset ignores debounced re-enable");
+        /* Detaching physical keyboard always clears FORCE_OFF */
+        check(ImePolicyLogic.nextOverrideOnHwKeyboardChanged(ImePolicyLogic.UserOverride.FORCE_OFF, true, false)
+            == ImePolicyLogic.UserOverride.AUTO, "unplugging hwKbd clears FORCE_OFF");
+        check(ImePolicyLogic.nextOverrideOnHwKeyboardChanged(ImePolicyLogic.UserOverride.FORCE_ON, false, true)
+            == ImePolicyLogic.UserOverride.AUTO, "plugging hwKbd clears touch FORCE_ON");
+
+        /* 16. Debug overlay RectBox & ImeDebugSnapshot formatting */
+        ImePolicyLogic.RectBox curBox = ImePolicyLogic.computeMappedCursorBox(100, 200, 2, 30, 10f, 20f, 1.5f, 1.5f, 2f);
+        check(curBox != null && curBox.left == 160f && curBox.top == 320f && curBox.right == 163f && curBox.bottom == 365f,
+            "computeMappedCursorBox");
+        ImePolicyLogic.RectBox tapBox = ImePolicyLogic.computeTapNearCursorBox(160f, 320f, 3f, 45f, 2f);
+        check(tapBox.left == -40f && tapBox.top == 272f && tapBox.right == 160f + 3f + 1920f && tapBox.bottom == 413f,
+            "computeTapNearCursorBox narrow caret");
+        ImePolicyLogic.ImeDebugSnapshot snap = new ImePolicyLogic.ImeDebugSnapshot(
+            7, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, ImePolicyLogic.UserOverride.FORCE_OFF,
+            ImePolicyLogic.BindingState.UNBOUND, ImePolicyLogic.SoftUiIntent.HIDE,
+            true, cfgAndroidPassive, false, 0, 10, 4, 4, true, true,
+            100, 200, 2, 30, r1, curBox, tapBox);
+        String hudTxt = snap.formatHudText();
+        check(hudTxt.contains("IME WL_ACT #7") && hudTxt.contains("OVR:FORCE_OFF")
+            && hudTxt.contains("L1:OFF") && hudTxt.contains("CUR:(100,200 2x30) VIS")
+            && hudTxt.contains("MON:1"), "ImeDebugSnapshot formatHudText");
+        check(snap.formatOverlayBadge().contains("WL_ACT") && snap.formatOverlayBadge().contains("FORCE_OFF"),
+            "ImeDebugSnapshot formatOverlayBadge");
+
         System.out.println("ImePolicyLogicTest: " + passed + " checks passed");
     }
 }

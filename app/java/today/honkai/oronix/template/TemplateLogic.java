@@ -93,6 +93,10 @@ public final class TemplateLogic {
         String orientation = "";
         String imeMode = "";
         boolean disableAutoIme;
+        String imeAutoPopup = "";
+        String hwKbdMode = "";
+        String hwKbdImeWindowMode = "";
+        String imeDismissPolicy = "";
         String backMode = "";
         String windowSize = "";
         String recipe = "";
@@ -106,6 +110,10 @@ public final class TemplateLogic {
                 && (orientation == null || orientation.isEmpty())
                 && (imeMode == null || imeMode.isEmpty())
                 && !disableAutoIme
+                && (imeAutoPopup == null || imeAutoPopup.isEmpty())
+                && (hwKbdMode == null || hwKbdMode.isEmpty())
+                && (hwKbdImeWindowMode == null || hwKbdImeWindowMode.isEmpty())
+                && (imeDismissPolicy == null || imeDismissPolicy.isEmpty())
                 && (backMode == null || backMode.isEmpty())
                 && (windowSize == null || windowSize.isEmpty())
                 && (recipe == null || recipe.isEmpty())

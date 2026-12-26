@@ -892,7 +892,12 @@ public final class TouchpadControllerActivity extends Activity
     }
     @Override public float getImeCursorDensity() { return ExternalDisplayController.getInstance().externalDispPxPerLogicalPx(); }
     @Override public void onImeButtonStateChanged(boolean s, boolean active, boolean en, boolean ad) { imeBtnActive = active; syncKbdButton(); }
-    @Override public String getHwKbdMode() { return PrefsStore.getExtHwKbdMode(this); }
+    @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, activeWinId); }
+    @Override public boolean isImeAutoPopupEnabled() { return WaylandServer.windowImeAutoPopup(this, activeWinId); }
+    @Override public String getHwKbdMode() {
+        return WaylandServer.windowHwKbdMode(this, activeWinId, PrefsStore.getExtHwKbdModeOverride(this));
+    }
+    @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, activeWinId); }
     @Override public int getActiveVirtualModMask() { return railLogic != null ? railLogic.getActiveVirtualModMask() : 0; }
     @Override public boolean supportsCursorAnchorReporting() { return false; }
 

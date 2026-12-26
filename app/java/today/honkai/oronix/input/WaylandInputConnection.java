@@ -46,6 +46,7 @@ final class WaylandInputConnection extends BaseInputConnection {
         private int anchor = 0;
 
         boolean hasSurrounding() { return hasSurr; }
+        int length() { return hasSurr && text != null ? text.length() : 0; }
         int getCursor() { return cursor; }
         int getAnchor() { return anchor; }
 
@@ -291,6 +292,10 @@ final class WaylandInputConnection extends BaseInputConnection {
 
     boolean hasComposing() {
         return !composing.isEmpty() || sentPreedit;
+    }
+
+    int composingLength() {
+        return composing.length();
     }
 
     boolean hasSuppressedComposing() {

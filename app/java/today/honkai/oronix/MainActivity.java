@@ -1133,7 +1133,7 @@ public final class MainActivity extends OronixActivity {
                     SettingsSectionActivity.keybindingsSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_KEYBINDINGS))
                 .nav(I18n.t(S.main_set_ime_mode), null,
-                    PrefsStore.imeModeLabel(PrefsStore.getImeMode(this)),
+                    PrefsStore.imeSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_IME_MODE))
                 .nav(I18n.t(S.main_set_back_mode), null,
                     PrefsStore.backModeLabel(PrefsStore.getBackMode(this)),
@@ -1151,9 +1151,7 @@ public final class MainActivity extends OronixActivity {
                     SettingsSectionActivity.usbBridgeSummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_USB))
                 .nav(I18n.t(S.main_set_hud), null,
-                    PrefsStore.isHudEnabled(this)
-                        ? PrefsStore.hudPositionLabel(PrefsStore.getHudPosition(this))
-                        : I18n.t(S.common_disabled),
+                    PrefsStore.debugOverlaySummary(this),
                     () -> openSettingsSection(SettingsSectionActivity.SECTION_HUD))
                 .nav(I18n.t(S.main_set_compat_render), I18n.t(S.main_set_compat_render_sub),
                     SettingsSectionActivity.compatSummary(this),

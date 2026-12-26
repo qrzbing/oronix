@@ -53,6 +53,21 @@ public interface WaylandImeHost {
     /** Host hook for single-screen physical-keyboard IME window policy ("off", "manual", or "auto"). */
     default String getHwKbdImeWindowMode() { return ImePolicyLogic.HW_KBD_IME_WIN_OFF; }
 
+    /** Host hook for IME viewport layout avoidance ("resize" or "overlay"). */
+    default String getImeLayoutMode() { return ImePolicyLogic.IME_MODE_RESIZE; }
+
+    /** Host hook for global/per-app auto-popup policy. */
+    default boolean isImeAutoPopupEnabled() { return true; }
+
+    /** Host hook for manual-dismiss reset policy ("latch" or "auto_reset"). */
+    default String getImeDismissPolicy() { return ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY; }
+
+    /** True when either IME Debug HUD or IME Cursor Visual Overlay is enabled. */
+    default boolean isImeDebugActive() { return false; }
+
+    /** Receives reactive IME debug snapshots while {@link #isImeDebugActive()} is true. */
+    default void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {}
+
     /** Active virtual modifier bitmask (ModifierRailLogic.MOD_*) for soft-IME shortcut routing. */
     default int getActiveVirtualModMask() { return 0; }
 

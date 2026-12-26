@@ -298,14 +298,17 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 }
             }));
 
-        /* Physical Keyboard */
+        /* Physical Keyboard (External Display Override) */
         List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(
+            FormBuilder.RadioOption.of("",
+                I18n.t(S.setsec_ext_hw_kbd_follow_title),
+                I18n.t(S.setsec_ext_hw_kbd_follow_sub, PrefsStore.hwKbdModeLabel(PrefsStore.getLocalHwKbdMode(act)))),
             FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_DIRECT,
                 I18n.t(S.setsec_ext_hw_kbd_direct_title), I18n.t(S.setsec_ext_hw_kbd_direct_sub)),
             FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_ANDROID_IME,
                 I18n.t(S.setsec_ext_hw_kbd_android_title), I18n.t(S.setsec_ext_hw_kbd_android_sub))
         );
-        form.radioSection(I18n.t(S.setsec_ext_sec_hw_kbd), hwKbdOpts, PrefsStore.getExtHwKbdMode(act), key -> {
+        form.radioSection(I18n.t(S.setsec_ext_sec_hw_kbd), hwKbdOpts, PrefsStore.getExtHwKbdModeOverride(act), key -> {
             PrefsStore.setExtHwKbdMode(act, key);
             ExternalDisplayController.getInstance().onHwKbdSettingsChanged();
             host.render();
@@ -427,13 +430,28 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
         host.page().setTitle(I18n.t(S.main_set_hud));
         host.page().setSubtitle(I18n.t(S.setsec_hud_sub));
 
-        form.card(6, card -> card.toggle(
-            I18n.t(S.setsec_hud_enable_title), I18n.t(S.setsec_hud_enable_sub),
-            PrefsStore.isHudEnabled(act), on -> {
-                PrefsStore.setHudEnabled(act, on);
-                WaylandServer.refreshDisplaySettings();
-                host.render();
-            }));
+        form.section(I18n.t(S.setsec_hud_sec_modules), card -> card
+            .toggle(
+                I18n.t(S.setsec_hud_enable_title), I18n.t(S.setsec_hud_enable_sub),
+                PrefsStore.isHudEnabled(act), on -> {
+                    PrefsStore.setHudEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_state_title), I18n.t(S.setsec_hud_ime_state_sub),
+                PrefsStore.isDebugImeHudEnabled(act), on -> {
+                    PrefsStore.setDebugImeHudEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                })
+            .toggle(
+                I18n.t(S.setsec_hud_ime_overlay_title), I18n.t(S.setsec_hud_ime_overlay_sub),
+                PrefsStore.isDebugImeOverlayEnabled(act), on -> {
+                    PrefsStore.setDebugImeOverlayEnabled(act, on);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                }));
 
         List<FormBuilder.RadioOption> opts = Arrays.asList(
             FormBuilder.RadioOption.of(HudLogic.POS_TOP_END,

@@ -645,6 +645,26 @@ public final class WaylandServer {
         return WaylandWindowRegistry.isWindowImeOverlay(ctx, winId);
     }
 
+    public static String windowImeLayoutMode(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowImeLayoutMode(ctx, winId);
+    }
+
+    public static boolean windowImeAutoPopup(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowImeAutoPopup(ctx, winId);
+    }
+
+    public static String windowHwKbdMode(Context ctx, int winId, String displayOverride) {
+        return WaylandWindowRegistry.windowHwKbdMode(ctx, winId, displayOverride);
+    }
+
+    public static String windowHwKbdImeWindowMode(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowHwKbdImeWindowMode(ctx, winId);
+    }
+
+    public static String windowImeDismissPolicy(Context ctx, int winId) {
+        return WaylandWindowRegistry.windowImeDismissPolicy(ctx, winId);
+    }
+
     public static boolean isWindowAutoImeDisabled(int winId) {
         return WaylandWindowRegistry.isWindowAutoImeDisabled(winId);
     }

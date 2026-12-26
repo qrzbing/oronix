@@ -259,9 +259,21 @@ public final class WaylandWindowRegistry {
     public static void applyOrientation(Activity act, String orient, boolean allowReset) { WindowDisplayOverrides.applyOrientation(act, orient, allowReset); }
     static void applyWindowDisplay(WindowEntry e) { WindowDisplayOverrides.applyWindowDisplay(e); }
     public static boolean isWindowImeOverlay(Context ctx, int winId) { return WindowDisplayOverrides.isWindowImeOverlay(ctx, getWindowEntry(winId)); }
+    public static String windowImeLayoutMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowImeLayoutMode(ctx, getWindowEntry(winId)); }
+    public static boolean windowImeAutoPopup(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowImeAutoPopup(ctx, getWindowEntry(winId)); }
+    public static String windowHwKbdMode(Context ctx, int winId, String displayOverride) { return WindowDisplayOverrides.resolveWindowHwKbdMode(ctx, getWindowEntry(winId), displayOverride); }
+    public static String windowHwKbdImeWindowMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowHwKbdImeWindowMode(ctx, getWindowEntry(winId)); }
+    public static String windowImeDismissPolicy(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowImeDismissPolicy(ctx, getWindowEntry(winId)); }
     public static boolean isWindowImeActive(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.imeState > 0; }
     public static boolean isWindowPointerLocked(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.pointerLocked; }
-    public static boolean isWindowAutoImeDisabled(int winId) { WindowEntry e = getWindowEntry(winId); return e != null && e.display.disableAutoIme; }
+    public static boolean isWindowAutoImeDisabled(int winId) {
+        WindowEntry e = getWindowEntry(winId);
+        if (e == null) return false;
+        if (!e.display.imeAutoPopup.isEmpty()) {
+            return ImePolicyLogic.AUTO_POPUP_OFF.equals(e.display.imeAutoPopup);
+        }
+        return e.display.disableAutoIme;
+    }
     public static String windowBackMode(Context ctx, int winId) { return WindowDisplayOverrides.resolveWindowBackMode(ctx, getWindowEntry(winId)); }
     public static void markInteracted(int winId) {
         if (Looper.myLooper() != Looper.getMainLooper()) return;

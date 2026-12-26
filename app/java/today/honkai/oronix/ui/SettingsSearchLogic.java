@@ -251,7 +251,7 @@ public final class SettingsSearchLogic {
         entries.add(new Entry(
             TARGET_IME_MODE, secInput, I18n.t(S.main_set_ime_mode),
             I18n.t(S.main_set_ime_mode_sub),
-            "ime soft keyboard on-screen virtual resize overlay layout 软键盘 屏幕键盘 输入法 压缩窗口 悬浮覆盖"));
+            "ime soft keyboard on-screen virtual resize overlay layout physical hardware direct latch dismiss auto popup candidate 软键盘 屏幕键盘 输入法 压缩窗口 悬浮覆盖 实体键盘 直通 锁存 候选条 自动弹出"));
         entries.add(new Entry(
             TARGET_BACK_MODE, secInput, I18n.t(S.main_set_back_mode),
             I18n.t(S.main_set_back_mode_sub),
@@ -277,7 +277,7 @@ public final class SettingsSearchLogic {
         entries.add(new Entry(
             TARGET_HUD, secComponents, I18n.t(S.main_set_hud),
             I18n.t(S.main_set_hud_sub),
-            "hud fps frame rate performance overlay gpu path dmabuf shm 性能 浮窗 帧率 监控"));
+            "debug hud fps frame rate performance overlay gpu path dmabuf shm ime state cursor bounds inspector 调试 调试浮窗 性能 浮窗 帧率 监控 输入法 光标 框"));
         entries.add(new Entry(
             TARGET_COMPAT, secComponents, I18n.t(S.main_set_compat_render),
             I18n.t(S.main_set_compat_render_sub),
@@ -394,16 +394,30 @@ public final class SettingsSearchLogic {
             I18n.t(S.setsec_input_gesture_sec),
             "three finger 3-finger mmb middle button drag gesture 三指 中键 拖动 手势"));
 
-        /* Hardware Keyboard & Shortcuts sub-settings */
-        String grpKbd = I18n.t(S.main_set_keybindings);
+        /* Input Method (IME) sub-settings */
+        String grpIme = I18n.t(S.main_set_ime_mode);
         entries.add(new Entry(
-            TARGET_KEYBINDINGS, grpKbd, I18n.t(S.setsec_ime_sec_hw_kbd),
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_hw_kbd),
             I18n.t(S.setsec_ime_hw_kbd_direct_title),
             "physical hardware keyboard local direct passthrough android ime bridge xr desktop 本机 实体键盘 物理键盘 直通 输入法桥接"));
         entries.add(new Entry(
-            TARGET_KEYBINDINGS, grpKbd, I18n.t(S.setsec_ime_sec_hw_win),
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_hw_win),
             I18n.t(S.setsec_ime_hw_win_auto_title),
             "hardware physical keyboard ime window candidate bar floating button xime gboard toggle ime 实体键盘 候选条 候选项 输入法窗口 悬浮键盘 唤起 输入法"));
+        entries.add(new Entry(
+            TARGET_IME_MODE, grpIme, I18n.t(S.setsec_ime_sec_dismiss),
+            I18n.t(S.setsec_ime_dismiss_latch_title),
+            "ime dismiss latch auto reset restore ctrl+alt+k direct passthrough 锁存 保持直通 切框恢复 手动关闭"));
+
+        /* Debug Overlay sub-settings */
+        String grpHud = I18n.t(S.main_set_hud);
+        entries.add(new Entry(
+            TARGET_HUD, grpHud, I18n.t(S.setsec_hud_ime_state_title),
+            I18n.t(S.setsec_hud_ime_overlay_title),
+            "debug overlay ime state inspector cursor rect bounds highlight translucent 调试浮窗 输入法状态 光标框 可视化 半透明"));
+
+        /* Hardware Keyboard & Shortcuts sub-settings */
+        String grpKbd = I18n.t(S.main_set_keybindings);
         entries.add(new Entry(
             TARGET_KEYBINDINGS, grpKbd, I18n.t(S.setsec_kbd_sec_remap),
             I18n.t(S.setsec_kbd_remap_caps_sub),

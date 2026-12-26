@@ -180,17 +180,75 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
         host.page().setTitle(I18n.t(S.main_set_ime_mode));
         host.page().setSubtitle(I18n.t(S.setsec_ime_sub));
 
-        List<FormBuilder.RadioOption> opts = Arrays.asList(
+        /* 1. Viewport layout avoidance */
+        List<FormBuilder.RadioOption> layoutOpts = Arrays.asList(
             FormBuilder.RadioOption.of(ImePolicyLogic.IME_MODE_RESIZE,
                 I18n.t(S.setsec_ime_resize_title), I18n.t(S.setsec_ime_resize_sub)),
             FormBuilder.RadioOption.of(ImePolicyLogic.IME_MODE_OVERLAY,
                 I18n.t(S.distro_ime_overlay), I18n.t(S.setsec_ime_overlay_sub))
         );
-        form.radioCard(6, opts, PrefsStore.getImeMode(act), key -> {
+        form.radioSection(I18n.t(S.setsec_ime_sec_layout), layoutOpts, PrefsStore.getImeMode(act), key -> {
             PrefsStore.setImeMode(act, key);
             WaylandServer.refreshDisplaySettings();
             host.render();
-        }).footer(I18n.t(S.setsec_ime_footer));
+        });
+
+        /* 2. Automatic popup */
+        form.section(I18n.t(S.setsec_ime_sec_auto_popup), card -> card.toggle(
+            I18n.t(S.setsec_ime_auto_popup_title), I18n.t(S.setsec_ime_auto_popup_sub),
+            PrefsStore.isImeAutoPopupEnabled(act), on -> {
+                PrefsStore.setImeAutoPopupEnabled(act, on);
+                WaylandServer.refreshDisplaySettings();
+                host.render();
+            }));
+
+        /* 3. Physical keyboard input mode */
+        String localHwKbdMode = PrefsStore.getLocalHwKbdMode(act);
+        List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_ANDROID_IME,
+                I18n.t(S.setsec_ime_hw_kbd_android_title), I18n.t(S.setsec_ime_hw_kbd_android_sub)),
+            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_DIRECT,
+                I18n.t(S.setsec_ime_hw_kbd_direct_title), I18n.t(S.setsec_ime_hw_kbd_direct_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_ime_sec_hw_kbd), hwKbdOpts, localHwKbdMode, key -> {
+            PrefsStore.setLocalHwKbdMode(act, key);
+            WaylandServer.refreshDisplaySettings();
+            host.render();
+        });
+
+        /* 4. Physical keyboard soft-IME window & entry (when android_ime) */
+        if (PrefsStore.EXT_HW_KBD_ANDROID_IME.equals(localHwKbdMode)) {
+            List<FormBuilder.RadioOption> imeWinOpts = Arrays.asList(
+                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_OFF,
+                    I18n.t(S.setsec_ime_hw_win_off_title), I18n.t(S.setsec_ime_hw_win_off_sub)),
+                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_MANUAL,
+                    I18n.t(S.setsec_ime_hw_win_manual_title), I18n.t(S.setsec_ime_hw_win_manual_sub)),
+                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_AUTO,
+                    I18n.t(S.setsec_ime_hw_win_auto_title), I18n.t(S.setsec_ime_hw_win_auto_sub))
+            );
+            form.radioSection(I18n.t(S.setsec_ime_sec_hw_win), imeWinOpts,
+                PrefsStore.getLocalHwKbdImeWindowMode(act), key -> {
+                    PrefsStore.setLocalHwKbdImeWindowMode(act, key);
+                    WaylandServer.refreshDisplaySettings();
+                    host.render();
+                });
+        }
+
+        /* 5. Manual dismiss recovery policy (latch vs auto_reset) */
+        List<FormBuilder.RadioOption> dismissOpts = Arrays.asList(
+            FormBuilder.RadioOption.of(ImePolicyLogic.IME_DISMISS_LATCH,
+                I18n.t(S.setsec_ime_dismiss_latch_title), I18n.t(S.setsec_ime_dismiss_latch_sub)),
+            FormBuilder.RadioOption.of(ImePolicyLogic.IME_DISMISS_AUTO_RESET,
+                I18n.t(S.setsec_ime_dismiss_reset_title), I18n.t(S.setsec_ime_dismiss_reset_sub))
+        );
+        form.radioSection(I18n.t(S.setsec_ime_sec_dismiss), dismissOpts,
+            PrefsStore.getImeDismissPolicy(act), key -> {
+                PrefsStore.setImeDismissPolicy(act, key);
+                WaylandServer.refreshDisplaySettings();
+                host.render();
+            });
+
+        form.footer(I18n.t(S.setsec_ime_footer));
     }
 
     /* ======================== BACK MODE ======================== */
@@ -544,36 +602,12 @@ final class SettingsInputSection implements SettingsSectionActivity.SectionContr
 
         form.banner(I18n.t(S.setsec_kbd_info_banner), p.accentSoft, p.accentText, 6, 4);
 
-        /* 1. Local Physical Keyboard Input Mode */
-        String localHwKbdMode = PrefsStore.getLocalHwKbdMode(act);
-        List<FormBuilder.RadioOption> hwKbdOpts = Arrays.asList(
-            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_ANDROID_IME,
-                I18n.t(S.setsec_ime_hw_kbd_android_title), I18n.t(S.setsec_ime_hw_kbd_android_sub)),
-            FormBuilder.RadioOption.of(PrefsStore.EXT_HW_KBD_DIRECT,
-                I18n.t(S.setsec_ime_hw_kbd_direct_title), I18n.t(S.setsec_ime_hw_kbd_direct_sub))
-        );
-        form.radioSection(I18n.t(S.setsec_ime_sec_hw_kbd), hwKbdOpts, localHwKbdMode, key -> {
-            PrefsStore.setLocalHwKbdMode(act, key);
-            WaylandServer.refreshDisplaySettings();
-            host.render();
-        });
-
-        if (PrefsStore.EXT_HW_KBD_ANDROID_IME.equals(localHwKbdMode)) {
-            List<FormBuilder.RadioOption> imeWinOpts = Arrays.asList(
-                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_OFF,
-                    I18n.t(S.setsec_ime_hw_win_off_title), I18n.t(S.setsec_ime_hw_win_off_sub)),
-                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_MANUAL,
-                    I18n.t(S.setsec_ime_hw_win_manual_title), I18n.t(S.setsec_ime_hw_win_manual_sub)),
-                FormBuilder.RadioOption.of(ImePolicyLogic.HW_KBD_IME_WIN_AUTO,
-                    I18n.t(S.setsec_ime_hw_win_auto_title), I18n.t(S.setsec_ime_hw_win_auto_sub))
-            );
-            form.radioSection(I18n.t(S.setsec_ime_sec_hw_win), imeWinOpts,
-                PrefsStore.getLocalHwKbdImeWindowMode(act), key -> {
-                    PrefsStore.setLocalHwKbdImeWindowMode(act, key);
-                    WaylandServer.refreshDisplaySettings();
-                    host.render();
-                });
-        }
+        /* 1. Link to unified Input Method (IME) settings */
+        form.card(8, card -> card.nav(
+            I18n.t(S.main_set_ime_mode),
+            I18n.t(S.setsec_kbd_ime_nav_sub),
+            PrefsStore.imeSummary(act),
+            () -> act.startActivity(SettingsSectionActivity.intent(act, SettingsSectionActivity.SECTION_IME_MODE))));
 
         /* 2. Host Shortcuts */
         form.section(I18n.t(S.setsec_kbd_sec_shortcuts), card -> {

@@ -160,8 +160,12 @@ public final class ConfigTransferHelper {
         d.statusBarMode = PrefsStore.getStatusBarMode(app);
         d.cutoutMaxDp = PrefsStore.getCutoutMaxDp(app);
         d.imeMode = PrefsStore.getImeMode(app);
+        d.imeAutoPopup = PrefsStore.isImeAutoPopupEnabled(app);
+        d.imeDismissPolicy = PrefsStore.getImeDismissPolicy(app);
         d.backMode = PrefsStore.getBackMode(app);
         d.hudEnabled = PrefsStore.isHudEnabled(app);
+        d.debugImeHud = PrefsStore.isDebugImeHudEnabled(app);
+        d.debugImeOverlay = PrefsStore.isDebugImeOverlayEnabled(app);
         d.hudPosition = PrefsStore.getHudPosition(app);
         d.extDisplayMode = PrefsStore.getExtDisplayMode(app);
         d.extAutoProject = PrefsStore.isExtAutoProjectEnabled(app);
@@ -295,6 +299,10 @@ public final class ConfigTransferHelper {
             dst.orientation = src.orientation != null ? src.orientation : "";
             dst.imeMode = src.imeMode != null ? src.imeMode : "";
             dst.disableAutoIme = src.disableAutoIme;
+            dst.imeAutoPopup = src.imeAutoPopup != null ? src.imeAutoPopup : "";
+            dst.hwKbdMode = src.hwKbdMode != null ? src.hwKbdMode : "";
+            dst.hwKbdImeWindowMode = src.hwKbdImeWindowMode != null ? src.hwKbdImeWindowMode : "";
+            dst.imeDismissPolicy = src.imeDismissPolicy != null ? src.imeDismissPolicy : "";
             dst.backMode = src.backMode != null ? src.backMode : "";
             dst.windowSize = src.windowSize != null ? src.windowSize : "";
             dst.recipe = src.recipe != null ? src.recipe : "";
@@ -978,8 +986,12 @@ public final class ConfigTransferHelper {
             if (d.statusBarMode != null) PrefsStore.setStatusBarMode(app, d.statusBarMode);
             if (d.cutoutMaxDp != null) PrefsStore.setCutoutMaxDp(app, d.cutoutMaxDp);
             if (d.imeMode != null) PrefsStore.setImeMode(app, d.imeMode);
+            if (d.imeAutoPopup != null) PrefsStore.setImeAutoPopupEnabled(app, d.imeAutoPopup);
+            if (d.imeDismissPolicy != null) PrefsStore.setImeDismissPolicy(app, d.imeDismissPolicy);
             if (d.backMode != null) PrefsStore.setBackMode(app, d.backMode);
             if (d.hudEnabled != null) PrefsStore.setHudEnabled(app, d.hudEnabled);
+            if (d.debugImeHud != null) PrefsStore.setDebugImeHudEnabled(app, d.debugImeHud);
+            if (d.debugImeOverlay != null) PrefsStore.setDebugImeOverlayEnabled(app, d.debugImeOverlay);
             if (d.hudPosition != null) PrefsStore.setHudPosition(app, d.hudPosition);
             if (d.extDisplayMode != null) PrefsStore.setExtDisplayMode(app, d.extDisplayMode);
             if (d.extAutoProject != null) PrefsStore.setExtAutoProjectEnabled(app, d.extAutoProject);

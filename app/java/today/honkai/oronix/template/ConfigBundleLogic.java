@@ -102,6 +102,10 @@ public final class ConfigBundleLogic {
         public String orientation = "";
         public String imeMode = "";
         public boolean disableAutoIme;
+        public String imeAutoPopup = "";
+        public String hwKbdMode = "";
+        public String hwKbdImeWindowMode = "";
+        public String imeDismissPolicy = "";
         public String backMode = "";
         public String windowSize = "";
         public String recipe = "";
@@ -120,6 +124,10 @@ public final class ConfigBundleLogic {
                 || (orientation != null && !orientation.isEmpty())
                 || (imeMode != null && !imeMode.isEmpty())
                 || disableAutoIme
+                || (imeAutoPopup != null && !imeAutoPopup.isEmpty())
+                || (hwKbdMode != null && !hwKbdMode.isEmpty())
+                || (hwKbdImeWindowMode != null && !hwKbdImeWindowMode.isEmpty())
+                || (imeDismissPolicy != null && !imeDismissPolicy.isEmpty())
                 || (backMode != null && !backMode.isEmpty())
                 || (windowSize != null && !windowSize.isEmpty())
                 || (recipe != null && !recipe.isEmpty())
@@ -214,8 +222,12 @@ public final class ConfigBundleLogic {
         public String statusBarMode;
         public Integer cutoutMaxDp;
         public String imeMode;
+        public Boolean imeAutoPopup;
+        public String imeDismissPolicy;
         public String backMode;
         public Boolean hudEnabled;
+        public Boolean debugImeHud;
+        public Boolean debugImeOverlay;
         public String hudPosition;
         public String extDisplayMode;
         public Boolean extAutoProject;
@@ -254,7 +266,8 @@ public final class ConfigBundleLogic {
 
         public boolean isEmpty() {
             return appLang == null && theme == null && statusBarMode == null && cutoutMaxDp == null
-                && imeMode == null && backMode == null && hudEnabled == null && hudPosition == null
+                && imeMode == null && imeAutoPopup == null && imeDismissPolicy == null
+                && backMode == null && hudEnabled == null && debugImeHud == null && debugImeOverlay == null && hudPosition == null
                 && extDisplayMode == null && extAutoProject == null && extResolution == null
                 && extOledDim == null && extModBarRight == null && extDockPos == null
                 && extHwKbdMode == null && localHwKbdMode == null && localHwKbdImeWindow == null
@@ -577,8 +590,12 @@ public final class ConfigBundleLogic {
         if (d.statusBarMode != null) w.fieldStr("statusBarMode", ViewportLayoutLogic.normalizeStatusBarMode(d.statusBarMode));
         if (d.cutoutMaxDp != null) w.fieldInt("cutoutMaxDp", ViewportLayoutLogic.normalizeCutoutMaxDp(d.cutoutMaxDp));
         if (d.imeMode != null) w.fieldStr("imeMode", ImePolicyLogic.normalizeImeMode(d.imeMode));
+        if (d.imeAutoPopup != null) w.fieldBool("imeAutoPopup", d.imeAutoPopup);
+        if (d.imeDismissPolicy != null) w.fieldStr("imeDismissPolicy", ImePolicyLogic.normalizeDismissPolicy(d.imeDismissPolicy));
         if (d.backMode != null) w.fieldStr("backMode", ViewportLayoutLogic.normalizeBackMode(d.backMode));
         if (d.hudEnabled != null) w.fieldBool("hudEnabled", d.hudEnabled);
+        if (d.debugImeHud != null) w.fieldBool("debugImeHud", d.debugImeHud);
+        if (d.debugImeOverlay != null) w.fieldBool("debugImeOverlay", d.debugImeOverlay);
         if (d.hudPosition != null) w.fieldStr("hudPosition", HudLogic.normalizePosition(d.hudPosition));
         if (d.extDisplayMode != null) w.fieldStr("extDisplayMode", ExternalDisplayLogic.normalizeExtDisplayMode(d.extDisplayMode));
         if (d.extAutoProject != null) w.fieldBool("extAutoProject", d.extAutoProject);
@@ -811,6 +828,14 @@ public final class ConfigBundleLogic {
             String ime = ImePolicyLogic.normalizeImeModeOverride(ov.imeMode);
             if (!ime.isEmpty()) w.fieldStr("imeMode", ime);
             if (ov.disableAutoIme) w.fieldBool("disableAutoIme", true);
+            String ap = ImePolicyLogic.normalizeAutoPopupOverride(ov.imeAutoPopup);
+            if (!ap.isEmpty()) w.fieldStr("imeAutoPopup", ap);
+            String hkm = ImePolicyLogic.normalizeHwKbdModeOverride(ov.hwKbdMode);
+            if (!hkm.isEmpty()) w.fieldStr("hwKbdMode", hkm);
+            String hkw = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(ov.hwKbdImeWindowMode);
+            if (!hkw.isEmpty()) w.fieldStr("hwKbdImeWindowMode", hkw);
+            String dp = ImePolicyLogic.normalizeDismissPolicyOverride(ov.imeDismissPolicy);
+            if (!dp.isEmpty()) w.fieldStr("imeDismissPolicy", dp);
             String back = ViewportLayoutLogic.normalizeBackModeOverride(ov.backMode);
             if (!back.isEmpty()) w.fieldStr("backMode", back);
             String ws = ViewportLayoutLogic.normalizeWindowSize(ov.windowSize);
@@ -1128,8 +1153,12 @@ public final class ConfigBundleLogic {
                 Integer v = readNullableInt(js);
                 if (v != null) d.cutoutMaxDp = ViewportLayoutLogic.normalizeCutoutMaxDp(v);
             } else if ("imeMode".equals(k) && js.peekNonWs() == '"') d.imeMode = ImePolicyLogic.normalizeImeMode(js.readString());
+            else if ("imeAutoPopup".equals(k)) d.imeAutoPopup = readNullableBool(js);
+            else if ("imeDismissPolicy".equals(k) && js.peekNonWs() == '"') d.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicy(js.readString());
             else if ("backMode".equals(k) && js.peekNonWs() == '"') d.backMode = ViewportLayoutLogic.normalizeBackMode(js.readString());
             else if ("hudEnabled".equals(k)) d.hudEnabled = readNullableBool(js);
+            else if ("debugImeHud".equals(k)) d.debugImeHud = readNullableBool(js);
+            else if ("debugImeOverlay".equals(k)) d.debugImeOverlay = readNullableBool(js);
             else if ("hudPosition".equals(k) && js.peekNonWs() == '"') d.hudPosition = HudLogic.normalizePosition(js.readString());
             else if ("extDisplayMode".equals(k) && js.peekNonWs() == '"') d.extDisplayMode = ExternalDisplayLogic.normalizeExtDisplayMode(js.readString());
             else if ("extAutoProject".equals(k)) d.extAutoProject = readNullableBool(js);
@@ -1563,6 +1592,14 @@ public final class ConfigBundleLogic {
                         ov.imeMode = ImePolicyLogic.normalizeImeModeOverride(js.readString());
                     } else if ("disableAutoIme".equals(fk)) {
                         ov.disableAutoIme = js.readBooleanOrSkip();
+                    } else if ("imeAutoPopup".equals(fk) && js.peekNonWs() == '"') {
+                        ov.imeAutoPopup = ImePolicyLogic.normalizeAutoPopupOverride(js.readString());
+                    } else if ("hwKbdMode".equals(fk) && js.peekNonWs() == '"') {
+                        ov.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(js.readString());
+                    } else if ("hwKbdImeWindowMode".equals(fk) && js.peekNonWs() == '"') {
+                        ov.hwKbdImeWindowMode = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(js.readString());
+                    } else if ("imeDismissPolicy".equals(fk) && js.peekNonWs() == '"') {
+                        ov.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicyOverride(js.readString());
                     } else if ("backMode".equals(fk) && js.peekNonWs() == '"') {
                         ov.backMode = ViewportLayoutLogic.normalizeBackModeOverride(js.readString());
                     } else if ("windowSize".equals(fk) && js.peekNonWs() == '"') {
@@ -1794,6 +1831,10 @@ public final class ConfigBundleLogic {
             dst.orientation = ViewportLayoutLogic.normalizeOrientation(src.orientation);
             dst.imeMode = ImePolicyLogic.normalizeImeModeOverride(src.imeMode);
             dst.disableAutoIme = src.disableAutoIme;
+            dst.imeAutoPopup = ImePolicyLogic.normalizeAutoPopupOverride(src.imeAutoPopup);
+            dst.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(src.hwKbdMode);
+            dst.hwKbdImeWindowMode = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(src.hwKbdImeWindowMode);
+            dst.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicyOverride(src.imeDismissPolicy);
             dst.backMode = ViewportLayoutLogic.normalizeBackModeOverride(src.backMode);
             dst.windowSize = ViewportLayoutLogic.normalizeWindowSize(src.windowSize);
             dst.recipe = DesktopEntryLogic.normalizeRecipeOverride(src.recipe);

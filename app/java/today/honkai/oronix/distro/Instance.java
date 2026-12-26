@@ -27,7 +27,11 @@ public final class Instance {
         public int scale120;           /* 0 = inherit instance/system */
         public String orientation = ""; /* "" | landscape | portrait */
         public String imeMode = "";     /* "" = inherit global | resize | overlay */
-        public boolean disableAutoIme;
+        public boolean disableAutoIme;  /* legacy flag; upgraded into imeAutoPopup ("off") */
+        public String imeAutoPopup = ""; /* "" = inherit global | on | off */
+        public String hwKbdMode = "";    /* "" = inherit global/display | android_ime | direct */
+        public String hwKbdImeWindowMode = ""; /* "" = inherit global | off | manual | auto */
+        public String imeDismissPolicy = "";   /* "" = inherit global | latch | auto_reset */
         public String backMode = "";    /* "" = inherit global | esc | nav_back | background | double_close | ignore */
         public String windowSize = "";  /* "" = fullscreen | WxH | WxH@fit | client | client@fit */
         public String recipe = "";      /* "" = auto | none | electron | firefox | zed | x11 */
@@ -40,6 +44,10 @@ public final class Instance {
                 && scale120 <= 0 && (orientation == null || orientation.isEmpty())
                 && (imeMode == null || imeMode.isEmpty())
                 && !disableAutoIme
+                && (imeAutoPopup == null || imeAutoPopup.isEmpty())
+                && (hwKbdMode == null || hwKbdMode.isEmpty())
+                && (hwKbdImeWindowMode == null || hwKbdImeWindowMode.isEmpty())
+                && (imeDismissPolicy == null || imeDismissPolicy.isEmpty())
                 && (backMode == null || backMode.isEmpty())
                 && (windowSize == null || windowSize.isEmpty())
                 && (recipe == null || recipe.isEmpty())
@@ -56,6 +64,10 @@ public final class Instance {
             if (orientation != null && !orientation.isEmpty()) o.put("orientation", orientation);
             if (imeMode != null && !imeMode.isEmpty()) o.put("imeMode", imeMode);
             if (disableAutoIme) o.put("disableAutoIme", true);
+            if (imeAutoPopup != null && !imeAutoPopup.isEmpty()) o.put("imeAutoPopup", imeAutoPopup);
+            if (hwKbdMode != null && !hwKbdMode.isEmpty()) o.put("hwKbdMode", hwKbdMode);
+            if (hwKbdImeWindowMode != null && !hwKbdImeWindowMode.isEmpty()) o.put("hwKbdImeWindowMode", hwKbdImeWindowMode);
+            if (imeDismissPolicy != null && !imeDismissPolicy.isEmpty()) o.put("imeDismissPolicy", imeDismissPolicy);
             if (backMode != null && !backMode.isEmpty()) o.put("backMode", backMode);
             String ws = ViewportLayoutLogic.normalizeWindowSize(windowSize);
             if (!ws.isEmpty()) o.put("windowSize", ws);
@@ -74,6 +86,13 @@ public final class Instance {
             ov.orientation = ViewportLayoutLogic.normalizeOrientation(o.optString("orientation", ""));
             ov.imeMode = ImePolicyLogic.normalizeImeModeOverride(o.optString("imeMode", ""));
             ov.disableAutoIme = o.optBoolean("disableAutoIme", false);
+            ov.imeAutoPopup = ImePolicyLogic.normalizeAutoPopupOverride(o.optString("imeAutoPopup", ""));
+            if (ov.imeAutoPopup.isEmpty() && ov.disableAutoIme) {
+                ov.imeAutoPopup = ImePolicyLogic.AUTO_POPUP_OFF;
+            }
+            ov.hwKbdMode = ImePolicyLogic.normalizeHwKbdModeOverride(o.optString("hwKbdMode", ""));
+            ov.hwKbdImeWindowMode = ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(o.optString("hwKbdImeWindowMode", ""));
+            ov.imeDismissPolicy = ImePolicyLogic.normalizeDismissPolicyOverride(o.optString("imeDismissPolicy", ""));
             ov.backMode = ViewportLayoutLogic.normalizeBackModeOverride(o.optString("backMode", ""));
             ov.windowSize = ViewportLayoutLogic.normalizeWindowSize(o.optString("windowSize", ""));
             ov.recipe = DesktopEntryLogic.normalizeRecipeOverride(o.optString("recipe", ""));
@@ -243,7 +262,29 @@ public final class Instance {
 
     public boolean isAppAutoImeDisabled(String appKey) {
         AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
-        return ov != null && ov.disableAutoIme;
+        return ov != null && (ov.disableAutoIme || ImePolicyLogic.AUTO_POPUP_OFF.equals(ov.imeAutoPopup));
+    }
+
+    public String effectiveAppImeAutoPopupOverride(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        if (ov == null) return "";
+        String norm = ImePolicyLogic.normalizeAutoPopupOverride(ov.imeAutoPopup);
+        return !norm.isEmpty() ? norm : (ov.disableAutoIme ? ImePolicyLogic.AUTO_POPUP_OFF : "");
+    }
+
+    public String effectiveAppHwKbdModeOverride(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null ? ImePolicyLogic.normalizeHwKbdModeOverride(ov.hwKbdMode) : "";
+    }
+
+    public String effectiveAppHwKbdImeWindowModeOverride(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null ? ImePolicyLogic.normalizeHwKbdImeWindowModeOverride(ov.hwKbdImeWindowMode) : "";
+    }
+
+    public String effectiveAppImeDismissPolicyOverride(String appKey) {
+        AppOverride ov = appKey != null ? appOverrides.get(appKey) : null;
+        return ov != null ? ImePolicyLogic.normalizeDismissPolicyOverride(ov.imeDismissPolicy) : "";
     }
 
     public String effectiveAppBackModeOverride(String appKey) {

@@ -15,6 +15,248 @@ public final class ImePolicyLogic {
     public static final String HW_KBD_IME_WIN_AUTO = "auto";
     public static final String DEFAULT_HW_KBD_IME_WIN = HW_KBD_IME_WIN_OFF;
 
+    public static final String IME_DISMISS_LATCH = "latch";
+    public static final String IME_DISMISS_AUTO_RESET = "auto_reset";
+    public static final String DEFAULT_IME_DISMISS_POLICY = IME_DISMISS_LATCH;
+
+    public static final String AUTO_POPUP_ON = "on";
+    public static final String AUTO_POPUP_OFF = "off";
+
+    /** Guest window IME protocol & focus state (Dimension D2). */
+    public enum GuestTarget {
+        NONE,
+        WL_TEXT_ACTIVE,
+        WL_TEXT_SUPPRESSED,
+        WL_TEXT_IDLE,
+        WL_NO_PROTOCOL,
+        X11_XTEST,
+        X11_EXT_XIM;
+
+        public boolean isProtocolEditor() {
+            return this == WL_TEXT_ACTIVE || this == WL_TEXT_SUPPRESSED || this == X11_EXT_XIM;
+        }
+    }
+
+    /** Android L1 InputConnection channel binding state (Dimension D4a). */
+    public enum BindingState {
+        UNBOUND,
+        BOUND_WAYLAND,
+        BOUND_X11_XIM,
+        BOUND_X11_XTEST,
+        BOUND_RAW_ASCII;
+
+        public boolean isBound() {
+            return this != UNBOUND;
+        }
+    }
+
+    /** Android L2 IME visual window intent (Dimension D4b). */
+    public enum SoftUiIntent {
+        HIDE,
+        PASSIVE,
+        SHOW
+    }
+
+    /** Floating single-screen IME button presentation state. */
+    public enum FloatingBtnState {
+        HIDDEN,
+        INACTIVE,
+        ACTIVE
+    }
+
+    /** Explicit user override latch (Dimension D5). */
+    public enum UserOverride {
+        AUTO,
+        FORCE_ON,
+        FORCE_OFF
+    }
+
+    /** Effective resolved IME configuration after Global -> Display -> Per-App inheritance. */
+    public static final class EffectiveImeConfig {
+        public final String layoutMode;
+        public final boolean autoPopup;
+        public final String hwKbdMode;
+        public final String hwKbdSoftUi;
+        public final String dismissPolicy;
+
+        public EffectiveImeConfig(String layoutMode, boolean autoPopup,
+                                  String hwKbdMode, String hwKbdSoftUi, String dismissPolicy) {
+            this.layoutMode = normalizeImeMode(layoutMode);
+            this.autoPopup = autoPopup;
+            this.hwKbdMode = ExternalDisplayLogic.normalizeHwKbdMode(hwKbdMode);
+            this.hwKbdSoftUi = normalizeHwKbdImeWindowMode(hwKbdSoftUi);
+            this.dismissPolicy = normalizeDismissPolicy(dismissPolicy);
+        }
+
+        public boolean isAndroidImeHwKbd() {
+            return ExternalDisplayLogic.HW_KBD_ANDROID_IME.equals(hwKbdMode);
+        }
+
+        public boolean isLayoutOverlay() {
+            return IME_MODE_OVERLAY.equals(layoutMode);
+        }
+    }
+
+    /** Deterministic output of the orthogonal IME state machine. */
+    public static final class ImeDecision {
+        public final BindingState binding;
+        public final SoftUiIntent softUi;
+        public final FloatingBtnState floatingBtn;
+        public final boolean layoutOverlay;
+
+        public ImeDecision(BindingState binding, SoftUiIntent softUi,
+                           FloatingBtnState floatingBtn, boolean layoutOverlay) {
+            this.binding = binding;
+            this.softUi = binding == BindingState.UNBOUND ? SoftUiIntent.HIDE : softUi;
+            this.floatingBtn = floatingBtn;
+            this.layoutOverlay = layoutOverlay;
+        }
+    }
+
+    /** Pure-JVM 2D rectangle in view pixel coordinates (used by IME visual debug overlay). */
+    public static final class RectBox {
+        public final float left;
+        public final float top;
+        public final float right;
+        public final float bottom;
+
+        public RectBox(float left, float top, float right, float bottom) {
+            this.left = left;
+            this.top = top;
+            this.right = right;
+            this.bottom = bottom;
+        }
+    }
+
+    /** Pure-JVM diagnostic snapshot rendered by the Debug HUD and IME visual overlay. */
+    public static final class ImeDebugSnapshot {
+        public final int winId;
+        public final GuestTarget target;
+        public final UserOverride override;
+        public final BindingState binding;
+        public final SoftUiIntent softUi;
+        public final boolean hwKeyboardActive;
+        public final EffectiveImeConfig config;
+        public final boolean insetsVisible;
+        public final int composingLen;
+        public final int surrLen;
+        public final int surrCursor;
+        public final int surrAnchor;
+        public final boolean cursorMonitorActive;
+        public final boolean hasCursor;
+        public final int rawCurX;
+        public final int rawCurY;
+        public final int rawCurW;
+        public final int rawCurH;
+        public final CursorAnchorRect mappedAnchor;
+        public final RectBox mappedCursorBox;
+        public final RectBox tapZone;
+
+        public ImeDebugSnapshot(int winId, GuestTarget target, UserOverride override,
+                                BindingState binding, SoftUiIntent softUi,
+                                boolean hwKeyboardActive, EffectiveImeConfig config,
+                                boolean insetsVisible, int composingLen,
+                                int surrLen, int surrCursor, int surrAnchor,
+                                boolean cursorMonitorActive, boolean hasCursor,
+                                int rawCurX, int rawCurY, int rawCurW, int rawCurH,
+                                CursorAnchorRect mappedAnchor, RectBox mappedCursorBox,
+                                RectBox tapZone) {
+            this.winId = winId;
+            this.target = target != null ? target : GuestTarget.NONE;
+            this.override = override != null ? override : UserOverride.AUTO;
+            this.binding = binding != null ? binding : BindingState.UNBOUND;
+            this.softUi = softUi != null ? softUi : SoftUiIntent.HIDE;
+            this.hwKeyboardActive = hwKeyboardActive;
+            this.config = config;
+            this.insetsVisible = insetsVisible;
+            this.composingLen = Math.max(0, composingLen);
+            this.surrLen = Math.max(0, surrLen);
+            this.surrCursor = surrCursor;
+            this.surrAnchor = surrAnchor;
+            this.cursorMonitorActive = cursorMonitorActive;
+            this.hasCursor = hasCursor;
+            this.rawCurX = rawCurX;
+            this.rawCurY = rawCurY;
+            this.rawCurW = rawCurW;
+            this.rawCurH = rawCurH;
+            this.mappedAnchor = mappedAnchor;
+            this.mappedCursorBox = mappedCursorBox;
+            this.tapZone = tapZone;
+        }
+
+        public String formatHudText() {
+            StringBuilder sb = new StringBuilder(160);
+            sb.append("IME ").append(shortTarget(target));
+            if (winId > 0) sb.append(" #").append(winId);
+            sb.append(" · HW:").append(hwKeyboardActive ? "Y" : "N");
+            if (config != null) {
+                sb.append('(')
+                  .append(config.isAndroidImeHwKbd() ? "ime" : "dir")
+                  .append('/').append(HW_KBD_IME_WIN_OFF.equals(config.hwKbdSoftUi) ? "pass" : config.hwKbdSoftUi)
+                  .append('/').append(IME_DISMISS_LATCH.equals(config.dismissPolicy) ? "latch" : "reset")
+                  .append(')');
+            }
+            sb.append('\n');
+            sb.append("OVR:").append(override.name())
+              .append(" · L1:").append(shortBinding(binding))
+              .append(" · L2:").append(softUi.name())
+              .append("(ins=").append(insetsVisible ? '1' : '0').append(')');
+            sb.append('\n');
+            if (hasCursor) {
+                sb.append("CUR:(").append(rawCurX).append(',').append(rawCurY)
+                  .append(' ').append(rawCurW).append('x').append(rawCurH).append(')');
+                if (mappedAnchor != null) {
+                    sb.append(mappedAnchor.visible ? " VIS" : " OFF");
+                }
+            } else {
+                sb.append("CUR:none");
+            }
+            sb.append(" · MON:").append(cursorMonitorActive ? '1' : '0')
+              .append(" · PRE:").append(composingLen)
+              .append(" · SURR:").append(surrLen);
+            if (surrLen > 0) {
+                sb.append('(').append(surrCursor).append(':').append(surrAnchor).append(')');
+            }
+            return sb.toString();
+        }
+
+        public String formatOverlayBadge() {
+            StringBuilder sb = new StringBuilder(64);
+            sb.append(shortTarget(target))
+              .append(" · L1:").append(shortBinding(binding))
+              .append(" · ").append(override.name());
+            if (hasCursor) {
+                sb.append(" (").append(rawCurX).append(',').append(rawCurY)
+                  .append(' ').append(rawCurW).append('x').append(rawCurH).append(')');
+            }
+            return sb.toString();
+        }
+
+        private static String shortTarget(GuestTarget t) {
+            switch (t) {
+                case WL_TEXT_ACTIVE: return "WL_ACT";
+                case WL_TEXT_SUPPRESSED: return "WL_SUP";
+                case WL_TEXT_IDLE: return "WL_IDLE";
+                case WL_NO_PROTOCOL: return "WL_RAW";
+                case X11_XTEST: return "X11_XT";
+                case X11_EXT_XIM: return "X11_XIM";
+                case NONE:
+                default: return "NONE";
+            }
+        }
+
+        private static String shortBinding(BindingState b) {
+            switch (b) {
+                case BOUND_WAYLAND: return "WL";
+                case BOUND_X11_XIM: return "XIM";
+                case BOUND_X11_XTEST: return "X11";
+                case BOUND_RAW_ASCII: return "RAW";
+                case UNBOUND:
+                default: return "OFF";
+            }
+        }
+    }
+
     public static final int EVDEV_BACKSPACE = 14;
     public static final int EVDEV_ENTER = 28;
     public static final int EVDEV_DELETE = 111;
@@ -146,9 +388,370 @@ public final class ImePolicyLogic {
         return HW_KBD_IME_WIN_OFF;
     }
 
+    public static String normalizeHwKbdModeOverride(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (ExternalDisplayLogic.HW_KBD_DIRECT.equals(s)) return ExternalDisplayLogic.HW_KBD_DIRECT;
+        if (ExternalDisplayLogic.HW_KBD_ANDROID_IME.equals(s)) return ExternalDisplayLogic.HW_KBD_ANDROID_IME;
+        return "";
+    }
+
+    public static String resolveHwKbdMode(String globalMode, String displayOverride, String appOverride) {
+        String app = normalizeHwKbdModeOverride(appOverride);
+        if (!app.isEmpty()) return app;
+        String disp = normalizeHwKbdModeOverride(displayOverride);
+        if (!disp.isEmpty()) return disp;
+        return ExternalDisplayLogic.normalizeHwKbdMode(globalMode);
+    }
+
+    public static String normalizeHwKbdImeWindowModeOverride(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (HW_KBD_IME_WIN_OFF.equals(s) || "passive".equals(s)) return HW_KBD_IME_WIN_OFF;
+        if (HW_KBD_IME_WIN_MANUAL.equals(s)) return HW_KBD_IME_WIN_MANUAL;
+        if (HW_KBD_IME_WIN_AUTO.equals(s)) return HW_KBD_IME_WIN_AUTO;
+        return "";
+    }
+
+    public static String resolveHwKbdImeWindowMode(String globalMode, String appOverride) {
+        String ov = normalizeHwKbdImeWindowModeOverride(appOverride);
+        return !ov.isEmpty() ? ov : normalizeHwKbdImeWindowMode(globalMode);
+    }
+
+    public static String normalizeDismissPolicy(String raw) {
+        if (raw == null) return DEFAULT_IME_DISMISS_POLICY;
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (IME_DISMISS_AUTO_RESET.equals(s)) return IME_DISMISS_AUTO_RESET;
+        return IME_DISMISS_LATCH;
+    }
+
+    public static String normalizeDismissPolicyOverride(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (IME_DISMISS_LATCH.equals(s)) return IME_DISMISS_LATCH;
+        if (IME_DISMISS_AUTO_RESET.equals(s)) return IME_DISMISS_AUTO_RESET;
+        return "";
+    }
+
+    public static String resolveDismissPolicy(String globalPolicy, String appOverride) {
+        String ov = normalizeDismissPolicyOverride(appOverride);
+        return !ov.isEmpty() ? ov : normalizeDismissPolicy(globalPolicy);
+    }
+
+    public static String normalizeAutoPopupOverride(String raw) {
+        if (raw == null) return "";
+        String s = raw.trim().toLowerCase(Locale.US);
+        if (AUTO_POPUP_ON.equals(s)) return AUTO_POPUP_ON;
+        if (AUTO_POPUP_OFF.equals(s)) return AUTO_POPUP_OFF;
+        return "";
+    }
+
+    public static boolean resolveAutoPopup(boolean globalAutoPopup, String appOverride,
+                                           boolean legacyDisableAutoIme) {
+        String ov = normalizeAutoPopupOverride(appOverride);
+        if (AUTO_POPUP_ON.equals(ov)) return true;
+        if (AUTO_POPUP_OFF.equals(ov)) return false;
+        if (legacyDisableAutoIme) return false;
+        return globalAutoPopup;
+    }
+
     public static boolean isAndroidImeHwKbdMode(String hwKbdMode) {
         return ExternalDisplayLogic.HW_KBD_ANDROID_IME.equals(
             ExternalDisplayLogic.normalizeHwKbdMode(hwKbdMode));
+    }
+
+    /**
+     * Classifies the focused Linux window into its orthogonal IME protocol state.
+     */
+    public static GuestTarget classifyGuestTarget(boolean hasWindow,
+                                                  boolean wlImeEnabled,
+                                                  boolean wlSuppressAuto,
+                                                  boolean clientHasTextInput,
+                                                  boolean isX11Window,
+                                                  boolean hasX11Socket,
+                                                  boolean hasExtXimFocus) {
+        if (!hasWindow) return GuestTarget.NONE;
+        if (wlImeEnabled) {
+            return wlSuppressAuto ? GuestTarget.WL_TEXT_SUPPRESSED : GuestTarget.WL_TEXT_ACTIVE;
+        }
+        if (hasExtXimFocus && isX11Window) {
+            return GuestTarget.X11_EXT_XIM;
+        }
+        if (clientHasTextInput) {
+            return GuestTarget.WL_TEXT_IDLE;
+        }
+        if (isX11Window && hasX11Socket) {
+            return GuestTarget.X11_XTEST;
+        }
+        return GuestTarget.WL_NO_PROTOCOL;
+    }
+
+    /**
+     * Pure deterministic evaluator mapping (GuestTarget, HostContext, EffectiveImeConfig,
+     * UserOverride, imeWindowVisible) to orthogonal Android L1/L2 and floating-button outputs.
+     */
+    public static ImeDecision evaluate(GuestTarget target,
+                                       boolean hwKeyboardActive,
+                                       EffectiveImeConfig cfg,
+                                       UserOverride override,
+                                       boolean imeWindowVisible) {
+        EffectiveImeConfig c = cfg != null ? cfg
+            : new EffectiveImeConfig(IME_MODE_RESIZE, true,
+                ExternalDisplayLogic.HW_KBD_ANDROID_IME, DEFAULT_HW_KBD_IME_WIN, DEFAULT_IME_DISMISS_POLICY);
+        boolean overlay = c.isLayoutOverlay();
+        GuestTarget t = target != null ? target : GuestTarget.NONE;
+        UserOverride ov = override != null ? override : UserOverride.AUTO;
+
+        if (t == GuestTarget.NONE) {
+            return new ImeDecision(BindingState.UNBOUND, SoftUiIntent.HIDE, FloatingBtnState.HIDDEN, overlay);
+        }
+
+        if (ov == UserOverride.FORCE_OFF) {
+            FloatingBtnState btn = FloatingBtnState.HIDDEN;
+            if (!hwKeyboardActive) {
+                btn = FloatingBtnState.INACTIVE;
+            } else if (c.isAndroidImeHwKbd()
+                    && (HW_KBD_IME_WIN_MANUAL.equals(c.hwKbdSoftUi)
+                        || HW_KBD_IME_WIN_AUTO.equals(c.hwKbdSoftUi))) {
+                btn = FloatingBtnState.INACTIVE;
+            }
+            return new ImeDecision(BindingState.UNBOUND, SoftUiIntent.HIDE, btn, overlay);
+        }
+
+        if (ov == UserOverride.FORCE_ON) {
+            BindingState bind;
+            switch (t) {
+                case WL_TEXT_ACTIVE:
+                case WL_TEXT_SUPPRESSED:
+                    bind = BindingState.BOUND_WAYLAND;
+                    break;
+                case X11_EXT_XIM:
+                    bind = BindingState.BOUND_X11_XIM;
+                    break;
+                case X11_XTEST:
+                    bind = BindingState.BOUND_X11_XTEST;
+                    break;
+                case WL_TEXT_IDLE:
+                case WL_NO_PROTOCOL:
+                default:
+                    bind = BindingState.BOUND_RAW_ASCII;
+                    break;
+            }
+            FloatingBtnState btn;
+            if (!hwKeyboardActive) {
+                btn = (!c.autoPopup || t != GuestTarget.WL_TEXT_ACTIVE)
+                    ? FloatingBtnState.ACTIVE : FloatingBtnState.HIDDEN;
+            } else if (c.isAndroidImeHwKbd()
+                    && (HW_KBD_IME_WIN_MANUAL.equals(c.hwKbdSoftUi)
+                        || HW_KBD_IME_WIN_AUTO.equals(c.hwKbdSoftUi))) {
+                btn = FloatingBtnState.ACTIVE;
+            } else {
+                btn = FloatingBtnState.HIDDEN;
+            }
+            return new ImeDecision(bind, SoftUiIntent.SHOW, btn, overlay);
+        }
+
+        /* UserOverride.AUTO */
+        if (!hwKeyboardActive) {
+            switch (t) {
+                case WL_TEXT_ACTIVE:
+                case X11_EXT_XIM: {
+                    BindingState bind = (t == GuestTarget.X11_EXT_XIM)
+                        ? BindingState.BOUND_X11_XIM : BindingState.BOUND_WAYLAND;
+                    SoftUiIntent ui = c.autoPopup ? SoftUiIntent.SHOW : SoftUiIntent.PASSIVE;
+                    FloatingBtnState btn = c.autoPopup
+                        ? FloatingBtnState.HIDDEN
+                        : (imeWindowVisible ? FloatingBtnState.ACTIVE : FloatingBtnState.INACTIVE);
+                    return new ImeDecision(bind, ui, btn, overlay);
+                }
+                case WL_TEXT_SUPPRESSED: {
+                    FloatingBtnState btn = c.autoPopup ? FloatingBtnState.HIDDEN : FloatingBtnState.INACTIVE;
+                    return new ImeDecision(BindingState.BOUND_WAYLAND, SoftUiIntent.PASSIVE, btn, overlay);
+                }
+                case WL_TEXT_IDLE: {
+                    FloatingBtnState btn = c.autoPopup ? FloatingBtnState.HIDDEN : FloatingBtnState.INACTIVE;
+                    return new ImeDecision(BindingState.UNBOUND, SoftUiIntent.HIDE, btn, overlay);
+                }
+                case WL_NO_PROTOCOL:
+                case X11_XTEST:
+                default:
+                    return new ImeDecision(BindingState.UNBOUND, SoftUiIntent.HIDE, FloatingBtnState.INACTIVE, overlay);
+            }
+        }
+
+        /* Hardware keyboard active + AUTO */
+        if (!c.isAndroidImeHwKbd()) {
+            /* Direct Linux raw-key mode */
+            return new ImeDecision(BindingState.UNBOUND, SoftUiIntent.HIDE, FloatingBtnState.HIDDEN, overlay);
+        }
+
+        /* Hardware keyboard active + android_ime + AUTO */
+        boolean isManualUi = HW_KBD_IME_WIN_MANUAL.equals(c.hwKbdSoftUi);
+        boolean isAutoUi = HW_KBD_IME_WIN_AUTO.equals(c.hwKbdSoftUi);
+        switch (t) {
+            case WL_TEXT_ACTIVE:
+            case X11_EXT_XIM: {
+                BindingState bind = (t == GuestTarget.X11_EXT_XIM)
+                    ? BindingState.BOUND_X11_XIM : BindingState.BOUND_WAYLAND;
+                SoftUiIntent ui = (isAutoUi && c.autoPopup) ? SoftUiIntent.SHOW : SoftUiIntent.PASSIVE;
+                FloatingBtnState btn;
+                if (isManualUi) {
+                    btn = imeWindowVisible ? FloatingBtnState.ACTIVE : FloatingBtnState.INACTIVE;
+                } else if (isAutoUi && !c.autoPopup) {
+                    btn = imeWindowVisible ? FloatingBtnState.ACTIVE : FloatingBtnState.INACTIVE;
+                } else {
+                    btn = FloatingBtnState.HIDDEN;
+                }
+                return new ImeDecision(bind, ui, btn, overlay);
+            }
+            case WL_TEXT_SUPPRESSED: {
+                FloatingBtnState btn = isManualUi ? FloatingBtnState.INACTIVE : FloatingBtnState.HIDDEN;
+                return new ImeDecision(BindingState.BOUND_WAYLAND, SoftUiIntent.PASSIVE, btn, overlay);
+            }
+            case X11_XTEST: {
+                FloatingBtnState btn = (isManualUi || isAutoUi)
+                    ? (imeWindowVisible ? FloatingBtnState.ACTIVE : FloatingBtnState.INACTIVE)
+                    : FloatingBtnState.HIDDEN;
+                return new ImeDecision(BindingState.BOUND_X11_XTEST, SoftUiIntent.PASSIVE, btn, overlay);
+            }
+            case WL_TEXT_IDLE: {
+                FloatingBtnState btn = isManualUi
+                    ? FloatingBtnState.INACTIVE
+                    : ((isAutoUi && !c.autoPopup) ? FloatingBtnState.INACTIVE : FloatingBtnState.HIDDEN);
+                return new ImeDecision(BindingState.UNBOUND, SoftUiIntent.HIDE, btn, overlay);
+            }
+            case WL_NO_PROTOCOL:
+            default: {
+                FloatingBtnState btn = (isManualUi || isAutoUi)
+                    ? FloatingBtnState.INACTIVE : FloatingBtnState.HIDDEN;
+                return new ImeDecision(BindingState.UNBOUND, SoftUiIntent.HIDE, btn, overlay);
+            }
+        }
+    }
+
+    /**
+     * Computes the next UserOverride when the user invokes toggle (Ctrl+Alt+K or floating button).
+     *
+     * When triggered from the physical keyboard shortcut while Android IME is bound in PASSIVE
+     * mode, toggles straight to FORCE_OFF (true UNBOUND -> direct Linux). When triggered from the
+     * on-screen floating button while soft keyboard is hidden, summons soft keyboard (FORCE_ON).
+     */
+    public static UserOverride nextOverrideOnToggle(UserOverride current,
+                                                    GuestTarget target,
+                                                    boolean hwKeyboardActive,
+                                                    EffectiveImeConfig cfg,
+                                                    boolean imeWindowVisible,
+                                                    boolean fromFloatingButton) {
+        GuestTarget t = target != null ? target : GuestTarget.NONE;
+        if (t == GuestTarget.NONE) return UserOverride.AUTO;
+        UserOverride cur = current != null ? current : UserOverride.AUTO;
+
+        if (cur == UserOverride.FORCE_OFF) {
+            ImeDecision autoDec = evaluate(t, hwKeyboardActive, cfg, UserOverride.AUTO, false);
+            if (fromFloatingButton) {
+                return autoDec.softUi == SoftUiIntent.SHOW ? UserOverride.AUTO : UserOverride.FORCE_ON;
+            }
+            return autoDec.binding.isBound() ? UserOverride.AUTO : UserOverride.FORCE_ON;
+        }
+
+        if (cur == UserOverride.FORCE_ON) {
+            ImeDecision autoDec = evaluate(t, hwKeyboardActive, cfg, UserOverride.AUTO, false);
+            if (hwKeyboardActive) {
+                return autoDec.binding.isBound() ? UserOverride.FORCE_OFF : UserOverride.AUTO;
+            }
+            return autoDec.softUi == SoftUiIntent.SHOW ? UserOverride.FORCE_OFF : UserOverride.AUTO;
+        }
+
+        /* cur == AUTO */
+        ImeDecision curDec = evaluate(t, hwKeyboardActive, cfg, UserOverride.AUTO, imeWindowVisible);
+        if (imeWindowVisible) {
+            return UserOverride.FORCE_OFF;
+        }
+        if (fromFloatingButton) {
+            return UserOverride.FORCE_ON;
+        }
+        if (curDec.binding.isBound()) {
+            return UserOverride.FORCE_OFF;
+        }
+        return UserOverride.FORCE_ON;
+    }
+
+    public static UserOverride nextOverrideOnWindowChanged(UserOverride current, String dismissPolicy) {
+        if (current == UserOverride.FORCE_ON) return UserOverride.AUTO;
+        if (current == UserOverride.FORCE_OFF) {
+            return IME_DISMISS_LATCH.equals(normalizeDismissPolicy(dismissPolicy))
+                ? UserOverride.FORCE_OFF : UserOverride.AUTO;
+        }
+        return UserOverride.AUTO;
+    }
+
+    public static UserOverride nextOverrideOnTextInputEnable(UserOverride current,
+                                                             String dismissPolicy,
+                                                             boolean isFreshEnable) {
+        if (current == UserOverride.FORCE_OFF && isFreshEnable
+                && IME_DISMISS_AUTO_RESET.equals(normalizeDismissPolicy(dismissPolicy))) {
+            return UserOverride.AUTO;
+        }
+        return current != null ? current : UserOverride.AUTO;
+    }
+
+    public static UserOverride nextOverrideOnHwKeyboardChanged(UserOverride current,
+                                                               boolean wasHwKbd,
+                                                               boolean nowHwKbd) {
+        UserOverride cur = current != null ? current : UserOverride.AUTO;
+        if (wasHwKbd && !nowHwKbd) {
+            /* Never trap a touch-only user in FORCE_OFF after detaching a physical keyboard. */
+            return UserOverride.AUTO;
+        }
+        if (!wasHwKbd && nowHwKbd && cur == UserOverride.FORCE_ON) {
+            return UserOverride.AUTO;
+        }
+        return cur;
+    }
+
+    public static UserOverride nextOverrideOnImeInsetsHidden(UserOverride current,
+                                                             boolean hwKeyboardActive,
+                                                             boolean wasSoftVisible) {
+        UserOverride cur = current != null ? current : UserOverride.AUTO;
+        if (cur == UserOverride.FORCE_ON && (!hwKeyboardActive || wasSoftVisible)) {
+            return UserOverride.AUTO;
+        }
+        return cur;
+    }
+
+    /**
+     * Computes the exact view-coordinate tap-near-IME-cursor bounding box used by
+     * {@link #isTapNearImeCursor}, allowing the visual IME debug overlay to render the real hit zone.
+     */
+    public static RectBox computeTapNearCursorBox(float curX, float curY, float curW, float curH, float density) {
+        float d = (Float.isFinite(density) && density > 0f) ? density : 1f;
+        float padY = 24f * d;
+        float padLeft = 100f * d;
+        float padRight = (curW <= Math.round(4f * d)) ? 960f * d : 120f * d;
+        return new RectBox(curX - padLeft, curY - padY, curX + Math.max(0f, curW) + padRight, curY + Math.max(0f, curH) + padY);
+    }
+
+    /**
+     * Maps a zwp_text_input_v3 cursor rectangle into host View coordinates for visual debug rendering.
+     */
+    public static RectBox computeMappedCursorBox(int curX, int curY, int curW, int curH,
+                                                 float offsetX, float offsetY,
+                                                 float scaleX, float scaleY, float density) {
+        if (curW <= 0 && curH <= 0) return null;
+        if (!Float.isFinite(offsetX) || !Float.isFinite(offsetY)
+                || !Float.isFinite(scaleX) || !Float.isFinite(scaleY)
+                || scaleX <= 0f || scaleY <= 0f) {
+            return null;
+        }
+        float d = (Float.isFinite(density) && density > 0f) ? density : 1f;
+        float left = offsetX + curX * scaleX;
+        float top = offsetY + curY * scaleY;
+        float w = curW > 0 ? curW * scaleX : Math.max(2f, 2f * d);
+        float h = curH > 0 ? curH * scaleY : Math.max(1f, 18f * d);
+        if (!Float.isFinite(left) || !Float.isFinite(top) || !Float.isFinite(w) || !Float.isFinite(h)) {
+            return null;
+        }
+        return new RectBox(left, top, left + Math.max(2f, w), top + Math.max(2f, h));
     }
 
     /**

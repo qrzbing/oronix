@@ -70,6 +70,7 @@ import today.honkai.oronix.core.PosixFs;
 import today.honkai.oronix.core.PrefsStore;
 import today.honkai.oronix.display.ExternalDisplayLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
+import today.honkai.oronix.display.WaylandHudController;
 import today.honkai.oronix.display.WaylandTaskController;
 import today.honkai.oronix.display.WaylandWindowRegistry;
 import today.honkai.oronix.distro.AppCatalog;
@@ -156,6 +157,18 @@ public final class DesktopHostActivity extends Activity implements
 
     final WaylandImeController ime = new WaylandImeController(this);
     final WaylandInputController input = new WaylandInputController(this);
+    private final WaylandHudController hud = new WaylandHudController(new WaylandHudController.Host() {
+        @Override public Activity getHostActivity() { return DesktopHostActivity.this; }
+        @Override public FrameLayout getHudRoot() { return root; }
+        @Override public int getHudWinId() { return getImeWinId(); }
+        @Override public int dp(int v) { return DesktopHostActivity.this.dp(v); }
+        @Override public int getCutoutTop() { return safeTopPx; }
+        @Override public int getCutoutLeft() { return safeLeftPx; }
+        @Override public int getCutoutRight() { return safeRightPx; }
+        @Override public ImePolicyLogic.ImeDebugSnapshot queryImeDebugSnapshot() {
+            return ime.buildDebugSnapshot();
+        }
+    });
     private DesktopSessionHost sessionHost;
     private WaylandTaskController.DesktopStartMenuHandle startMenu;
 
@@ -443,6 +456,7 @@ public final class DesktopHostActivity extends Activity implements
         }
         requestHighRefreshRate(false);
         ime.onResume();
+        hud.onResume();
         WaylandServer.setForeground(this, true);
         if (LinuxService.isMicFgsDeferred()) LinuxService.syncMicPolicy(this);
         input.onResume();
@@ -462,6 +476,7 @@ public final class DesktopHostActivity extends Activity implements
         input.onPause();
         syncGamepadFocus(false);
         ime.onPause();
+        hud.onPause();
         if (displayListenerRegistered && displayManager != null) {
             displayListenerRegistered = false;
             try { displayManager.unregisterDisplayListener(this); } catch (Throwable ignored) {}
@@ -485,6 +500,7 @@ public final class DesktopHostActivity extends Activity implements
         syncGamepadFocus(false);
         input.onDestroy();
         ime.onDestroy();
+        hud.onDestroy();
         if (sessionHost != null) {
             teardownSurfaceSink(false);
             sessionHost.destroy();
@@ -1080,6 +1096,7 @@ public final class DesktopHostActivity extends Activity implements
         input.onPointerLockChanged(newWinId > 0 && WaylandWindowRegistry.isWindowPointerLocked(newWinId));
         input.syncPointerCapture();
         input.updateKeyBridgeHost();
+        hud.onActiveWindowChanged();
     }
 
     void onRequestShowIme(int winId) { if (isHostAlive() && winId > 0 && !imeVisible) ime.toggleManualIme(); }
@@ -1106,6 +1123,8 @@ public final class DesktopHostActivity extends Activity implements
         applyWindowChrome(getResources().getConfiguration(), true);
         if (root != null) root.requestApplyInsets();
         ime.syncHardwareKeyboardPolicy();
+        hud.syncSettings();
+        ime.refreshDebugSnapshot();
         input.syncInputSettings();
     }
 
@@ -1135,15 +1154,24 @@ public final class DesktopHostActivity extends Activity implements
     @Override public int getImeGestureInsetRight() { return gestureRightPx; }
     @Override public int getImeOverlayBottomInset() { return imeBottomPx; }
     @Override public int getActiveVirtualModMask() { return input.getActiveVirtualModMask(); }
+    @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, getImeWinId()); }
+    @Override public boolean isImeAutoPopupEnabled() { return WaylandServer.windowImeAutoPopup(this, getImeWinId()); }
     @Override public String getHwKbdMode() {
         Display d = resolveActivityDisplay();
-        return (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
-            ? PrefsStore.getExtHwKbdMode(this) : ExternalDisplayLogic.HW_KBD_ANDROID_IME;
+        String dispOv = (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
+            ? PrefsStore.getExtHwKbdModeOverride(this) : "";
+        return WaylandServer.windowHwKbdMode(this, getImeWinId(), dispOv);
     }
     @Override public String getHwKbdImeWindowMode() {
         Display d = resolveActivityDisplay();
         return (d != null && d.getDisplayId() != Display.DEFAULT_DISPLAY)
-            ? ImePolicyLogic.HW_KBD_IME_WIN_OFF : PrefsStore.getLocalHwKbdImeWindowMode(this);
+            ? ImePolicyLogic.HW_KBD_IME_WIN_OFF
+            : WaylandServer.windowHwKbdImeWindowMode(this, getImeWinId());
+    }
+    @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, getImeWinId()); }
+    @Override public boolean isImeDebugActive() { return PrefsStore.isAnyImeDebugEnabled(this); }
+    @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
+        hud.updateImeDebugSnapshot(snapshot);
     }
     @Override public boolean getImeCursorTransform(float[] outOffsetScale) {
         int wid = getImeWinId();

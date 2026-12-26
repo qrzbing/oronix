@@ -44,6 +44,7 @@ import today.honkai.oronix.R;
 import today.honkai.oronix.S;
 import today.honkai.oronix.WaylandServer;
 import today.honkai.oronix.core.PrefsStore;
+import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.input.WaylandImeController;
 import today.honkai.oronix.input.WaylandImeHost;
 import today.honkai.oronix.input.WaylandInputController;
@@ -365,6 +366,7 @@ public final class WaylandActivity extends Activity
         viewport.applyDisplaySettings(reattachIfUnchanged);
         ime.syncHardwareKeyboardPolicy();
         hud.syncSettings();
+        ime.refreshDebugSnapshot();
     }
 
     void onClientSizeChanged(int w, int h) {
@@ -483,8 +485,15 @@ public final class WaylandActivity extends Activity
         return viewport.isImeOverlay() ? viewport.getImeInsetBottom() : 0;
     }
     @Override public void setImeButtonExclusionRect(Rect rect) { viewport.setKbdGestureExclusionRect(rect); }
-    @Override public String getHwKbdMode() { return PrefsStore.getLocalHwKbdMode(this); }
-    @Override public String getHwKbdImeWindowMode() { return PrefsStore.getLocalHwKbdImeWindowMode(this); }
+    @Override public String getImeLayoutMode() { return WaylandServer.windowImeLayoutMode(this, winId); }
+    @Override public boolean isImeAutoPopupEnabled() { return WaylandServer.windowImeAutoPopup(this, winId); }
+    @Override public String getHwKbdMode() { return WaylandServer.windowHwKbdMode(this, winId, ""); }
+    @Override public String getHwKbdImeWindowMode() { return WaylandServer.windowHwKbdImeWindowMode(this, winId); }
+    @Override public String getImeDismissPolicy() { return WaylandServer.windowImeDismissPolicy(this, winId); }
+    @Override public boolean isImeDebugActive() { return PrefsStore.isAnyImeDebugEnabled(this); }
+    @Override public void onImeDebugSnapshotChanged(ImePolicyLogic.ImeDebugSnapshot snapshot) {
+        hud.updateImeDebugSnapshot(snapshot);
+    }
     @Override public int getActiveVirtualModMask() { return input != null ? input.getActiveVirtualModMask() : 0; }
 
     /* --- WaylandInputController.Host --- */

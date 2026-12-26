@@ -67,9 +67,13 @@ public final class PrefsStore {
     static final String KEY_STATUS_BAR_MODE = "wayland_status_bar";
     static final String KEY_CUTOUT_MAX_DP = "wayland_cutout_max_dp";
     static final String KEY_IME_MODE = "wayland_ime_mode";
+    static final String KEY_IME_AUTO_POPUP = "wayland_ime_auto_popup";
+    static final String KEY_IME_DISMISS_POLICY = "wayland_ime_dismiss_policy";
     static final String KEY_BACK_MODE = "wayland_back_mode";
     static final String KEY_HUD_ENABLED = "wayland_hud_enabled";
     static final String KEY_HUD_POSITION = "wayland_hud_position";
+    static final String KEY_DEBUG_IME_HUD = "wayland_debug_ime_hud";
+    static final String KEY_DEBUG_IME_OVERLAY = "wayland_debug_ime_overlay";
 
     public static final String EXT_RES_AUTO = ExternalDisplayLogic.MODE_AUTO;
     public static final String EXT_RES_NATIVE_1X = ExternalDisplayLogic.MODE_NATIVE_1X;
@@ -510,6 +514,54 @@ public final class PrefsStore {
         return ImePolicyLogic.isImeOverlay(ImePolicyLogic.normalizeImeMode(mode))
             ? I18n.t(S.distro_ime_overlay) : I18n.t(S.distro_ime_resize);
     }
+    public static boolean isImeAutoPopupEnabled(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_IME_AUTO_POPUP, true);
+    }
+    public static void setImeAutoPopupEnabled(Context ctx, boolean enabled) {
+        prefs(ctx).edit().putBoolean(KEY_IME_AUTO_POPUP, enabled).apply();
+    }
+    public static String getImeDismissPolicy(Context ctx) {
+        return ImePolicyLogic.normalizeDismissPolicy(
+            prefs(ctx).getString(KEY_IME_DISMISS_POLICY, ImePolicyLogic.DEFAULT_IME_DISMISS_POLICY));
+    }
+    public static void setImeDismissPolicy(Context ctx, String policy) {
+        prefs(ctx).edit().putString(
+            KEY_IME_DISMISS_POLICY, ImePolicyLogic.normalizeDismissPolicy(policy)).apply();
+    }
+    public static String imeDismissPolicyLabel(String policy) {
+        return ImePolicyLogic.IME_DISMISS_AUTO_RESET.equals(ImePolicyLogic.normalizeDismissPolicy(policy))
+            ? I18n.t(S.setsec_ime_dismiss_reset_short)
+            : I18n.t(S.setsec_ime_dismiss_latch_short);
+    }
+    public static String hwKbdModeLabel(String mode) {
+        return ImePolicyLogic.isAndroidImeHwKbdMode(mode)
+            ? I18n.t(S.setsec_ime_hw_kbd_android_short)
+            : I18n.t(S.setsec_ime_hw_kbd_direct_short);
+    }
+    public static String hwKbdImeWindowModeLabel(String mode) {
+        String m = ImePolicyLogic.normalizeHwKbdImeWindowMode(mode);
+        if (ImePolicyLogic.HW_KBD_IME_WIN_MANUAL.equals(m)) return I18n.t(S.setsec_ime_hw_win_manual_short);
+        if (ImePolicyLogic.HW_KBD_IME_WIN_AUTO.equals(m)) return I18n.t(S.setsec_ime_hw_win_auto_short);
+        return I18n.t(S.setsec_ime_hw_win_off_short);
+    }
+    public static String imeSummary(Context ctx) {
+        return imeModeLabel(getImeMode(ctx))
+            + " · " + hwKbdModeLabel(getLocalHwKbdMode(ctx))
+            + " · " + imeDismissPolicyLabel(getImeDismissPolicy(ctx));
+    }
+    public static String debugOverlaySummary(Context ctx) {
+        StringBuilder sb = new StringBuilder();
+        if (isHudEnabled(ctx)) sb.append(I18n.t(S.setsec_hud_short_render));
+        if (isDebugImeHudEnabled(ctx)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(I18n.t(S.setsec_hud_short_ime));
+        }
+        if (isDebugImeOverlayEnabled(ctx)) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append(I18n.t(S.setsec_hud_short_overlay));
+        }
+        return sb.length() > 0 ? sb.toString() : I18n.t(S.common_disabled);
+    }
 
     public static String getBackMode(Context ctx) {
         return ViewportLayoutLogic.normalizeBackMode(prefs(ctx).getString(KEY_BACK_MODE, ViewportLayoutLogic.BACK_MODE_ESC));
@@ -528,6 +580,16 @@ public final class PrefsStore {
 
     public static boolean isHudEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_HUD_ENABLED, false); }
     public static void setHudEnabled(Context ctx, boolean enabled) { prefs(ctx).edit().putBoolean(KEY_HUD_ENABLED, enabled).apply(); }
+    public static boolean isDebugImeHudEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_DEBUG_IME_HUD, false); }
+    public static void setDebugImeHudEnabled(Context ctx, boolean enabled) { prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_HUD, enabled).apply(); }
+    public static boolean isDebugImeOverlayEnabled(Context ctx) { return prefs(ctx).getBoolean(KEY_DEBUG_IME_OVERLAY, false); }
+    public static void setDebugImeOverlayEnabled(Context ctx, boolean enabled) { prefs(ctx).edit().putBoolean(KEY_DEBUG_IME_OVERLAY, enabled).apply(); }
+    public static boolean isAnyDebugOverlayEnabled(Context ctx) {
+        return isHudEnabled(ctx) || isDebugImeHudEnabled(ctx) || isDebugImeOverlayEnabled(ctx);
+    }
+    public static boolean isAnyImeDebugEnabled(Context ctx) {
+        return isDebugImeHudEnabled(ctx) || isDebugImeOverlayEnabled(ctx);
+    }
     public static String getHudPosition(Context ctx) {
         return HudLogic.normalizePosition(prefs(ctx).getString(KEY_HUD_POSITION, HudLogic.POS_TOP_END));
     }
@@ -559,8 +621,19 @@ public final class PrefsStore {
     public static String getExtDockPos(Context ctx) { return normalizeExtDockPos(prefs(ctx).getString(KEY_EXT_DOCK_POS, EXT_DOCK_BOTTOM)); }
     public static void setExtDockPos(Context ctx, String pos) { prefs(ctx).edit().putString(KEY_EXT_DOCK_POS, normalizeExtDockPos(pos)).apply(); }
     static String normalizeExtHwKbdMode(String raw) { return ExternalDisplayLogic.normalizeHwKbdMode(raw); }
-    public static String getExtHwKbdMode(Context ctx) { return normalizeExtHwKbdMode(prefs(ctx).getString(KEY_EXT_HW_KBD_MODE, EXT_HW_KBD_DIRECT)); }
-    public static void setExtHwKbdMode(Context ctx, String mode) { prefs(ctx).edit().putString(KEY_EXT_HW_KBD_MODE, normalizeExtHwKbdMode(mode)).apply(); }
+    public static String getExtHwKbdModeOverride(Context ctx) {
+        SharedPreferences sp = prefs(ctx);
+        if (!sp.contains(KEY_EXT_HW_KBD_MODE)) return EXT_HW_KBD_DIRECT;
+        return ImePolicyLogic.normalizeHwKbdModeOverride(sp.getString(KEY_EXT_HW_KBD_MODE, EXT_HW_KBD_DIRECT));
+    }
+    public static String getExtHwKbdMode(Context ctx) {
+        String ov = getExtHwKbdModeOverride(ctx);
+        return ov.isEmpty() ? getLocalHwKbdMode(ctx) : ov;
+    }
+    public static void setExtHwKbdMode(Context ctx, String mode) {
+        String ov = ImePolicyLogic.normalizeHwKbdModeOverride(mode);
+        prefs(ctx).edit().putString(KEY_EXT_HW_KBD_MODE, ov).apply();
+    }
     public static String getLocalHwKbdMode(Context ctx) {
         return normalizeExtHwKbdMode(prefs(ctx).getString(KEY_LOCAL_HW_KBD_MODE, EXT_HW_KBD_ANDROID_IME));
     }
