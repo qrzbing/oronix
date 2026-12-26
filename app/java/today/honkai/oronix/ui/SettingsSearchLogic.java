@@ -348,7 +348,7 @@ public final class SettingsSearchLogic {
         entries.add(new Entry(
             TARGET_HUD, secServiceAbout, I18n.t(S.main_set_hud),
             I18n.t(S.main_set_hud_sub),
-            "debug hud fps frame rate performance overlay gpu path dmabuf shm ime state cursor bounds inspector 调试 调试浮窗 性能 浮窗 帧率 监控 输入法 光标 框"));
+            "debug hud fps frame rate performance overlay gpu path dmabuf shm ime state cursor bounds inspector api 29 30 32 simulate 调试 调试与浮窗 调试浮窗 性能 浮窗 帧率 监控 输入法 光标 框 模拟低版本"));
         entries.add(new Entry(
             TARGET_LOGS, secServiceAbout, I18n.t(S.main_set_all_logs),
             I18n.t(S.main_set_all_logs_short),

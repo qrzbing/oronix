@@ -819,11 +819,19 @@ public final class ImePolicyLogicTest {
             7, ImePolicyLogic.GuestTarget.WL_TEXT_ACTIVE, ImePolicyLogic.UserOverride.FORCE_OFF,
             ImePolicyLogic.BindingState.UNBOUND, ImePolicyLogic.SoftUiIntent.HIDE,
             true, cfgAndroidPassive, false, 0, 10, 4, 4, true, true,
-            100, 200, 2, 30, r1, curBox, tapBox);
+            100, 200, 2, 30, r1, curBox, tapBox, 29);
         String hudTxt = snap.formatHudText();
         check(hudTxt.contains("IME WL_ACT #7") && hudTxt.contains("OVR:FORCE_OFF")
-            && hudTxt.contains("L1:OFF") && hudTxt.contains("CUR:(100,200 2x30) VIS")
+            && hudTxt.contains("L1:OFF") && hudTxt.contains("API:29")
+            && hudTxt.contains("CUR:(100,200 2x30) VIS")
             && hudTxt.contains("MON:1"), "ImeDebugSnapshot formatHudText");
+        check(ImePolicyLogic.normalizeDebugImeApiSim(0) == 0
+            && ImePolicyLogic.normalizeDebugImeApiSim(29) == 29
+            && ImePolicyLogic.normalizeDebugImeApiSim(30) == 30
+            && ImePolicyLogic.normalizeDebugImeApiSim(32) == 32
+            && ImePolicyLogic.normalizeDebugImeApiSim(31) == 0
+            && ImePolicyLogic.normalizeDebugImeApiSim(-1) == 0,
+            "normalizeDebugImeApiSim");
         check(snap.formatOverlayBadge().contains("WL_ACT") && snap.formatOverlayBadge().contains("FORCE_OFF"),
             "ImeDebugSnapshot formatOverlayBadge");
 

@@ -75,6 +75,7 @@ public final class PrefsStore {
     static final String KEY_HUD_POSITION = "wayland_hud_position";
     static final String KEY_DEBUG_IME_HUD = "wayland_debug_ime_hud";
     static final String KEY_DEBUG_IME_OVERLAY = "wayland_debug_ime_overlay";
+    static final String KEY_DEBUG_IME_API_SIM = "wayland_debug_ime_api_sim";
 
     public static final String EXT_RES_AUTO = ExternalDisplayLogic.MODE_AUTO;
     public static final String EXT_RES_NATIVE_1X = ExternalDisplayLogic.MODE_NATIVE_1X;
@@ -561,6 +562,11 @@ public final class PrefsStore {
             if (sb.length() > 0) sb.append(" · ");
             sb.append(I18n.t(S.setsec_hud_short_overlay));
         }
+        int apiSim = getDebugImeApiSim(ctx);
+        if (apiSim > 0) {
+            if (sb.length() > 0) sb.append(" · ");
+            sb.append("API ").append(apiSim);
+        }
         return sb.length() > 0 ? sb.toString() : I18n.t(S.common_disabled);
     }
 
@@ -596,6 +602,23 @@ public final class PrefsStore {
     }
     public static boolean isAnyImeDebugEnabled(Context ctx) {
         return BuildFlags.DEBUG && (isDebugImeHudEnabled(ctx) || isDebugImeOverlayEnabled(ctx));
+    }
+    public static int getDebugImeApiSim(Context ctx) {
+        if (!BuildFlags.DEBUG) return ImePolicyLogic.DEBUG_IME_API_NATIVE;
+        return ImePolicyLogic.normalizeDebugImeApiSim(
+            prefs(ctx).getInt(KEY_DEBUG_IME_API_SIM, ImePolicyLogic.DEBUG_IME_API_NATIVE));
+    }
+    public static void setDebugImeApiSim(Context ctx, int apiLevel) {
+        if (!BuildFlags.DEBUG) return;
+        prefs(ctx).edit().putInt(
+            KEY_DEBUG_IME_API_SIM, ImePolicyLogic.normalizeDebugImeApiSim(apiLevel)).apply();
+    }
+    public static String debugImeApiSimLabel(int apiLevel) {
+        int norm = ImePolicyLogic.normalizeDebugImeApiSim(apiLevel);
+        if (norm == ImePolicyLogic.DEBUG_IME_API_29) return I18n.t(S.setsec_hud_ime_api_29);
+        if (norm == ImePolicyLogic.DEBUG_IME_API_30) return I18n.t(S.setsec_hud_ime_api_30);
+        if (norm == ImePolicyLogic.DEBUG_IME_API_32) return I18n.t(S.setsec_hud_ime_api_32);
+        return I18n.t(S.setsec_hud_ime_api_native, android.os.Build.VERSION.SDK_INT);
     }
     public static String getHudPosition(Context ctx) {
         return HudLogic.normalizePosition(prefs(ctx).getString(KEY_HUD_POSITION, HudLogic.POS_TOP_END));

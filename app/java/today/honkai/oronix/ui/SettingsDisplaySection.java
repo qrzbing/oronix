@@ -30,6 +30,7 @@ import today.honkai.oronix.display.HudLogic;
 import today.honkai.oronix.display.ViewportLayoutLogic;
 import today.honkai.oronix.display.WaylandDesktopActivity;
 import today.honkai.oronix.input.GraphicsTabletLogic;
+import today.honkai.oronix.input.ImePolicyLogic;
 import today.honkai.oronix.input.KeyBridgeClient;
 import today.honkai.oronix.platform.CastAtlasLogic;
 import today.honkai.oronix.platform.CastProtocolLogic;
@@ -522,6 +523,7 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                 }));
 
         /* 2. Input Method (IME) */
+        int curApiSim = PrefsStore.getDebugImeApiSim(act);
         form.section(I18n.t(S.setsec_hud_sec_ime), card -> card
             .toggle(
                 I18n.t(S.setsec_hud_ime_state_title), I18n.t(S.setsec_hud_ime_state_sub),
@@ -546,6 +548,43 @@ final class SettingsDisplaySection implements SettingsSectionActivity.SectionCon
                     PrefsStore.setDebugImeOverlayEnabled(act, on);
                     WaylandServer.refreshDisplaySettings();
                     host.render();
+                })
+            .nav(
+                I18n.t(S.setsec_hud_ime_api_sim_title), I18n.t(S.setsec_hud_ime_api_sim_sub),
+                PrefsStore.debugImeApiSimLabel(curApiSim),
+                () -> {
+                    if (!BuildFlags.DEBUG) {
+                        Toast.makeText(act, I18n.t(S.setsec_hud_debug_only_toast), Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    List<SelectionDialog.Option> apiOpts = Arrays.asList(
+                        SelectionDialog.Option.of(
+                            Integer.toString(ImePolicyLogic.DEBUG_IME_API_NATIVE),
+                            I18n.t(S.setsec_hud_ime_api_native, android.os.Build.VERSION.SDK_INT),
+                            I18n.t(S.setsec_hud_ime_api_native_sub)),
+                        SelectionDialog.Option.of(
+                            Integer.toString(ImePolicyLogic.DEBUG_IME_API_29),
+                            I18n.t(S.setsec_hud_ime_api_29),
+                            I18n.t(S.setsec_hud_ime_api_29_sub)),
+                        SelectionDialog.Option.of(
+                            Integer.toString(ImePolicyLogic.DEBUG_IME_API_30),
+                            I18n.t(S.setsec_hud_ime_api_30),
+                            I18n.t(S.setsec_hud_ime_api_30_sub)),
+                        SelectionDialog.Option.of(
+                            Integer.toString(ImePolicyLogic.DEBUG_IME_API_32),
+                            I18n.t(S.setsec_hud_ime_api_32),
+                            I18n.t(S.setsec_hud_ime_api_32_sub))
+                    );
+                    SelectionDialog.showSingleChoice(
+                        act, p, I18n.t(S.setsec_hud_ime_api_sim_title),
+                        I18n.t(S.setsec_hud_ime_api_sim_sub),
+                        apiOpts, Integer.toString(curApiSim), opt -> {
+                            int v = ImePolicyLogic.DEBUG_IME_API_NATIVE;
+                            try { v = Integer.parseInt(opt.key); } catch (NumberFormatException ignored) {}
+                            PrefsStore.setDebugImeApiSim(act, v);
+                            WaylandServer.refreshDisplaySettings();
+                            host.render();
+                        });
                 }));
     }
 

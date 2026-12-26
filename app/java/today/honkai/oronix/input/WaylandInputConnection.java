@@ -587,6 +587,7 @@ final class WaylandInputConnection extends BaseInputConnection {
 
     @Override
     public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
+        if (ImePlatformAdapter.effectiveApiLevel(host.getHostActivity()) < 31) return null;
         return surr.toSurroundingText(beforeLength, afterLength);
     }
 

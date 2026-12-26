@@ -22,6 +22,18 @@ public final class ImePolicyLogic {
     public static final String AUTO_POPUP_ON = "on";
     public static final String AUTO_POPUP_OFF = "off";
 
+    public static final int DEBUG_IME_API_NATIVE = 0;
+    public static final int DEBUG_IME_API_29 = 29;
+    public static final int DEBUG_IME_API_30 = 30;
+    public static final int DEBUG_IME_API_32 = 32;
+
+    public static int normalizeDebugImeApiSim(int raw) {
+        if (raw == DEBUG_IME_API_29 || raw == DEBUG_IME_API_30 || raw == DEBUG_IME_API_32) {
+            return raw;
+        }
+        return DEBUG_IME_API_NATIVE;
+    }
+
     /** Guest window IME protocol & focus state (Dimension D2). */
     public enum GuestTarget {
         NONE,
@@ -151,6 +163,7 @@ public final class ImePolicyLogic {
         public final CursorAnchorRect mappedAnchor;
         public final RectBox mappedCursorBox;
         public final RectBox tapZone;
+        public final int effectiveApiLevel;
 
         public ImeDebugSnapshot(int winId, GuestTarget target, UserOverride override,
                                 BindingState binding, SoftUiIntent softUi,
@@ -161,6 +174,21 @@ public final class ImePolicyLogic {
                                 int rawCurX, int rawCurY, int rawCurW, int rawCurH,
                                 CursorAnchorRect mappedAnchor, RectBox mappedCursorBox,
                                 RectBox tapZone) {
+            this(winId, target, override, binding, softUi, hwKeyboardActive, config,
+                insetsVisible, composingLen, surrLen, surrCursor, surrAnchor,
+                cursorMonitorActive, hasCursor, rawCurX, rawCurY, rawCurW, rawCurH,
+                mappedAnchor, mappedCursorBox, tapZone, 0);
+        }
+
+        public ImeDebugSnapshot(int winId, GuestTarget target, UserOverride override,
+                                BindingState binding, SoftUiIntent softUi,
+                                boolean hwKeyboardActive, EffectiveImeConfig config,
+                                boolean insetsVisible, int composingLen,
+                                int surrLen, int surrCursor, int surrAnchor,
+                                boolean cursorMonitorActive, boolean hasCursor,
+                                int rawCurX, int rawCurY, int rawCurW, int rawCurH,
+                                CursorAnchorRect mappedAnchor, RectBox mappedCursorBox,
+                                RectBox tapZone, int effectiveApiLevel) {
             this.winId = winId;
             this.target = target != null ? target : GuestTarget.NONE;
             this.override = override != null ? override : UserOverride.AUTO;
@@ -182,6 +210,7 @@ public final class ImePolicyLogic {
             this.mappedAnchor = mappedAnchor;
             this.mappedCursorBox = mappedCursorBox;
             this.tapZone = tapZone;
+            this.effectiveApiLevel = effectiveApiLevel;
         }
 
         public String formatHudText() {
@@ -201,6 +230,9 @@ public final class ImePolicyLogic {
               .append(" · L1:").append(shortBinding(binding))
               .append(" · L2:").append(softUi.name())
               .append("(ins=").append(insetsVisible ? '1' : '0').append(')');
+            if (effectiveApiLevel > 0) {
+                sb.append(" · API:").append(effectiveApiLevel);
+            }
             sb.append('\n');
             if (hasCursor) {
                 sb.append("CUR:(").append(rawCurX).append(',').append(rawCurY)

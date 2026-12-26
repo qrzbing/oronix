@@ -716,13 +716,14 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             }
         }
         int compLen = activeIc != null ? activeIc.composingLength() : 0;
+        int effApi = ImePlatformAdapter.effectiveApiLevel(host.getHostActivity());
         return new ImePolicyLogic.ImeDebugSnapshot(
             winId(), target, userOverride, currentBinding, currentSoftUi,
             hwKbd, effCfg, imeInsetsVisible, compLen,
             surr.length(), surr.getCursor(), surr.getAnchor(),
             cursorMonitorActive, hasImeCursor && wlEnabled,
             imeCurX, imeCurY, imeCurW, imeCurH,
-            anchor, curBox, tapZone);
+            anchor, curBox, tapZone, effApi);
     }
 
     private void emitCursorAnchorInfo(boolean force) {
@@ -774,7 +775,8 @@ public final class WaylandImeController implements WaylandInputConnection.Host {
             ? CursorAnchorInfo.FLAG_HAS_VISIBLE_REGION
             : CursorAnchorInfo.FLAG_HAS_INVISIBLE_REGION;
         b.setInsertionMarkerLocation(rect.x, rect.top, rect.baseline, rect.bottom, flags);
-        if (Build.VERSION.SDK_INT >= 33) {
+        if (Build.VERSION.SDK_INT >= 33
+                && ImePlatformAdapter.effectiveApiLevel(host.getHostActivity()) >= 33) {
             RectF bounds = new RectF(0f, 0f, vw, vh);
             b.setEditorBoundsInfo(new EditorBoundsInfo.Builder()
                 .setEditorBounds(bounds)
