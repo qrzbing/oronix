@@ -1,0 +1,19 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-26T09:06:13Z",
+  "id": "oronix",
+  "packageName": "today.honkai.oronix",
+  "versionCode": 29,
+  "versionName": "0.5.10",
+  "sha256": "30c344be46aec6e21e2433a1c971e95b40c4bc5e582cd4d81ade9be0a5f74b1c",
+  "sizeBytes": 1521663,
+  "apkUrl": "https://github.com/Era-Nova/oronix/releases/download/v0.5.10/oronix-v0.5.10.apk",
+  "releaseUrl": "https://github.com/Era-Nova/oronix/releases/tag/v0.5.10",
+  "minHostVersionCode": 0,
+  "protocolVersion": 0,
+  "date": "2026-12-26",
+  "summary": {
+    "en": "Add native USB OTG passthrough with live hotplug via the standalone zero-network Oronix UsbBridge companion APK",
+    "zh-CN": "支持基于独立零网络权限伴生插件 Oronix UsbBridge 的原生 USB OTG 透传与实时热插拔"
+  }
+}
