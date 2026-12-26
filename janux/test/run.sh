@@ -329,6 +329,90 @@ suite_execmod() {
 
     assert_eq "EXECMOD_ELF_OK" "$("$JANUX_BIN" "$ROOT" /bin/test_execmod_elf)" "normal mprotect + ET_EXEC VA + bad PT_INTERP"
     assert_eq "EXECMOD_FALLBACK_OK" "$(ORONIX_TEST_FORCE_EXECMOD_FALLBACK=1 "$JANUX_BIN" "$ROOT" /bin/test_execmod_elf --execmod-fallback)" "forced execmod fallback"
+
+    # End-to-end zinkkopper LD_PRELOAD restoration tests (valid dummy DSOs + static ELF + ld-musl interp + JANUX_ENABLE_BINFMT=0)
+    local arch_flags=()
+    if [ "$ARCH" = "aarch64" ] || [ "$ARCH" = "arm64" ]; then
+        arch_flags=(-mno-outline-atomics -mbranch-protection=none)
+    fi
+    local dso_zink="$BUILD_DIR/libdummy_zink.so"
+    local dso_other="$BUILD_DIR/libdummy_other.so"
+    local static_probe="$BUILD_DIR/static_env_probe"
+    local musl_guest="$BUILD_DIR/test_execmod_elf_musl"
+    if needs_build "$dso_zink" "$SCRIPT_DIR/test_execmod_elf.c"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DDUMMY_ZINK_DSO -shared -fPIC -nostdlib -fno-stack-protector \
+            "${arch_flags[@]}" "$SCRIPT_DIR/test_execmod_elf.c" -o "$dso_zink"
+    fi
+    if needs_build "$dso_other" "$SCRIPT_DIR/test_execmod_elf.c"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DDUMMY_OTHER_DSO -shared -fPIC -nostdlib -fno-stack-protector \
+            "${arch_flags[@]}" "$SCRIPT_DIR/test_execmod_elf.c" -o "$dso_other"
+    fi
+    if needs_build "$static_probe" "$SCRIPT_DIR/test_execmod_elf.c"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DSTATIC_ENV_PROBE -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker "$SCRIPT_DIR/test_execmod_elf.c" -o "$static_probe"
+    fi
+    if readelf -l "$static_probe" | grep -q 'INTERP'; then
+        echo "FAIL: static_env_probe must not have PT_INTERP" >&2; exit 1
+    fi
+    if needs_build "$musl_guest" "$SCRIPT_DIR/test_execmod_elf.c" "$SCRIPT_DIR/harness.h"; then
+        "$CC" "${CFLAGS_COMMON[@]}" -I"$SCRIPT_DIR" \
+            -Wl,--dynamic-linker=/lib64/ld-musl-test.so.1 -Wl,--disable-new-dtags -Wl,-rpath,/usr/lib \
+            "$SCRIPT_DIR/test_execmod_elf.c" -o "$musl_guest"
+    fi
+
+    mkdir -p "$ROOT/run/user/0"
+    cp "$dso_zink" "$ROOT/run/user/0/libzinkkopper.so"
+    cp "$dso_other" "$ROOT/run/user/0/libother_dummy.so"
+    cp "$static_probe" "$ROOT/usr/bin/static_env_probe"
+    cp -L "$LD_HOST" "$ROOT/usr/lib/ld-musl-test.so.1"
+    cp "$musl_guest" "$ROOT/usr/bin/test_execmod_elf_musl"
+
+    assert_eq "ZINK_PRELOAD_OK" \
+        "$("$JANUX_BIN" "$ROOT" /bin/test_execmod_elf --zink-preload)" \
+        "zinkkopper LD_PRELOAD restore matrix (fake-root)"
+    assert_eq "ZINK_PRELOAD_OK" \
+        "$("$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_execmod_elf --zink-preload)" \
+        "zinkkopper LD_PRELOAD restore matrix (no-fake-root)"
+
+    # Direct initial-exec restoration check (c_main strips host LD_*, exec_guest_image restores shim)
+    assert_eq "PRELOAD=/run/user/0/libzinkkopper.so|ZINK=0x5a1c|OTHER=0x0|FIRST=2" \
+        "$(env -u ORONIX_DISABLE_ZINK_SHIM -u VK_DRIVER_FILES -u VK_ICD_FILENAMES \
+            WAYLAND_DISPLAY=wayland-0 MESA_LOADER_DRIVER_OVERRIDE=zink \
+            "$JANUX_BIN" "$ROOT" /bin/test_execmod_elf --zink-child)" \
+        "zinkkopper LD_PRELOAD restore on initial exec"
+
+    # Case H3: unreadable shim file (non-root host only)
+    if [ "$(id -u)" -ne 0 ]; then
+        chmod 000 "$ROOT/run/user/0/libzinkkopper.so"
+        assert_eq "ZINK_PRELOAD_UNREADABLE_OK" \
+            "$("$JANUX_BIN" --no-fake-root "$ROOT" /bin/test_execmod_elf --zink-preload-unreadable)" \
+            "zinkkopper LD_PRELOAD skipped on unreadable shim"
+        chmod 644 "$ROOT/run/user/0/libzinkkopper.so"
+    fi
+
+    # Compile-time JANUX_ENABLE_BINFMT=0 must still restore LD_PRELOAD with 0 relocs & 0 PT_INTERP
+    local nobinfmt_bin="$BUILD_DIR/janux_nobinfmt"
+    local src_dir; src_dir="$(dirname "$JANUX_SRC")"
+    if needs_build "$nobinfmt_bin" "$JANUX_SRC" "$src_dir"/include/*.h "$src_dir"/src/*.c; then
+        "$CC" "${CFLAGS_COMMON[@]}" -DJANUX_ENABLE_BINFMT=0 -fvisibility=hidden -ffreestanding -nostdlib \
+            -fno-stack-protector -fno-asynchronous-unwind-tables -fPIE \
+            -I"$src_dir/include" "${arch_flags[@]}" \
+            -static-pie -Wl,--no-dynamic-linker -o "$nobinfmt_bin" "$JANUX_SRC"
+    fi
+    if readelf -r "$nobinfmt_bin" | grep -qE 'R_(X86_64|AARCH64)_'; then
+        echo "FAIL: relocations in JANUX_ENABLE_BINFMT=0 build" >&2; exit 1
+    fi
+    if readelf -l "$nobinfmt_bin" | grep -q 'INTERP'; then
+        echo "FAIL: PT_INTERP in JANUX_ENABLE_BINFMT=0 build" >&2; exit 1
+    fi
+    assert_eq "ZINK_PRELOAD_OK" \
+        "$("$nobinfmt_bin" "$ROOT" /bin/test_execmod_elf --zink-preload)" \
+        "zinkkopper LD_PRELOAD restore with JANUX_ENABLE_BINFMT=0"
+
+    # Clean up zink test fixtures so later suites see an untouched rootfs
+    rm -rf "$ROOT/run/user/0"
+    rm -f "$ROOT/usr/bin/static_env_probe" "$ROOT/usr/bin/test_execmod_elf_musl" "$ROOT/usr/lib/ld-musl-test.so.1"
 }
 
 find_host_lsof() {
