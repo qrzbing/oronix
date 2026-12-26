@@ -75,7 +75,7 @@ If signing variables are omitted, `tools/sign-apk.sh` reads `./keystore.properti
 
 ```bash
 make -C janux && make -C janux test
-./janux/janux [--no-fake-root] [--user <name>] [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
+./janux/janux [--no-fake-root] [--user <name>] [--ro-root] [-w <guest_path>]... [-b host[:guest]]... <rootfs_dir> <guest_cmd> [args...]
 ```
 
 Example with bind mounts:

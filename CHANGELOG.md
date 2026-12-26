@@ -18,6 +18,9 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - 重排 **设置 → USB 设备（UsbBridge）** 页面：顶部未启用态提供一键启用主按钮、将透传与存储开关卡片置前，实时展示已映射 `/mnt/usb/<卷名>` 并支持点击复制路径与一键跳转「全部文件访问权限」
 - 新增可选 SDL HID `libusb` 透传开关（适配 DualSense / Switch Pro 原生功能）
   - 默认保持 `SDL_HINT_HIDAPI_LIBUSB=0` 以避免与 `GamepadServer` 虚拟手柄桥冲突；在 **设置 → USB 设备（UsbBridge）** 手动开启后通过 `<rtDir>/usb-sdl-hid` 标记对新启动应用生效，关闭 USB 桥接或触发通知栏一键断开时自动清理（[`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe)、[`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862)）
+- 为非 Root 实例新增只读根目录写保护，防止普通桌面应用污染 `/` 及系统目录
+  - 在 `janux` 新增 `--ro-root` 与可重复 `-w <guest_path>` 参数（最多 128 条），复用 `DMNT_RDONLY` 在启动期将 `/` 与 `-b` 挂载置为只读（保留 `/proc`、`/sys`、`/dev`、`/dev/shm` 可写），通过拆分 `g_dyn_mnt_topo_dirty` 保持 Layer 1–3 读快路径零退化；补齐 `AF_UNIX` `bind()` 写拦截、`statfs`/`fstatfs` `ST_RDONLY` 标记、挂载点 `unlink`/`rmdir`/`rename` 保护（RO 父目录 `-EROFS` / RW 父目录 `-EBUSY`）、已有只读目录 `mkdir` 返回 `-EEXIST` 兼容以及 `/dev/input/*` 与 `/dev/bus/usb/*` 虚拟字符设备占位符 `O_RDWR` 放行（[`e683572`](https://github.com/Era-Nova/oronix/commit/e683572)）
+  - `libptybridge.so` 在 `fork()` 前构造 `janux` 启动参数，对非 Root 实例（默认普通用户模式及 WPS Office 等桌面预设）自动启用 `--ro-root` 并放行 `/tmp`、`/var/tmp`、`/run/user/0`、`/home/<user>`、`/mnt`（含 `/mnt/sdcard` 与 `/mnt/usb`）及非系统自定义用户挂载，系统目录与共享 `/nix` 保持只读，内部 `GuestCommandRunner` 维护任务与显式伪 Root 实例仍保持完整可写（[`e683572`](https://github.com/Era-Nova/oronix/commit/e683572)）
 
 #### 优化改进
 - 支持 `Era-Nova` 组织迁移并兼容旧 `qrzbing` 官方源
@@ -55,6 +58,9 @@ Starting from `v0.3.1`, entries are grouped under both Chinese and English into 
   - Reorders **Settings → USB Devices (UsbBridge)** with a direct 1-tap **Enable USB Bridge** primary action in the top card, switches placed upfront, live `/mnt/usb/<volume>` tap-to-copy rows, and a quick link to All Files Access when needed
 - Add opt-in SDL HID `libusb` passthrough toggle for DualSense / Switch Pro controllers
   - Keeps `SDL_HINT_HIDAPI_LIBUSB=0` by default to prevent conflicts with `GamepadServer`; when explicitly enabled alongside USB Bridge, writes `<rtDir>/usb-sdl-hid` so newly launched apps receive `SDL_HINT_HIDAPI_LIBUSB=1`, and automatically clears the marker when USB Bridge is disabled or killed ([`f9b12fe`](https://github.com/Era-Nova/oronix/commit/f9b12fe), [`bd75862`](https://github.com/Era-Nova/oronix/commit/bd75862))
+- Add read-only rootfs write protection for non-root instances to prevent desktop apps from polluting `/` and system directories
+  - Adds `--ro-root` and repeatable `-w <guest_path>` (up to 128 entries) to `janux`, initializing `/` and CLI `-b` mounts with `DMNT_RDONLY` at startup (keeping `/proc`, `/sys`, `/dev`, and `/dev/shm` writable) while separating `g_dyn_mnt_topo_dirty` so Layer 1–3 read fast paths stay zero-overhead; closes remaining `DMNT_RDONLY` gaps with `AF_UNIX` `bind()` enforcement, `ST_RDONLY` patching on `statfs`/`fstatfs`, mountpoint `unlink`/`rmdir`/`rename` protection (`-EROFS`/`-EBUSY`), `-EEXIST` preservation on existing RO ancestors, and `O_RDWR`/`access(W_OK)` exemption for `/dev/input/*` and `/dev/bus/usb/*` virtual char-device placeholders ([`e683572`](https://github.com/Era-Nova/oronix/commit/e683572))
+  - Moves `janux` argv construction pre-`fork()` in `libptybridge.so` and automatically passes `--ro-root` with writable whitelists (`/tmp`, `/var/tmp`, `/run/user/0`, `/home/<user>`, `/mnt` incl. `/mnt/sdcard` and `/mnt/usb`, plus non-system custom user bind mounts) for non-root instances (default Regular User mode and presets such as WPS Office), keeping `/`, `/etc`, `/usr`, `/var`, `/opt`, `/root`, and shared `/nix` read-only while `GuestCommandRunner` maintenance and explicit fake-root instances remain writable ([`e683572`](https://github.com/Era-Nova/oronix/commit/e683572))
 
 #### Improved
 - Support `Era-Nova` organization migration with legacy `qrzbing` compatibility
