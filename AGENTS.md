@@ -128,14 +128,14 @@ All 7 static gates in `./tools/check-arch.sh` run as part of `make test-java` an
   - **RC Pre-release (`vX.Y.Z-rcN`)**:
     1. Target the **next** version (`vX.Y.Z-rc1`, `vX.Y.Z-rc2`, ...; never suffix an already-released version like `v0.5.9-1` because SemVer sorts `0.5.9-1 < 0.5.9`).
     2. Strictly increment `android:versionCode` (+1 on every RC and +1 again on the final release so users upgrade in place `v0.5.9 → rc1 → rc2 → v0.5.10`), and set `android:versionName="X.Y.Z-rcN"` in `app/AndroidManifest.xml`, `MirrorLogic.DEFAULT_USER_AGENT`, and `OronixActivity.FALLBACK_VERSION`.
-    3. Do **not** add an RC section to `CHANGELOG.md` (`release.yml` automatically builds grouped `feat`/`fix` notes from commits since the previous tag) and do **not** update `updates-v1.json`.
+    3. Do **not** rename `## Unreleased` or add an `## vX.Y.Z-rcN` section to `CHANGELOG.md` (`release.yml` automatically builds grouped `feat`/`fix` notes from commits since the previous tag) and do **not** update `updates-v1.json`.
     4. Run tests, commit `chore: bump version to X.Y.Z-rcN`, tag `vX.Y.Z-rcN`, and push branch + tag → `release.yml` marks the GitHub Release as `--prerelease` and `oronix-tg-webhook` automatically delivers it to the **Telegram dev group** (`#oronix #prerelease` + Debug APK, leaving the formal channel untouched).
   - **Formal Release (`vX.Y.Z`)**:
     1. Strictly increment `android:versionCode` (+1 above the last RC or stable release) and set `versionName="X.Y.Z"` across the same 3 files.
-    2. Add a concise 2-level bilingual section (`## vX.Y.Z (YYYY-MM-DD)`) to `CHANGELOG.md` using `- 概括内容` / `  - 细节`.
+    2. Promote `## Unreleased` in `CHANGELOG.md` to `## vX.Y.Z (YYYY-MM-DD)` (creating/completing the concise 2-level bilingual section using `- 概括内容` / `  - 细节`).
     3. Optionally run `make sync-assets` to sync offline fallback assets from `../oronix-packages`, then commit, tag `vX.Y.Z`, and push → GitHub Release (`Latest`, with `release-manifest.json` attached) + automatic anti-downgrade orphan `release-meta` branch publish + Telegram formal channel (`#oronix #release` + Release APK) & dev group (`#oronix #debug` + Debug APK) + non-blocking offline asset freshness table in Step Summary. (`Era-Nova/oronix-packages/catalog/updates-v1.json` is only needed as a legacy bridge for `<= v0.5.9` installs and `Managed Base`.)
-- **Concise 2-level `CHANGELOG.md` convention** (mandatory on every `v*` release):
-  - Write each release item in a strict 2-level bullet hierarchy:
+- **Concise 2-level `CHANGELOG.md` convention** (`## Unreleased` for ongoing changes, promoted on every formal `vX.Y.Z` release):
+  - For every notable user-facing feature, improvement, or bug fix committed between releases, append bilingual (`### 中文` / `### English`) 2-level entries under `## Unreleased` at the top of `CHANGELOG.md` (create `## Unreleased` if absent; never rewrite historical `## v*` release sections or add RC-versioned sections):
     ```markdown
     - 概括内容（简短摘要，不堆砌类名与符号列表）
       - 细节 1
@@ -150,7 +150,7 @@ All 7 static gates in `./tools/check-arch.sh` run as part of `make test-java` an
      - Soft keyboard / hardware keyboard / trackpad / modifier rail / KeyBridge → `docs/{,zh-CN/}keyboard-and-ime.md`, `docs/{,zh-CN/}desktop-and-casting.md`
      - GPU / Turnip / PanVK / Zink / vGBM / Vulkan ICD → `docs/{,zh-CN/}gpu-acceleration.md`
      - Sandboxes / clipboard `data-control` / security & survival → `docs/{,zh-CN/}security-and-limitations.md`
-     - Leave historical archives untouched (`CHANGELOG.md` only gets a new section on `v*` releases; do not rewrite `discuss/`, `docs/comparisons/`, or `work/`).
+     - Leave historical archives untouched (record ongoing changes under `CHANGELOG.md`'s `## Unreleased` section without rewriting past `## v*` release entries; do not rewrite `discuss/`, `docs/comparisons/`, or `work/`).
   3. **Stale-path verification**: Run `grep -rn "<old zh name>|<old en name>" AGENTS.md README.md README_zh.md docs/` and verify zero stale matches before committing.
 
 ---
